@@ -52,6 +52,7 @@ namespace MCPForUnityTests.Editor.AssetGen
         {
             LocalAssetCopy.OpenReadForTests = null;
             LocalAssetCopy.DeleteForTests = null;
+            LocalAssetCopy.SupportsOwnershipForTests = null;
             AssetDiskBudget.FreeBytesForTests = null;
             AssetDiskBudget.HeadroomBytesForTests = null;
             Assert.Zero(AssetDiskBudget.ReservedBytesForTests(project), "a completed preparation must not leak disk credit");
@@ -254,6 +255,43 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.AreEqual("dependency_source_changed", (string)failure.Evidence["error_code"]);
             Assert.IsFalse(Directory.Exists(Path.Combine(project, outputRoot)));
             CollectionAssert.AreEqual(original, File.ReadAllBytes(source));
+        }
+
+        [Test]
+        public void MissingRollbackIdentityStopsBeforeWritingOrRetainingThePrivateCopy()
+        {
+            string source = Write("unowned.fbx", "data");
+            LocalAssetCopy.SupportsOwnershipForTests = _ => false;
+            var error = Assert.Throws<BundleImportException>(() => LocalModelPreparation.Prepare(source, assetsRoot, default));
+            StringAssert.Contains("file IDs", error.Message);
+            Assert.IsFalse(Directory.Exists(outputRoot));
+            Assert.AreEqual("data", File.ReadAllText(source));
+            Assert.Zero(AssetDiskBudget.ReservedBytesForTests(project));
+            CollectionAssert.AreEquivalent(previousPrivateDirectories, PrivateDirectories());
+        }
+
+        [Test]
+        public void MixedRollbackReleasesCreditEvenWhenAnEmptyDependencyDirectoryWasRemoved()
+        {
+            string source = Write("model.gltf", "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"data/mesh.bin\",\"byteLength\":4}]}");
+            Write("data/mesh.bin", "data");
+            string main;
+            using (var prepared = LocalModelPreparation.Prepare(source, assetsRoot, default))
+            {
+                main = Path.Combine(project, prepared.Publish(outputRoot, "retry").MainAssetPath);
+                LocalAssetCopy.DeleteForTests = path =>
+                {
+                    if (path.EndsWith(".gltf", StringComparison.Ordinal))
+                        throw new IOException("Injected busy model");
+                    File.Delete(path);
+                };
+            }
+            Assert.IsTrue(File.Exists(main));
+            Assert.IsFalse(Directory.Exists(Path.Combine(Path.GetDirectoryName(main), "data")));
+            Assert.Greater(AssetDiskBudget.ReservedBytesForTests(project), 0);
+            File.Delete(main);
+            using (AssetDiskBudget.ReserveExtraction(project, 1, default))
+                Assert.AreEqual(1, AssetDiskBudget.ReservedBytesForTests(project));
         }
 
         [Test]

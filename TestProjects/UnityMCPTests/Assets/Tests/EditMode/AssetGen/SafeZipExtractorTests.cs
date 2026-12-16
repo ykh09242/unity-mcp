@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
+using MCPForUnity.Editor.Services.AssetGen.Http;
 using MCPForUnity.Editor.Services.AssetGen.Import;
 using NUnit.Framework;
 
@@ -126,6 +127,30 @@ namespace MCPForUnityTests.Editor.AssetGen
             string extracted = Path.Combine(dest, "models", "teapot.obj");
             Assert.IsTrue(File.Exists(extracted), "expected extracted file to exist");
             Assert.AreEqual("o teapot", File.ReadAllText(extracted));
+        }
+
+        [Test]
+        public void InterruptedExtractionPreservesAReplacementAndReleasesDiskCredit()
+        {
+            string zip = MakeMultiZip(("first.obj", "mesh"), ("owned.obj", "mine"), ("stop/last.obj", "stop"));
+            string dest = Path.Combine(_work, "interrupted");
+            string first = Path.Combine(dest, "first.obj");
+            string moved = Path.Combine(_work, "saved");
+            Assert.Throws<IOException>(() => SafeZipExtractor.ExtractTo(zip, dest, ensureDirectory: parent =>
+                {
+                    if (Path.GetFileName(parent) != "stop")
+                    {
+                        Directory.CreateDirectory(parent);
+                        return;
+                    }
+                    File.Move(first, moved);
+                    File.WriteAllText(first, "user");
+                    throw new IOException("injected failure");
+                }));
+            Assert.AreEqual("mesh", File.ReadAllText(moved));
+            Assert.AreEqual("user", File.ReadAllText(first));
+            Assert.IsFalse(File.Exists(Path.Combine(dest, "owned.obj")));
+            Assert.Zero(AssetDiskBudget.ReservedBytesForTests(dest));
         }
 
         [Test]

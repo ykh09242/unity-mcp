@@ -604,6 +604,26 @@ namespace MCPForUnityTests.Editor.AssetGen
         }
 
         [Test]
+        public void CopyFailurePreservesReplacedDependencyAndExcludesItsBytesFromRollback()
+        {
+            BundlePlan plan = ModelDependencyBundle.Plan(PlannerBundle());
+            string first = null;
+            var error = Assert.Throws<BundleImportException>(() => ModelDependencyBundle.Stage(plan, outputRoot, "copy", (ordinal, path) =>
+                {
+                    if (ordinal == 0)
+                        first = path;
+                    if (ordinal != 1)
+                        return;
+                    File.Move(first, sourceRoot + "/saved");
+                    File.WriteAllText(first, "external");
+                    throw new IOException("injected failure after replacement");
+                }));
+            Assert.IsTrue(File.Exists(first), "A replacement is not owned by the failed copy.");
+            Assert.AreEqual("external", File.ReadAllText(first));
+            Assert.AreEqual(0, (long)error.Evidence["staged_bytes"]);
+        }
+
+        [Test]
         public void CopyFailure_RollsBackOwnedCopiesAndPreservesOriginalFiles()
         {
             string source = PlannerBundle();

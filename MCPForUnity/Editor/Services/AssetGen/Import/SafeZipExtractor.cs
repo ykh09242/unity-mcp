@@ -115,99 +115,74 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                 }
                 inspectArchive?.Invoke(archive); // Same bounded archive; selection can reject before any extracted file is written.
                 cancellationToken.ThrowIfCancellationRequested();
-                AssetDiskBudget.Lease reservation = AssetDiskBudget.ReserveExtraction(budgetRoot, declaredWritable, cancellationToken);
+                using var outputs = new LocalAssetCopy(budgetRoot, declaredWritable, cancellationToken);
                 long totalWritten = 0;
                 byte[] buffer = null;
-                var createdFiles = new List<string>();
-                bool completed = false;
                 // Asset imports share their outer folder scope, including explicit directory entries.
                 Action<string> prepareDirectory = ensureDirectory ?? (path => Directory.CreateDirectory(path));
-                try
+                foreach (ZipArchiveEntry entry in archive.Entries)
                 {
-                    foreach (ZipArchiveEntry entry in archive.Entries)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        string name = entry.FullName.Replace('\\', '/');
-                        if (string.IsNullOrEmpty(name))
-                            continue;
-
-                        // Reject traversal / absolute paths up front.
-                        if (name.Contains("..") || name.Contains(":") || Path.IsPathRooted(name))
-                            throw new IOException($"Unsafe zip entry rejected: {name}");
-
-                        string target = Path.GetFullPath(Path.Combine(destDir, name));
-                        if (!target.StartsWith(prefix, StringComparison.Ordinal))
-                            throw new IOException($"Unsafe zip entry escapes destination: {name}");
-                        target = SafePathUtility.ResolveWithinRoot(destFull, target);
-
-                        // A directory entry has an empty Name (FullName ends with a separator).
-                        if (string.IsNullOrEmpty(entry.Name))
-                        {
-                            prepareDirectory(target.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-                            continue;
-                        }
-
-                        // Allowlist gate: skip anything that isn't an inert asset type the caller permits.
-                        if (
-                            allowedExtensions != null
-                            && allowedExtensions.Count > 0
-                            && !allowedExtensions.Contains(Path.GetExtension(entry.Name).ToLowerInvariant())
-                        )
-                        {
-                            continue;
-                        }
-
-                        string parent = Path.GetDirectoryName(target);
-                        if (!string.IsNullOrEmpty(parent))
-                            prepareDirectory(parent);
-
-                        using (Stream src = entry.Open())
-                        using (FileStream dst = new FileStream(target, FileMode.CreateNew, FileAccess.Write))
-                        {
-                            createdFiles.Add(target);
-                            buffer ??= new byte[81920];
-                            long entryWritten = 0;
-                            int count;
-                            while (true)
-                            {
-                                cancellationToken.ThrowIfCancellationRequested();
-                                count = src.Read(buffer, 0, buffer.Length);
-                                cancellationToken.ThrowIfCancellationRequested();
-                                if (count == 0)
-                                    break;
-                                if (count > maxEntryBytes - entryWritten || count > maxTotalBytes - totalWritten || count > entry.Length - entryWritten)
-                                    throw new IOException("Archive exceeds the actual uncompressed size limit.");
-                                dst.Write(buffer, 0, count);
-                                reservation.RecordWritten(count);
-                                entryWritten += count;
-                                totalWritten += count;
-                            }
-                            if (entryWritten != entry.Length)
-                                throw new IOException("Archive entry size does not match its metadata.");
-                        }
-                    }
                     cancellationToken.ThrowIfCancellationRequested();
-                    completed = true; // Extracted files now belong to the caller's project asset scope.
-                }
-                catch
-                {
-                    foreach (string created in createdFiles)
+                    string name = entry.FullName.Replace('\\', '/');
+                    if (string.IsNullOrEmpty(name))
+                        continue;
+
+                    // Reject traversal / absolute paths up front.
+                    if (name.Contains("..") || name.Contains(":") || Path.IsPathRooted(name))
+                        throw new IOException($"Unsafe zip entry rejected: {name}");
+
+                    string target = Path.GetFullPath(Path.Combine(destDir, name));
+                    if (!target.StartsWith(prefix, StringComparison.Ordinal))
+                        throw new IOException($"Unsafe zip entry escapes destination: {name}");
+                    target = SafePathUtility.ResolveWithinRoot(destFull, target);
+
+                    // A directory entry has an empty Name (FullName ends with a separator).
+                    if (string.IsNullOrEmpty(entry.Name))
                     {
-                        try
-                        {
-                            File.Delete(created);
-                        }
-                        catch { /* keep reservation if an output survives cleanup */ }
+                        prepareDirectory(target.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                        continue;
                     }
-                    throw;
+
+                    // Allowlist gate: skip anything that isn't an inert asset type the caller permits.
+                    if (
+                        allowedExtensions != null
+                        && allowedExtensions.Count > 0
+                        && !allowedExtensions.Contains(Path.GetExtension(entry.Name).ToLowerInvariant())
+                    )
+                    {
+                        continue;
+                    }
+
+                    string parent = Path.GetDirectoryName(target);
+                    if (!string.IsNullOrEmpty(parent))
+                        prepareDirectory(parent);
+
+                    using (Stream src = entry.Open())
+                    using (FileStream dst = outputs.CreateOutput(target))
+                    {
+                        buffer ??= new byte[81920];
+                        long entryWritten = 0;
+                        int count;
+                        while (true)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            count = src.Read(buffer, 0, buffer.Length);
+                            cancellationToken.ThrowIfCancellationRequested();
+                            if (count == 0)
+                                break;
+                            if (count > maxEntryBytes - entryWritten || count > maxTotalBytes - totalWritten || count > entry.Length - entryWritten)
+                                throw new IOException("Archive exceeds the actual uncompressed size limit.");
+                            dst.Write(buffer, 0, count);
+                            outputs.RecordWritten(count);
+                            entryWritten += count;
+                            totalWritten += count;
+                        }
+                        if (entryWritten != entry.Length)
+                            throw new IOException("Archive entry size does not match its metadata.");
+                    }
                 }
-                finally
-                {
-                    if (completed || createdFiles.TrueForAll(AssetDiskBudget.FileIsGone))
-                        reservation.Dispose();
-                    else
-                        reservation.RetainUntilFilesRemoved(createdFiles);
-                }
+                cancellationToken.ThrowIfCancellationRequested();
+                outputs.Complete(); // Extracted files now belong to the caller's project asset scope.
             }
         }
 

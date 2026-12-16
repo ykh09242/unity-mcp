@@ -48,38 +48,41 @@ namespace MCPForUnity.Editor.Helpers
         internal static bool SameObject((ulong, ulong, long, long) left, (ulong, ulong, long, long) right) =>
             left.Item1 == right.Item1 && left.Item2 == right.Item2 && (Path.DirectorySeparatorChar != '\\' || left.Item3 == right.Item3);
 
+        // Rollback needs an object identity, even when the filesystem
+        // cannot provide a fine-grained change time for cached admission.
+        internal static (ulong, ulong, long, long)? ReadObject(string path, bool directory = false) => Read(path, directory, requireRevision: false);
+
         internal static (ulong, ulong, long, long) Require(string path, bool directory = false) =>
             Read(path, directory) ?? throw new IOException("Cannot verify the build output identity on this filesystem. No file content was read.");
 
-        internal static (ulong, ulong, long, long)? Read(string path, bool directory = false)
+        internal static (ulong, ulong, long, long)? Read(string path, bool directory = false) => Read(path, directory, requireRevision: true);
+
+        private static (ulong, ulong, long, long)? Read(string path, bool directory, bool requireRevision)
         {
-            if (Path.DirectorySeparatorChar != '\\' && UnixFileIdentity.Read(path) is { } unix)
-                return unix;
-            if (Path.DirectorySeparatorChar == '\\')
+            if (Path.DirectorySeparatorChar != '\\')
+                return UnixFileIdentity.Read(path, requireRevision: requireRevision);
+            // Metadata access only. Inspect a reparse point itself, never its target.
+            const uint openReparsePoint = 0x00200000;
+            const uint backupSemantics = 0x02000000;
+            using var handle = OpenMetadata(
+                path,
+                0,
+                FileShare.ReadWrite | FileShare.Delete,
+                IntPtr.Zero,
+                FileMode.Open,
+                openReparsePoint | (directory ? backupSemantics : 0),
+                IntPtr.Zero
+            );
+            if (handle.IsInvalid)
+                throw new IOException("Cannot open the file for identity verification.", Marshal.GetLastWin32Error());
+            if (ReadTimes(handle, 0, out var info, (uint)Marshal.SizeOf<BasicInfo>()) != 0)
             {
-                // Metadata access only. Inspect a reparse point itself, never its target.
-                const uint openReparsePoint = 0x00200000;
-                const uint backupSemantics = 0x02000000;
-                using var handle = OpenMetadata(
-                    path,
-                    0,
-                    FileShare.ReadWrite | FileShare.Delete,
-                    IntPtr.Zero,
-                    FileMode.Open,
-                    openReparsePoint | (directory ? backupSemantics : 0),
-                    IntPtr.Zero
-                );
-                if (handle.IsInvalid)
-                    throw new IOException("Cannot open the file for identity verification.", Marshal.GetLastWin32Error());
-                if (ReadTimes(handle, 0, out var info, (uint)Marshal.SizeOf<BasicInfo>()) != 0)
-                {
-                    if ((info.Attributes & (uint)FileAttributes.ReparsePoint) != 0)
-                        throw new IOException("Cannot verify a linked file.");
-                    if (((info.Attributes & (uint)FileAttributes.Directory) != 0) != directory)
-                        throw new IOException("The output changed between a file and a directory.");
-                    if (info.Change != 0 && ReadIdentity(handle, 18, out var identity, (uint)Marshal.SizeOf<Identity>()) != 0)
-                        return (identity.Volume, identity.Low, unchecked((long)identity.High), info.Change);
-                }
+                if ((info.Attributes & (uint)FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Cannot verify a linked file.");
+                if (((info.Attributes & (uint)FileAttributes.Directory) != 0) != directory)
+                    throw new IOException("The output changed between a file and a directory.");
+                if ((!requireRevision || info.Change != 0) && ReadIdentity(handle, 18, out var identity, (uint)Marshal.SizeOf<Identity>()) != 0)
+                    return (identity.Volume, identity.Low, unchecked((long)identity.High), info.Change);
             }
 
             // Do not hash an unbounded file on the Editor thread. A caller must
@@ -102,9 +105,9 @@ namespace MCPForUnity.Editor.Helpers
         private static readonly FieldInfo Nanoseconds = Stat?.GetField("st_ctime_nsec");
         private static volatile bool unavailable;
 
-        internal static (ulong, ulong, long, long)? Read(string file, Func<InvalidOperationException> drift = null)
+        internal static (ulong, ulong, long, long)? Read(string file, Func<InvalidOperationException> drift = null, bool requireRevision = true)
         {
-            if (unavailable || ReadStat == null || Device == null || Inode == null || Changed == null || Nanoseconds == null)
+            if (unavailable || ReadStat == null || Device == null || Inode == null || (requireRevision && (Changed == null || Nanoseconds == null)))
                 return null;
             object[] args = { file, null };
             try
@@ -118,6 +121,8 @@ namespace MCPForUnity.Editor.Helpers
                 return null;
             }
             object stat = args[1];
+            if (!requireRevision)
+                return ((ulong)Device.GetValue(stat), (ulong)Inode.GetValue(stat), 0L, 0L);
             long nanoseconds = (long)Nanoseconds.GetValue(stat);
             // A low-resolution filesystem may silently return whole seconds.
             if (nanoseconds == 0)

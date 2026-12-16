@@ -40,7 +40,10 @@ def test_archive_inventory_is_admitted_before_extraction_and_recursive_import():
         "AssetDatabase.ImportAsset"
     )
     extractor = source("Import/SafeZipExtractor.cs")
-    assert extractor.index("inspectArchive?.Invoke") < extractor.index("FileMode.CreateNew")
+    assert extractor.index("inspectArchive?.Invoke") < extractor.index("new LocalAssetCopy(")
+    assert extractor.index("new LocalAssetCopy(") < extractor.index("outputs.CreateOutput(")
+    assert "FileMode.CreateNew" not in extractor
+    assert "File.Delete(" not in extractor
 
 
 def test_local_single_and_bundle_copy_share_project_ledger_before_creating_files():
@@ -57,7 +60,10 @@ def test_local_single_and_bundle_copy_share_project_ledger_before_creating_files
     copy = source("Http/LocalAssetCopy.cs")
     assert "AssetDiskBudget.ReserveExtraction" in copy
     assert "FileMode.CreateNew" in copy
-    assert "created.TrueForAll(AssetDiskBudget.FileIsGone)" in copy
+    assert "FileRevision.SameObject" in copy
+    assert copy.index("FileRevision.SameObject") < copy.index("File.Delete(")
+    assert "AssetDiskBudget.FileIsGone(path)" in copy
+    assert "lease.RetainUntilFilesRemoved(created)" in copy
     # Cleanup accounting is exercised by AssetDiskBudgetTests, including admission
     # after owner loss. Do not require the obsolete transfer-completion helper here.
 
