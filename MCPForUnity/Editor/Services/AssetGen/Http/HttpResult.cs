@@ -77,10 +77,30 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
         }
 
         public bool IsSuccess;
+
+        // A peer can disconnect after sending success headers and only part of the body.
+        public bool ConnectionError;
         public string RedirectLocation;
         public int? RetryAfterSeconds;
 
+        internal static int? ParseRetryAfter(string value)
+        {
+            if (int.TryParse(value, out int seconds) && seconds >= 0)
+                return seconds;
+            if (
+                DateTimeOffset.TryParseExact(
+                    value,
+                    "r",
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal,
+                    out var until
+                )
+            )
+                return (int)Math.Max(0, Math.Min(int.MaxValue, Math.Ceiling((until - DateTimeOffset.UtcNow).TotalSeconds)));
+            return null;
+        }
+
         /// <summary>True when the transport reports success or the status code is 2xx.</summary>
-        public bool Ok => IsSuccess || (Status >= 200 && Status < 300);
+        public bool Ok => !ConnectionError && (IsSuccess || (Status >= 200 && Status < 300));
     }
 }

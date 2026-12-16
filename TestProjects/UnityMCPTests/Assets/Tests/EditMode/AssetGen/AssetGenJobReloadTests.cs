@@ -146,6 +146,47 @@ namespace MCPForUnityTests.Editor.AssetGen
             AssetGenJobManager.RestoreJobs();
         }
 
+        [TestCase(429)]
+        [TestCase(200)]
+        public void ProviderBackoffSurvivesReloadWithoutResubmission(int status)
+        {
+            var normal = http.Handler;
+            int reads = 0;
+            http.Handler = spec =>
+                spec.Method == "GET" && reads++ == 0
+                    ? new HttpResult
+                    {
+                        Status = status,
+                        ConnectionError = status == 200,
+                        Text = "{",
+                        RetryAfterSeconds = 17,
+                    }
+                    : normal(spec);
+            var job = Start();
+            Pump(job.JobId, 5);
+            Assert.AreEqual(1, reads);
+            SimulateReload();
+            now += 16;
+            Pump(job.JobId, 5);
+            Assert.AreEqual(1, reads);
+            now++;
+            Pump(job.JobId, 2);
+            Assert.AreEqual(2, reads);
+            Assert.AreEqual(1, http.RecordedRequests.Count(r => r.Method == "POST"));
+            Assert.AreEqual(TaskId, AssetGenJobManager.GetJob(job.JobId).ProviderTaskId);
+        }
+
+        [Test]
+        public void MalformedCompleteResponseDoesNotRetry()
+        {
+            var normal = http.Handler;
+            http.Handler = spec => spec.Method == "GET" ? new HttpResult { Status = 200, Text = "{" } : normal(spec);
+            var job = Start();
+            Pump(job.JobId, 6);
+            Assert.AreEqual(AssetGenJobState.Failed, job.State);
+            Assert.AreEqual(1, http.RecordedRequests.Count(r => r.Method == "GET"));
+        }
+
         [Test]
         public void RecordedProviderTask_ReloadContinuesSamePollWithoutAnotherPost()
         {

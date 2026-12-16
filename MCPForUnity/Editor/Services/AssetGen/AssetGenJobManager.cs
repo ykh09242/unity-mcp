@@ -1056,7 +1056,18 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     throw new OperationCanceledException();
                 Admit(runner);
                 if (spec.DownloadProvider != null)
-                    return _inner.SendAsync(spec, ct);
+                {
+                    // Keep the original task so cancellation can release a late artifact
+                    // synchronously, even when the Editor context has already retired.
+                    try
+                    {
+                        return _inner.SendAsync(spec, ct);
+                    }
+                    catch (Exception error) when (ProviderHttp.Temporary(error))
+                    {
+                        return Task.FromException<HttpResult>(error);
+                    }
+                }
 
                 double remaining = runner.Checkpoint.Deadline - Now();
                 if (remaining <= 0)
@@ -1069,7 +1080,11 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 // Poll/metadata reads keep the short default; adapters may explicitly override it.
                 double requested = spec.TimeoutSeconds ?? (read ? 120 : AssetGenJobCheckpoint.MaxDurationSeconds);
                 UnityWebRequestTransport.ResolveTimeoutSeconds(requested); // Reject invalid policy before clamping.
-                return _inner.SendAsync(spec.WithTimeout(Math.Min(requested, remaining)), ct);
+                var bounded = spec.WithTimeout(Math.Min(requested, remaining));
+                // Never retry paid submissions, uploads or Meshy refinement POSTs.
+                return read && runner.Checkpoint.Phase is "polling" or "refining" or "downloading" or "nonresumable"
+                    ? ProviderHttp.ReadAsync(_inner, bounded, ct)
+                    : _inner.SendAsync(bounded, ct);
             }
         }
 
@@ -1382,6 +1397,36 @@ namespace MCPForUnity.Editor.Services.AssetGen
             r.Job.State = AssetGenJobState.Running;
         }
 
+        private static bool RetryProviderRead(Runner runner, Task task)
+        {
+            var error = task.Exception?.GetBaseException();
+            if (error is ProviderHttp.TemporaryReadFailure failure)
+                return ScheduleRead(runner, failure.RetryAfterSeconds);
+            return task == runner.DownloadTask && ProviderHttp.Temporary(error) && ScheduleRead(runner, null);
+        }
+
+        private static bool ScheduleRead(Runner runner, int? delay)
+        {
+            var cp = runner.Checkpoint;
+            if (cp.ReadRetries >= AssetGenJobCheckpoint.MaxReadRetries)
+                return false;
+            if (runner.Job.Kind != "marketplace" && string.IsNullOrEmpty(runner.ProviderJobId))
+                return false;
+            double now = Now();
+            cp.ReadNotBefore = Math.Min(cp.Deadline, now + ProviderHttp.ReadDelay(cp.ReadRetries++, delay));
+            runner.NextPollAt = cp.ReadNotBefore;
+            runner.SubmitTask = null;
+            runner.PollTask = null;
+            runner.DownloadTask = null;
+            runner.DownloadUrl = null;
+            // Re-query the original task for a new signed URL. Sketchfab's initial
+            // resolution is a read too, so recover it from the canonical model UID.
+            runner.Phase = runner.Job.Kind == "marketplace" ? RunnerPhase.Reconnect : RunnerPhase.Poll;
+            runner.Job.ProgressEvidence?.Begin(AssetOperationPhase.WaitingProvider);
+            PersistRequired(runner.Job, cp);
+            return true;
+        }
+
         private static void Advance(Runner r)
         {
             if (!Current(r))
@@ -1405,6 +1450,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
 
             try
             {
+                if (Now() < r.Checkpoint.ReadNotBefore)
+                    return;
                 Admit(r);
                 switch (r.Phase)
                 {
@@ -1433,6 +1480,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
                             break;
                         if (Faulted(r.SubmitTask, out string subErr))
                         {
+                            if (RetryProviderRead(r, r.SubmitTask))
+                                break;
                             Fail(r, subErr, RecoveryCode(r.SubmitTask));
                             break;
                         }
@@ -1461,6 +1510,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
                             break;
                         if (Faulted(r.PollTask, out string pollErr))
                         {
+                            if (RetryProviderRead(r, r.PollTask))
+                                break;
                             Fail(r, pollErr, RecoveryCode(r.PollTask));
                             break;
                         }
@@ -1478,7 +1529,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
                         Persist(r.Job);
                         if (pr.State == ProviderPollState.Succeeded)
                         {
-                            r.PollFn = null;
+                            if (string.IsNullOrEmpty(pr.DownloadUrl))
+                                r.PollFn = null;
                             r.OverrideExt = pr.ResultExt;
                             if (pr.InlineData != null && pr.InlineData.Length > 0)
                             {
@@ -1540,14 +1592,25 @@ namespace MCPForUnity.Editor.Services.AssetGen
                             break;
                         if (Faulted(r.DownloadTask, out string dlErr))
                         {
+                            if (RetryProviderRead(r, r.DownloadTask))
+                                break;
                             Fail(r, dlErr, RecoveryCode(r.DownloadTask));
                             break;
                         }
                         HttpResult res = r.DownloadTask.Result;
+                        if (ProviderHttp.Temporary(res))
+                        {
+                            res?.Dispose();
+                            if (ScheduleRead(r, res?.RetryAfterSeconds))
+                                break;
+                            Fail(r, $"Download failed (HTTP {res?.Status}).");
+                            break;
+                        }
                         long downloadLength = res?.DownloadedFile?.Length ?? res?.Body?.LongLength ?? 0;
                         if (res?.IsSuccess == true && downloadLength > 0 && downloadLength <= PreparedArtifact.BackgroundThreshold && !TryAdmitImport(r))
                             break;
                         r.DownloadTask = null;
+                        r.PollFn = null;
                         if (res?.IsSuccess == true && downloadLength > PreparedArtifact.BackgroundThreshold)
                         {
                             StartPreparation(r, res);

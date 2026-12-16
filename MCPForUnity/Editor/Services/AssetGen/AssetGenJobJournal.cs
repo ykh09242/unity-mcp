@@ -225,6 +225,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
                             double remaining = Math.Max(0, cp.Deadline - observed - elapsed);
                             cp.StartedAt = now;
                             cp.Deadline = now + remaining;
+                            if (cp.ReadNotBefore > 0)
+                                cp.ReadNotBefore = now + Math.Max(0, cp.ReadNotBefore - observed - elapsed);
                             job["_resume_v1"] = JObject.FromObject(cp);
                         }
                         if (!cp.Validate(id, now))

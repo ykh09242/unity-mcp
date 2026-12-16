@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using MCPForUnity.Editor.Security;
 using MCPForUnity.Editor.Services.AssetGen.Http;
 using Newtonsoft.Json;
@@ -14,6 +16,50 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
     /// </summary>
     internal static class ProviderHttp
     {
+        internal sealed class TemporaryReadFailure : IOException
+        {
+            internal int? RetryAfterSeconds { get; }
+
+            internal TemporaryReadFailure(int? seconds = null, int? status = null)
+                : base(status > 0 ? $"Provider read temporarily unavailable (HTTP {status})." : "Provider read temporarily unavailable.") =>
+                RetryAfterSeconds = seconds;
+        }
+
+        internal static bool Temporary(Exception error) =>
+            error is System.Net.WebException
+            || error is System.Net.Sockets.SocketException
+            || error is TimeoutException
+            || error is System.Net.Http.HttpRequestException
+            || error is IOException && (error.InnerException is System.Net.Sockets.SocketException || error is EndOfStreamException);
+
+        internal static bool Temporary(HttpResult response) =>
+            response == null
+            || response.ConnectionError
+            || (!response.Ok && (response.Status <= 0 || response.Status == 408 || response.Status == 429 || response.Status >= 500 && response.Status <= 599));
+
+        internal static async Task<HttpResult> ReadAsync(IHttpTransport http, HttpRequestSpec request, CancellationToken token)
+        {
+            HttpResult response;
+            try
+            {
+                response = await http.SendAsync(request, token).ConfigureAwait(false);
+            }
+            catch (Exception error) when (Temporary(error))
+            {
+                token.ThrowIfCancellationRequested();
+                throw new TemporaryReadFailure();
+            }
+            if (Temporary(response))
+            {
+                response?.Dispose();
+                token.ThrowIfCancellationRequested();
+                throw new TemporaryReadFailure(response?.RetryAfterSeconds, response?.Status);
+            }
+            return response;
+        }
+
+        internal static int ReadDelay(int retry, int? requested) => Math.Max(1, requested ?? (2 << retry));
+
         internal const int MaxRequestBytes = 48 * 1024 * 1024;
 
         /// <summary>Count compact JSON UTF-8 bytes before allocating its string or request body.</summary>

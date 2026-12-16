@@ -22,14 +22,17 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
         private readonly AssetOperationProgress _progress;
         private readonly Func<string, Task<IPAddress[]>> _resolve;
         private readonly Func<Uri, IPAddress, CancellationToken, Task<HttpResult>> _send;
+        private readonly TimeSpan _timeout;
 
         internal AssetDownloadTransport(
             Func<string, Task<IPAddress[]>> resolve = null,
             Func<Uri, IPAddress, CancellationToken, Task<HttpResult>> send = null,
             string projectRoot = null,
-            AssetOperationProgress progress = null
+            AssetOperationProgress progress = null,
+            TimeSpan? timeout = null
         )
         {
+            _timeout = timeout ?? DownloadTimeout;
             _projectRoot = projectRoot;
             _progress = progress;
             _resolve = resolve ?? Dns.GetHostAddressesAsync;
@@ -39,8 +42,19 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
         internal async Task<HttpResult> DownloadAsync(string provider, string url, CancellationToken ct)
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(DownloadTimeout);
-            CancellationToken token = timeout.Token;
+            timeout.CancelAfter(_timeout);
+            try
+            {
+                return await DownloadCoreAsync(provider, url, timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && timeout.IsCancellationRequested)
+            {
+                throw new TimeoutException("Provider download timed out.");
+            }
+        }
+
+        private async Task<HttpResult> DownloadCoreAsync(string provider, string url, CancellationToken token)
+        {
             Uri uri = AssetDownloadPolicy.RequireAllowedUrl(provider, url);
             for (int redirects = 0; ; redirects++)
             {
@@ -66,7 +80,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
                     }
                 }
                 if (result == null)
-                    throw new IOException("Provider download returned no response.");
+                    throw new EndOfStreamException("Provider download returned no response.");
                 bool transferred = false;
                 try
                 {
@@ -164,6 +178,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
                         var result = new HttpResult
                         {
                             Status = (int)response.StatusCode,
+                            RetryAfterSeconds = HttpResult.ParseRetryAfter(response.Headers[HttpResponseHeader.RetryAfter]),
                             RedirectLocation = response.Headers[HttpResponseHeader.Location],
                             IsSuccess = (int)response.StatusCode >= 200 && (int)response.StatusCode < 300,
                         };
@@ -324,7 +339,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
                     progress?.ReportBytes(length, contentLength);
                 }
                 if (contentLength >= 0 && length != contentLength)
-                    throw new IOException("Provider download ended before its declared length.");
+                    throw new EndOfStreamException("Provider download ended before its declared length.");
                 await output.FlushAsync(ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
                 lease.TrimToWritten();

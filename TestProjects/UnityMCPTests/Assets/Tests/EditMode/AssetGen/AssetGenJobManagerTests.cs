@@ -616,6 +616,93 @@ namespace MCPForUnityTests.Editor.AssetGen
             }
         }
 
+        [TestCase(429)]
+        [TestCase(503)]
+        [TestCase(0)]
+        [TestCase(-1)]
+        [TestCase(-2)]
+        public void TransientDownloadRefreshesAddressWithoutRepeatingSubmission(int failure)
+        {
+            int posts = 0,
+                polls = 0,
+                downloads = 0;
+            double clock = 100;
+            AssetGenJobManager.ClockForTests = () => clock;
+            _fake.Handler = spec =>
+            {
+                if (spec.Method == "POST")
+                {
+                    posts++;
+                    return Json("{\"code\":0,\"data\":{\"task_id\":\"task_abc\"}}");
+                }
+                if (spec.DownloadProvider == null)
+                {
+                    polls++;
+                    return Json(
+                        "{\"code\":0,\"data\":{\"status\":\"success\",\"output\":{\"pbr_model\":\"https://tripo-data.rg1.data.tripo3d.com/model"
+                            + polls
+                            + ".glb\"}}}"
+                    );
+                }
+                Assert.IsTrue(spec.Url.EndsWith("model" + (++downloads) + ".glb"));
+                if (downloads == 1)
+                {
+                    if (failure == 0)
+                        throw new System.Net.WebException("temporary");
+                    if (failure == -1)
+                    {
+                        using var input = new MemoryStream(new byte[50]);
+                        using var artifact = DownloadedArtifact
+                            .ReadAsync(input, 51, 100, Directory.GetCurrentDirectory(), CancellationToken.None)
+                            .GetAwaiter()
+                            .GetResult();
+                    }
+                    if (failure == -2)
+                        throw new TimeoutException("download");
+                    return new HttpResult { Status = failure, RetryAfterSeconds = 7 };
+                }
+                return new HttpResult
+                {
+                    Status = 200,
+                    IsSuccess = true,
+                    Body = ModelImportPipelineTests.ContainerOnlyGlb(),
+                };
+            };
+            var job = AssetGenJobManager.StartModelGeneration(Req());
+            for (int i = 0; i < 10; i++)
+                AssetGenJobManager.TryAdvanceForTests(job.JobId);
+            Assert.AreEqual(AssetGenJobState.Running, job.State, job.Error);
+            Assert.AreEqual("task_abc", job.ProviderTaskId);
+            clock += failure <= 0 ? 1 : 6;
+            for (int i = 0; i < 5; i++)
+                AssetGenJobManager.TryAdvanceForTests(job.JobId);
+            Assert.AreEqual(1, polls);
+            clock++;
+            Pump(job.JobId);
+            Assert.AreEqual(AssetGenJobState.Done, job.State, job.Error);
+            Assert.AreEqual(1, posts);
+            Assert.AreEqual(2, downloads);
+        }
+
+        [TestCase(401, 1)]
+        [TestCase(400, 1)]
+        [TestCase(503, 4)]
+        public void UnavailablePollHasBoundedReadsAndRetainsProviderTask(int status, int reads)
+        {
+            double clock = 100;
+            AssetGenJobManager.ClockForTests = () => clock;
+            _fake.Handler = request => request.Method == "POST" ? Json("{\"code\":0,\"data\":{\"task_id\":\"task_abc\"}}") : new HttpResult { Status = status };
+            var job = AssetGenJobManager.StartModelGeneration(Req());
+            for (int i = 0; i < 20; i++)
+            {
+                clock += 10;
+                AssetGenJobManager.TryAdvanceForTests(job.JobId);
+            }
+            Assert.AreEqual(AssetGenJobState.Failed, job.State);
+            Assert.AreEqual("task_abc", job.ProviderTaskId);
+            Assert.AreEqual(reads + 1, _fake.RecordedRequests.Count);
+        }
+
         [Test]
         public void FailedPoll_FailsJob_AndLeaksNoKey()
         {

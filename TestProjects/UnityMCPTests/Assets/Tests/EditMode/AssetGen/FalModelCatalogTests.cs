@@ -471,8 +471,9 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.Greater(http.RecordedRequests.Count, requests);
         }
 
-        [Test]
-        public void RateLimitedRequest_RetriesWithBoundedDelay_WithoutLosingCatalog()
+        [TestCase(429)]
+        [TestCase(503)]
+        public void RateLimitedRequest_RetriesWithBoundedDelay_WithoutLosingCatalog(int transientStatus)
         {
             int count = 0;
             var waits = new System.Collections.Generic.List<TimeSpan>();
@@ -481,12 +482,39 @@ namespace MCPForUnityTests.Editor.AssetGen
                 waits.Add(wait);
                 return Task.CompletedTask;
             };
-            http.Handler = _ => count++ == 0 ? new HttpResult { Status = 429, RetryAfterSeconds = 999 } : Models(Endpoint(Music));
+            http.Handler = _ => count++ == 0 ? new HttpResult { Status = transientStatus, RetryAfterSeconds = 17 } : Models(Endpoint(Music));
             Assert.IsTrue(Refresh());
             Assert.AreEqual(Music, AssetGenModelCatalog.DefaultModelId("fal", "audio"));
-            Assert.Contains(TimeSpan.FromSeconds(10), waits);
+            Assert.Contains(TimeSpan.FromSeconds(17), waits);
             Assert.Contains(TimeSpan.FromSeconds(7), waits, "Public calls must use the conservative pacing interval.");
-            Assert.IsTrue(waits.All(wait => wait <= TimeSpan.FromSeconds(10)));
+            Assert.IsTrue(waits.All(wait => wait <= TimeSpan.FromSeconds(17)));
+        }
+
+        [TestCase(17, 2)]
+        [TestCase(61, 1)]
+        [TestCase(999, 1)]
+        public void VerificationNeverShortensProviderWait(int seconds, int calls)
+        {
+            var start = now;
+            FalModelCatalog.DelayOverrideForTests = (duration, _) =>
+            {
+                now = now.Add(duration);
+                return Task.CompletedTask;
+            };
+            int seen = 0;
+            http.Handler = _ =>
+            {
+                if (++seen == 1)
+                    return new HttpResult { Status = 429, RetryAfterSeconds = seconds };
+                Assert.GreaterOrEqual(now, start.AddSeconds(seconds));
+                return Models(Endpoint(Music));
+            };
+            var check = FalModelCatalog.VerifyForGeneration(Music, "audio", "text", CancellationToken.None);
+            if (calls == 1)
+                Assert.Throws<ProviderHttp.TemporaryReadFailure>(() => check.GetAwaiter().GetResult());
+            else
+                Assert.AreEqual(Music, check.GetAwaiter().GetResult().Id);
+            Assert.AreEqual(calls, seen);
         }
 
         [Test]

@@ -131,8 +131,9 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     }
                     catch { /* public fallback */ }
                 using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+                var deadline = UtcNow().AddMinutes(5);
                 var http = TransportOverrideForTests ?? new UnityWebRequestTransport();
-                var all = await ListMetadata(kind, http, timeout.Token, apiKey);
+                var all = await ListMetadata(kind, http, timeout.Token, deadline, apiKey);
                 var bundled = AssetGenModelCatalog.Bundled("fal", kind);
                 var preferred = bundled.Select(e => e.Id).ToList();
                 string selected = AssetGenPrefs.GetSelectedModel(kind, "fal");
@@ -156,7 +157,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
                             .Select(m => (string)m["endpoint_id"] + "/edit")
                             .Where(all.ContainsKey)
                     );
-                var details = await Details(ids, http, timeout.Token, apiKey);
+                var details = await Details(ids, http, timeout.Token, deadline, apiKey);
                 string checkedAt = UtcNow().ToString("O");
                 var entries = new List<ModelEntry>();
                 foreach (var candidate in candidates)
@@ -211,7 +212,13 @@ namespace MCPForUnity.Editor.Services.AssetGen
             }
         }
 
-        private static async Task<Dictionary<string, JObject>> ListMetadata(string kind, IHttpTransport http, CancellationToken ct, string apiKey = null)
+        private static async Task<Dictionary<string, JObject>> ListMetadata(
+            string kind,
+            IHttpTransport http,
+            CancellationToken ct,
+            DateTime deadline,
+            string apiKey = null
+        )
         {
             var models = new Dictionary<string, JObject>(StringComparer.Ordinal);
             var categories =
@@ -227,7 +234,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     string url = ApiUrl + "?category=" + category + "&status=active&limit=100";
                     if (cursor != null)
                         url += "&cursor=" + Uri.EscapeDataString(cursor);
-                    var json = await Get(url, http, ct, apiKey);
+                    var json = await Get(url, http, ct, deadline, apiKey);
                     foreach (JObject model in (JArray)json["models"])
                     {
                         string id = (string)model["endpoint_id"];
@@ -250,6 +257,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
             IEnumerable<string> ids,
             IHttpTransport http,
             CancellationToken ct,
+            DateTime deadline,
             string apiKey = null,
             bool foreground = false
         )
@@ -268,13 +276,13 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     string url = ApiUrl + "?" + query + "&expand=openapi-3.0&limit=5";
                     if (cursor != null)
                         url += "&cursor=" + Uri.EscapeDataString(cursor);
-                    var json = await Get(url, http, ct, apiKey, allowMissing: true, foreground: foreground);
+                    var json = await Get(url, http, ct, deadline, apiKey, allowMissing: true, foreground: foreground);
                     // fal can return a batch-level 404 when even one endpoint is missing.
                     // Check individual IDs so one retired alias cannot hide active models.
                     if (((JArray)json["models"]).Count == 0 && batch.Length > 1 && cursor == null)
                     {
                         foreach (string id in batch)
-                        foreach (var item in await Details(new[] { id }, http, ct, apiKey, foreground))
+                        foreach (var item in await Details(new[] { id }, http, ct, deadline, apiKey, foreground))
                             result[item.Key] = item.Value;
                         break;
                     }
@@ -306,6 +314,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
             string url,
             IHttpTransport http,
             CancellationToken ct,
+            DateTime deadline,
             string apiKey = null,
             bool allowMissing = false,
             bool foreground = false
@@ -313,8 +322,9 @@ namespace MCPForUnity.Editor.Services.AssetGen
         {
             ProviderHttp.RequireHost(url, "api.fal.ai", apiKey, "fal catalog");
             HttpResult response = null;
-            for (int attempt = 0; attempt < 3; attempt++)
+            for (int attempt = 0; ; attempt++)
             {
+                int delay;
                 if (!foreground)
                     await RequestGate.WaitAsync(ct);
                 try
@@ -323,11 +333,23 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     if (wait > TimeSpan.Zero && (!foreground || string.IsNullOrEmpty(apiKey)))
                         await Delay(wait, ct);
                     ct.ThrowIfCancellationRequested();
+                    if (UtcNow() >= deadline)
+                        throw new OperationCanceledException(ct);
                     var request = new HttpRequestSpec { Method = "GET", Url = url };
                     request.Headers["User-Agent"] = "MCPForUnity/ModelCatalog";
                     if (!string.IsNullOrEmpty(apiKey))
                         request.Headers["Authorization"] = "Key " + apiKey;
-                    response = await http.SendAsync(request, ct);
+                    try
+                    {
+                        response = await ProviderHttp.ReadAsync(http, request, ct);
+                        delay = 0;
+                    }
+                    catch (ProviderHttp.TemporaryReadFailure error) when (attempt < 2)
+                    {
+                        delay = ProviderHttp.ReadDelay(attempt, error.RetryAfterSeconds);
+                        if (delay >= (deadline - UtcNow()).TotalSeconds)
+                            throw;
+                    }
                     // Public discovery has a much smaller allowance than authenticated calls.
                     // Keep background refreshes from exhausting it before a preflight query.
                     nextRequestAt = UtcNow().AddSeconds(string.IsNullOrEmpty(apiKey) ? 7 : 1);
@@ -337,9 +359,9 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     if (!foreground)
                         RequestGate.Release();
                 }
-                if (response?.Status != 429 || attempt == 2)
+                if (delay == 0)
                     break;
-                await Delay(TimeSpan.FromSeconds(Math.Min(10, Math.Max(1, response.RetryAfterSeconds ?? (2 << attempt)))), ct);
+                await Delay(TimeSpan.FromSeconds(delay), ct);
             }
             // Find mode returns 404 when every requested endpoint is absent. In particular,
             // missing edit endpoints are an expected negative discovery result, not an outage.
@@ -367,10 +389,11 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 throw new InvalidOperationException("Invalid fal model ID.");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(60));
+            var deadline = UtcNow().AddSeconds(60);
             var known = AssetGenModelCatalog.ForProvider("fal", kind).FirstOrDefault(e => e.Id == id);
             bool directImage = known?.Modes?.SequenceEqual(new[] { "image" }) == true;
             var ids = kind == "image" && mode == "image" && !directImage ? new[] { id, id + "/edit" } : new[] { id };
-            var models = await Details(ids, TransportOverrideForTests ?? new UnityWebRequestTransport(), timeout.Token, apiKey, foreground: true);
+            var models = await Details(ids, TransportOverrideForTests ?? new UnityWebRequestTransport(), timeout.Token, deadline, apiKey, foreground: true);
             if (!models.TryGetValue(id, out var model))
                 throw new InvalidOperationException($"Model '{id}' is unavailable. Refresh models and choose another model.");
             var entry = FalModelSchema.Parse(model, kind, UtcNow().ToString("O"));

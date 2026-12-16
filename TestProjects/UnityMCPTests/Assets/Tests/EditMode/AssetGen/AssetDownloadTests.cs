@@ -14,6 +14,15 @@ namespace MCPForUnityTests.Editor.AssetGen
         private const string MeshyUrl = "https://assets.meshy.ai/model.glb?Signature=test%2Fvalue";
         private static readonly IPAddress PublicIp = IPAddress.Parse("93.184.215.14");
 
+        [Test]
+        public void TransferTimeoutIsDistinctFromCancellation()
+        {
+            var dns = new TaskCompletionSource<IPAddress[]>();
+            var transport = new AssetDownloadTransport(_ => dns.Task, timeout: TimeSpan.FromMilliseconds(20));
+            Assert.ThrowsAsync<TimeoutException>(() => transport.DownloadAsync("meshy", MeshyUrl, CancellationToken.None));
+            Assert.CatchAsync<OperationCanceledException>(() => transport.DownloadAsync("meshy", MeshyUrl, new CancellationToken(true)));
+        }
+
         [TestCase("tripo", "https://tripo-data.rg1.data.tripo3d.com/model.glb?Signature=test")]
         [TestCase("tripo", "https://cdn.tripo3d.ai/model.glb?Signature=test")]
         [TestCase("meshy", MeshyUrl)]

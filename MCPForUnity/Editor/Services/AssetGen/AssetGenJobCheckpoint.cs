@@ -29,6 +29,9 @@ namespace MCPForUnity.Editor.Services.AssetGen
         public double StartedAt;
         public double Deadline;
         public string Receipt;
+        internal const int MaxReadRetries = 3;
+        public int ReadRetries;
+        public double ReadNotBefore;
         public string OutputFolder;
         public string Name;
         public string Extension;
@@ -132,6 +135,11 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 || !Finite(StartedAt)
                 || !Finite(Deadline)
                 || StartedAt < 0
+                || ReadRetries < 0
+                || ReadRetries > MaxReadRetries
+                || !Finite(ReadNotBefore)
+                || ReadNotBefore < 0
+                || ReadNotBefore > Deadline
                 || StartedAt > now
                 || Deadline < StartedAt
                 || Deadline - StartedAt > MaxDurationSeconds + 0.001

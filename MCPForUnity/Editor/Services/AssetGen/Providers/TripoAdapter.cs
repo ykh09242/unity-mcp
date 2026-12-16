@@ -521,6 +521,10 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
             {
                 throw new OperationCanceledException("Tripo request canceled.", token);
             }
+            catch (ProviderHttp.TemporaryReadFailure)
+            {
+                throw;
+            }
             catch (Exception)
             {
                 // Transport exceptions can contain URLs, request bodies or provider secrets.

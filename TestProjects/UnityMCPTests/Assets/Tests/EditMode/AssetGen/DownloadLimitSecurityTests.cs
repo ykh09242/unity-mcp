@@ -132,7 +132,8 @@ namespace MCPForUnityTests.Editor.AssetGen
         public void IncorrectDeclaredLengthIsRejectedAndStagingIsDeleted(long declared)
         {
             using var input = new MemoryStream(new byte[50]);
-            Assert.ThrowsAsync<IOException>(() => DownloadedArtifact.ReadAsync(input, declared, 100, root, CancellationToken.None));
+            var error = Assert.CatchAsync<IOException>(() => DownloadedArtifact.ReadAsync(input, declared, 100, root, CancellationToken.None));
+            Assert.AreEqual(declared > 50, error is EndOfStreamException);
         }
 
         [Test]
