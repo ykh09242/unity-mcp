@@ -188,20 +188,15 @@ namespace MCPForUnity.Editor.Services
             return lease;
         }
 
-        private static bool OwnerIsAlive(int pid, long started)
+        internal static bool OwnerIsAlive(int pid, long started)
         {
             try
             {
-                using var process = System.Diagnostics.Process.GetProcessById(pid);
-                return !process.HasExited && process.StartTime.ToUniversalTime().Ticks == started;
-            }
-            catch (ArgumentException)
-            {
-                return false;
+                return !Transport.Transports.StdioLaunchCredential.HasExited(pid, started);
             }
             catch (InvalidOperationException)
             {
-                return false;
+                return true;
             }
             // An inaccessible live process is not proof that its ownership expired.
             catch (System.ComponentModel.Win32Exception)

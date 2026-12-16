@@ -59,8 +59,7 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                 return true;
             try
             {
-                using var process = Process.GetProcessById(pid);
-                if (!process.HasExited && process.StartTime.ToUniversalTime().Ticks == ticks)
+                if (!Transport.Transports.StdioLaunchCredential.HasExited(pid, ticks))
                     return true;
             }
             catch (ArgumentException) { }

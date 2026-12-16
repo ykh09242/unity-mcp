@@ -105,6 +105,28 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void ReloadWithSkewedUnixStartReleasesTheCurrentPidOnce()
+        {
+            EditorPreferenceLease Open(long ticks) =>
+                new EditorPreferenceLease(
+                    root,
+                    101,
+                    ticks,
+                    (id, start) => live.ContainsKey(id),
+                    (key, fallback) => preferences.TryGetValue(key, out int value) ? value : fallback,
+                    (key, value) => preferences[key] = value,
+                    () => refreshes++
+                );
+            Open(1001).Acquire();
+            var reloaded = Open(1002);
+            reloaded.Acquire();
+            AssertPreferences(0, 1);
+            reloaded.Release();
+            AssertPreferences(4, 0);
+            Assert.IsFalse(reloaded.Exists);
+        }
+
+        [Test]
         public void ForcedTerminationAndReusedPid_DoNotRetainOrStealOwnership()
         {
             Lease(101).Acquire();

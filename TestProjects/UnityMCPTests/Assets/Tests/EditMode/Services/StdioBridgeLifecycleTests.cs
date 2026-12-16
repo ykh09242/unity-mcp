@@ -53,6 +53,18 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void AmbiguousLiveStartOnUnixCannotRetireAClaim()
+        {
+            using var process = Process.GetCurrentProcess();
+            long ticks = process.StartTime.ToUniversalTime().Ticks;
+            Assert.IsFalse(StdioLaunchCredential.HasExited(process.Id, ticks));
+            long skewed = ticks - TimeSpan.TicksPerMillisecond;
+            bool windows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
+            Assert.AreEqual(windows, StdioLaunchCredential.HasExited(process.Id, skewed));
+            Assert.AreEqual(!windows, TestRunnerNoThrottle.OwnerIsAlive(process.Id, skewed));
+        }
+
+        [Test]
         public void CredentialCleanupRequiresConfirmedEditorExitAndSuccessfulRemoval()
         {
             string root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "stdio-owners-" + Guid.NewGuid().ToString("N"))).FullName;

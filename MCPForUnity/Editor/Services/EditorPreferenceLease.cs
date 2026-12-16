@@ -187,7 +187,9 @@ namespace MCPForUnity.Editor.Services
             refreshed = true;
         }
 
-        private bool IsOwner(Owner item) => item.Pid == owner.Pid && item.Started == owner.Started;
+        // Liveness was checked first. Only this process can own this PID now,
+        // including across a Unix domain reload with a different start-time estimate.
+        private bool IsOwner(Owner item) => item.Pid == owner.Pid;
 
         private bool MatchesApplied(Record record)
         {

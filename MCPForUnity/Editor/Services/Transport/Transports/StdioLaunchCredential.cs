@@ -159,12 +159,14 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             } // Owner metadata must not prevent startup.
         }
 
-        private static bool HasExited(int pid, long ticks)
+        internal static bool HasExited(int pid, long ticks)
         {
             try
             {
                 using var process = System.Diagnostics.Process.GetProcessById(pid);
-                return process.HasExited || process.StartTime.ToUniversalTime().Ticks != ticks;
+                // On Unix, observers can disagree on the wall-clock process start.
+                // An uncertain live PID must retain its launch marker.
+                return process.HasExited || RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && process.StartTime.ToUniversalTime().Ticks != ticks;
             }
             catch (ArgumentException)
             {
