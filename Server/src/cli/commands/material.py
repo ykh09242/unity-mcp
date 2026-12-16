@@ -54,7 +54,9 @@ def info(path: str):
 
 @material.command("create")
 @click.argument("path")
-@click.option("--shader", "-s", default="Standard", help="Shader to use (default: Standard).")
+@click.option(
+    "--shader", "-s", default=None, help="Shader to use (defaults to the active pipeline)."
+)
 @click.option(
     "--properties",
     "-p",
@@ -62,7 +64,7 @@ def info(path: str):
     help="Initial properties as JSON. Accepts @file or -/@- stdin.",
 )
 @handle_unity_errors
-def create(path: str, shader: str, properties: Optional[str]):
+def create(path: str, shader: Optional[str], properties: Optional[str]):
     """Create a new material.
 
     \b
@@ -78,9 +80,10 @@ def create(path: str, shader: str, properties: Optional[str]):
     params: dict[str, Any] = {
         "action": "create",
         "materialPath": path,
-        "shader": shader,
     }
 
+    if shader is not None:
+        params["shader"] = shader
     if properties is not None:
         params["properties"] = parse_json_dict_or_exit(properties, "properties")
 
@@ -103,10 +106,18 @@ def create(path: str, shader: str, properties: Optional[str]):
     show_default=True,
     help="Float preserves HDR values; byte converts 0-255. Omitted alpha is opaque.",
 )
-@click.option("--property", "-p", default="_Color", help="Color property name (default: _Color).")
+@click.option(
+    "--property", "-p", default=None, help="Color property name (defaults to the shader color)."
+)
 @handle_unity_errors
 def set_color(
-    path: str, r: float, g: float, b: float, a: Optional[float], property: str, color_range: str
+    path: str,
+    r: float,
+    g: float,
+    b: float,
+    a: Optional[float],
+    property: Optional[str],
+    color_range: str,
 ):
     """Set a material's color.
 
@@ -121,10 +132,11 @@ def set_color(
     params: dict[str, Any] = {
         "action": "set_material_color",
         "materialPath": path,
-        "property": property,
         "color": _material_color(r, g, b, a, color_range),
     }
 
+    if property is not None:
+        params["property"] = property
     result = run_command("manage_material", params, config)
     click.echo(format_output(result, config.format))
     if result.get("success") and config.format != "json":

@@ -124,7 +124,8 @@ def test_material_cli_public_values_and_single_json(tmp_path):
         path = 'Assets/Fixture.mat'
         cases = [
             (['info', path], {'action': 'get_material_info', 'materialPath': path}),
-            (['create', path], {'action': 'create', 'materialPath': path, 'shader': 'Standard'}),
+        (['create', path], {'action': 'create', 'materialPath': path}),
+        (['create', path, '--properties', '{"shader":"Unlit/Color"}'], {'action': 'create', 'materialPath': path, 'properties': {'shader':'Unlit/Color'}}),
             (
                 [
                     'create',
@@ -148,14 +149,13 @@ def test_material_cli_public_values_and_single_json(tmp_path):
             ),
             (
                 ['create', path, '--properties', '{}'],
-                {'action': 'create', 'materialPath': path, 'shader': 'Standard', 'properties': {}},
+            {'action': 'create', 'materialPath': path, 'properties': {}},
             ),
             (
                 ['set-color', path, '0', '0', '0', '0'],
                 {
                     'action': 'set_material_color',
                     'materialPath': path,
-                    'property': '_Color',
                     'color': [0, 0, 0, 0],
                 },
             ),
