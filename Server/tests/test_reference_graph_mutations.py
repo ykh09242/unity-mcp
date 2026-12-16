@@ -942,7 +942,21 @@ async def test_duplicate_without_destination_includes_created_asset(tmp_path, mo
         assert await entry.engine.reconcile()
         result = await call(service, ctx, "await_mutation", id=receipt_id)
         assert result["receipt"]["state"] == "synchronized"
-        delta = await call(service, ctx, "mutation_diff", id=receipt_id)
+        # Reopen the workspace after status, before constructing either reader.
+        entry.workspace._mutations = entry.workspace._queries = None
+        with entry.workspace.store._connect(write=True) as stage:
+            stage.execute("INSERT INTO graph_mutation_stage VALUES ('interrupted')")
+        with entry.workspace.store._connect(write=True) as writer:
+            writer.execute("UPDATE graph_mutations SET created=created WHERE id=?", (receipt_id,))
+            cold = ReferenceGraphService(tmp_path, send=native)
+            monkeypatch.setattr(cold, "start", lambda *_, **__: None)
+            try:
+                delta = await call(cold, Context(cold), "mutation_diff", id=receipt_id)
+            finally:
+                await cold.aclose()
+        entry.workspace.mutations()
+        with entry.workspace.store._connect() as reader:
+            assert not reader.execute("SELECT id FROM graph_mutation_stage").fetchone()
         assert any(
             change["after"] and change["after"]["owner"] == "asset:" + native.copied_guid
             for change in delta["changes"]

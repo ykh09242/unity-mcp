@@ -157,6 +157,18 @@ def _object_candidates(db, direction, node, last, count, include_coarse):
 class GraphQueries:
     def __init__(self, store: GraphStore):
         self.store = store
+        # A current database may already have an unrelated WAL writer. Opening
+        # a receipt reader must not run idempotent DDL under BEGIN IMMEDIATE.
+        with store._connect() as reader:
+            if reader.execute(
+                "SELECT count(*) FROM sqlite_master WHERE name IN ("
+                "'graph_queries_schema','graph_snapshot_refs','graph_snapshot_refs_backing',"
+                "'graph_snapshot_contents','graph_snapshot_versions','graph_snapshot_local_backings',"
+                "'graph_snapshot_logical','graph_snapshot_contents_backing','graph_snapshot_versions_backing')"
+            ).fetchone()[0] == 9 and reader.execute(
+                "SELECT version FROM graph_queries_schema"
+            ).fetchone()[0] in (7, 8):
+                return
         with store._connect(write=True, preallocate=False) as connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS graph_queries_schema(version INTEGER NOT NULL)"

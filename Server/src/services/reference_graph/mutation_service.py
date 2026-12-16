@@ -144,7 +144,9 @@ def wait_seconds(options):
 
 
 async def execute(service, entry, editor, action, options, *, undelivered=None, automatic=False):
-    receipts = await drained_thread(entry.workspace.mutations)
+    receipts = await drained_thread(
+        entry.workspace.mutations, defer_recovery=action in {"mutation_diff", "list_mutations"}
+    )
     if action == "list_mutations":
         return await drained_thread(receipts.page, **options)
     identity = options.get("id")

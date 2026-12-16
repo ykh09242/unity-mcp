@@ -1406,7 +1406,9 @@ class ReferenceGraphService:
                 wait_seconds(options)
             if not isinstance(options["id"], str) or not options["id"]:
                 raise InvalidGraphRequest("A mutation receipt id is required")
-            receipts = await drained_thread(workspace.mutations)
+            receipts = await drained_thread(
+                workspace.mutations, defer_recovery=action == "mutation_diff"
+            )
             await drained_thread(receipts.claim, options["id"])
         automatic = (
             action in {"begin_mutation", "add_mutation_targets"}

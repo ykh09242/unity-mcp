@@ -40,6 +40,53 @@ class GraphWorkspace:
         "Use set_policy with expected_version=0 and the intended exclusions."
     )
 
+    @classmethod
+    def _schema_ready(cls, db):
+        # A normal reopen, including the first receipt read after restart, is
+        # read-only. Retain the old migration path for incomplete installations.
+        names = {row[0] for row in db.execute("SELECT name FROM sqlite_master")}
+        required = {
+            "graph_workspace",
+            "graph_assets_csharp_dirty",
+            "graph_external_checkpoints",
+            "graph_probe_admission_generation",
+            "graph_external_watch",
+            "graph_external_events",
+            "graph_reclamation",
+            "graph_staging_cleanup",
+        }
+        for table in (
+            "graph_assets",
+            "graph_asset_failures",
+            "graph_issues",
+            "exclusions_unresolved",
+            "graph_addressables",
+        ):
+            for event in ("INSERT", "DELETE", "UPDATE"):
+                if event != "UPDATE" or table != "graph_asset_failures":
+                    required.add(f"graph_summary_{table}_{event}")
+        if (
+            not required <= names
+            or not db.execute("SELECT 1 FROM graph_workspace WHERE version=12").fetchone()
+        ):
+            return False
+        if "graph_runtime_schema" in names and (
+            "graph_runtime_bindings" not in names
+            or not db.execute("SELECT 1 FROM graph_runtime_schema WHERE version=4").fetchone()
+            or [row[2] for row in db.execute("PRAGMA index_info(edges_provider)")]
+            != ["provider", "owner"]
+        ):
+            return False
+        return bool(
+            cls._state(db, "asset_history_fenced", False)
+            and cls._state(db, "removed_external_evidence_pruned", False)
+            and db.execute("SELECT 1 FROM graph_staging_cleanup WHERE id=1").fetchone()
+            and db.execute(
+                "SELECT count(*) FROM graph_summary_generations WHERE name IN ('assets','dirty_assets','failed_assets','unresolved','addressables')"
+            ).fetchone()[0]
+            == 5
+        )
+
     def __init__(self, store: GraphStore):
         self.store = store
         self.restart_policy_pending = False
@@ -50,6 +97,19 @@ class GraphWorkspace:
         self._key_cache_lock = threading.RLock()
         if store.read_only:
             return
+        with store._connect() as reader:
+            ready = self._schema_ready(reader)
+        if not ready:
+            self._initialize_workspace(store)
+        store._lookup_indexes(
+            {
+                f"{table}_provider": f"{table}(provider) WHERE provider GLOB 'external:*'"
+                for table in ("graph_analysis", "graph_issues")
+            }
+        )
+
+    def _initialize_workspace(self, store):
+
         previous_runtime = None
         with ExitStack() as gate, store._connect(write=True, preallocate=False) as connection:
             connection.execute(
@@ -225,14 +285,8 @@ class GraphWorkspace:
                     self.store._bump(connection)
         if (version is not None and version[0] < 12) or previous_runtime in (1, 2, 3):
             store._ensure_store_indexes()
-        store._lookup_indexes(
-            {
-                f"{table}_provider": f"{table}(provider) WHERE provider GLOB 'external:*'"
-                for table in ("graph_analysis", "graph_issues")
-            }
-        )
 
-    def mutations(self):
+    def mutations(self, *, defer_recovery=False):
         """Receipt state belongs to the same user/Editor database as evidence."""
         from services.reference_graph.mutations import MutationReceipts
 
@@ -240,8 +294,11 @@ class GraphWorkspace:
         # must not keep the store's offline-maintenance claim alive until GC.
         receipts = self._mutations() if self._mutations is not None else None
         if receipts is None:
-            receipts = MutationReceipts(self, initialize=self._mutations is None)
-            self._mutations = weakref.ref(receipts)
+            receipts = MutationReceipts(
+                self, initialize=self._mutations is None, defer_recovery=defer_recovery
+            )
+            if not defer_recovery:
+                self._mutations = weakref.ref(receipts)
         return receipts
 
     def require_restart_policy(self) -> None:

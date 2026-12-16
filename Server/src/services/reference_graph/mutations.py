@@ -19,11 +19,26 @@ from services.reference_graph.store import InvalidGraphRequest, RevisionConflict
 
 
 class MutationReceipts:
-    def __init__(self, workspace, *, initialize=True):
+    def __init__(self, workspace, *, initialize=True, defer_recovery=False):
         self.workspace = workspace
         self.store = workspace.store
         self.queries = workspace.queries()
         if not initialize:
+            return
+        with self.store._connect() as reader:
+            ready = (
+                reader.execute(
+                    "SELECT count(*) FROM sqlite_master WHERE name IN ("
+                    "'graph_mutations_schema','graph_automatic_receipts','graph_receipts_expiry',"
+                    "'graph_mutation_batches','graph_mutation_stage','graph_mutation_append',"
+                    "'graph_mutation_append_stage','graph_mutation_repairs','graph_mutation_counts')"
+                ).fetchone()[0]
+                == 9
+                and reader.execute("SELECT version FROM graph_mutations_schema").fetchone()[0] == 3
+            )
+        if ready:
+            if not defer_recovery:
+                mutation_capture.recover_on_open(self.workspace)
             return
         with self.store._connect(write=True) as connection:
             connection.execute(
@@ -204,6 +219,13 @@ class MutationReceipts:
 
     def claim(self, identity):
         # Take durable ownership before waiting, including across server restarts.
+        # Explicit receipts and previously claimed automatic receipts have no
+        # transition. In WAL mode these reads can run beside an active writer.
+        with self.store._connect() as db:
+            if not db.execute(
+                "SELECT 1 FROM graph_automatic_receipts WHERE id=? AND claimed=0", (identity,)
+            ).fetchone():
+                return
         with self.store._connect(write=True) as db:
             db.execute(
                 "UPDATE graph_automatic_receipts SET claimed=1, settled=NULL WHERE id=? AND claimed=0",
