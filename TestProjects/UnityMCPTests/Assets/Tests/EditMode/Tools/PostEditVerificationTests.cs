@@ -32,6 +32,28 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void Readback_AcceptsTheOwnerIdForAComponentOnlyOnThatObject()
+        {
+            var owner = new GameObject("Owner");
+            var target = new GameObject("Target");
+            try
+            {
+                var joint = target.AddComponent<FixedJoint>();
+                joint.connectedBody = owner.AddComponent<Rigidbody>();
+                foreach (var id in new[] { owner.GetInstanceIDCompat(), joint.connectedBody.GetInstanceIDCompat(), target.GetInstanceIDCompat() })
+                {
+                    var result = PostEditVerification.Properties(joint, new JObject { ["m_ConnectedBody"] = id });
+                    Assert.AreEqual(id == target.GetInstanceIDCompat() ? "issues_found" : "passed", (string)result["status"], result.ToString());
+                }
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(target);
+                UnityEngine.Object.DestroyImmediate(owner);
+            }
+        }
+
+        [Test]
         public void Readback_ReportsRetainedNativeValue()
         {
             var target = new GameObject("Verification");

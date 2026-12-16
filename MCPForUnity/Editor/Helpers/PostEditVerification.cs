@@ -114,7 +114,15 @@ namespace MCPForUnity.Editor.Helpers
                 if ((string)actual?["id_kind"] != "instance_id_raw32")
                     return null;
                 JToken requestedId = expected is JObject reference ? reference["instanceID"] ?? reference["instance_id"] : expected;
-                return requestedId?.Type == JTokenType.Integer ? id == requestedId.ToString() : (bool?)null;
+                if (requestedId?.Type != JTokenType.Integer)
+                    return null;
+                if (id == requestedId.ToString())
+                    return true;
+                if (!int.TryParse(id, out int actualId) || !int.TryParse(requestedId.ToString(), out int targetId))
+                    return false;
+                return UnityObjectIdCompat.InstanceIDToObjectCompat(actualId) is Component component
+                    && component != null
+                    && UnityObjectIdCompat.InstanceIDToObjectCompat(targetId) == component.gameObject;
             }
             if ((string)record["property_type"] == "Enum")
             {
