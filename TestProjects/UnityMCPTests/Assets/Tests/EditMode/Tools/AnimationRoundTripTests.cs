@@ -883,6 +883,40 @@ namespace MCPForUnityTests.Editor.Tools
         private JObject Graph(AnimatorController controller) =>
             Data(Send("controller_get_graph", new JObject { ["page_size"] = 100 }, controllerPath: AssetDatabase.GetAssetPath(controller)));
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void DeleteAndUndoOnlyRemoveAnUnsharedOwnedTree(bool shared)
+        {
+            var controller = Controller(out var first, out _, out _, out _, out _);
+            var machine = controller.layers[0].stateMachine;
+            var selected = machine.AddState("Disposable");
+            var tree = new BlendTree { name = "OwnedTree", hideFlags = HideFlags.HideInHierarchy };
+            AssetDatabase.AddObjectToAsset(tree, controller);
+            selected.motion = tree;
+            if (shared)
+                first.motion = tree;
+            EditorUtility.SetDirty(controller);
+            AssetDatabase.SaveAssets();
+            string path = AssetDatabase.GetAssetPath(controller);
+            int TreeCount() => AssetDatabase.LoadAllAssetsAtPath(path).OfType<BlendTree>().Count(t => t.name == "OwnedTree");
+            Assert.AreEqual(1, TreeCount());
+            Undo.IncrementCurrentGroup();
+            var response = Send(
+                "controller_delete_state",
+                new JObject { ["state_id"] = Id(selected), ["expected_revision"] = Graph(controller)["revision"] },
+                controllerPath: path
+            );
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(shared ? 1 : 0, TreeCount());
+            Undo.PerformUndo();
+            Assert.AreEqual(1, TreeCount());
+            Assert.IsInstanceOf<BlendTree>(machine.states.Single(item => item.state.name == "Disposable").state.motion);
+            Undo.PerformRedo();
+            AssetDatabase.SaveAssetIfDirty(controller);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            Assert.AreEqual(shared ? 1 : 0, TreeCount());
+        }
+
         [Test]
         public void NativeGraphAssets_ReturnCompleteRetainedFields()
         {

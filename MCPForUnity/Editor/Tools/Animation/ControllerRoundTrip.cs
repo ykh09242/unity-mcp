@@ -72,7 +72,7 @@ namespace MCPForUnity.Editor.Tools.Animation
                         {
                             unused.Add(node.Asset);
                             unused.Add(tree);
-                            ControllerBlendTrees.KeepSharedTrees(graph.Controller, unused);
+                            ControllerBlendTrees.KeepSharedSubAssets(graph.Controller, unused);
                             if (unused.Contains(tree))
                                 Undo.DestroyObjectImmediate(tree);
                         }

@@ -2434,6 +2434,114 @@ namespace MCPForUnityTests.Editor.Tools
             );
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void SavedControllerHasNoPartialUndoRecord(bool overwrite)
+        {
+            var clips = BuildClips("undo", "idle", "walk");
+            string path = $"{TempRoot}/Hero.controller";
+            if (overwrite)
+                Assert.IsTrue(SetupController(clips).Value<bool>("success"));
+            var marker = new GameObject("prior");
+            try
+            {
+                Undo.IncrementCurrentGroup();
+                Undo.RegisterCompleteObjectUndo(marker, "unrelated change");
+                marker.name = "later";
+                Undo.IncrementCurrentGroup();
+                Assert.IsTrue(SetupController(clips, overwrite).Value<bool>("success"));
+                Undo.FlushUndoRecordObjects();
+                Undo.IncrementCurrentGroup();
+                var controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(path);
+                int parameters = controller.parameters.Length;
+                int states = controller.layers[0].stateMachine.states.Length;
+                Assert.Greater(states, 0);
+                Undo.PerformUndo();
+                CheckGraph();
+                Undo.PerformRedo();
+                CheckGraph();
+                void CheckGraph()
+                {
+                    AssetDatabase.SaveAssetIfDirty(controller);
+                    AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+                    controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(path);
+                    Assert.AreEqual(1, controller.layers.Length);
+                    Assert.AreEqual(states, controller.layers[0].stateMachine.states.Length);
+                    Assert.AreEqual(parameters, controller.parameters.Length);
+                }
+            }
+            finally
+            {
+                Undo.ClearUndo(marker);
+                Object.DestroyImmediate(marker);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RebuildRetiresStateMachineStateAndSyncedLayerBehaviours(bool shared)
+        {
+            var clips = BuildClips("behaviours", "idle", "walk");
+            Assert.IsTrue(SetupController(clips).Value<bool>("success"));
+            string path = $"{TempRoot}/Hero.controller";
+            var controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(path);
+            var root = controller.layers[0].stateMachine;
+            var state = root.states[0].state;
+            var stateBehaviour = ScriptableObject.CreateInstance<SpriteBehaviourFixture>();
+            var machineBehaviour = ScriptableObject.CreateInstance<SpriteBehaviourFixture>();
+            AssetDatabase.AddObjectToAsset(stateBehaviour, controller);
+            AssetDatabase.AddObjectToAsset(machineBehaviour, controller);
+            state.behaviours = new StateMachineBehaviour[] { stateBehaviour };
+            root.behaviours = new StateMachineBehaviour[] { machineBehaviour };
+            EditorUtility.SetDirty(state);
+            EditorUtility.SetDirty(root);
+            var extra = ScriptableObject.CreateInstance<SpriteBehaviourFixture>();
+            AssetDatabase.AddObjectToAsset(extra, controller);
+            var layer = new AnimatorControllerLayer { name = "Sync", syncedLayerIndex = 0 };
+            layer.SetOverrideBehaviours(state, new StateMachineBehaviour[] { extra });
+            var tree = new BlendTree { name = "Override" };
+            AssetDatabase.AddObjectToAsset(tree, controller);
+            layer.SetOverrideMotion(state, tree);
+            string peerPath = $"{TempRoot}/SyncPeer.controller";
+            if (shared)
+            {
+                var peer = AnimatorController.CreateAnimatorControllerAtPath(peerPath);
+                var peerState = peer.layers[0].stateMachine.AddState("Other");
+                var synced = new AnimatorControllerLayer { name = "PeerSync", syncedLayerIndex = 0 };
+                synced.SetOverrideMotion(peerState, tree);
+                synced.SetOverrideBehaviours(peerState, new StateMachineBehaviour[] { extra });
+                peer.layers = new[] { peer.layers[0], synced };
+                EditorUtility.SetDirty(peer);
+                AssetDatabase.SaveAssetIfDirty(peer);
+            }
+            controller.layers = new[] { controller.layers[0], layer };
+            EditorUtility.SetDirty(controller);
+            AssetDatabase.SaveAssetIfDirty(controller);
+            Assert.AreEqual(3, AssetDatabase.LoadAllAssetsAtPath(path).OfType<SpriteBehaviourFixture>().Count());
+            string Identity(Object asset)
+            {
+                Assert.IsNotNull(asset);
+                Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string guid, out long localId));
+                return guid + "/" + localId;
+            }
+            string treeId = Identity(tree),
+                behaviourId = Identity(extra);
+            var replacement = SetupController(clips, true);
+            Assert.IsTrue(replacement.Value<bool>("success"), replacement.ToString());
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            var assets = AssetDatabase.LoadAllAssetsAtPath(path);
+            Assert.AreEqual(shared ? 1 : 0, assets.OfType<SpriteBehaviourFixture>().Count());
+            Assert.AreEqual(shared ? 1 : 0, assets.OfType<BlendTree>().Count(item => item.name == "Override"));
+            if (shared)
+            {
+                AssetDatabase.ImportAsset(peerPath, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+                var layers = AssetDatabase.LoadAssetAtPath<AnimatorController>(peerPath).layers;
+                var other = layers[0].stateMachine.states.Single().state;
+                Assert.AreEqual(treeId, Identity(layers[1].GetOverrideMotion(other)));
+                Assert.AreEqual(behaviourId, Identity(layers[1].GetOverrideBehaviours(other).Single()));
+            }
+        }
+
         [Test]
         public void PendingControllerEditsPreventOverwrite()
         {
@@ -2443,7 +2551,9 @@ namespace MCPForUnityTests.Editor.Tools
             var controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(path);
             controller.AddParameter("Unsaved", AnimatorControllerParameterType.Float);
             EditorUtility.SetDirty(controller);
-            Assert.IsFalse(SetupController(clips, overwrite: true).Value<bool>("success"));
+            var refusal = SetupController(clips, overwrite: true);
+            Assert.IsFalse(refusal.Value<bool>("success"));
+            StringAssert.Contains("unsaved edits", refusal.ToString());
             Assert.AreEqual("Unsaved", controller.parameters.Last().name);
         }
 

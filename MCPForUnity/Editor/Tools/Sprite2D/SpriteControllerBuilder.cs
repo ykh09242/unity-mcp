@@ -11,6 +11,28 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
 {
     internal static class SpriteControllerBuilder
     {
+        internal static bool RefuseOccupied(string path, bool overwrite, SpriteDiagnosticBuilder diagnostics)
+        {
+            if (!DestinationOccupied(path, overwrite))
+                return false;
+            if (
+                overwrite
+                && AssetDatabase.LoadMainAssetAtPath(path) is AnimatorController controller
+                && (
+                    AssetPathUtility.PendingAssetEdits(controller) != null
+                    || AssetDatabase.LoadAllAssetsAtPath(path).Any(item => item != null && EditorUtility.IsDirty(item))
+                )
+            )
+                diagnostics.AddError("CONTROLLER_DIRTY", $"Controller '{path}' has unsaved edits.", "Save or discard the edits before rebuilding.");
+            else
+                diagnostics.AddError(
+                    "CONTROLLER_EXISTS",
+                    $"An asset already exists at '{path}'.",
+                    overwrite ? "Choose another path or an editable controller." : "Set overwrite=true to replace it."
+                );
+            return true;
+        }
+
         internal static bool DestinationOccupied(string controllerPath, bool overwrite)
         {
             string full = AssetPathUtility.GetFullAssetPath(controllerPath);
@@ -156,17 +178,14 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             string file = AssetPathUtility.GetFullAssetPath(controllerPath);
             string Version(string path) => File.Exists(path) ? AtomicAssetFile.DigestFile(path) : null;
             var expected = (Version(file), Version(file + ".meta"));
-            if (DestinationOccupied(controllerPath, overwrite))
-            {
-                diagnostics.AddError("CONTROLLER_EXISTS", $"An asset already exists at '{controllerPath}'.", "Set overwrite=true to replace it.");
+            if (RefuseOccupied(controllerPath, overwrite, diagnostics))
                 return default;
-            }
 
             using var folders = new AssetFolderScope();
             folders.EnsureParentDirectory(controllerPath);
 
             if (
-                DestinationOccupied(controllerPath, overwrite)
+                RefuseOccupied(controllerPath, overwrite, diagnostics)
                 || original != AssetDatabase.LoadMainAssetAtPath(controllerPath)
                 || expected != (Version(file), Version(file + ".meta"))
             )
@@ -214,10 +233,16 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 throw;
             }
             // Old layers stay recoverable until the replacement has been saved.
+            // Unity's AddLayer/AddState APIs create incomplete intermediate Undo
+            // records. Retire only the generated graph after its save succeeded.
+            var replacement = OwnedGraph(controller);
+            Undo.ClearUndo(controller);
+            foreach (var item in replacement)
+                Undo.ClearUndo(item);
             if (oldGraph != null)
             {
-                oldGraph.ExceptWith(OwnedGraph(controller));
-                Animation.ControllerBlendTrees.KeepSharedTrees(controller, oldGraph);
+                oldGraph.ExceptWith(replacement);
+                Animation.ControllerBlendTrees.KeepSharedSubAssets(controller, oldGraph);
                 RemoveGraph(controller, oldGraph);
             }
             folders.Complete();
@@ -412,6 +437,8 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                     return;
                 if (item is AnimatorStateMachine machine)
                 {
+                    foreach (var behaviour in machine.behaviours)
+                        Visit(behaviour);
                     foreach (var child in machine.states)
                         Visit(child.state);
                     foreach (var child in machine.stateMachines)
@@ -427,6 +454,8 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 }
                 else if (item is AnimatorState state)
                 {
+                    foreach (var behaviour in state.behaviours)
+                        Visit(behaviour);
                     foreach (var transition in state.transitions)
                         Visit(transition);
                     if (state.motion is BlendTree tree)
@@ -439,6 +468,19 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             }
             foreach (var layer in controller.layers)
                 Visit(layer.stateMachine);
+            var states = graph.OfType<AnimatorState>().ToArray();
+            foreach (var layer in controller.layers)
+            {
+                if (layer.syncedLayerIndex < 0)
+                    continue;
+                foreach (var state in states)
+                {
+                    if (layer.GetOverrideMotion(state) is BlendTree motion)
+                        Visit(motion);
+                    foreach (var behaviour in layer.GetOverrideBehaviours(state) ?? System.Array.Empty<StateMachineBehaviour>())
+                        Visit(behaviour);
+                }
+            }
             return graph;
         }
 
@@ -446,7 +488,10 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
         {
             foreach (Object item in graph)
                 if (item != null)
+                {
+                    Undo.ClearUndo(item);
                     Object.DestroyImmediate(item, true);
+                }
             EditorUtility.SetDirty(controller);
             AssetDatabase.SaveAssetIfDirty(controller);
         }

@@ -319,11 +319,8 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                     }
                 }
             }
-            if (SpriteControllerBuilder.DestinationOccupied(controllerPath, overwrite))
-            {
-                diagnostics.AddError("CONTROLLER_EXISTS", $"An asset already exists at '{controllerPath}'.", "Set overwrite=true to replace it.");
+            if (SpriteControllerBuilder.RefuseOccupied(controllerPath, overwrite, diagnostics))
                 return "setup_controller";
-            }
             return null;
         }
 

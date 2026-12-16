@@ -214,7 +214,7 @@ async def manage_sprite(
         bool,
         "Replace an existing .anim or .controller at the target path. Off by default: an existing "
         "clip is skipped with a CLIP_EXISTS warning, and an existing controller fails the call with "
-        "CONTROLLER_EXISTS. Slicing is not covered: it always replaces the sheet's slices.",
+        "CONTROLLER_EXISTS. Save pending edits first. Rebuilding discards the controller graph's Undo history. Slicing always replaces the sheet's slices.",
     ] = False,
     add_to_scene: Annotated[
         bool,

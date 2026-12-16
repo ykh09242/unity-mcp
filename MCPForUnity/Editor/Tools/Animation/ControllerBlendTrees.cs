@@ -11,10 +11,12 @@ namespace MCPForUnity.Editor.Tools.Animation
 {
     internal static class ControllerBlendTrees
     {
-        // State motions can be shared between controllers or referenced by another tree.
-        internal static void KeepSharedTrees(AnimatorController controller, HashSet<UnityEngine.Object> removing)
+        // Other controllers may point directly to subassets through synchronized
+        // layer overrides even when no ordinary state references them.
+        internal static void KeepSharedSubAssets(AnimatorController controller, HashSet<UnityEngine.Object> removing)
         {
-            if (!removing.Any(item => item is BlendTree))
+            bool CandidatesRemain() => removing.Any(item => item is BlendTree || item is StateMachineBehaviour);
+            if (!CandidatesRemain())
                 return;
             string owner = AssetDatabase.GetAssetPath(controller);
             void Preserve(Motion motion)
@@ -27,8 +29,30 @@ namespace MCPForUnity.Editor.Tools.Animation
             {
                 if (removing.Contains(item))
                     return;
+                if (item is AnimatorController other)
+                {
+                    using var serialized = new SerializedObject(other);
+                    using var property = serialized.GetIterator();
+                    while (property.Next(true))
+                    {
+                        if (property.propertyType != SerializedPropertyType.ObjectReference)
+                            continue;
+                        var target = property.objectReferenceValue;
+                        if (target is StateMachineBehaviour)
+                            removing.Remove(target);
+                        else if (target is BlendTree motion)
+                            Preserve(motion);
+                    }
+                }
+                if (item is AnimatorStateMachine machine)
+                    foreach (var behaviour in machine.behaviours)
+                        removing.Remove(behaviour);
                 if (item is AnimatorState state)
+                {
                     Preserve(state.motion);
+                    foreach (var behaviour in state.behaviours)
+                        removing.Remove(behaviour);
+                }
                 if (item is BlendTree tree)
                     foreach (var child in tree.children)
                         Preserve(child.motion);
@@ -37,7 +61,11 @@ namespace MCPForUnity.Editor.Tools.Animation
                 Inspect(state);
             foreach (var tree in UnityEngine.Resources.FindObjectsOfTypeAll<BlendTree>())
                 Inspect(tree);
-            if (!removing.Any(item => item is BlendTree))
+            foreach (var machine in UnityEngine.Resources.FindObjectsOfTypeAll<AnimatorStateMachine>())
+                Inspect(machine);
+            foreach (var other in UnityEngine.Resources.FindObjectsOfTypeAll<AnimatorController>())
+                Inspect(other);
+            if (!CandidatesRemain())
                 return;
             foreach (var guid in AssetDatabase.FindAssets("t:AnimatorController"))
             {
