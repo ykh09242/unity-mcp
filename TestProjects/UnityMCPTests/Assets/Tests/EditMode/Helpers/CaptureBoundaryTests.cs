@@ -161,7 +161,11 @@ namespace MCPForUnityTests.Editor.Helpers
                 var p = new ToolParams(new JObject { ["max_size"] = size, ["game_object"] = target.name });
                 try
                 {
-                    await (Task<object>)method.Invoke(null, new object[] { p, 5, CancellationToken.None });
+                    var args =
+                        method.GetParameters().Length == 4
+                            ? new object[] { p, 5, CancellationToken.None, null }
+                            : new object[] { p, 5, CancellationToken.None };
+                    await (Task<object>)method.Invoke(null, args);
                     Assert.Fail("An over-budget capture must be refused");
                 }
                 catch (ArgumentException) { }

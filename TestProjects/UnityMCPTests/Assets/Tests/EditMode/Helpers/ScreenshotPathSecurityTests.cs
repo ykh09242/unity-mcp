@@ -49,10 +49,13 @@ namespace MCPForUnityTests.Editor.Helpers
                     ["batch"] = batch,
                     ["viewTarget"] = new JArray(0, 0, 0),
                     ["maxResolution"] = 32,
-                    ["orbitAngles"] = 1,
-                    ["orbitElevations"] = new JArray(0),
                     ["outputFolder"] = folder,
                 };
+                if (batch == "orbit")
+                {
+                    request["orbitAngles"] = 1;
+                    request["orbitElevations"] = new JArray(0);
+                }
                 var valid = JObject.FromObject(ManageScene.HandleCommand(request));
                 Assert.IsTrue(valid.Value<bool>("success"), valid.ToString());
                 Assert.GreaterOrEqual(renderEvents, expectedShots, "The callback must observe real public batch renders before testing their absence.");

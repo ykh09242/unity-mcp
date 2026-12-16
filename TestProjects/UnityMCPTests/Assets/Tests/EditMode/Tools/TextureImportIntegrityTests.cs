@@ -860,7 +860,7 @@ namespace MCPForUnityTests.EditMode.Tools
                 {
                     ["width"] = 2,
                     ["height"] = 2,
-                    ["pattern"] = "CHECKERBOARD",
+                    ["pattern"] = action == "apply_gradient" || action == "apply_noise" ? JValue.CreateNull() : new JValue("CHECKERBOARD"),
                 },
                 parent + "/New.png"
             );
@@ -881,7 +881,10 @@ namespace MCPForUnityTests.EditMode.Tools
         public void InvalidGenerationPaletteRejectsBeforePreparingOutputFolders(string action)
         {
             string parent = _root + "/InvalidPalette";
-            var response = Send(action, JObject.Parse("{width:2,height:2,pattern:'checkerboard',palette:[[1,2,3],['bad',2,3]]}"), parent + "/New.png");
+            var options = JObject.Parse("{width:2,height:2,palette:[[1,2,3],['bad',2,3]]}");
+            if (action != "apply_gradient" && action != "apply_noise")
+                options["pattern"] = "checkerboard";
+            var response = Send(action, options, parent + "/New.png");
 
             Assert.IsFalse(response.Value<bool>("success"), response.ToString());
             StringAssert.Contains("Invalid parameter", response.Value<string>("error"));
