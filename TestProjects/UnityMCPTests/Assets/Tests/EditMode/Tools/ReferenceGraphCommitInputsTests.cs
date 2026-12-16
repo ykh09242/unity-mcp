@@ -180,7 +180,9 @@ namespace MCPForUnityTests.EditMode.Tools
             Scene scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
             try
             {
-                Assert.IsTrue(SceneManager.SetActiveScene(scene));
+                if (SceneManager.GetActiveScene() != scene)
+                    Assert.IsTrue(SceneManager.SetActiveScene(scene));
+                Assert.AreEqual(scene, SceneManager.GetActiveScene());
                 var source = new GameObject("Commit evidence");
                 const string material = "Assets/TestMat.mat";
                 var renderer = source.AddComponent<MeshRenderer>();

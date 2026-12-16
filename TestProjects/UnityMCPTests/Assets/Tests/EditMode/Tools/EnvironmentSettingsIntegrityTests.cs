@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Text.RegularExpressions;
 using MCPForUnity.Editor.Tools.Graphics;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
@@ -46,7 +45,9 @@ namespace MCPForUnityTests.Editor.Tools
             originalActiveSelection = Selection.activeObject;
             captured = true;
             ownedScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-            Assert.IsTrue(SceneManager.SetActiveScene(ownedScene));
+            if (SceneManager.GetActiveScene() != ownedScene)
+                Assert.IsTrue(SceneManager.SetActiveScene(ownedScene));
+            Assert.AreEqual(ownedScene, SceneManager.GetActiveScene());
             string reflection = typeof(RenderSettings).GetProperty("customReflectionTexture") != null ? "customReflectionTexture" : "customReflection";
             foreach (
                 string name in new[]
@@ -128,14 +129,14 @@ namespace MCPForUnityTests.Editor.Tools
 
         private static JToken Snapshot() => Send("skybox_get", new JObject())["data"];
 
-        private void RejectUnchanged(string action, JObject data, bool logsError)
+        private void RejectUnchanged(string action, JObject data, bool invalidScalar)
         {
             var before = Snapshot();
             var native = settings.Keys.ToDictionary(p => p, p => p.GetValue(null));
-            if (logsError)
-                LogAssert.Expect(LogType.Error, new Regex("\\[ManageGraphics\\] Action '" + action + "' failed:"));
             var response = Send(action, data);
             Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            if (invalidScalar)
+                StringAssert.Contains("Invalid parameter", response.Value<string>("error"), response.ToString());
             Assert.IsTrue(JToken.DeepEquals(before, Snapshot()), response.ToString());
             foreach (var entry in native)
                 Assert.AreEqual(entry.Value, entry.Key.GetValue(null), entry.Key.Name);
@@ -225,7 +226,12 @@ namespace MCPForUnityTests.Editor.Tools
             AssetDatabase.CreateAsset(texture, path);
             Assert.IsTrue(EditorUtility.IsPersistent(texture));
             Assert.AreEqual(TextureDimension.Tex2D, texture.dimension);
-            Assert.AreSame(texture, AssetDatabase.LoadAssetAtPath<Texture>(path));
+            var loaded = AssetDatabase.LoadAssetAtPath<Texture>(path);
+            Assert.IsNotNull(loaded);
+            Assert.AreEqual(TextureDimension.Tex2D, loaded.dimension);
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(texture, out string guid, out long fileId));
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(loaded, out string loadedGuid, out long loadedId));
+            Assert.AreEqual((guid, fileId), (loadedGuid, loadedId));
             RejectUnchanged(
                 "skybox_set_reflection",
                 new JObject

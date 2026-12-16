@@ -346,6 +346,8 @@ namespace MCPForUnityTests.Editor.Tools
         {
             Success(Call(Select("set_active_scene", includeName)));
             Assert.AreEqual(second, SceneManager.GetActiveScene());
+            Success(Call(Select("set_active_scene", includeName)));
+            Assert.AreEqual(second, SceneManager.GetActiveScene(), "Selecting the active scene again must preserve its exact identity.");
             Assert.IsTrue(first.isLoaded);
         }
 

@@ -643,7 +643,7 @@ namespace MCPForUnity.Editor.Tools
             try
             {
                 scene = EditorSceneManager.NewScene(setup, NewSceneMode.Additive);
-                if (SceneManager.GetActiveScene() != scene && !SceneManager.SetActiveScene(scene))
+                if (!EnsureActiveScene(scene))
                     throw new InvalidOperationException("Could not activate the new scene.");
                 if (template == "3d_basic")
                 {
@@ -724,7 +724,7 @@ namespace MCPForUnity.Editor.Tools
                 {
                     try
                     {
-                        if (previousActive.IsValid() && previousActive.isLoaded && !SceneManager.SetActiveScene(previousActive))
+                        if (previousActive.IsValid() && previousActive.isLoaded && !EnsureActiveScene(previousActive))
                             recovery += " Could not restore the previous active scene.";
                     }
                     catch (Exception restore)
@@ -2283,14 +2283,24 @@ namespace MCPForUnity.Editor.Tools
             );
         }
 
+        // An additive Editor operation can select its result before we ask.
+        // Unity can return false on the redundant call even though it is active.
+        private static bool EnsureActiveScene(Scene scene)
+        {
+            if (!scene.IsValid() || !scene.isLoaded)
+                return false;
+            if (SceneManager.GetActiveScene() != scene)
+                SceneManager.SetActiveScene(scene);
+            return SceneManager.GetActiveScene() == scene;
+        }
+
         private static object SetActiveScene(Scene scene)
         {
             if (!scene.isLoaded)
                 return new ErrorResponse($"Scene '{scene.name}' is not loaded. Open it first.");
 
             string capturedName = scene.name;
-            bool success = SceneManager.SetActiveScene(scene);
-            if (!success)
+            if (!EnsureActiveScene(scene))
                 return new ErrorResponse($"Failed to set '{capturedName}' as the active scene.");
             return new SuccessResponse($"Set '{capturedName}' as the active scene.", new { sceneName = capturedName, scenePath = scene.path });
         }
