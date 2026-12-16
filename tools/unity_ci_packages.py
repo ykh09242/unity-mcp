@@ -965,9 +965,25 @@ def copy_image_packages(image: str, destination: Path, *, unity_version: str | N
     return destination
 
 
+def prepare_local_copy(output: Path, root: Path = ROOT) -> None:
+    """Keep the manifest's relative file: package and isolate all Editor outputs."""
+    project = Path("TestProjects/UnityMCPTests")
+    if output.exists() or any(
+        output.resolve().is_relative_to(path.resolve())
+        for path in (root / project, root / "MCPForUnity")
+    ):
+        raise PreparationError("Output must be a new directory outside source trees")
+    output.mkdir()
+    for part in ("Assets", "Packages", "ProjectSettings"):
+        copy_source(root / project / part, output / project / part)
+    copy_source(root / "MCPForUnity", output / "MCPForUnity")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    local = commands.add_parser("local-copy", help="Copy sources for one local Unity check")
+    local.add_argument("--output", type=Path, required=True)
     preparation = commands.add_parser("prepare", help="Prepare an isolated Unity project")
     preparation.add_argument("--unity-version", required=True)
     source = preparation.add_mutually_exclusive_group(required=True)
@@ -993,6 +1009,9 @@ def main() -> int:
     matrix.add_argument("--profiles", type=Path, default=PROFILES)
     args = parser.parse_args()
     try:
+        if args.command == "local-copy":
+            prepare_local_copy(args.output)
+            return 0
         if args.command == "optional-matrix":
             print(json.dumps(optional_matrix(args.manifest, profiles_path=args.profiles)))
             return 0

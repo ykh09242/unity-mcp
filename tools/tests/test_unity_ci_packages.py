@@ -2316,3 +2316,32 @@ def test_incompatible_dependency_is_rejected_before_materializing_package_source
     with pytest.raises(packages.PreparationError, match="requires com.unity.ext.nunit"):
         prepare(environment)
     assert not (repo / ".unity-ci/6000.0.69f1").exists()
+
+
+def test_local_copies_keep_package_and_editor_state_private(tmp_path):
+    root = tmp_path / "checkout"
+    for part in ["Assets", "ProjectSettings", "Packages", "Library"]:
+        folder = root / "TestProjects/UnityMCPTests" / part
+        folder.mkdir(parents=True)
+        (folder / "marker").write_text("source")
+    (root / "MCPForUnity").mkdir()
+    (root / "MCPForUnity/package.json").write_text("{}")
+    for run in ("first", "second"):
+        copy = tmp_path / run
+        packages.prepare_local_copy(copy, root)
+        project = copy / "TestProjects/UnityMCPTests"
+        assert not (project / "Library").exists()
+        assert (project / "ProjectSettings/marker").read_text() == "source"
+        assert (project / "Packages/../../../MCPForUnity/package.json").is_file()
+        (project / "Library").mkdir()
+        (project / "ProjectSettings/marker").write_text(run)
+    assert (root / "TestProjects/UnityMCPTests/ProjectSettings/marker").read_text() == "source"
+
+
+@pytest.mark.parametrize("tree", ["MCPForUnity", "TestProjects/UnityMCPTests"])
+def test_copy_rejects_output_inside_sources(tmp_path, tree):
+    output = tmp_path / tree / "scratch"
+    output.parent.mkdir(parents=True)
+    with pytest.raises(packages.PreparationError, match="outside source trees"):
+        packages.prepare_local_copy(output, tmp_path)
+    assert not output.exists()

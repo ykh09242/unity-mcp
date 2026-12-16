@@ -74,8 +74,7 @@ fi
 
 mkdir -p "$LOG_DIR"
 
-# Full runs reuse the shared NUnit validator, including with custom Docker images.
-if [[ $FULL -eq 1 || ( $USE_DOCKER -eq 1 && "$DOCKER_IMAGE_TAG" == "base-3" ) ]]; then
+# Compile-only checks also need the disposable project preparer.
   for candidate in python3 python; do
     if command -v "$candidate" >/dev/null 2>&1 && \
        "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; then
@@ -84,10 +83,9 @@ if [[ $FULL -eq 1 || ( $USE_DOCKER -eq 1 && "$DOCKER_IMAGE_TAG" == "base-3" ) ]]
     fi
   done
   if [[ -z "$PYTHON_BIN" ]]; then
-    echo "error: full runs and default Docker images require Python 3.11+ (python3 or python on PATH)" >&2
+    echo "error: Unity project preparation requires Python 3.11+ on PATH" >&2
     exit 2
   fi
-fi
 
 # ---- mode setup ---------------------------------------------------------------------
 
@@ -260,6 +258,13 @@ run_docker() {
        --entrypoint /bin/bash \
        "$image" \
        -c 'set -e
+       case "$1" in
+         /repository/tools/.unity-check-logs/run-*/source/TestProjects/UnityMCPTests)
+           owner="$(stat -c %u:%g "$1")"
+           restore_owner() { chown -hR -- "$owner" "$1"; }
+           trap "restore_owner \"\$1\"" EXIT
+           ;;
+       esac
            mkdir -p /root/.local/share/unity3d/Unity
            printf "%s" "$UNITY_LICENSE" > /root/.local/share/unity3d/Unity/Unity_lic.ulf
            /opt/unity/Editor/Unity -batchmode -nographics -projectPath "$1" '"$unity_extra"' -logFile /dev/stdout' \
@@ -280,10 +285,20 @@ for version in "${VERSIONS[@]}"; do
   log_file="${LOG_DIR}/${version}.log"
   : >"$log_file"  # truncate stale log
 
-  if [[ $USE_DOCKER -eq 1 ]]; then
-    run_docker "$version" "$log_file" && rc=0 || rc=$?
-  else
+  if [[ $USE_DOCKER -eq 0 && ! -x "${HUB_ROOT}/${version}/${UNITY_RELPATH}" ]]; then
     run_local "$version" "$log_file" && rc=0 || rc=$?
+  else
+    scratch="$(mktemp -d "${LOG_DIR}/run-XXXXXXXX")"
+    trap 'rm -rf -- "$scratch"' EXIT
+    "$PYTHON_BIN" "${REPO_ROOT}/tools/unity_ci_packages.py" local-copy --output "$scratch/source"
+    PROJECT_PATH="$scratch/source/TestProjects/UnityMCPTests"
+    if [[ $USE_DOCKER -eq 1 ]]; then
+      run_docker "$version" "$log_file" && rc=0 || rc=$?
+    else
+      run_local "$version" "$log_file" && rc=0 || rc=$?
+    fi
+    rm -rf -- "$scratch"
+    trap - EXIT
   fi
 
   case "$rc" in

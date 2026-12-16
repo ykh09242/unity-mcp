@@ -57,20 +57,21 @@ if (-not (Test-Path $VersionsJson)) { throw "Missing: $VersionsJson" }
 if (-not (Test-Path $ProjectPath))  { throw "Missing project: $ProjectPath" }
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
-# Full runs reuse the shared NUnit validator, including with custom Docker images.
-if ($Full -or ($Docker -and $DockerImageTag -eq "base-3")) {
-    foreach ($name in @("python3", "python")) {
-        $candidate = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue
-        if ($candidate) {
-            & $candidate.Source -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' *> $null
-            if ($LASTEXITCODE -eq 0) { $PythonBin = $candidate.Source; break }
+# Unity runs only against a disposable copy, including compile-only runs.
+function Find-CheckPython {
+    $ErrorActionPreference = 'Continue'
+    foreach ($name in @('python3', 'python')) {
+        foreach ($candidate in @(Get-Command $name -CommandType Application -All -ErrorAction SilentlyContinue)) {
+            if (-not $candidate -or $candidate.Source -match '\\Microsoft\\WindowsApps\\python3?\.exe$') { continue }
+            try {
+                & $candidate.Source -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' *> $null
+                if ($? -and $LASTEXITCODE -eq 0) { return $candidate.Source }
+            } catch { continue }
         }
     }
-    if (-not $PythonBin) {
-        Write-Error "Full runs and default Docker images require Python 3.11+ (python3 or python on PATH)."
-        exit 2
-    }
 }
+$PythonBin = Find-CheckPython
+if (-not $PythonBin) { throw "Unity project preparation requires Python 3.11+ on PATH." }
 
 # ---- mode setup --------------------------------------------------------------
 
@@ -258,11 +259,28 @@ foreach ($version in $Versions) {
   $logFile = Join-Path $LogDir "$version.log"
   "" | Set-Content -Path $logFile  # truncate stale
 
-  if ($Docker) {
-    $rc = Invoke-DockerUnity $version $logFile
-  } else {
-    $rc = Invoke-LocalUnity $version $logFile
-  }
+    if (-not $Docker -and -not (Get-UnityBin $version)) {
+        $rc = Invoke-LocalUnity $version $logFile
+    } else {
+        $scratch = New-Item -ItemType Directory -Path (Join-Path $LogDir ("run-" + [guid]::NewGuid().ToString('N')))
+        try {
+            $copy = Join-Path $scratch.FullName 'source'
+            & $PythonBin (Join-Path $RepoRoot 'tools\unity_ci_packages.py') local-copy --output $copy
+            if ($LASTEXITCODE -ne 0) { throw "Could not stage the Unity project for $version." }
+            $ProjectPath = Join-Path $copy 'TestProjects\UnityMCPTests'
+            if ($Docker) {
+                $rc = Invoke-DockerUnity $version $logFile
+            } else {
+                $rc = Invoke-LocalUnity $version $logFile
+            }
+        } finally {
+            $resolved = (Resolve-Path -LiteralPath $scratch.FullName).Path
+            if ((Split-Path -Parent $resolved) -ne (Resolve-Path -LiteralPath $LogDir).Path -or $scratch.Name -notmatch '^run-[0-9a-f]{32}$') {
+                throw "Unexpected Unity check scratch path."
+            }
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+        }
+    }
 
   switch ($rc) {
     0 { Write-Host "  [PASS] $version                    " -ForegroundColor Green; $pass++ }
