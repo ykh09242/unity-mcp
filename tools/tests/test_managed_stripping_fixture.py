@@ -92,3 +92,36 @@ def test_timeout_retains_original_failure_and_stops_tree(monkeypatch, tmp_path):
         fixture.outcome(["fixture"], tmp_path, 5, "Editor")
     assert len(stopped) == 1
     assert "cleanup busy" in str(error.value.__notes__)
+
+
+def test_interrupt_reaps_owned_child_and_preserves_signal(monkeypatch, tmp_path):
+    import run_managed_stripping_fixture as fixture
+    import player_e2e_process
+
+    original = fixture.subprocess.Popen
+    children = []
+
+    def spawn(*args, **kwargs):
+        child = original(*args, **kwargs)
+        monkeypatch.setattr(fixture.subprocess, "Popen", original)
+        children.append(child)
+        wait = child.wait
+
+        def interrupt(timeout=None):
+            child.wait = wait
+            raise KeyboardInterrupt()
+
+        child.wait = interrupt
+        return child
+
+    monkeypatch.setattr(fixture.subprocess, "Popen", spawn)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            fixture.outcome(
+                [sys.executable, "-c", "import time; time.sleep(90)"], tmp_path, 20, "Editor"
+            )
+        assert len(children) == 1 and children[0].poll() is not None
+    finally:
+        for child in children:
+            if child.poll() is None:
+                player_e2e_process.stop_owned_tree(child)

@@ -312,14 +312,18 @@ def outcome(command: list[str], cwd: Path, timeout: int, description: str) -> in
     process = subprocess.Popen(command, cwd=cwd, start_new_session=os.name != "nt")
     try:
         return process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired as error:
-        failure = EvidenceError(
-            f"{description} exceeded {timeout} seconds. See the collected logs."
-        )
+    except BaseException as error:
+        failure = error
+        if isinstance(error, subprocess.TimeoutExpired):
+            failure = EvidenceError(
+                f"{description} exceeded {timeout} seconds. See the collected logs."
+            )
         try:
             stop_owned_tree(process)
         except (OSError, subprocess.SubprocessError) as cleanup:
             failure.add_note(f"Process cleanup failed: {cleanup}")
+        if failure is error:
+            raise
         raise failure from error
 
 
