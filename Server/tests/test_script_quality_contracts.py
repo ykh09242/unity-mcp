@@ -16,7 +16,7 @@ from services.operation_permissions import Permission, required_permissions
         {"paths": ["Assets/A.cs", "Assets\\A.cs"]},
         {"paths": ["Assets/../Outside.cs"]},
         {"paths": ["C:/outside.cs"]},
-        {"paths": ["Assets/Resources/GameData/Private.cs"]},
+        {"paths": ["Assets/Resources/.env.local/Private.cs"]},
         {"paths": ["Assets/.env.cs"]},
         {"paths": ["Assets/Source~/Host.cs"]},
         {"paths": ["Library/Generated.cs"]},
@@ -67,3 +67,8 @@ def test_analysis_requires_read_and_run_without_implying_edit():
         assert required_permissions("manage_script_quality", {"action": action}) == frozenset(
             {Permission.READ}
         )
+
+
+def test_selection_accepts_ordinary_resource_sources():
+    path = "Assets/Resources/GameData/Example.cs"
+    assert parse_quality_options("analyze", {"paths": [path]}).paths == [path]

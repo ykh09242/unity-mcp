@@ -130,3 +130,15 @@ def test_draft_refuses_linked_source_and_never_overwrites_output(checkout):
     except OSError:
         pytest.skip("symlink creation unavailable")
     assert draft(checkout, "working-tree").exit_code != 0
+
+
+def test_draft_includes_application_named_resources(checkout):
+    path = "Assets/Resources/GameData/Example.asset"
+    asset = checkout / path
+    asset.parent.mkdir(parents=True)
+    asset.write_bytes(b"synthetic")
+    result = draft(checkout, "working-tree")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert path in {row["path"] for row in data["changed_paths"]}
+    assert data["candidate"]["inputs"][path] == sha256(b"synthetic").hexdigest()

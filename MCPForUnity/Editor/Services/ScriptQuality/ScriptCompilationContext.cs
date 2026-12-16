@@ -143,11 +143,7 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                             if (full.StartsWith(start, StringComparison.OrdinalIgnoreCase))
                                 logical = package.Key + "/" + full.Substring(start.Length).Replace('\\', '/');
                         }
-                        if (
-                            logical == null
-                            || logical.IndexOf("/Resources/GameData/", StringComparison.OrdinalIgnoreCase) >= 0
-                            || logical.Split('/').Any(part => part.StartsWith(".env", StringComparison.OrdinalIgnoreCase))
-                        )
+                        if (logical == null || logical.Split('/').Any(part => part.StartsWith(".env", StringComparison.OrdinalIgnoreCase)))
                             throw new InvalidDataException("compiler_config_outside_admitted_roots");
                         return logical;
                     }
@@ -325,7 +321,6 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                                 || name == "bin"
                                 || name == "obj"
                                 || name == "node_modules"
-                                || path.IndexOf("/Resources/GameData", StringComparison.OrdinalIgnoreCase) >= 0
                             )
                                 continue;
                             if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0)

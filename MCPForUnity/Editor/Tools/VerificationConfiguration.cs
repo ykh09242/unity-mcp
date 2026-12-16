@@ -30,7 +30,6 @@ namespace MCPForUnity.Editor.Tools
                 !(path == "Assets" || path.StartsWith("Assets/", StringComparison.Ordinal))
                 || path.Any(c => char.IsControl(c) || "\\:*?\"<>|".Contains(c))
                 || path.Split('/').Any(p => p.Length == 0 || p.StartsWith(".", StringComparison.Ordinal) || p.EndsWith("~", StringComparison.Ordinal))
-                || (path + "/").IndexOf("/Resources/GameData/", StringComparison.OrdinalIgnoreCase) >= 0
                 || (extension != null && !path.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
             )
                 throw new ArgumentException("invalid_configuration_asset_path");

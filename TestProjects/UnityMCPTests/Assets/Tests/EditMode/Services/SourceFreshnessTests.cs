@@ -20,6 +20,7 @@ namespace MCPForUnityTests.Editor.Services
         [TestCase("logs")]
         [TestCase("node_modules")]
         [TestCase("temp")]
+        [TestCase("Resources/GameData")]
         public void ExistingNestedDirectoryParticipatesInSnapshot(string name)
         {
             var root = Path.Combine(Path.GetTempPath(), "mcp-test8-" + Guid.NewGuid().ToString("N"));
@@ -49,7 +50,7 @@ namespace MCPForUnityTests.Editor.Services
             // A purely synthetic filesystem: never create or inspect excluded paths on disk.
             string root = Path.GetFullPath("synthetic-source-root");
             string resources = Path.Combine(root, "Assets", "Resources");
-            string excluded = Path.Combine(resources, "GameData");
+            string excluded = Path.Combine(resources, ".env.d");
             string allowed = Path.Combine(resources, "Allowed.cs");
             void Access(string path)
             {

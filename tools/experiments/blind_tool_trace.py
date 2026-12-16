@@ -200,10 +200,7 @@ def decision(
 ) -> str:
     """Keep the bridge limited to observation and connection-local discovery."""
     serialized = unquote(json.dumps(args, ensure_ascii=False)).replace("\\", "/").casefold()
-    if any(
-        part in serialized
-        for part in ("assets/resources/gamedata", "assets//resources", "../", "/..")
-    ):
+    if any(part in serialized for part in ("/.env", "assets//", "../", "/..")):
         return "blocked"
     if any(args.get(key) for key in ("allow_custom_filters", "evaluate_getters", "include_values")):
         return "blocked"

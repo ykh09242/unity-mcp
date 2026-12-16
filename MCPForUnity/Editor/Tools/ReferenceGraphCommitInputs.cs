@@ -39,8 +39,6 @@ namespace MCPForUnity.Editor.Tools
         internal static bool Eligible(string path) =>
             ReferenceGraphCollector.Admitted(path)
             && path.StartsWith("Assets/", StringComparison.Ordinal)
-            && path.IndexOf("/Assets/Resources/GameData/", StringComparison.OrdinalIgnoreCase) < 0
-            && !path.StartsWith("Assets/Resources/GameData/", StringComparison.OrdinalIgnoreCase)
             && Extensions.Contains(Path.GetExtension(path))
             && path.Length <= 512;
 

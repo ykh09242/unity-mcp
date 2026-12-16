@@ -178,7 +178,7 @@ def test_refuses_directory_without_a_tracked_unity_project(repo, tmp_path):
 
 def test_refuses_changed_protected_tree_names_before_generating_the_merge(repo, tmp_path):
     blob = git(tmp_path, "rev-parse", "HEAD:Game/" + _SCRIPT).decode().strip()
-    protected = "Game/Packages/fixture/Assets/Resources/GameData/Private.asset"
+    protected = "Game/Packages/fixture/Assets/Resources/.env.d/Private.asset"
     git(tmp_path, "update-index", "--add", "--cacheinfo", f"100644,{blob},{protected}")
     git(tmp_path, "commit", "-m", "introduce a synthetic protected Git path")
     git(repo, "branch", "review-head", "fixture-base")
@@ -197,7 +197,7 @@ def test_never_catalogs_unchanged_nested_protected_resources():
                 return (
                     b"100644 blob "
                     + b"1" * 40
-                    + b"\tGame/Packages/fixture/Assets/Resources/GameData/Private.asset\0"
+                    + b"\tGame/Packages/fixture/Assets/Resources/.env.d/Private.asset\0"
                 )
             return (
                 b"040000 tree " + b"2" * 40 + b"\tGame/Assets\0"
@@ -215,3 +215,16 @@ def test_never_catalogs_unchanged_nested_protected_resources():
     trees = dict.fromkeys(("base", "target", "head", "merged"), "e" * 40)
     resources = compare_resources(TreeWithProtectedNames(), trees, "Game/")
     assert resources["regressions"] == []
+
+
+def test_ordinary_resources_on_both_sides_of_merge(repo):
+    for branch in ("receiving", "review-head"):
+        if branch == "review-head":
+            git(repo, "switch", "-c", branch, "fixture-base")
+        path = repo / "Assets/Resources/GameData" / f"{branch}.cs"
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"// synthetic\n")
+        git(repo, "add", "Assets")
+        git(repo, "commit", "-m", branch)
+    code, report = _invoke(repo)
+    assert code == 0 and "merged" in report["trees"], report

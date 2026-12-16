@@ -58,7 +58,6 @@ def valid_ui_path(path):
         and candidate.suffix.casefold() == ".uxml"
         and not any(c in path for c in '\\%:?#*[]<>"|')
         and all(c.isprintable() for c in path)
-        and not path.casefold().startswith("assets/resources/gamedata/")
     )
 
 

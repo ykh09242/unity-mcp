@@ -24,7 +24,7 @@ namespace MCPForUnityTests.Editor.Tools
     {
         [TestCase("../escape.cs")]
         [TestCase("Assets/../escape.cs")]
-        [TestCase("Assets/Resources/GameData/private.cs")]
+        [TestCase("Assets/Resources/.env.local/private.cs")]
         [TestCase("Assets/.env/example.cs")]
         [TestCase("Assets/Host~/example.cs")]
         [TestCase("Library/example.cs")]
@@ -33,6 +33,13 @@ namespace MCPForUnityTests.Editor.Tools
         public void SelectionRefusesUnadmittedPaths(string path)
         {
             Assert.Throws<ArgumentException>(() => ScriptSelection.Canonical(path));
+        }
+
+        [Test]
+        public void OrdinaryResourcesAreSelectable()
+        {
+            const string path = "Assets/Resources/GameData/Example.cs";
+            Assert.AreEqual(path, ScriptSelection.Canonical(path));
         }
 
         [Test]

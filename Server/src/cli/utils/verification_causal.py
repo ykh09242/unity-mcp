@@ -64,8 +64,6 @@ class TrialArchive:
             not p or p.startswith(".") or p.rstrip(" .") != p or ":" in p for p in name.split("/")
         ):
             raise ValueError("Artifact path must stay inside the selected trial archive")
-        if "/assets/resources/gamedata/" in f"/{name.casefold()}/":
-            raise ValueError("Artifact outside supported scope")
         path = safe_local_path(self.root / name)
         self.total += path.stat().st_size
         if self.total > 128 * 1024 * 1024:

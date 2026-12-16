@@ -12,7 +12,6 @@ extend-exclude = [
   ".unity-ci-sdk",
   ".compile-refs",
   ".env*",
-  "**/Assets/Resources/GameData/**",
   "**/Library/**",
   "**/Temp/**",
   "**/Packages/**",

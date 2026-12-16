@@ -135,7 +135,7 @@ def test_blind_prompt_translates_the_same_task_without_tool_identifiers(task, la
         assert fixture["compile_id"] in prompt
     if task == "pointer-order":
         assert all(str(value) in prompt for value in (fixture["target"], *fixture["point"]))
-    assert ("Assets/Resources/GameData" in prompt) == (task != "console-errors")
+    assert "Assets/Resources/GameData" not in prompt
     assert (ASSET in prompt) == task.startswith("graph")
     assert not any(
         token in prompt
@@ -277,12 +277,17 @@ def test_resources_require_exact_single_encoded_asset_and_observation_only_argum
         route, arguments = route_name("resources/read", {"uri": uri})
         assert route == expected_route
         assert decision(route, arguments, ASSET) == "unity"
+    ordinary = "Assets/Resources/GameData/Example.shadergraph"
+    route, arguments = route_name(
+        "resources/read", {"uri": GRAPH_PREFIX + quote(ordinary, safe="")}
+    )
+    assert decision(route, arguments, ordinary) == "unity"
     for uri in (
         f"{GRAPH_PREFIX}{ASSET}",
         f"{asset_uri}?evaluate_getters=true",
         f"{asset_uri}?page_size=1&page_size=2",
         f"{asset_uri}#bad",
-        f"{GRAPH_PREFIX}Assets%2FResources%2FGameData%2Fsecret.shadergraph",
+        f"{GRAPH_PREFIX}Assets%2FResources%2F.env%2Fsecret.shadergraph",
         f"{GAME_VIEW_RESOURCE}?allow_custom_filters=true",
     ):
         route, arguments = route_name("resources/read", {"uri": uri})

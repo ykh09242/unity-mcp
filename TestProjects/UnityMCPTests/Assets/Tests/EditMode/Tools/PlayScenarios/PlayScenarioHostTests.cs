@@ -826,7 +826,7 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
         public void PreflightRejectsUnsafeScenePathAndDescriptionStaysBounded()
         {
             var definition = PreflightDefinition(ObjectStep());
-            definition.Steps[0].Scene = "Assets/Resources/Game" + "Data/Hidden.unity";
+            definition.Steps[0].Scene = "Assets/../Hidden.unity";
             Assert.That(UnityPlayScenarioHost.Preflight(definition)["data"]["valid"].Value<bool>(), Is.False);
             var step = ObjectStep(target: new string('x', 4097));
             Assert.That(UnityPlayScenarioHost.DescribeTarget(step).Length, Is.LessThanOrEqualTo(2048));

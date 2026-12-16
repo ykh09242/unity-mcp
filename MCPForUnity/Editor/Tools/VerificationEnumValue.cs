@@ -41,7 +41,6 @@ namespace MCPForUnity.Editor.Tools
                 || !path.EndsWith(".prefab", StringComparison.Ordinal)
                 || path.IndexOfAny(new[] { '\\', ':' }) >= 0
                 || path.Split('/').Any(s => s.StartsWith(".", StringComparison.Ordinal) || s == "")
-                || path.IndexOf("/Resources/GameData/", StringComparison.OrdinalIgnoreCase) >= 0
                 || !Regex.IsMatch(field, @"^[A-Za-z_][A-Za-z0-9_]*$")
                 || PlayScenarioPlayerFiles.IsWithin(project, output)
                 || Directory.Exists(output)

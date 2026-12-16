@@ -1428,6 +1428,11 @@ namespace MCPForUnityTests.EditMode.Tools
         {
             var type = typeof(ManageAsset).Assembly.GetType("MCPForUnity.Editor.Tools.ReferenceGraphCollector");
             Assert.IsTrue((bool)type.GetMethod("Admitted", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, new object[] { path }));
+            if (path.StartsWith("Assets/", StringComparison.Ordinal))
+            {
+                var commits = type.Assembly.GetType("MCPForUnity.Editor.Tools.ReferenceGraphCommitInputs");
+                Assert.IsTrue((bool)commits.GetMethod("Eligible", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, new object[] { path }));
+            }
         }
 
         [Test]

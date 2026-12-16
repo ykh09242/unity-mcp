@@ -53,10 +53,8 @@ def _tree_files(git, tree, prefix):
         header, raw_path = record.split(b"\t", 1)
         path = raw_path.decode("utf-8").removeprefix(prefix)
         parts = path.split("/")
-        if (
-            parts[0] not in {"Assets", "Packages"}
-            or any(part.startswith(".") or part.endswith("~") or part == "Editor" for part in parts)
-            or "/assets/resources/gamedata/" in f"/{path.casefold()}/"
+        if parts[0] not in {"Assets", "Packages"} or any(
+            part.startswith(".") or part.endswith("~") or part == "Editor" for part in parts
         ):
             continue
         mode, _, oid = header.split(b" ")

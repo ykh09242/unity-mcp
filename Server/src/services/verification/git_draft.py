@@ -37,7 +37,6 @@ _SCOPE = (
     "Assets",
     "Packages",
     *sorted(CONFIG_PATHS),
-    ":(exclude,icase,glob)Assets/Resources/GameData/**",
     ":(exclude,icase,glob)**/.env*",
 )
 _DIFF = (
@@ -163,10 +162,8 @@ def _records(data):
 
 
 def _eligible(path):
-    if (
-        len(path) > 512
-        or path.casefold().startswith("assets/resources/gamedata/")
-        or any(_DEVICE.fullmatch(part.partition(".")[0].rstrip(" ")) for part in path.split("/"))
+    if len(path) > 512 or any(
+        _DEVICE.fullmatch(part.partition(".")[0].rstrip(" ")) for part in path.split("/")
     ):
         return False
     try:

@@ -12,7 +12,7 @@ First distinguish a reproducible scenario from a test that must preserve an alre
 ## Discover the actual flow
 
 - Select the intended Unity instance. If `manage_play_scenario` is hidden, check `manage_tools(action="list_groups")` for selection support on this connection. Where supported, activate the tool or its `testing` group, then confirm the binding in the current client. An Editor toggle can still filter it. After an authorized toggle change, local servers can sync and hosted servers receive the plugin catalog. If the host inventory stays fixed, use an existing authorized Editor or CLI route.
-- Discover scene assets and active-scene hierarchy paths through available scene/asset queries. Do not assume the game contains Menu, Canvas/Start or Player. Do not query GameData or credential files. Clarify only paths that cannot be established from available evidence.
+- Discover scene assets and active-scene hierarchy paths through available scene/asset queries. Do not assume the game contains Menu, Canvas/Start or Player. Do not query credential files. Clarify only paths that cannot be established from available evidence.
 - Use exactly one object selector: an exact root-relative `target` hierarchy path or `target_id` from an existing PlayScenarioTarget marker in the active scene. Test IDs survive rename/reparenting and must be unique, including inactive objects; they are not Unity instance IDs. ID counts are omitted, zero or one. Do not add markers or mutate the game without authoring scope.
 - Confirm the UI system. `click_ui` defaults to direct uGUI events. Opt into `click_mode: "raycast"` to verify center-point EventSystem raycast eligibility before pointer dispatch. For a UI Toolkit document, use direct mode with `ui_backend: "uitoolkit"` and the inspected `element_name` or `element_path`. These dispatches exercise Unity UI, without OS input. A disabled/blocked target can become ready within its timeout; never retry a click after dispatch begins.
 
@@ -41,7 +41,7 @@ The first executed step must load a scene in single mode: use setup's first step
 }
 ```
 
-Use names matching `[a-z0-9][a-z0-9_-]{0,63}`. Use 1-128 main steps and up to 32 steps each in setup and cleanup. Step names are 1-128 characters, timeouts integer 1-3600 seconds (default 30), and polling integer 100-2000 ms (default 250). Scene paths must be canonical `Assets/... .unity` paths outside GameData; hierarchy paths reject traversal, empty segments, backslashes and control characters. Preserve JSON types: unknown fields, explicit null optional fields and string-encoded numbers fail validation. Definition size is at most 1 MiB.
+Use names matching `[a-z0-9][a-z0-9_-]{0,63}`. Use 1-128 main steps and up to 32 steps each in setup and cleanup. Step names are 1-128 characters, timeouts integer 1-3600 seconds (default 30), and polling integer 100-2000 ms (default 250). Scene paths must be canonical `Assets/... .unity` paths; hierarchy paths reject traversal, empty segments, backslashes and control characters. Preserve JSON types: unknown fields, explicit null optional fields and string-encoded numbers fail validation. Definition size is at most 1 MiB.
 
 Choose readiness based on what the game actually guarantees:
 

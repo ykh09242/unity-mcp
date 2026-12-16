@@ -40,7 +40,6 @@ class ScriptSelection(QualityOptions):
                     for part in parts
                 )
                 or any(char in path for char in ':*?"<>|\0\r\n')
-                or "/resources/gamedata/" in path.lower()
             ):
                 raise ValueError("Select explicit project-relative C# source paths")
             normalized.append(path)

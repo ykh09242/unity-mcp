@@ -56,8 +56,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 bool Blocked(string value)
                 {
                     string normalized = "/" + value.Replace('\\', '/').Trim('/') + "/";
-                    return normalized.IndexOf("/Assets/Resources/GameData/", StringComparison.OrdinalIgnoreCase) >= 0
-                        || normalized.Split('/').Any(part => part.StartsWith(".env", StringComparison.OrdinalIgnoreCase));
+                    return normalized.Split('/').Any(part => part.StartsWith(".env", StringComparison.OrdinalIgnoreCase));
                 }
                 if (!Blocked(name) && !Blocked(Path.GetFullPath(path)))
                     return false;

@@ -11,8 +11,6 @@ from services.verification.merge_resources import compare_resources
 
 
 _PROTECTED_PATHS = (
-    ":(top,icase,glob)**/Assets/Resources/GameData",
-    ":(top,icase,glob)**/Assets/Resources/GameData/**",
     ":(top,icase,glob)**/.env*",
     ":(top,icase,glob)**/.env*/**",
 )
@@ -50,9 +48,7 @@ def _isolated_git(source, target):
 
 def _visible_path(path):
     folded = path.lower()
-    return b"/assets/resources/gamedata/" not in b"/" + folded + b"/" and not any(
-        part.startswith(b".env") for part in folded.split(b"/")
-    )
+    return not any(part.startswith(b".env") for part in folded.split(b"/"))
 
 
 def _merge_result(git, target, head):

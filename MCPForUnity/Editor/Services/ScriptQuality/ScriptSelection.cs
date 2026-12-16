@@ -40,7 +40,6 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                 || !path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
                 || parts.Any(part => part.Length == 0 || part.StartsWith(".", StringComparison.Ordinal) || part.EndsWith("~", StringComparison.Ordinal))
                 || path.IndexOfAny(new[] { ':', '*', '?', '"', '<', '>', '|', '\0', '\r', '\n' }) >= 0
-                || path.IndexOf("/Resources/GameData/", StringComparison.OrdinalIgnoreCase) >= 0
             )
                 throw new ArgumentException("invalid_script_path");
             return path;

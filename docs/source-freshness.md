@@ -55,9 +55,9 @@ change that snapshot, observation reports changed inputs so an authorized reques
 can import and compile the corrected source. Incomplete coverage cannot inherit
 the earlier failure as a verdict on the new source.
 
-Excluded inputs are rejected before filesystem inspection, including explicit
-compiler inputs and aliased roots. Encountering an excluded subtree or environment
-file leaves coverage incomplete; skipping it never certifies all inputs current.
+A path component starting with `.env` is rejected before filesystem inspection,
+including explicit compiler inputs and aliased roots. Encountering one leaves
+coverage incomplete. Application folder names never restrict discovery.
 
 Each content scan has a 256 MiB budget. A file contributes to the digest and
 file count once all its bytes have been read. The collector checks for EOF at

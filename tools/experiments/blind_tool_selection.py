@@ -656,14 +656,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             or any(character in args.graph_asset for character in "\\\n\r%?#")
             or ".." in asset.parts
             or asset.suffix != ".shadergraph"
-            or args.graph_asset.casefold().startswith("assets/resources/gamedata/")
+            or any(part.casefold().startswith(".env") for part in asset.parts)
         ):
-            parser.error("graph asset must be a project-relative Shader Graph outside GameData")
+            parser.error("graph asset must be a project-relative Shader Graph")
         if args.graph_asset:
             graph_path = (args.project / args.graph_asset).resolve()
             assets = (args.project / "Assets").resolve()
-            denied = (assets / "Resources" / "GameData").resolve()
-            if not graph_path.is_relative_to(assets) or graph_path.is_relative_to(denied):
+            if not graph_path.is_relative_to(assets) or any(
+                part.casefold().startswith(".env") for part in graph_path.relative_to(assets).parts
+            ):
                 parser.error("graph asset must resolve inside the project's permitted Assets tree")
         if min(args.repeat, args.timeout) < 1:
             parser.error("repeat and timeout must be positive")

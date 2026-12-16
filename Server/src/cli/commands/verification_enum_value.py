@@ -44,7 +44,6 @@ def load_enum(root):
     ):
         if (
             not path.startswith("Assets/")
-            or "/resources/gamedata/" in path.casefold()
             or not path.endswith(suffix)
             or "\\" in path
             or ":" in path

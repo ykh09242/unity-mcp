@@ -42,7 +42,6 @@ def scene_list(content):
 def capture(root, source):
     if (
         not source.startswith("Assets/")
-        or "/resources/gamedata/" in source.casefold()
         or not source.endswith(".cs")
         or "\\" in source
         or ":" in source

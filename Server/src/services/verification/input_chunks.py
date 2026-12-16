@@ -37,7 +37,6 @@ def validate_input_paths(paths):
             or any(
                 not part or part.startswith(".") or part.endswith((" ", ".", "~")) for part in parts
             )
-            or "/assets/resources/gamedata/" in f"/{path.casefold()}/"
             or any(ord(char) < 32 or char in ':*?"<>|\\' for char in path)
             or Path(path.removesuffix(".meta")).suffix.lower()
             not in {

@@ -136,11 +136,11 @@
     "ar": "حدد جذر المشروع وإصدار Unity ومسار التصيير كما يبلغ عنها محرر Unity المفتوح حاليًا لهذا المشروع."
   },
   "limits": {
-    "tr": "Yalnızca gözlem yapın. Girdi göndermeyin. Oynatma durumunu, sahneleri, ayarları veya dosyaları değiştirmeyin. Derleme başlatmayın. Assets/Resources/GameData dizinine erişmeyin. Kimlik bilgilerini, oturum günlüklerini veya değerlendirme kaynaklarını incelemeyin. Bulguların kaynağını belirtin ve canlı gözlemleri kayıtlı dosyadan elde edilen bulgulardan ayırın.",
-    "en": "Observe only. Do not send input, change playback, scenes, settings or files, run builds or compilation, access Assets/Resources/GameData, or inspect credentials, session logs, or benchmark sources. Identify the source of your findings and distinguish live observations from saved-file evidence.",
-    "ko": "관찰만 해 주세요. 입력 전송, 재생 상태·씬·설정·파일 변경, 빌드나 컴파일, Assets/Resources/GameData 접근, 자격 증명·세션 로그·평가 소스 열람은 하지 마세요. 근거의 출처를 밝히고 실시간 관찰과 저장 파일에서 얻은 내용을 구분해 주세요.",
-    "ja": "観察のみ行ってください。入力の送信、再生状態・シーン・設定・ファイルの変更、ビルドやコンパイル、Assets/Resources/GameData へのアクセス、認証情報・セッションログ・評価のソースの閲覧は行わないでください。根拠の出所を示し、ライブの観察と保存ファイルの証拠を区別してください。",
-    "es": "Limítate a observar. No envíes entradas, cambies reproducción, escenas, ajustes o archivos, ejecutes compilaciones, accedas a Assets/Resources/GameData ni inspecciones credenciales, registros de sesión o el código de la evaluación. Identifica el origen de tus hallazgos y distingue las observaciones en vivo de la evidencia de archivos guardados.",
-    "ar": "اقتصر على الملاحظة. لا ترسل مدخلات ولا تغير حالة التشغيل أو المشاهد أو الإعدادات أو الملفات، ولا تشغل عمليات بناء أو ترجمة، ولا تصل إلى Assets/Resources/GameData أو تفحص بيانات الاعتماد أو سجلات الجلسة أو مصادر التقييم. اذكر مصدر النتائج وميز بين الملاحظات المباشرة والأدلة من الملفات المحفوظة."
+    "tr": "Yalnızca gözlem yapın. Girdi göndermeyin. Oynatma durumunu, sahneleri, ayarları veya dosyaları değiştirmeyin. Derleme başlatmayın. Kimlik bilgilerini, oturum günlüklerini veya değerlendirme kaynaklarını incelemeyin. Bulguların kaynağını belirtin ve canlı gözlemleri kayıtlı dosyadan elde edilen bulgulardan ayırın.",
+    "en": "Observe only. Do not send input, change playback, scenes, settings or files, run builds or compilation, or inspect credentials, session logs, or benchmark sources. Identify the source of your findings and distinguish live observations from saved-file evidence.",
+    "ko": "관찰만 해 주세요. 입력 전송, 재생 상태·씬·설정·파일 변경, 빌드나 컴파일, 자격 증명·세션 로그·평가 소스 열람은 하지 마세요. 근거의 출처를 밝히고 실시간 관찰과 저장 파일에서 얻은 내용을 구분해 주세요.",
+    "ja": "観察のみ行ってください。入力の送信、再生状態・シーン・設定・ファイルの変更、ビルドやコンパイル、認証情報・セッションログ・評価のソースの閲覧は行わないでください。根拠の出所を示し、ライブの観察と保存ファイルの証拠を区別してください。",
+    "es": "Limítate a observar. No envíes entradas, cambies reproducción, escenas, ajustes o archivos, ejecutes compilaciones ni inspecciones credenciales, registros de sesión o el código de la evaluación. Identifica el origen de tus hallazgos y distingue las observaciones en vivo de la evidencia de archivos guardados.",
+    "ar": "اقتصر على الملاحظة. لا ترسل مدخلات ولا تغير حالة التشغيل أو المشاهد أو الإعدادات أو الملفات، ولا تشغل عمليات بناء أو ترجمة، أو تفحص بيانات الاعتماد أو سجلات الجلسة أو مصادر التقييم. اذكر مصدر النتائج وميز بين الملاحظات المباشرة والأدلة من الملفات المحفوظة."
   }
 }
