@@ -410,6 +410,12 @@ namespace MCPForUnity.Editor.Tools
                     var ignored = p.RefuseIgnored(action, ProceduralInputs.Concat(new[] { "setPixels" }).ToArray());
                     if (ignored != null)
                         return ignored;
+                    if (
+                        p.GetRaw("imagePath") is JToken image
+                        && image.Type != JTokenType.Null
+                        && (image.Type != JTokenType.String || string.IsNullOrWhiteSpace(image.Value<string>()))
+                    )
+                        return new ErrorResponse("imagePath must be a non-empty string.");
                     if (!string.IsNullOrEmpty(p.Get("imagePath")))
                         return p.RefuseIgnored(action + " with imagePath", "width", "height", "fillColor", "pixels", "pattern", "palette", "patternSize");
                     if (p.GetRaw("pixels") is JToken pixels && pixels.Type != JTokenType.Null)

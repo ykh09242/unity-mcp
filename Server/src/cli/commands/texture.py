@@ -402,7 +402,9 @@ def create(
     import_settings = json_inputs["import_settings"]
 
     config = get_config()
-    if image_path:
+    if image_path is not None:
+        if not image_path.strip():
+            raise CLIInputError("invalid_image_path", "image-path must not be blank.")
         if width is not None or height is not None:
             raise CLIInputError(
                 "conflicting_texture_inputs", "image-path cannot be combined with width or height."
@@ -502,7 +504,9 @@ def sprite(
     pivot = admit_json_inputs(pivot=pivot)["pivot"]
 
     config = get_config()
-    if image_path:
+    if image_path is not None:
+        if not image_path.strip():
+            raise CLIInputError("invalid_image_path", "image-path must not be blank.")
         if width is not None or height is not None:
             raise CLIInputError(
                 "conflicting_texture_inputs", "image-path cannot be combined with width or height."

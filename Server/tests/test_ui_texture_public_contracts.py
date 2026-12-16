@@ -187,6 +187,10 @@ texture_cases = [
       'importSettings': {'textureType': 'Sprite', 'anisoLevel': 'bad'}}),
 ]
 for command in ('create','sprite'):
+    for value in ('',' '):
+        before = len(requests)
+        result = runner.invoke(cli,['--format','json','texture',command,'Assets/Fixture.png','--image-path',value])
+        check(result.exit_code != 0 and len(requests)==before,'blank image before dispatch')
     for field in ('--width','--height'):
         before = len(requests)
         result = runner.invoke(cli,['--format','json','texture',command,'Assets/Fixture.png','--image-path','Assets/Source.png',field,'64'])
@@ -399,6 +403,12 @@ async def main():
                             if name == 'manage_texture':
                                 check(any(row[1] == 'get_editor_state' for row in calls),
                                       'actual preflight retained ' + label)
+            upload = base64.b64encode(bytes(512 * 512 * 4)).decode()
+            raw = {'success':True, 'data': {'size':512}}
+            before=len(requests)
+            result = await client.call_tool('manage_texture', {'action':'create', 'path':'Assets/Fixture.png', 'pixels': upload, 'width':512,'height':512}, raise_on_error=False)
+            check(result.structured_content == raw and len(json.dumps(result.structured_content)) < 128, 'large upload compact result')
+            check(any(row[1] == 'manage_texture' and row[2].get('pixels') == 'base64:'+upload for row in requests[before:]), 'bulk input retained')
             for encoded in ('', base64.b64encode('😀'.encode()).decode()):
                 raw = {'success': True, 'data': {'contentsEncoded': True, 'encodedContents': encoded}}
                 actual, wires, calls = await invoke(client, 'manage_ui', {
@@ -418,6 +428,7 @@ async def main():
                 ('manage_texture', {'action': 'create', 'width': 0}),
                 ('manage_texture', {'action': 'modify', 'set_pixels': {'width': 0, 'height': 1, 'pixels': []}}),
                 ('manage_texture', {'action': 'create', 'import_settings': {'texture_type': {}}}),
+                ('manage_texture', {'action': 'create', 'image_path': '  '}),
                 ('manage_texture', {'action': 'create', 'image_path': 'Assets/Source.png', 'fill_color': '#FFFFFF'}),
             ):
                 actual, wires, calls = await invoke(client, name, payload)

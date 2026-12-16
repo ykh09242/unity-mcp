@@ -728,6 +728,9 @@ async def manage_texture(
         if PureWindowsPath(path).suffix.lower() not in {".png", ".jpg", ".jpeg"}:
             return {"success": False, "message": "Texture output must use .png, .jpg or .jpeg."}
 
+    if image_path is not None and not image_path.strip():
+        return {"success": False, "message": "image_path must not be blank."}
+
     if image_path is not None and action_lower not in ("create", "create_sprite"):
         return {
             "success": False,
