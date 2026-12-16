@@ -42,6 +42,19 @@ namespace MCPForUnity.Editor.Tools.TimelineTools
         static TimelinePreview()
         {
             EditorApplication.update += Expire;
+            UnityEditor.SceneManagement.EditorSceneManager.sceneSaving += (scene, _) =>
+            {
+                var session = active;
+                if (session == null)
+                    return;
+                // A bound component can move after preview admission. Leave unrelated saves alone.
+                if (
+                    session.Director == null
+                    || session.Director.gameObject.scene == scene
+                    || session.Captured.OfType<Component>().Any(part => part != null && part.gameObject.scene == scene)
+                )
+                    Cleanup();
+            };
             AssemblyReloadEvents.beforeAssemblyReload += Cleanup;
             EditorApplication.quitting += Cleanup;
             EditorApplication.playModeStateChanged += state =>

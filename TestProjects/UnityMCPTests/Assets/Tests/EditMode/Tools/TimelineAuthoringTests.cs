@@ -96,8 +96,9 @@ namespace MCPForUnityTests.Editor.Tools
                 if (!string.IsNullOrEmpty(folderGuid) && AssetDatabase.AssetPathToGUID(folder) == folderGuid)
                 {
                     foreach (string guid in AssetDatabase.FindAssets("", new[] { folder }))
-                    foreach (Object asset in AssetDatabase.LoadAllAssetsAtPath(AssetDatabase.GUIDToAssetPath(guid)))
-                        Undo.ClearUndo(asset);
+                        if (!AssetDatabase.GUIDToAssetPath(guid).EndsWith(".unity", StringComparison.OrdinalIgnoreCase))
+                            foreach (Object asset in AssetDatabase.LoadAllAssetsAtPath(AssetDatabase.GUIDToAssetPath(guid)))
+                                Undo.ClearUndo(asset);
                     Assert.IsTrue(AssetDatabase.DeleteAsset(folder));
                 }
             }
@@ -451,6 +452,47 @@ namespace MCPForUnityTests.Editor.Tools
             object graph = Get(director, "playableGraph");
             Assert.IsFalse((bool)graph.GetType().GetMethod("IsValid").Invoke(graph, null));
             Assert.IsTrue(JToken.DeepEquals(identity, Ref(timeline)));
+        }
+
+        [UnityTest]
+        public IEnumerator SavingSceneDuringPreviewRestoresPoseAndAudioBeforeSerialization()
+        {
+            for (int attempt = 0; attempt < 120 && (EditorApplication.isUpdating || EditorApplication.isCompiling); attempt++)
+                yield return null;
+            PrepareTracks();
+            string otherPath = folder + "/Other.unity";
+            Assert.IsTrue(UnityEditor.SceneManagement.EditorSceneManager.SaveScene(scene, otherPath, true));
+            var other = UnityEditor.SceneManagement.EditorSceneManager.OpenScene(otherPath, UnityEditor.SceneManagement.OpenSceneMode.Additive);
+            StartPreview();
+            try
+            {
+                Assert.IsTrue(UnityEditor.SceneManagement.EditorSceneManager.SaveScene(other, folder + "/Other.unity"));
+            }
+            finally
+            {
+                UnityEditor.SceneManagement.EditorSceneManager.CloseScene(other, true);
+            }
+            Data(Send("seek", new JObject { ["preview_id"] = preview, ["time"] = .5 }));
+            Assert.AreEqual(5, child.localPosition.x, .05f);
+            string saved = folder + "/Restored.unity";
+            Assert.IsTrue(UnityEditor.SceneManagement.EditorSceneManager.SaveScene(scene, saved, true));
+            preview = null;
+            Assert.AreEqual(3, child.localPosition.x, .0001f);
+            Assert.IsFalse(speaker.mute);
+            var copy = UnityEditor.SceneManagement.EditorSceneManager.OpenScene(saved, UnityEditor.SceneManagement.OpenSceneMode.Additive);
+            try
+            {
+                Assert.AreEqual(
+                    3,
+                    copy.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Transform>()).Single(t => t.name == child.name).localPosition.x,
+                    .0001f
+                );
+                Assert.IsFalse(copy.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<AudioSource>()).Single().mute);
+            }
+            finally
+            {
+                UnityEditor.SceneManagement.EditorSceneManager.CloseScene(copy, true);
+            }
         }
 
         [Test]
