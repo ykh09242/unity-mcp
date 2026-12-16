@@ -296,6 +296,8 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 return new ErrorResponse($"Failed to set any settings. Invalid properties: {string.Join(", ", failed)}");
 
             EditorUtility.SetDirty(lightingSettings);
+            if (!EditorUtility.IsPersistent(lightingSettings))
+                MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(UnityEngine.SceneManagement.SceneManager.GetActiveScene());
 
             var msg = $"Updated {changed.Count} lighting setting(s)";
             if (failed.Count > 0)
@@ -336,6 +338,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             {
                 go.transform.position = position;
                 Undo.RegisterCreatedObjectUndo(go, $"Create Light Probe Group '{name}'");
+                MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
                 var probeGroup = go.AddComponent<LightProbeGroup>();
                 if (probeGroup == null)
                     return new ErrorResponse("Could not add LightProbeGroup component.");
@@ -413,6 +416,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             {
                 go.transform.position = position;
                 Undo.RegisterCreatedObjectUndo(go, $"Create Reflection Probe '{name}'");
+                MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
                 var probe = go.AddComponent<ReflectionProbe>();
                 if (probe == null)
                     return new ErrorResponse("Could not add ReflectionProbe component.");

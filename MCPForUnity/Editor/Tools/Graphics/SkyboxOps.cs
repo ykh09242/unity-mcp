@@ -103,6 +103,19 @@ namespace MCPForUnity.Editor.Tools.Graphics
         // ---------------------------------------------------------------
         // skybox_set_material — assign a skybox material
         // ---------------------------------------------------------------
+        private static void RecordLighting(string name)
+        {
+            if (Application.isPlaying)
+                return;
+            var method = typeof(RenderSettings).GetMethod("GetRenderSettings", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            if (!(method?.Invoke(null, null) is UnityEngine.Object settings) || settings == null)
+                throw new InvalidOperationException("This Unity version cannot record RenderSettings for Undo.");
+            Undo.IncrementCurrentGroup();
+            Undo.SetCurrentGroupName(name);
+            Undo.RegisterCompleteObjectUndo(settings, name);
+            Undo.IncrementCurrentGroup();
+        }
+
         public static object SetMaterial(JObject @params)
         {
             var p = new ToolParams(@params);
@@ -114,6 +127,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (mat == null)
                 return new ErrorResponse($"Material not found at '{materialPath}'.");
 
+            RecordLighting("Set skybox");
             RenderSettings.skybox = mat;
             MarkSceneDirty();
 
@@ -203,6 +217,8 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 UnityEngine.Object.DestroyImmediate(preview);
             }
 
+            if (set.Count == 0)
+                return new ErrorResponse("No skybox properties could be applied.", new { set, failed });
             return new
             {
                 success = true,
@@ -237,6 +253,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             var groundColor = ParseColorToken(p.GetRaw("ground_color"));
             var intensity = p.GetFloat("intensity");
 
+            RecordLighting("Set ambient lighting");
             if (!string.IsNullOrEmpty(modeStr))
                 RenderSettings.ambientMode = mode;
             if (skyColor.HasValue)
@@ -291,6 +308,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             var start = p.GetFloat("fog_start") ?? p.GetFloat("start");
             var end = p.GetFloat("fog_end") ?? p.GetFloat("end");
 
+            RecordLighting("Set fog");
             if (enabledToken != null && enabledToken.Type != JTokenType.Null)
                 RenderSettings.fog = enabled;
             if (!string.IsNullOrEmpty(modeStr))
@@ -343,20 +361,21 @@ namespace MCPForUnity.Editor.Tools.Graphics
             var bounces = p.GetInt("bounces");
             var resolution = p.GetInt("resolution");
             string cubemapPath = p.Get("path") ?? p.Get("cubemap_path");
+            Texture cubemap = null;
             if (!string.IsNullOrEmpty(cubemapPath))
             {
-                var cubemap = AssetDatabase.LoadAssetAtPath<Texture>(
-                    AssetPathUtility.GetAssetReferencePath(cubemapPath, allowPackages: true, allowBuiltIn: true)
-                );
+                cubemap = AssetDatabase.LoadAssetAtPath<Texture>(AssetPathUtility.GetAssetReferencePath(cubemapPath, allowPackages: true, allowBuiltIn: true));
                 if (cubemap == null)
                     return new ErrorResponse($"Cubemap not found at '{cubemapPath}'.");
                 if (cubemap.dimension != TextureDimension.Cube)
                     return new ErrorResponse($"Reflection texture at '{cubemapPath}' must have Cube dimension.");
                 if (ReflectionTextureProperty?.GetSetMethod() == null || !ReflectionTextureProperty.PropertyType.IsInstanceOfType(cubemap))
                     return new ErrorResponse($"The installed Unity reflection API cannot assign a {cubemap.GetType().Name} as the custom reflection texture.");
-
-                ReflectionTextureProperty.SetValue(null, cubemap);
             }
+
+            RecordLighting("Set environment reflections");
+            if (cubemap != null)
+                ReflectionTextureProperty.SetValue(null, cubemap);
 
             if (intensity.HasValue)
                 RenderSettings.reflectionIntensity = intensity.Value;
@@ -411,6 +430,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (!go.TryGetComponent(out Light light))
                 return new ErrorResponse($"'{go.name}' does not have a Light component.");
 
+            RecordLighting("Set sun");
             RenderSettings.sun = light;
             MarkSceneDirty();
 
@@ -571,7 +591,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
 
         private static void MarkSceneDirty()
         {
-            UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(UnityEditor.SceneManagement.EditorSceneManager.GetActiveScene());
+            MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(UnityEditor.SceneManagement.EditorSceneManager.GetActiveScene());
         }
     }
 }

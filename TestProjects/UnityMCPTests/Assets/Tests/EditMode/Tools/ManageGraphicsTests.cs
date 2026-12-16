@@ -56,6 +56,22 @@ namespace MCPForUnityTests.Editor.Tools
     [Parallelizable(ParallelScope.None)]
     public class ManageGraphicsTests
     {
+        [Test]
+        public void UndoRestoresThePreviousFogAndAmbientSettingsSeparately()
+        {
+            bool fog = RenderSettings.fog;
+            float intensity = RenderSettings.ambientIntensity;
+            Assert.IsTrue(JObject.FromObject(SkyboxOps.SetFog(new JObject { ["fog_enabled"] = !fog })).Value<bool>("success"));
+            Assert.AreNotEqual(fog, RenderSettings.fog);
+            Assert.IsTrue(JObject.FromObject(SkyboxOps.SetAmbient(new JObject { ["intensity"] = intensity == 1 ? 2 : 1 })).Value<bool>("success"));
+            Assert.AreNotEqual(intensity, RenderSettings.ambientIntensity);
+            Undo.PerformUndo();
+            Assert.AreEqual(intensity, RenderSettings.ambientIntensity);
+            Assert.AreNotEqual(fog, RenderSettings.fog);
+            Undo.PerformUndo();
+            Assert.AreEqual(fog, RenderSettings.fog);
+        }
+
         private readonly PrefabTestSceneFixture sceneFixture = new PrefabTestSceneFixture();
         private UnityEngine.SceneManagement.Scene scene;
         private const string TempRoot = "Assets/Temp/ManageGraphicsTests";
