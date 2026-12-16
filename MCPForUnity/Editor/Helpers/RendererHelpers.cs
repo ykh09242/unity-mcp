@@ -12,6 +12,15 @@ namespace MCPForUnity.Editor.Helpers
     /// </summary>
     public static class RendererHelpers
     {
+        internal static T DefinedOption<T>(JToken token, string key)
+            where T : struct, Enum
+        {
+            string value = token.ToString();
+            if (!value.Contains(",") && Enum.TryParse<T>(value, true, out var parsed) && Enum.IsDefined(typeof(T), parsed))
+                return parsed;
+            throw new ArgumentException($"Invalid {key} '{value}'. Expected one of: {string.Join(", ", Enum.GetNames(typeof(T)))}.");
+        }
+
         public readonly struct EnsureMaterialResult
         {
             public EnsureMaterialResult(bool materialReplaced, string replacementReason)
@@ -121,7 +130,7 @@ namespace MCPForUnity.Editor.Helpers
             // Shadows
             if (@params["shadowCastingMode"] != null)
             {
-                var shadowMode = @params["shadowCastingMode"].ReadScalar<UnityEngine.Rendering.ShadowCastingMode>();
+                var shadowMode = DefinedOption<UnityEngine.Rendering.ShadowCastingMode>(@params["shadowCastingMode"], "shadowCastingMode");
                 apply += () => renderer.shadowCastingMode = shadowMode;
                 changes.Add("shadowCastingMode");
             }
@@ -136,13 +145,13 @@ namespace MCPForUnity.Editor.Helpers
             // Lighting and probes
             if (@params["lightProbeUsage"] != null)
             {
-                var probeUsage = @params["lightProbeUsage"].ReadScalar<UnityEngine.Rendering.LightProbeUsage>();
+                var probeUsage = DefinedOption<UnityEngine.Rendering.LightProbeUsage>(@params["lightProbeUsage"], "lightProbeUsage");
                 apply += () => renderer.lightProbeUsage = probeUsage;
                 changes.Add("lightProbeUsage");
             }
             if (@params["reflectionProbeUsage"] != null)
             {
-                var reflectionUsage = @params["reflectionProbeUsage"].ReadScalar<UnityEngine.Rendering.ReflectionProbeUsage>();
+                var reflectionUsage = DefinedOption<UnityEngine.Rendering.ReflectionProbeUsage>(@params["reflectionProbeUsage"], "reflectionProbeUsage");
                 apply += () => renderer.reflectionProbeUsage = reflectionUsage;
                 changes.Add("reflectionProbeUsage");
             }
@@ -150,7 +159,7 @@ namespace MCPForUnity.Editor.Helpers
             // Motion vectors
             if (@params["motionVectorGenerationMode"] != null)
             {
-                var motionMode = @params["motionVectorGenerationMode"].ReadScalar<MotionVectorGenerationMode>();
+                var motionMode = DefinedOption<MotionVectorGenerationMode>(@params["motionVectorGenerationMode"], "motionVectorGenerationMode");
                 apply += () => renderer.motionVectorGenerationMode = motionMode;
                 changes.Add("motionVectorGenerationMode");
             }
@@ -432,12 +441,12 @@ namespace MCPForUnity.Editor.Helpers
             }
             if (@params["alignment"] != null && setAlignment != null)
             {
-                setAlignment(@params["alignment"].ReadScalar<LineAlignment>());
+                setAlignment(DefinedOption<LineAlignment>(@params["alignment"], "alignment"));
                 changes.Add("alignment");
             }
             if (@params["textureMode"] != null && setTextureMode != null)
             {
-                setTextureMode(@params["textureMode"].ReadScalar<LineTextureMode>());
+                setTextureMode(DefinedOption<LineTextureMode>(@params["textureMode"], "textureMode"));
                 changes.Add("textureMode");
             }
             if (@params["generateLightingData"] != null && setGenerateLightingData != null)

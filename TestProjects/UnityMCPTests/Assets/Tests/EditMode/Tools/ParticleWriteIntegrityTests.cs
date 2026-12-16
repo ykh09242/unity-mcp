@@ -522,6 +522,20 @@ namespace MCPForUnityTests.Editor.Tools
 
         [TestCase("particle_set_main", "{duration:'bad'}")]
         [TestCase("particle_set_main", "{duration:3,looping:'bad'}")]
+        [TestCase("particle_set_renderer", "{minParticleSize:0.1,shadowCastingMode:'999'}")]
+        [TestCase("particle_set_renderer", "{minParticleSize:0.1,lightProbeUsage:999}")]
+        [TestCase("particle_set_renderer", "{minParticleSize:0.1,reflectionProbeUsage:999}")]
+        [TestCase("particle_set_renderer", "{minParticleSize:0.1,motionVectorGenerationMode:'999'}")]
+        [TestCase("particle_set_main", "{duration:3,startSpeed:[null,3]}")]
+        [TestCase("particle_set_main", "{duration:3,startColor:{r:1,g:0,b:null}}")]
+        [TestCase("particle_set_main", "{duration:3,simulationSpace:'777'}")]
+        [TestCase("particle_set_main", "{duration:3,startLifetime:null}")]
+        [TestCase("particle_set_size_over_lifetime", "{size:null}")]
+        [TestCase("particle_set_main", "{duration:3,startDelay:{mode:'unknown'}}")]
+        [TestCase("particle_set_main", "{duration:3,startColor:'#zzzzzz'}")]
+        [TestCase("particle_set_main", "{duration:3,startSpeed:'bad'}")]
+        [TestCase("particle_set_shape", "{enabled:true,shapeType:'Cylinder'}")]
+        [TestCase("particle_set_renderer", "{sortMode:'Distance',alignment:'-30'}")]
         [TestCase("particle_set_main", "{duration:3,startSpeed:2,maxParticles:'bad'}")]
         [TestCase("particle_set_main", "{duration:3,startDelay:{value:'bad'}}")]
         [TestCase("particle_set_emission", "{enabled:false,rateOverTime:{value:'bad'}}")]
@@ -617,6 +631,20 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void SimpleGradientRetainsExplicitAlpha()
+        {
+            AssignUsableMaterial();
+            var result = Call(
+                "particle_set_color_over_lifetime",
+                JObject.Parse("{enabled:true,color:{mode:'gradient',startColor:'#ff0000',endColor:'#00ff00',startAlpha:0.25,endAlpha:0.75}}")
+            );
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            var gradient = particles.colorOverLifetime.color.gradient;
+            Assert.AreEqual(.25f, gradient.Evaluate(0).a, .005f);
+            Assert.AreEqual(.75f, gradient.Evaluate(1).a, .005f);
+        }
+
+        [Test]
         public void NullDurationRetainsNativeZeroClamp()
         {
             AssignUsableMaterial();
@@ -634,7 +662,6 @@ namespace MCPForUnityTests.Editor.Tools
 
         [TestCase("{size:3,separateAxes:false}", true, 3f)]
         [TestCase("{enabled:false,size:3}", false, 3f)]
-        [TestCase("{size:null}", true, 1f)]
         public void SizeAutoEnableAndExplicitDisableRemainCompatible(string properties, bool enabled, float size)
         {
             AssignUsableMaterial();
@@ -643,18 +670,17 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(size, particles.sizeOverLifetime.size.constant);
         }
 
-        [Test]
-        public void MainCurveNullStringAndUnknownModeFallbacksRemainCompatible()
+        [TestCase("[1,3]", "'#ff0000'")]
+        [TestCase("{min:1,max:3}", "{r:1,g:0,b:0,a:1}")]
+        [TestCase("{mode:'TwoConstants',min:1,max:3}", "{mode:'Color',color:[1,0,0]}")]
+        public void MainCurveAndColorUseRequestedValues(string curve, string color)
         {
             AssignUsableMaterial();
-            Assert.IsTrue(
-                Call("particle_set_main", JObject.Parse("{startSpeed:'bad',startLifetime:null,startDelay:{mode:'unknown'},startColor:null}"))
-                    .Value<bool>("success")
-            );
-            Assert.AreEqual(5f, particles.main.startSpeed.constant);
-            Assert.AreEqual(5f, particles.main.startLifetime.constant);
-            Assert.AreEqual(0f, particles.main.startDelay.constant);
-            Assert.AreEqual(Color.white, particles.main.startColor.color);
+            var response = Call("particle_set_main", JObject.Parse("{startSpeed:" + curve + ",startColor:" + color + "}"));
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(1f, particles.main.startSpeed.constantMin);
+            Assert.AreEqual(3f, particles.main.startSpeed.constantMax);
+            Assert.AreEqual(Color.red, particles.main.startColor.color);
         }
 
         [Test]

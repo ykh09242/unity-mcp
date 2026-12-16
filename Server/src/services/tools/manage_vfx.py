@@ -102,6 +102,8 @@ ALL_ACTIONS = ["ping"] + PARTICLE_ACTIONS + VFX_ACTIONS + LINE_ACTIONS + TRAIL_A
         "Curve and gradient key coverage remains incomplete when size cannot be bounded before copying. "
         "Control and event actions report issuance status. "
         "Action-specific parameters go in `properties` (keys match ManageVFX.cs). "
+        "Particle curves accept a number, [min,max], {min,max}, Constant (value), TwoConstants or Curve (keys). "
+        "Particle colors accept RGB(A) arrays/objects, hex, Color, TwoColors or Gradient. "
         "line_get_info returns up to 65536 positions. Set position_limit to request a smaller page "
         "and use nextPositionOffset as position_offset while the renderer is unchanged. "
         "VisualEffect actions accept component_index 0 only. "

@@ -45,31 +45,31 @@ namespace MCPForUnity.Editor.Tools.Vfx
             }
             if (@params["startDelay"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["startDelay"], 0f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["startDelay"]);
                 updates.Add(() => main.startDelay = value);
                 changes.Add("startDelay");
             }
             if (@params["startLifetime"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["startLifetime"], 5f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["startLifetime"]);
                 updates.Add(() => main.startLifetime = value);
                 changes.Add("startLifetime");
             }
             if (@params["startSpeed"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["startSpeed"], 5f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["startSpeed"]);
                 updates.Add(() => main.startSpeed = value);
                 changes.Add("startSpeed");
             }
             if (@params["startSize"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["startSize"], 1f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["startSize"]);
                 updates.Add(() => main.startSize = value);
                 changes.Add("startSize");
             }
             if (@params["startRotation"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["startRotation"], 0f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["startRotation"]);
                 updates.Add(() => main.startRotation = value);
                 changes.Add("startRotation");
             }
@@ -81,21 +81,19 @@ namespace MCPForUnity.Editor.Tools.Vfx
             }
             if (@params["gravityModifier"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["gravityModifier"], 0f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["gravityModifier"]);
                 updates.Add(() => main.gravityModifier = value);
                 changes.Add("gravityModifier");
             }
-            if (
-                @params["simulationSpace"] != null
-                && Enum.TryParse<ParticleSystemSimulationSpace>(@params["simulationSpace"].ToString(), true, out var simSpace)
-            )
+            if (@params["simulationSpace"] != null)
             {
-                var value = simSpace;
+                var value = RendererHelpers.DefinedOption<ParticleSystemSimulationSpace>(@params["simulationSpace"], "simulationSpace");
                 updates.Add(() => main.simulationSpace = value);
                 changes.Add("simulationSpace");
             }
-            if (@params["scalingMode"] != null && Enum.TryParse<ParticleSystemScalingMode>(@params["scalingMode"].ToString(), true, out var scaleMode))
+            if (@params["scalingMode"] != null)
             {
+                var scaleMode = RendererHelpers.DefinedOption<ParticleSystemScalingMode>(@params["scalingMode"], "scalingMode");
                 var value = scaleMode;
                 updates.Add(() => main.scalingMode = value);
                 changes.Add("scalingMode");
@@ -160,13 +158,13 @@ namespace MCPForUnity.Editor.Tools.Vfx
             }
             if (@params["rateOverTime"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["rateOverTime"], 10f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["rateOverTime"]);
                 updates.Add(() => emission.rateOverTime = value);
                 changes.Add("rateOverTime");
             }
             if (@params["rateOverDistance"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["rateOverDistance"], 0f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["rateOverDistance"]);
                 updates.Add(() => emission.rateOverDistance = value);
                 changes.Add("rateOverDistance");
             }
@@ -200,8 +198,9 @@ namespace MCPForUnity.Editor.Tools.Vfx
                 updates.Add(() => shape.enabled = value);
                 changes.Add("enabled");
             }
-            if (@params["shapeType"] != null && Enum.TryParse<ParticleSystemShapeType>(@params["shapeType"].ToString(), true, out var shapeType))
+            if (@params["shapeType"] != null)
             {
+                var shapeType = RendererHelpers.DefinedOption<ParticleSystemShapeType>(@params["shapeType"], "shapeType");
                 var value = shapeType;
                 updates.Add(() => shape.shapeType = value);
                 changes.Add("shapeType");
@@ -329,25 +328,25 @@ namespace MCPForUnity.Editor.Tools.Vfx
             }
             if (@params["size"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["size"], 1f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["size"]);
                 updates.Add(() => sol.size = value);
                 changes.Add("size");
             }
             if (@params["sizeX"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["sizeX"], 1f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["sizeX"]);
                 updates.Add(() => sol.x = value);
                 changes.Add("sizeX");
             }
             if (@params["sizeY"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["sizeY"], 1f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["sizeY"]);
                 updates.Add(() => sol.y = value);
                 changes.Add("sizeY");
             }
             if (@params["sizeZ"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["sizeZ"], 1f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["sizeZ"]);
                 updates.Add(() => sol.z = value);
                 changes.Add("sizeZ");
             }
@@ -381,33 +380,34 @@ namespace MCPForUnity.Editor.Tools.Vfx
                 updates.Add(() => vol.enabled = value);
                 changes.Add("enabled");
             }
-            if (@params["space"] != null && Enum.TryParse<ParticleSystemSimulationSpace>(@params["space"].ToString(), true, out var space))
+            if (@params["space"] != null)
             {
+                var space = RendererHelpers.DefinedOption<ParticleSystemSimulationSpace>(@params["space"], "space");
                 var value = space;
                 updates.Add(() => vol.space = value);
                 changes.Add("space");
             }
             if (@params["x"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["x"], 0f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["x"]);
                 updates.Add(() => vol.x = value);
                 changes.Add("x");
             }
             if (@params["y"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["y"], 0f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["y"]);
                 updates.Add(() => vol.y = value);
                 changes.Add("y");
             }
             if (@params["z"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["z"], 0f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["z"]);
                 updates.Add(() => vol.z = value);
                 changes.Add("z");
             }
             if (@params["speedModifier"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["speedModifier"], 1f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["speedModifier"]);
                 updates.Add(() => vol.speedModifier = value);
                 changes.Add("speedModifier");
             }
@@ -443,7 +443,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
             }
             if (@params["strength"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["strength"], 1f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["strength"]);
                 updates.Add(() => noise.strength = value);
                 changes.Add("strength");
             }
@@ -455,7 +455,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
             }
             if (@params["scrollSpeed"] != null)
             {
-                var value = ParticleCommon.ParseMinMaxCurve(@params["scrollSpeed"], 0f);
+                var value = ParticleCommon.ParseMinMaxCurve(@params["scrollSpeed"]);
                 updates.Add(() => noise.scrollSpeed = value);
                 changes.Add("scrollSpeed");
             }
@@ -471,8 +471,9 @@ namespace MCPForUnity.Editor.Tools.Vfx
                 updates.Add(() => noise.octaveCount = value);
                 changes.Add("octaveCount");
             }
-            if (@params["quality"] != null && Enum.TryParse<ParticleSystemNoiseQuality>(@params["quality"].ToString(), true, out var quality))
+            if (@params["quality"] != null)
             {
+                var quality = RendererHelpers.DefinedOption<ParticleSystemNoiseQuality>(@params["quality"], "quality");
                 var value = quality;
                 updates.Add(() => noise.quality = value);
                 changes.Add("quality");
@@ -504,14 +505,16 @@ namespace MCPForUnity.Editor.Tools.Vfx
             var changes = new List<string>();
             var updates = new List<Action>();
 
-            if (@params["renderMode"] != null && Enum.TryParse<ParticleSystemRenderMode>(@params["renderMode"].ToString(), true, out var renderMode))
+            if (@params["renderMode"] != null)
             {
+                var renderMode = RendererHelpers.DefinedOption<ParticleSystemRenderMode>(@params["renderMode"], "renderMode");
                 var value = renderMode;
                 updates.Add(() => renderer.renderMode = value);
                 changes.Add("renderMode");
             }
-            if (@params["sortMode"] != null && Enum.TryParse<ParticleSystemSortMode>(@params["sortMode"].ToString(), true, out var sortMode))
+            if (@params["sortMode"] != null)
             {
+                var sortMode = RendererHelpers.DefinedOption<ParticleSystemSortMode>(@params["sortMode"], "sortMode");
                 var value = sortMode;
                 updates.Add(() => renderer.sortMode = value);
                 changes.Add("sortMode");
@@ -555,8 +558,9 @@ namespace MCPForUnity.Editor.Tools.Vfx
                 changes.Add("normalDirection");
             }
 
-            if (@params["alignment"] != null && Enum.TryParse<ParticleSystemRenderSpace>(@params["alignment"].ToString(), true, out var alignment))
+            if (@params["alignment"] != null)
             {
+                var alignment = RendererHelpers.DefinedOption<ParticleSystemRenderSpace>(@params["alignment"], "alignment");
                 var value = alignment;
                 updates.Add(() => renderer.alignment = value);
                 changes.Add("alignment");
