@@ -79,7 +79,8 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 }
                 if (!Blocked(name) && !Blocked(Path.GetFullPath(path)))
                     return false;
-                reasons.Add(compilerInput ? "excluded_compilation_input" : "excluded_discovery_path");
+                if (compilerInput)
+                    reasons.Add("excluded_compilation_input");
                 return true;
             }
             void Add(string name, string path, bool compilerInput = false)
