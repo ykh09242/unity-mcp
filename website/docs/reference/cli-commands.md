@@ -2266,7 +2266,7 @@ Assign a material to a GameObject's renderer. Examples: unity-mcp material assig
 | target | text | required | nargs=1 | — | — |  |
 | --search-method | choice: by_id, by_name, by_path, by_tag, by_layer, by_component | optional | nargs=1 | — | — | How to find the target GameObject. |
 | --slot / -s | integer | optional | nargs=1 | 0 | — | Material slot index (default: 0). |
-| --mode / -m | choice: shared, instance, property_block, create_unique | optional | nargs=1 | "shared" | — | Assignment mode. |
+| --mode / -m | choice: shared, instance | optional | nargs=1 | "shared" | — | Assignment mode. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp material create`

@@ -1,7 +1,9 @@
 using System;
 using System.Collections;
 using System.IO;
+using System.Linq;
 using MCPForUnity.Editor.Tools;
+using MCPForUnity.Editor.Tools.GameObjects;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -543,6 +545,39 @@ namespace MCPForUnityTests.Editor.Tools
             finally
             {
                 AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [TestCase("sharedMaterial.color")]
+        [TestCase("sharedMaterials[1]._Color")]
+        public void ModelMaterialsRefuseDirectAndNestedChangesBeforeDirtyingTheOwner(string path)
+        {
+            string model = "Assets/RenderStateFixture_" + Guid.NewGuid().ToString("N") + ".obj";
+            try
+            {
+                File.WriteAllText(model, "o Triangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl Embedded\nf 1 2 3\n");
+                AssetDatabase.ImportAsset(model, ImportAssetOptions.ForceSynchronousImport);
+                var source = AssetDatabase.LoadAllAssetsAtPath(model).OfType<Material>().First();
+                _renderer.sharedMaterials = new[] { source, source };
+                var before = EditorJsonUtility.ToJson(source);
+                int dirty = EditorUtility.GetDirtyCount(source);
+                var result = ToJObject(ManageMaterial.HandleCommand(Request("set_render_state", "shared", new JObject { ["render_queue"] = 3010 })));
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                StringAssert.Contains("importer-owned", result.ToString());
+                var failure = GameObjectComponentHelpers.SetComponentPropertiesInternal(
+                    _target,
+                    "MeshRenderer",
+                    new JObject { [path] = JObject.Parse("{r:1,g:0,b:0,a:1}") },
+                    _renderer
+                );
+                Assert.IsNotNull(failure);
+                Assert.AreEqual(before, EditorJsonUtility.ToJson(source));
+                Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(source));
+            }
+            finally
+            {
+                _renderer.sharedMaterials = new[] { _material, _material };
+                AssetDatabase.DeleteAsset(model);
             }
         }
 

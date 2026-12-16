@@ -359,6 +359,8 @@ def test_material_cli_public_values_and_single_json(tmp_path):
             ['create', path, '--properties', '[]'],
             ['assign', path, 'Fixture', '--slot', 'bad'],
             ['assign', path, 'Fixture', '--mode', 'bad'],
+            ['assign', path, 'Fixture', '--mode', 'property_block'],
+            ['assign', path, 'Fixture', '--mode', 'create_unique'],
         ):
             before = len(requests)
             result = runner.invoke(cli, ['material', *args])

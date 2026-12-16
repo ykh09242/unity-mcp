@@ -113,7 +113,7 @@ async def manage_material(
         Literal["shared", "instance", "property_block", "create_unique"] | None,
         required_for_actions("set_render_state"),
         used_by_actions("assign_material_to_renderer", "set_renderer_color"),
-        "Assignment/modification mode. create_unique reuses a matching generated material on retry "
+        "Assignment supports shared and instance only. For set_renderer_color, create_unique reuses a matching generated material on retry "
         "and creates a new asset for a color change. set_renderer_color defaults to property_block (loaded_only, lost on reload). Instance and property_block modes require a scene renderer outside Prefab Stage.",
     ] = None,
     render_state: Annotated[
@@ -154,6 +154,9 @@ async def manage_material(
             "message": "set_renderer_color sets the renderer's main color (_BaseColor/_Color) and does not accept property; "
             "use set_material_color with property for another color property.",
         }
+
+    if action == "assign_material_to_renderer" and mode not in (None, "shared", "instance"):
+        return {"success": False, "message": "Assignment mode must be shared or instance."}
 
     # --- Normalize color with validation ---
     color, color_error = normalize_color(color, output_range="float", input_range=color_range)

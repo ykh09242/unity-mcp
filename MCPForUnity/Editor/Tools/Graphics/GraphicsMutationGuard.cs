@@ -27,6 +27,8 @@ namespace MCPForUnity.Editor.Tools.Graphics
             // Never reinterpret a persistent built-in/package path as a relative Assets path.
             if (!path.StartsWith("Assets/", StringComparison.Ordinal))
                 return new ErrorResponse(message);
+            if (owner is Material && !AssetDatabase.IsNativeAsset(owner))
+                return new ErrorResponse("Extract the importer-owned material before changing its properties.");
             try
             {
                 AssetPathUtility.GetFullAssetPath(path);

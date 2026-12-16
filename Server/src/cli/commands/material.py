@@ -188,7 +188,7 @@ def set_property(path: str, property_name: str, value: str):
 @click.option(
     "--mode",
     "-m",
-    type=click.Choice(["shared", "instance", "property_block", "create_unique"]),
+    type=click.Choice(["shared", "instance"]),
     default="shared",
     help="Assignment mode.",
 )

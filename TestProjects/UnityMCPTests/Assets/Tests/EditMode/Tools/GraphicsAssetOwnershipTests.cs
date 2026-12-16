@@ -97,6 +97,24 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [Test]
+        public void ImportedSkyboxPropertiesAreRefusedBeforeTheModelMaterialChanges()
+        {
+            string path = PathFor(false, "Triangle.obj");
+            File.WriteAllText(Full(path), "o Triangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl Embedded\nf 1 2 3\n");
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            var material = AssetDatabase.LoadAllAssetsAtPath(path).OfType<Material>().First();
+            Assert.IsFalse(AssetDatabase.IsNativeAsset(material));
+            RenderSettings.skybox = material;
+            var before = EditorJsonUtility.ToJson(material);
+            int dirty = EditorUtility.GetDirtyCount(material);
+            var response = Send("skybox_set_properties", new JObject { ["properties"] = new JObject { ["_Glossiness"] = 0.75f } });
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            StringAssert.Contains("importer-owned", response.ToString());
+            Assert.AreEqual(before, EditorJsonUtility.ToJson(material));
+            Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(material));
+        }
+
         [TestCase(false, false)]
         [TestCase(true, false)]
         [TestCase(false, true)]
