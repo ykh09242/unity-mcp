@@ -20,6 +20,51 @@ namespace MCPForUnityTests.Editor.Tools
             AddTo2D,
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void UndoCreationRemovesOnlyTheNewStateAndTreeFromTheSavedController(bool twoDimensions)
+        {
+            string path = Folder + "/Undo.controller";
+            var controller = AnimatorController.CreateAnimatorControllerAtPath(path);
+            var machine = controller.layers[0].stateMachine;
+            var sibling = machine.AddState("Unrelated");
+            var existing = new BlendTree { name = "Keep", hideFlags = HideFlags.HideInHierarchy };
+            AssetDatabase.AddObjectToAsset(existing, controller);
+            sibling.motion = existing;
+            controller.AddParameter("Speed", AnimatorControllerParameterType.Float);
+            controller.AddParameter("Turn", AnimatorControllerParameterType.Float);
+            EditorUtility.SetDirty(sibling);
+            EditorUtility.SetDirty(controller);
+            AssetDatabase.SaveAssetIfDirty(controller);
+            string[] before = AssetDatabase.LoadAllAssetsAtPath(path).Select(Identity).ToArray();
+            var props = new JObject { ["controller_path"] = path, ["state_name"] = "Requested" };
+            if (twoDimensions)
+            {
+                props["blend_parameter_x"] = "Speed";
+                props["blend_parameter_y"] = "Turn";
+            }
+            else
+                props["blend_parameter"] = "Speed";
+            Undo.IncrementCurrentGroup();
+            var reply = JObject.FromObject(
+                ManageAnimation.HandleCommand(
+                    new JObject { ["action"] = twoDimensions ? "controller_create_blend_tree_2d" : "controller_create_blend_tree_1d", ["properties"] = props }
+                )
+            );
+            Assert.IsTrue(reply.Value<bool>("success"), reply.ToString());
+            Assert.AreEqual(2, AssetDatabase.LoadAllAssetsAtPath(path).OfType<BlendTree>().Count());
+            Assert.IsInstanceOf<BlendTree>(machine.states.Single(s => s.state.name == "Requested").state.motion);
+            Undo.FlushUndoRecordObjects();
+            Undo.PerformUndo();
+            AssetDatabase.SaveAssetIfDirty(controller);
+            CollectionAssert.AreEquivalent(before, AssetDatabase.LoadAllAssetsAtPath(path).Select(Identity).ToArray());
+            var saved = ReadDiskCopy(path);
+            Assert.AreEqual("Keep", AssetDatabase.LoadAllAssetsAtPath(saved).OfType<BlendTree>().Single().name);
+            var only = AssetDatabase.LoadAssetAtPath<AnimatorController>(saved).layers[0].stateMachine.states.Single().state;
+            Assert.AreEqual("Unrelated", only.name);
+            Assert.AreEqual("Keep", only.motion.name);
+        }
+
         [Test]
         public void SavePreservesIndependentEdits([Values] Operation operation, [Values("selected", "sibling", "external")] string pending)
         {
