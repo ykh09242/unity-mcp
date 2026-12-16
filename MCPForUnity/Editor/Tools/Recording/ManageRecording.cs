@@ -313,15 +313,32 @@ namespace MCPForUnity.Editor.Tools
         {
             if (frame.width == options.Width && frame.height == options.Height && frame.format == TextureFormat.RGBA32)
                 return frame;
+            bool srgb = UnityEngine.Experimental.Rendering.GraphicsFormatUtility.IsSRGBFormat(frame.graphicsFormat);
+            if (
+                _scaledRenderTexture != null
+                && (
+                    _scaledTexture == null
+                    || _scaledTexture.width != options.Width
+                    || _scaledTexture.height != options.Height
+                    || UnityEngine.Experimental.Rendering.GraphicsFormatUtility.IsSRGBFormat(_scaledTexture.graphicsFormat) != srgb
+                )
+            )
+                ReleaseResizeTargets();
             if (_scaledRenderTexture == null)
             {
-                _scaledRenderTexture = new RenderTexture(options.Width, options.Height, 0, RenderTextureFormat.ARGB32)
+                _scaledRenderTexture = new RenderTexture(
+                    options.Width,
+                    options.Height,
+                    0,
+                    RenderTextureFormat.ARGB32,
+                    srgb ? RenderTextureReadWrite.sRGB : RenderTextureReadWrite.Linear
+                )
                 {
                     hideFlags = HideFlags.HideAndDontSave,
                 };
                 if (!_scaledRenderTexture.Create())
                     throw new InvalidOperationException("Could not create recording resize render target.");
-                _scaledTexture = new Texture2D(options.Width, options.Height, TextureFormat.RGBA32, false) { hideFlags = HideFlags.HideAndDontSave };
+                _scaledTexture = new Texture2D(options.Width, options.Height, TextureFormat.RGBA32, false, !srgb) { hideFlags = HideFlags.HideAndDontSave };
             }
             var previous = RenderTexture.active;
             try
@@ -384,19 +401,24 @@ namespace MCPForUnity.Editor.Tools
             finally
             {
                 _pump = null;
-                if (_scaledTexture != null)
-                    UnityEngine.Object.DestroyImmediate(_scaledTexture);
-                _scaledTexture = null;
+                ReleaseResizeTargets();
                 if (_aspectMaterial != null)
                     UnityEngine.Object.DestroyImmediate(_aspectMaterial);
                 _aspectMaterial = null;
-                if (_scaledRenderTexture != null)
-                {
-                    _scaledRenderTexture.Release();
-                    UnityEngine.Object.DestroyImmediate(_scaledRenderTexture);
-                }
-                _scaledRenderTexture = null;
             }
+        }
+
+        private static void ReleaseResizeTargets()
+        {
+            if (_scaledTexture != null)
+                UnityEngine.Object.DestroyImmediate(_scaledTexture);
+            _scaledTexture = null;
+            if (_scaledRenderTexture != null)
+            {
+                _scaledRenderTexture.Release();
+                UnityEngine.Object.DestroyImmediate(_scaledRenderTexture);
+            }
+            _scaledRenderTexture = null;
         }
 
         private static void Interrupt(string reason)

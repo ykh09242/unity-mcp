@@ -23,6 +23,27 @@ namespace MCPForUnityTests.EditMode.Tools
                 UnityEngine.Object.DestroyImmediate(_source);
         }
 
+        [Test]
+        public void ResizeRetainsEncodedValuesWhenSourceFormatChanges()
+        {
+            RequireGraphics();
+            foreach (bool linear in new[] { true, false, true })
+            {
+                _source = new Texture2D(4, 4, TextureFormat.RGBA32, false, linear);
+                var pixels = new Color32[16];
+                for (int i = 0; i < 16; i++)
+                    pixels[i] = new Color32(11, 64, 128, 255);
+                _source.SetPixels32(pixels);
+                _source.Apply();
+                var actual = Scale(Options("stretch")).GetPixels32()[10];
+                Assert.That((int)actual.r, Is.EqualTo(11).Within(1));
+                Assert.That((int)actual.g, Is.EqualTo(64).Within(1));
+                Assert.That((int)actual.b, Is.EqualTo(128).Within(1));
+                UnityEngine.Object.DestroyImmediate(_source);
+                _source = null;
+            }
+        }
+
         [TestCase("stretch")]
         [TestCase("fit")]
         [TestCase("crop")]
