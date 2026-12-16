@@ -46,7 +46,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
         {
             string assetName = @params["assetName"]?.ToString();
             string folderPath = @params["folderPath"]?.ToString() ?? "Assets/VFX";
-            string template = @params["template"]?.ToString() ?? "empty";
+            string template = @params["template"]?.ToString();
 
             if (string.IsNullOrWhiteSpace(assetName))
             {
@@ -94,12 +94,17 @@ namespace MCPForUnity.Editor.Tools.Vfx
                 return new { success = false, message = versionError };
             }
 
-            string templatePath = FindTemplate(template);
-            string templateAssetPath = TryGetAssetPathFromFileSystem(templatePath);
-            if (string.IsNullOrEmpty(templateAssetPath))
-            {
-                return new { success = false, message = "VFX template not found. Add a .vfx template asset or install VFX Graph templates." };
-            }
+            var candidates = FindTemplates(template);
+            if (candidates.Length == 0)
+                return new { success = false, message = "VFX template not found. Use vfx_list_templates to choose a template." };
+            if (candidates.Length > 1)
+                return new
+                {
+                    success = false,
+                    message = "Ambiguous VFX template. Use one of the listed paths.",
+                    candidates,
+                };
+            string templateAssetPath = candidates[0];
 
             var pathComparison = System.IO.Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             bool needsCopy = existing == null || !string.Equals(templateAssetPath, assetPath, pathComparison);
@@ -202,104 +207,69 @@ namespace MCPForUnity.Editor.Tools.Vfx
                 {
                     assetPath = assetPath,
                     assetName = newAsset.name,
-                    template = template,
+                    template = System.IO.Path.GetFileNameWithoutExtension(templateAssetPath),
+                    templatePath = templateAssetPath,
                 },
             };
         }
 
-        /// <summary>
-        /// Finds VFX template path by name.
-        /// </summary>
-        private static string FindTemplate(string templateName)
+        private static string[] FindTemplates(string name)
         {
-            if (string.IsNullOrWhiteSpace(templateName) || templateName.Contains("/") || templateName.Contains("\\"))
-                return null;
-            // Get the actual filesystem path for the VFX Graph package using PackageManager API
-            var packageInfo = UnityEditor.PackageManager.PackageInfo.FindForAssetPath("Packages/com.unity.visualeffectgraph");
-
-            var searchPaths = new List<string>();
-
-            if (packageInfo != null)
+            // Prefer a shipped template, independent of similarly named project assets.
+            if (name == null)
             {
-                // Use the resolved path from PackageManager (handles Library/PackageCache paths)
-                searchPaths.Add(System.IO.Path.Combine(packageInfo.resolvedPath, "Editor/Templates"));
-                searchPaths.Add(System.IO.Path.Combine(packageInfo.resolvedPath, "Samples"));
-            }
-
-            // Also search project-local paths
-            searchPaths.Add("Assets/VFX/Templates");
-
-            string[] templatePatterns = new[] { $"{templateName}.vfx", $"VFX{templateName}.vfx", $"Simple{templateName}.vfx", $"{templateName}VFX.vfx" };
-
-            foreach (string basePath in searchPaths)
-            {
-                string searchRoot = basePath;
-                if (basePath.StartsWith("Assets/"))
+                var shipped = PackageTemplates().ToArray();
+                foreach (string preferred in new[] { "01_Minimal_System", "Empty", "Minimal_System", "Simple_Loop", "Simple" })
                 {
-                    searchRoot = System.IO.Path.Combine(UnityEngine.Application.dataPath, basePath.Substring("Assets/".Length));
+                    var matches = shipped
+                        .Where(p => string.Equals(System.IO.Path.GetFileNameWithoutExtension(p), preferred, StringComparison.OrdinalIgnoreCase))
+                        .ToArray();
+                    if (matches.Length != 0)
+                        return matches;
                 }
+                return Array.Empty<string>();
+            }
+            if (string.IsNullOrWhiteSpace(name))
+                return Array.Empty<string>();
+            var paths = TemplatePaths();
+            if (name.Contains("/") || name.Contains("\\"))
+                return paths.Where(p => p == name.Replace('\\', '/')).ToArray();
+            if (name.EndsWith(".vfx", StringComparison.OrdinalIgnoreCase))
+                name = name.Substring(0, name.Length - 4);
+            if (string.IsNullOrWhiteSpace(name))
+                return Array.Empty<string>();
+            var possible = paths.Where(p => System.IO.Path.GetFileNameWithoutExtension(p).IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
+            foreach (var comparison in new[] { StringComparison.Ordinal, StringComparison.OrdinalIgnoreCase })
+            {
+                var exact = possible.Where(p => string.Equals(System.IO.Path.GetFileNameWithoutExtension(p), name, comparison)).ToArray();
+                if (exact.Length != 0)
+                    return exact;
+            }
+            return possible;
+        }
 
-                if (!System.IO.Directory.Exists(searchRoot))
-                {
+        private static IEnumerable<string> PackageTemplates()
+        {
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath("Packages/com.unity.visualeffectgraph");
+            if (package == null)
+                yield break;
+            foreach (string folder in new[] { "Editor/Templates", "Samples" })
+            {
+                string root = System.IO.Path.Combine(package.resolvedPath, folder);
+                if (!System.IO.Directory.Exists(root))
                     continue;
-                }
-
-                foreach (string pattern in templatePatterns)
-                {
-                    string[] files = FindContainedTemplateFiles(searchRoot, pattern);
-                    if (files.Length > 0)
-                    {
-                        return files[0];
-                    }
-                }
-
-                // Also search by partial match
-                try
-                {
-                    string[] allVfxFiles = FindContainedTemplateFiles(searchRoot, "*.vfx");
-                    foreach (string file in allVfxFiles)
-                    {
-                        if (System.IO.Path.GetFileNameWithoutExtension(file).ToLower().Contains(templateName.ToLower()))
-                        {
-                            return file;
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Debug.LogWarning($"Failed to search VFX templates under '{searchRoot}': {ex.Message}");
-                }
+                foreach (string file in FindContainedTemplateFiles(root, "*.vfx"))
+                    yield return TryGetAssetPathFromFileSystem(file);
             }
+        }
 
-            // Search in project assets
-            // Database order is not stable, so prefer an exact name and then the ordinal path.
-            string assetPath = AssetDatabase
-                .FindAssets("t:VisualEffectAsset " + templateName)
-                .Select(guid => AssetPathUtility.GetAssetPathFromGuid(guid, allowPackages: true))
-                .Where(path => !string.IsNullOrEmpty(path))
-                .OrderBy(path => string.Equals(System.IO.Path.GetFileNameWithoutExtension(path), templateName, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
-                .ThenBy(path => path, StringComparer.Ordinal)
-                .FirstOrDefault();
-            if (assetPath != null)
-            {
-                // Convert asset path (e.g., "Assets/...") to absolute filesystem path
-                if (!string.IsNullOrEmpty(assetPath) && assetPath.StartsWith("Assets/"))
-                {
-                    return System.IO.Path.Combine(UnityEngine.Application.dataPath, assetPath.Substring("Assets/".Length));
-                }
-                if (!string.IsNullOrEmpty(assetPath) && assetPath.StartsWith("Packages/"))
-                {
-                    var info = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(assetPath);
-                    if (info != null)
-                    {
-                        string relPath = assetPath.Substring(("Packages/" + info.name + "/").Length);
-                        return System.IO.Path.Combine(info.resolvedPath, relPath);
-                    }
-                }
-                return null;
-            }
-
-            return null;
+        private static string[] TemplatePaths()
+        {
+            var project = AssetDatabase
+                .FindAssets("t:VisualEffectAsset", new[] { "Assets" })
+                .Select(guid => AssetPathUtility.GetAssetPathFromGuid(guid))
+                .Where(path => !string.IsNullOrEmpty(path) && path.EndsWith(".vfx", StringComparison.OrdinalIgnoreCase));
+            return PackageTemplates().Concat(project).Distinct(StringComparer.Ordinal).OrderBy(p => p, StringComparer.Ordinal).ToArray();
         }
 
         private static string[] FindContainedTemplateFiles(string root, string pattern)
@@ -415,110 +385,15 @@ namespace MCPForUnity.Editor.Tools.Vfx
         /// </summary>
         public static object ListTemplates(JObject @params)
         {
-            var templates = new List<object>();
-            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            // Get the actual filesystem path for the VFX Graph package using PackageManager API
-            var packageInfo = UnityEditor.PackageManager.PackageInfo.FindForAssetPath("Packages/com.unity.visualeffectgraph");
-
-            var searchPaths = new List<string>();
-
-            if (packageInfo != null)
-            {
-                // Use the resolved path from PackageManager (handles Library/PackageCache paths)
-                searchPaths.Add(System.IO.Path.Combine(packageInfo.resolvedPath, "Editor/Templates"));
-                searchPaths.Add(System.IO.Path.Combine(packageInfo.resolvedPath, "Samples"));
-            }
-
-            // Also search project-local paths
-            searchPaths.Add("Assets/VFX/Templates");
-            searchPaths.Add("Assets/VFX");
-
-            // Precompute normalized package path for comparison
-            string normalizedPackagePath = null;
-            if (packageInfo != null)
-            {
-                normalizedPackagePath = packageInfo.resolvedPath.Replace("\\", "/");
-            }
-
-            // Precompute the Assets base path for converting absolute paths to project-relative
-            string assetsBasePath = Application.dataPath.Replace("\\", "/");
-
-            foreach (string basePath in searchPaths)
-            {
-                if (!System.IO.Directory.Exists(basePath))
+            var templates = TemplatePaths()
+                .Select(path => new
                 {
-                    continue;
-                }
-
-                try
-                {
-                    string[] vfxFiles = System.IO.Directory.GetFiles(basePath, "*.vfx", System.IO.SearchOption.AllDirectories);
-                    foreach (string file in vfxFiles)
-                    {
-                        string absolutePath = file.Replace("\\", "/");
-                        string name = System.IO.Path.GetFileNameWithoutExtension(file);
-                        bool isPackage = normalizedPackagePath != null && absolutePath.StartsWith(normalizedPackagePath);
-
-                        // Convert absolute path to project-relative path
-                        string projectRelativePath;
-                        if (isPackage)
-                        {
-                            // For package paths, convert to Packages/... format
-                            projectRelativePath = "Packages/" + packageInfo.name + absolutePath.Substring(normalizedPackagePath.Length);
-                        }
-                        else if (absolutePath.StartsWith(assetsBasePath))
-                        {
-                            // For project assets, convert to Assets/... format
-                            projectRelativePath = "Assets" + absolutePath.Substring(assetsBasePath.Length);
-                        }
-                        else
-                        {
-                            // Fallback: use the absolute path if we can't determine the relative path
-                            projectRelativePath = absolutePath;
-                        }
-
-                        string normalizedPath = projectRelativePath.Replace("\\", "/");
-                        if (seenPaths.Add(normalizedPath))
-                        {
-                            templates.Add(
-                                new
-                                {
-                                    name = name,
-                                    path = projectRelativePath,
-                                    source = isPackage ? "package" : "project",
-                                }
-                            );
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Debug.LogWarning($"Failed to list VFX templates under '{basePath}': {ex.Message}");
-                }
-            }
-
-            // Also search project assets
-            string[] guids = AssetDatabase.FindAssets("t:VisualEffectAsset");
-            foreach (string guid in guids)
-            {
-                string path = AssetPathUtility.GetAssetPathFromGuid(guid, allowPackages: true);
-                string normalizedPath = path.Replace("\\", "/");
-                if (seenPaths.Add(normalizedPath))
-                {
-                    string name = System.IO.Path.GetFileNameWithoutExtension(path);
-                    templates.Add(
-                        new
-                        {
-                            name = name,
-                            path = path,
-                            source = "project",
-                        }
-                    );
-                }
-            }
-
-            return new { success = true, data = new { count = templates.Count, templates = templates } };
+                    name = System.IO.Path.GetFileNameWithoutExtension(path),
+                    path,
+                    source = path.StartsWith("Packages/", StringComparison.Ordinal) ? "package" : "project",
+                })
+                .ToArray();
+            return new { success = true, data = new { count = templates.Length, templates } };
         }
 
         /// <summary>

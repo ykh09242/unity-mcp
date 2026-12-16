@@ -221,6 +221,41 @@ namespace MCPForUnityTests.EditMode.Tools
             }
         }
 
+        [Test]
+        public void DefaultAndAmbiguousTemplatesReportTheSelectedSource()
+        {
+            WithOwnedVfxAssets(
+                (root, source, target) =>
+                {
+                    string suffix = Path.GetFileNameWithoutExtension(source).Substring("Source_".Length);
+                    JObject Create(string selector)
+                    {
+                        var args = new JObject
+                        {
+                            ["action"] = "vfx_create_asset",
+                            ["folderPath"] = root,
+                            ["assetName"] = "Chosen",
+                        };
+                        if (selector != null)
+                            args["template"] = selector;
+                        return JObject.FromObject(ManageVFX.HandleCommand(args));
+                    }
+                    var ambiguous = Create(suffix);
+                    Assert.IsFalse(ambiguous.Value<bool>("success"));
+                    CollectionAssert.AreEquivalent(new[] { source, target }, ambiguous["candidates"].Values<string>().ToArray());
+                    WithExpectedMissingRenderPipelineWarning(() =>
+                    {
+                        var created = Create(null);
+                        Assert.IsTrue(created.Value<bool>("success"), created.ToString());
+                        StringAssert.StartsWith("Packages/com.unity.visualeffectgraph/", (string)created["data"]["templatePath"]);
+                        var exact = OverwriteVfx(root, target, source);
+                        Assert.IsTrue(exact.Value<bool>("success"), exact.ToString());
+                        Assert.AreEqual(source, (string)exact["data"]["templatePath"]);
+                    });
+                }
+            );
+        }
+
         private void WithOwnedVfxAssets(Action<string, string, string> check)
         {
             RequireEnabledGraph();
@@ -353,13 +388,6 @@ namespace MCPForUnityTests.EditMode.Tools
                     string sourceText = File.ReadAllText(absoluteSource);
                     if (!sourceText.StartsWith("%YAML", StringComparison.Ordinal))
                         Assert.Ignore("The case-distinct fixture requires an existing text YAML VFX template.");
-                    var findTemplate = typeof(ManageVFX)
-                        .Assembly.GetType("MCPForUnity.Editor.Tools.Vfx.VfxGraphAssets")
-                        .GetMethod("FindTemplate", BindingFlags.NonPublic | BindingFlags.Static);
-                    Assert.IsNotNull(findTemplate);
-                    string selected = (string)findTemplate.Invoke(null, new object[] { Path.GetFileNameWithoutExtension(source) });
-                    if (string.IsNullOrEmpty(selected) || !string.Equals(Path.GetFullPath(selected), absoluteSource, StringComparison.Ordinal))
-                        Assert.Ignore("The current AssetDatabase template search did not select the distinct source spelling.");
 
                     File.AppendAllText(absoluteSource, "\n# case-distinct template " + Guid.NewGuid().ToString("N") + "\n");
                     UnityEditor.AssetDatabase.ImportAsset(source, UnityEditor.ImportAssetOptions.ForceSynchronousImport);
