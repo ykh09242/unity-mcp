@@ -1388,34 +1388,6 @@ class UnityConnection:
                             return reply.payload
                         reply = _resume.normalize_reply(command_type, reply)
                     response_received = True
-                    if reply.not_started:
-                        raise NativeNotStarted(
-                            reply,
-                            transport_generation=self.session_generation,
-                            params=json.loads(payload)["params"],
-                            fresh_queue_refusal=fresh_queue_refusal,
-                        )
-                    resp = reply.payload
-                    if command_type == "ping":
-                        response_received = True
-                        if receipt is not None:
-                            receipt.observe(
-                                kind="stdio",
-                                attempt_id=receipt_attempt,
-                                session_id="stdio:" + receipt_project,
-                                generation=self.session_generation,
-                                dispatched=True,
-                                observed=True,
-                                cause="observed",
-                            )
-                        if (
-                            resp.get("status") == "success"
-                            and resp.get("result", {}).get("message") == "pong"
-                        ):
-                            return {"message": "pong"}
-                        raise Exception("Ping unsuccessful")
-
-                    response_received = True
                     if receipt is not None:
                         receipt.observe(
                             kind="stdio",
@@ -1425,7 +1397,24 @@ class UnityConnection:
                             dispatched=True,
                             observed=True,
                             cause="observed",
+                            not_started=reply.not_started,
                         )
+                    if reply.not_started:
+                        raise NativeNotStarted(
+                            reply,
+                            transport_generation=self.session_generation,
+                            params=json.loads(payload)["params"],
+                            fresh_queue_refusal=fresh_queue_refusal,
+                        )
+                    resp = reply.payload
+                    if command_type == "ping":
+                        if (
+                            resp.get("status") == "success"
+                            and resp.get("result", {}).get("message") == "pong"
+                        ):
+                            return {"message": "pong"}
+                        raise Exception("Ping unsuccessful")
+
                     if (
                         wire_reply.payload.get("status") == "success"
                         and command_type

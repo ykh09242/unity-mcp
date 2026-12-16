@@ -1550,7 +1550,8 @@ def test_current_schema_requires_raw_wall_floor_member(opened, tmp_path):
     assert path.read_bytes() == before
 
 
-def test_busy_retries_coalesce_only_within_the_durable_target(opened, monkeypatch):
+@pytest.mark.parametrize("transport", ["stdio", "http"])
+def test_busy_retries_coalesce_only_within_the_durable_target(opened, monkeypatch, transport):
     create, _ = opened
     store = create()
     invocation = admit(store)
@@ -1565,7 +1566,7 @@ def test_busy_retries_coalesce_only_within_the_durable_target(opened, monkeypatc
     monkeypatch.setattr(store._files, "write", write)
     for index in range(50):
         metadata = dict(
-            kind="http",
+            kind=transport,
             attempt_id=f"request-{index}",
             session_id="session",
             generation="old" if index < 20 else "new",
