@@ -899,6 +899,26 @@ namespace MCPForUnityTests.Editor.Windows
 
         [TestCase(false)]
         [TestCase(true)]
+        public void RemoteStatusPollingDoesNotReopenTheStore(bool fail)
+        {
+            UseHttp("remote");
+            credentialScope.Secure.FailReads = fail;
+            var section = CreateSection(new VisualElement());
+            Invoke(section, "RefreshApiKeyUi");
+            section.UpdateConnectionStatus();
+            int reads = credentialScope.Secure.Reads;
+            Assert.Greater(reads, 0);
+            section.UpdateConnectionStatus();
+            Assert.AreEqual(reads, credentialScope.Secure.Reads);
+            Assert.IsFalse(Get<Button>(section, "connectionToggleButton").enabledSelf);
+            credentialScope.Secure.FailReads = false;
+            HttpEndpointUtility.SaveRemoteApiKey(HttpEndpointUtility.GetRemoteBaseUrl(), "synthetic-current");
+            section.UpdateConnectionStatus();
+            Assert.IsTrue(Get<Button>(section, "connectionToggleButton").enabledSelf);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
         public void SecureStorageFailureShowsRecoveryAndPreservesCredentialState(bool clear)
         {
             const string url = "https://ui-storage.example.test";

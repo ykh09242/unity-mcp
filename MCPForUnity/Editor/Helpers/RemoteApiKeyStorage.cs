@@ -18,6 +18,7 @@ namespace MCPForUnity.Editor.Helpers
         private readonly Func<ISecureKeyStore> secureStore;
         private readonly Func<string, string> readPreference;
         private readonly Action<string> deletePreference;
+        internal int Revision { get; private set; }
 
         internal RemoteApiKeyStorage(Func<ISecureKeyStore> secureStore, Func<string, string> readPreference, Action<string> deletePreference)
         {
@@ -86,6 +87,7 @@ namespace MCPForUnity.Editor.Helpers
                     store.Delete(identifier);
                 else
                     store.Set(identifier, apiKey);
+                Revision++;
                 // Never discard the recovery value before secure persistence/removal succeeds.
                 deletePreference(EditorPrefKeys.RemoteApiKeyPrefix + origin);
             }
@@ -117,6 +119,7 @@ namespace MCPForUnity.Editor.Helpers
             try
             {
                 deletePreference(EditorPrefKeys.ApiKey);
+                Revision++;
             }
             catch
             {

@@ -68,6 +68,12 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         private Button clearApiKeyButton;
         private Button bindLegacyApiKeyButton;
         private string displayedApiKeyOrigin;
+        private RemoteApiKeyStorage displayedStore;
+        private int displayedKeyRevision;
+        private bool hasRemoteKey;
+        private bool hasLegacyKey;
+        private bool keyReadFailed;
+        private string checkedRemoteOrigin;
         private bool remoteKeyStorageErrorShown;
         private string cachedLoginUrl;
         private string cachedLoginBaseUrl;
@@ -545,8 +551,16 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                     connectionToggleButton.text = stdioSelected ? "Start Session" : "Connect";
 
                     bool httpRemoteSelected = transportDropdown != null && (TransportProtocol)transportDropdown.value == TransportProtocol.HTTPRemote;
-                    bool httpRemoteNeedsKey =
-                        httpRemoteSelected && string.IsNullOrEmpty(HttpEndpointUtility.GetRemoteApiKey(HttpEndpointUtility.GetRemoteBaseUrl()));
+                    if (
+                        httpRemoteSelected
+                        && (
+                            displayedStore != HttpEndpointUtility.RemoteKeys
+                            || displayedKeyRevision != HttpEndpointUtility.RemoteKeys.Revision
+                            || checkedRemoteOrigin != HttpEndpointUtility.GetRemoteOrigin(HttpEndpointUtility.GetRemoteBaseUrl())
+                        )
+                    )
+                        RefreshApiKeyUi();
+                    bool httpRemoteNeedsKey = httpRemoteSelected && !hasRemoteKey;
                     string remoteUrlError = null;
                     bool remoteUrlAllowed = !httpRemoteSelected || HttpEndpointUtility.IsCurrentRemoteUrlAllowed(out remoteUrlError);
 
@@ -561,8 +575,9 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
                     if (httpRemoteNeedsKey)
                     {
-                        connectionToggleButton.tooltip = HttpEndpointUtility.HasLegacyApiKey
-                            ? "The saved legacy API key has no approved server. Bind it to the displayed server, or enter a new key."
+                        connectionToggleButton.tooltip =
+                            keyReadFailed ? "API key storage unavailable. Check the secure store and reopen connection settings to retry."
+                            : hasLegacyKey ? "The saved legacy API key has no approved server. Bind it to the displayed server, or enter a new key."
                             : "An API key is required for this HTTP Remote server. Enter a key in the connection settings.";
                     }
                     else if (blockedByRemoteUrlPolicy)
@@ -1373,7 +1388,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 if (apiKey != existingKey)
                 {
                     HttpEndpointUtility.SaveRemoteApiKey(baseUrl, apiKey);
-                    remoteKeyStorageErrorShown = false;
+                    RefreshApiKeyUi();
                     OnManualConfigUpdateRequested?.Invoke();
                     UpdateConnectionStatus();
                     McpLog.Info(string.IsNullOrEmpty(apiKey) ? "API key cleared" : "API key updated");
@@ -1397,29 +1412,46 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             string baseUrl = HttpEndpointUtility.GetRemoteBaseUrl();
             bool allowed = HttpEndpointUtility.IsRemoteScope() && HttpEndpointUtility.IsRemoteUrlAllowed(baseUrl, out _);
             string origin = allowed ? HttpEndpointUtility.GetRemoteOrigin(baseUrl) : null;
+            checkedRemoteOrigin = HttpEndpointUtility.GetRemoteOrigin(baseUrl);
             string key;
             bool hasLegacy;
             try
             {
                 key = allowed ? HttpEndpointUtility.GetRemoteApiKey(baseUrl) : string.Empty;
                 hasLegacy = bindLegacyApiKeyButton != null && HttpEndpointUtility.HasLegacyApiKey;
+                hasRemoteKey = !string.IsNullOrEmpty(key);
+                hasLegacyKey = hasLegacy;
+                keyReadFailed = false;
                 remoteKeyStorageErrorShown = false;
             }
-            catch (RemoteApiKeyStorageException error)
+            catch (RemoteApiKeyStorageException)
             {
+                hasRemoteKey = hasLegacyKey = false;
+                keyReadFailed = true;
                 displayedApiKeyOrigin = null;
                 apiKeyField?.SetValueWithoutNotify(string.Empty);
                 apiKeyField?.SetEnabled(false);
                 bindLegacyApiKeyButton?.SetEnabled(false);
-                ShowRemoteKeyStorageError(error);
+                if (apiKeyField != null)
+                    apiKeyField.tooltip = "API key storage unavailable. Check the secure store and reopen connection settings to retry.";
+                displayedStore = HttpEndpointUtility.RemoteKeys;
+                displayedKeyRevision = displayedStore.Revision;
                 return;
             }
-            if (displayedApiKeyOrigin != origin)
+            if (apiKeyField != null)
+                apiKeyField.tooltip = "API key saved only for this server's scheme, host and port";
+            if (
+                displayedApiKeyOrigin != origin
+                || displayedStore != HttpEndpointUtility.RemoteKeys
+                || displayedKeyRevision != HttpEndpointUtility.RemoteKeys.Revision
+            )
             {
                 displayedApiKeyOrigin = origin;
                 apiKeyField?.SetValueWithoutNotify(key);
             }
             apiKeyField?.SetEnabled(allowed);
+            displayedStore = HttpEndpointUtility.RemoteKeys;
+            displayedKeyRevision = displayedStore.Revision;
             if (bindLegacyApiKeyButton != null)
             {
                 bool show = hasLegacy && string.IsNullOrEmpty(key);
@@ -1439,7 +1471,6 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                     RefreshApiKeyUi();
                     return;
                 }
-                apiKeyField?.SetValueWithoutNotify(HttpEndpointUtility.GetRemoteApiKey(HttpEndpointUtility.GetRemoteBaseUrl()));
                 RefreshApiKeyUi();
                 OnManualConfigUpdateRequested?.Invoke();
                 UpdateConnectionStatus();

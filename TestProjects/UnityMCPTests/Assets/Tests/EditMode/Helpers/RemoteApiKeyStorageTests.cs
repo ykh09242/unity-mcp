@@ -168,10 +168,12 @@ namespace MCPForUnityTests.Editor.Helpers
         internal bool FailWrites;
         internal bool FailDeletes;
         internal bool FailReads;
+        internal int Reads;
         internal string LastIdentifier;
 
         public bool TryGet(string id, out string key)
         {
+            Reads++;
             if (FailReads)
                 throw new InvalidOperationException("synthetic-sensitive-error");
             return Values.TryGetValue(id, out key);

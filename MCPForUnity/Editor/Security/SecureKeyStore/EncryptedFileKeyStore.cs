@@ -110,14 +110,31 @@ namespace MCPForUnity.Editor.Security
 
         // ---------- crypto ----------
 
+        private readonly object derivationLock = new object();
+        private byte[] cachedFingerprint;
+        private byte[] cachedMaterial;
+        internal int Derivations { get; private set; }
+
         private void DeriveKeys(out byte[] encKey, out byte[] macKey, bool create = true)
         {
             byte[] master = LoadOrCreate(Path.Combine(_dir, "secret.bin"), 32, create);
             byte[] salt = LoadOrCreate(Path.Combine(_dir, "salt.bin"), 16, create);
             string password = Convert.ToBase64String(master) + "|" + MachineId();
-            using (var kdf = new Rfc2898DeriveBytes(password, salt, Iterations, HashAlgorithmName.SHA256))
+            using var hash = SHA256.Create();
+            byte[] fingerprint = hash.ComputeHash(Concat(Encoding.UTF8.GetBytes(password), salt));
+            lock (derivationLock)
             {
-                byte[] material = kdf.GetBytes(64);
+                if (cachedFingerprint == null || !FixedTimeEquals(fingerprint, cachedFingerprint))
+                {
+                    using var kdf = new Rfc2898DeriveBytes(password, salt, Iterations, HashAlgorithmName.SHA256);
+                    byte[] next = kdf.GetBytes(64);
+                    if (cachedMaterial != null)
+                        Array.Clear(cachedMaterial, 0, cachedMaterial.Length);
+                    cachedMaterial = next;
+                    cachedFingerprint = fingerprint;
+                    Derivations++;
+                }
+                byte[] material = cachedMaterial;
                 encKey = new byte[32];
                 macKey = new byte[32];
                 Buffer.BlockCopy(material, 0, encKey, 0, 32);

@@ -40,6 +40,8 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.IsTrue(_store.Has("tripo"));
             Assert.IsTrue(_store.TryGet("tripo", out string v));
             Assert.AreEqual("tsk_secret_value_123", v);
+            Assert.IsTrue(_store.TryGet("tripo", out _));
+            Assert.AreEqual(1, _store.Derivations);
         }
 
         [Test]
