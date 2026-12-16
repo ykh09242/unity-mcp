@@ -264,3 +264,31 @@ async def test_rest_sizing_and_encoding_leave_loop_without_losing_headers(monkey
     result = await http_routes._command_response(payload, {header: "Editor"})
     assert result.status_code == 200 and result.headers[header] == "Editor"
     assert b"datadata" in result.body
+
+
+@pytest.mark.asyncio
+async def test_http_custom_response_adapter_runs_off_loop(monkeypatch):
+    from transport import unity_transport
+    from models import unity_response
+
+    monkeypatch.setattr(unity_transport.config, "http_remote_hosted", False)
+    monkeypatch.setattr(unity_transport, "_is_http_transport", lambda: True)
+    owner = threading.get_ident()
+    observed = []
+    original = unity_response.bound_response
+
+    def record(*args, **kwargs):
+        observed.append(threading.get_ident())
+        return original(*args, **kwargs)
+
+    data = [{"row": i} for i in range(10_000)]
+
+    async def receive(*_args, **_kwargs):
+        return {"success": True, "data": data}
+
+    monkeypatch.setattr(unity_transport.PluginHub, "send_command_for_instance", receive)
+    monkeypatch.setattr(unity_response, "bound_response", record)
+    await unity_transport.send_with_unity_instance(
+        None, "Editor@project", "custom", {}, _response_adapter=unity_response.extract_unity_result
+    )
+    assert observed and owner not in observed

@@ -214,7 +214,12 @@ async def send_with_unity_instance(
                 from services.test_selectors import normalize_requested_job
 
                 raw = normalize_requested_job(_public_response_value(raw), params)
-            return _observed_unity_response(raw, _response_adapter)
+            from services.tools.response_work import needs_response_worker, response_work
+
+            raw = _public_response_value(raw)
+            observe_native_result(raw)
+            adapt = _response_adapter or normalize_unity_response
+            return await response_work(lambda: adapt(raw), large=needs_response_worker(raw))
         except CredentialLeaseError:
             if transport_returned:
                 return _observed_unity_response(
