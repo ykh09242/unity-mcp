@@ -95,7 +95,7 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 string destination = AssetPathUtility.GetFullAssetPath(clipPath);
                 string Version(string file) => File.Exists(file) ? AtomicAssetFile.DigestFile(file) : null;
                 var version = (Version(destination), Version(destination + ".meta"));
-                var clip = new AnimationClip();
+                var clip = new AnimationClip { name = clipName };
                 try
                 {
                     clip.frameRate = fps;
@@ -135,11 +135,30 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                     }
                     if (!SpriteClipDefinition.IsWritable(clipName, clipPath, overwrite, diagnostics))
                         continue;
-                    // CreateAsset replaces an existing asset itself; deleting first left nothing at
-                    // the path when the replacement failed to be written. Reference equality, not a
-                    // null check: a failed replacement leaves the old asset loadable at the path.
-                    AssetDatabase.CreateAsset(clip, clipPath);
-                    if (AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath) != clip)
+                    if (existing is AnimationClip current)
+                    {
+                        // CreateAsset would detach every live motion referring to this clip.
+                        var backup = Object.Instantiate(current);
+                        backup.name = current.name;
+                        try
+                        {
+                            EditorUtility.CopySerialized(clip, current);
+                            EditorUtility.SetDirty(current);
+                            AssetDatabase.SaveAssetIfDirty(current);
+                        }
+                        catch
+                        {
+                            EditorUtility.CopySerialized(backup, current);
+                            throw;
+                        }
+                        finally
+                        {
+                            Object.DestroyImmediate(backup);
+                        }
+                    }
+                    else
+                        AssetDatabase.CreateAsset(clip, clipPath);
+                    if (AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath) != (existing != null ? existing : clip))
                     {
                         diagnostics.AddWarning(
                             "CLIP_WRITE_FAILED",

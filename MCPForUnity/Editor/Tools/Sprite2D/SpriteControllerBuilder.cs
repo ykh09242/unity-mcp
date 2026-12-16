@@ -16,11 +16,14 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             string full = AssetPathUtility.GetFullAssetPath(controllerPath);
             if (Directory.Exists(full) || Directory.Exists(full + ".meta") || (!File.Exists(full) && File.Exists(full + ".meta")))
                 return true;
-            return !overwrite
-                && (
-                    AssetPathUtility.IsAssetDestinationOccupied(controllerPath)
-                    || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(controllerPath, AssetPathToGUIDOptions.OnlyExistingAssets))
-                );
+            if (overwrite && File.Exists(full))
+                return AssetDatabase.LoadMainAssetAtPath(controllerPath) is not AnimatorController controller
+                    || AssetPathUtility.PendingAssetEdits(controller) != null
+                    || AssetDatabase.LoadAllAssetsAtPath(controllerPath).Any(asset => asset != null && EditorUtility.IsDirty(asset));
+            return (
+                AssetPathUtility.IsAssetDestinationOccupied(controllerPath)
+                || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(controllerPath, AssetPathToGUIDOptions.OnlyExistingAssets))
+            );
         }
 
         /// <summary>
@@ -149,8 +152,10 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 return default;
             }
 
-            // Not deleted here: CreateAnimatorControllerAtPath replaces the asset itself, and
-            // deleting first left a failed rebuild with no controller at all.
+            var original = AssetDatabase.LoadMainAssetAtPath(controllerPath);
+            string file = AssetPathUtility.GetFullAssetPath(controllerPath);
+            string Version(string path) => File.Exists(path) ? AtomicAssetFile.DigestFile(path) : null;
+            var expected = (Version(file), Version(file + ".meta"));
             if (DestinationOccupied(controllerPath, overwrite))
             {
                 diagnostics.AddError("CONTROLLER_EXISTS", $"An asset already exists at '{controllerPath}'.", "Set overwrite=true to replace it.");
@@ -160,14 +165,16 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             using var folders = new AssetFolderScope();
             folders.EnsureParentDirectory(controllerPath);
 
-            if (DestinationOccupied(controllerPath, overwrite))
+            if (
+                DestinationOccupied(controllerPath, overwrite)
+                || original != AssetDatabase.LoadMainAssetAtPath(controllerPath)
+                || expected != (Version(file), Version(file + ".meta"))
+            )
             {
                 diagnostics.AddError("CONTROLLER_EXISTS", $"Destination '{controllerPath}' became occupied.");
                 return default;
             }
-            var controller = AnimatorController.CreateAnimatorControllerAtPath(controllerPath);
-            // Reference equality, not a null check: a replacement that failed leaves the old
-            // asset loadable at the same path.
+            var controller = original as AnimatorController ?? AnimatorController.CreateAnimatorControllerAtPath(controllerPath);
             if (controller == null || AssetDatabase.LoadAssetAtPath<AnimatorController>(controllerPath) != controller)
             {
                 diagnostics.AddError(
@@ -177,186 +184,269 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 );
                 return default;
             }
-            var rootSM = controller.layers[0].stateMachine;
-            // Every transition below gets duration 0: sprite keys are object references, which
-            // cannot blend, so a blend time would only delay the visible sprite change.
+            var priorLayers = controller.layers;
+            var priorParameters = controller.parameters;
+            var retained = original == null ? null : new HashSet<Object>(AssetDatabase.LoadAllAssetsAtPath(controllerPath));
+            var oldGraph = original == null ? null : OwnedGraph(controller);
+            try
+            {
+                if (original != null)
+                {
+                    controller.parameters = System.Array.Empty<AnimatorControllerParameter>();
+                    controller.layers = System.Array.Empty<AnimatorControllerLayer>();
+                    controller.AddLayer("Base Layer");
+                }
+                PopulateGraph();
+                EditorUtility.SetDirty(controller);
+                AssetDatabase.SaveAssetIfDirty(controller);
+            }
+            catch
+            {
+                if (original != null)
+                {
+                    var added = OwnedGraph(controller).Where(item => !retained.Contains(item)).ToArray();
+                    controller.layers = priorLayers;
+                    controller.parameters = priorParameters;
+                    RemoveGraph(controller, added);
+                }
+                throw;
+            }
+            // Old layers stay recoverable until the replacement has been saved.
+            if (oldGraph != null)
+            {
+                oldGraph.ExceptWith(OwnedGraph(controller));
+                Animation.ControllerBlendTrees.KeepSharedTrees(controller, oldGraph);
+                RemoveGraph(controller, oldGraph);
+            }
+            folders.Complete();
+            return (controllerPath, controller.layers[0].stateMachine.states.Length);
 
-            // ── Parameters ──────────────────────────────────────────────────
+            void PopulateGraph()
+            {
+                var rootSM = controller.layers[0].stateMachine;
+                // Every transition below gets duration 0: sprite keys are object references, which
+                // cannot blend, so a blend time would only delay the visible sprite change.
 
-            var locomotionPairs = entries.Where(e => e.entry.Category == SpriteAnimCategory.Locomotion).ToList();
-            if (locomotionPairs.Count > 0)
-                controller.AddParameter("Speed", AnimatorControllerParameterType.Float);
+                // ── Parameters ──────────────────────────────────────────────────
 
-            var triggerNames = entries
-                .Where(e =>
-                    !string.IsNullOrEmpty(e.entry.TriggerName)
-                    && (
+                var locomotionPairs = entries.Where(e => e.entry.Category == SpriteAnimCategory.Locomotion).ToList();
+                if (locomotionPairs.Count > 0)
+                    controller.AddParameter("Speed", AnimatorControllerParameterType.Float);
+
+                var triggerNames = entries
+                    .Where(e =>
+                        !string.IsNullOrEmpty(e.entry.TriggerName)
+                        && (
+                            e.entry.Category == SpriteAnimCategory.Combat
+                            || e.entry.Category == SpriteAnimCategory.Jump
+                            || e.entry.Category == SpriteAnimCategory.Object
+                        )
+                    )
+                    .Select(e => e.entry.TriggerName)
+                    .Distinct();
+                foreach (var t in triggerNames)
+                    controller.AddParameter(t, AnimatorControllerParameterType.Trigger);
+
+                // ── Idle state ────────────────────────────────────────────────────
+
+                var idlePairs = entries.Where(e => e.entry.Category == SpriteAnimCategory.Idle).ToList();
+                AnimatorState idleState = null;
+                if (idlePairs.Count > 0)
+                {
+                    idleState = rootSM.AddState("Idle");
+                    idleState.motion = idlePairs[0].clip;
+                    rootSM.defaultState = idleState;
+                }
+                // There is one Idle state, so a second idle clip is left out of the controller.
+                foreach (var extra in idlePairs.Skip(1))
+                    diagnostics.AddWarning(
+                        "IDLE_CLIP_UNUSED",
+                        $"Clip '{extra.entry.ClipName}' is also an idle clip, and the one Idle state plays '{idlePairs[0].entry.ClipName}', so '{extra.entry.ClipName}' got no state.",
+                        "Rename it to include an action word such as attack, jump or hurt, and neither idle nor stand, then rebuild with overwrite=true.",
+                        "Put it in its own controller."
+                    );
+
+                // ── Locomotion ────────────────────────────────────────────────────
+
+                AnimatorState locomotionState = null;
+                if (locomotionPairs.Count > 0)
+                {
+                    if (locomotionPairs.Count == 1)
+                    {
+                        var locoState = rootSM.AddState(locomotionPairs[0].entry.ClipName);
+                        locoState.motion = locomotionPairs[0].clip;
+                        locomotionState = locoState;
+                        if (rootSM.defaultState == null)
+                            rootSM.defaultState = locoState;
+                        if (idleState != null)
+                        {
+                            var t1 = idleState.AddTransition(locoState);
+                            t1.AddCondition(AnimatorConditionMode.Greater, 0.1f, "Speed");
+                            t1.hasExitTime = false;
+                            t1.duration = 0f;
+                            var t2 = locoState.AddTransition(idleState);
+                            t2.AddCondition(AnimatorConditionMode.Less, 0.1f, "Speed");
+                            t2.hasExitTime = false;
+                            t2.duration = 0f;
+                        }
+                    }
+                    else
+                    {
+                        var blendState = rootSM.AddState("Locomotion");
+                        var blendTree = new BlendTree
+                        {
+                            name = "LocomotionTree",
+                            blendType = BlendTreeType.Simple1D,
+                            blendParameter = "Speed",
+                        };
+                        // Off, or Unity silently redistributes the thresholds and the BlendValues
+                        // below never reach the asset - measured live: walk/run wrote 1/2, read back 0/1.
+                        blendTree.useAutomaticThresholds = false;
+                        AssetDatabase.AddObjectToAsset(blendTree, controllerPath);
+
+                        foreach (var pair in locomotionPairs.OrderBy(p => p.entry.BlendValue))
+                            blendTree.AddChild(pair.clip, pair.entry.BlendValue);
+
+                        blendState.motion = blendTree;
+                        locomotionState = blendState;
+                        if (rootSM.defaultState == null)
+                            rootSM.defaultState = blendState;
+
+                        if (idleState != null)
+                        {
+                            var t1 = idleState.AddTransition(blendState);
+                            t1.AddCondition(AnimatorConditionMode.Greater, 0.1f, "Speed");
+                            t1.hasExitTime = false;
+                            t1.duration = 0f;
+                            var t2 = blendState.AddTransition(idleState);
+                            t2.AddCondition(AnimatorConditionMode.Less, 0.1f, "Speed");
+                            t2.hasExitTime = false;
+                            t2.duration = 0f;
+                        }
+                    }
+                }
+
+                // ── Trigger states (combat, jump, object) ─────────────────────────
+
+                var triggerPairs = entries
+                    .Where(e =>
                         e.entry.Category == SpriteAnimCategory.Combat
                         || e.entry.Category == SpriteAnimCategory.Jump
                         || e.entry.Category == SpriteAnimCategory.Object
                     )
-                )
-                .Select(e => e.entry.TriggerName)
-                .Distinct();
-            foreach (var t in triggerNames)
-                controller.AddParameter(t, AnimatorControllerParameterType.Trigger);
+                    .ToList();
 
-            // ── Idle state ────────────────────────────────────────────────────
-
-            var idlePairs = entries.Where(e => e.entry.Category == SpriteAnimCategory.Idle).ToList();
-            AnimatorState idleState = null;
-            if (idlePairs.Count > 0)
-            {
-                idleState = rootSM.AddState("Idle");
-                idleState.motion = idlePairs[0].clip;
-                rootSM.defaultState = idleState;
-            }
-            // There is one Idle state, so a second idle clip is left out of the controller.
-            foreach (var extra in idlePairs.Skip(1))
-                diagnostics.AddWarning(
-                    "IDLE_CLIP_UNUSED",
-                    $"Clip '{extra.entry.ClipName}' is also an idle clip, and the one Idle state plays '{idlePairs[0].entry.ClipName}', so '{extra.entry.ClipName}' got no state.",
-                    "Rename it to include an action word such as attack, jump or hurt, and neither idle nor stand, then rebuild with overwrite=true.",
-                    "Put it in its own controller."
-                );
-
-            // ── Locomotion ────────────────────────────────────────────────────
-
-            AnimatorState locomotionState = null;
-            if (locomotionPairs.Count > 0)
-            {
-                if (locomotionPairs.Count == 1)
+                // Trigger -> the clip whose state it enters. Two Any State transitions on one trigger
+                // always resolve to the same one, so the second could never fire and is not built;
+                // its clip keeps a state, with its exit, for a script to play.
+                var triggerOwners = new Dictionary<string, string>();
+                foreach (var pair in triggerPairs)
                 {
-                    var locoState = rootSM.AddState(locomotionPairs[0].entry.ClipName);
-                    locoState.motion = locomotionPairs[0].clip;
-                    locomotionState = locoState;
-                    if (rootSM.defaultState == null)
-                        rootSM.defaultState = locoState;
-                    if (idleState != null)
+                    var state = rootSM.AddState(pair.entry.ClipName);
+                    state.motion = pair.clip;
+
+                    string trigger = pair.entry.TriggerName ?? pair.entry.ClipName;
+
+                    if (triggerOwners.TryGetValue(trigger, out string owner))
                     {
-                        var t1 = idleState.AddTransition(locoState);
-                        t1.AddCondition(AnimatorConditionMode.Greater, 0.1f, "Speed");
-                        t1.hasExitTime = false;
-                        t1.duration = 0f;
-                        var t2 = locoState.AddTransition(idleState);
-                        t2.AddCondition(AnimatorConditionMode.Less, 0.1f, "Speed");
-                        t2.hasExitTime = false;
-                        t2.duration = 0f;
+                        diagnostics.AddWarning(
+                            "TRIGGER_SHARED",
+                            $"Clips '{owner}' and '{pair.entry.ClipName}' share the trigger '{trigger}', which plays '{owner}': no transition leads to '{pair.entry.ClipName}', so it plays only from a script.",
+                            "Give each clip its own action word (attack, slash and punch are three different triggers), then rebuild with overwrite=true."
+                        );
+                    }
+                    else
+                    {
+                        triggerOwners.Add(trigger, pair.entry.ClipName);
+                        var tr = rootSM.AddAnyStateTransition(state);
+                        tr.AddCondition(AnimatorConditionMode.If, 0, trigger);
+                        tr.hasExitTime = false;
+                        tr.duration = 0f;
+                        // On, a repeated trigger restarts the clip. Off, Unity would leave that trigger
+                        // set, and it would replay the state as soon as the Animator left it.
+                        tr.canTransitionToSelf = true;
+                    }
+
+                    // A one-shot state hands control back to idle, else locomotion. With
+                    // neither, the default is another one-shot, and exiting into it would
+                    // just chain one stuck state into the next. A death gets no exit and holds
+                    // its last frame; a trigger the game fires still leaves it, from Any State.
+                    var exitTarget = idleState != null ? idleState : locomotionState;
+                    if (exitTarget != null && !pair.entry.Loop && !pair.entry.Terminal)
+                    {
+                        var exitTr = state.AddTransition(exitTarget);
+                        exitTr.hasExitTime = true;
+                        exitTr.exitTime = 1f;
+                        exitTr.hasFixedDuration = false;
+                        exitTr.duration = 0f;
                     }
                 }
-                else
+
+                // ── Generic / single animation ───────────────────────────────────────
+
+                foreach (var pair in entries.Where(e => e.entry.Category == SpriteAnimCategory.Generic))
                 {
-                    var blendState = rootSM.AddState("Locomotion");
-                    var blendTree = new BlendTree
-                    {
-                        name = "LocomotionTree",
-                        blendType = BlendTreeType.Simple1D,
-                        blendParameter = "Speed",
-                    };
-                    // Off, or Unity silently redistributes the thresholds and the BlendValues
-                    // below never reach the asset - measured live: walk/run wrote 1/2, read back 0/1.
-                    blendTree.useAutomaticThresholds = false;
-                    AssetDatabase.AddObjectToAsset(blendTree, controllerPath);
-
-                    foreach (var pair in locomotionPairs.OrderBy(p => p.entry.BlendValue))
-                        blendTree.AddChild(pair.clip, pair.entry.BlendValue);
-
-                    blendState.motion = blendTree;
-                    locomotionState = blendState;
+                    var state = rootSM.AddState(pair.entry.ClipName);
+                    state.motion = pair.clip;
                     if (rootSM.defaultState == null)
-                        rootSM.defaultState = blendState;
+                        rootSM.defaultState = state;
+                    if (rootSM.defaultState != state)
+                        diagnostics.AddWarning(
+                            "STATE_UNREACHABLE",
+                            $"Clip '{pair.entry.ClipName}' matches no action word, so no transition leads to its state: it plays only from a script, or after you rename the clip to an action word.",
+                            "Rename the clip to include an action word such as attack, jump or hurt, then rebuild with overwrite=true."
+                        );
+                }
+            }
+        }
 
-                    if (idleState != null)
+        private static HashSet<Object> OwnedGraph(AnimatorController controller)
+        {
+            var graph = new HashSet<Object>();
+            string owner = AssetDatabase.GetAssetPath(controller);
+            void Visit(Object item)
+            {
+                if (item == null || AssetDatabase.GetAssetPath(item) != owner || !graph.Add(item))
+                    return;
+                if (item is AnimatorStateMachine machine)
+                {
+                    foreach (var child in machine.states)
+                        Visit(child.state);
+                    foreach (var child in machine.stateMachines)
                     {
-                        var t1 = idleState.AddTransition(blendState);
-                        t1.AddCondition(AnimatorConditionMode.Greater, 0.1f, "Speed");
-                        t1.hasExitTime = false;
-                        t1.duration = 0f;
-                        var t2 = blendState.AddTransition(idleState);
-                        t2.AddCondition(AnimatorConditionMode.Less, 0.1f, "Speed");
-                        t2.hasExitTime = false;
-                        t2.duration = 0f;
+                        Visit(child.stateMachine);
+                        foreach (var transition in machine.GetStateMachineTransitions(child.stateMachine))
+                            Visit(transition);
                     }
+                    foreach (var transition in machine.anyStateTransitions)
+                        Visit(transition);
+                    foreach (var transition in machine.entryTransitions)
+                        Visit(transition);
                 }
-            }
-
-            // ── Trigger states (combat, jump, object) ─────────────────────────
-
-            var triggerPairs = entries
-                .Where(e =>
-                    e.entry.Category == SpriteAnimCategory.Combat
-                    || e.entry.Category == SpriteAnimCategory.Jump
-                    || e.entry.Category == SpriteAnimCategory.Object
-                )
-                .ToList();
-
-            // Trigger -> the clip whose state it enters. Two Any State transitions on one trigger
-            // always resolve to the same one, so the second could never fire and is not built;
-            // its clip keeps a state, with its exit, for a script to play.
-            var triggerOwners = new Dictionary<string, string>();
-            foreach (var pair in triggerPairs)
-            {
-                var state = rootSM.AddState(pair.entry.ClipName);
-                state.motion = pair.clip;
-
-                string trigger = pair.entry.TriggerName ?? pair.entry.ClipName;
-
-                if (triggerOwners.TryGetValue(trigger, out string owner))
+                else if (item is AnimatorState state)
                 {
-                    diagnostics.AddWarning(
-                        "TRIGGER_SHARED",
-                        $"Clips '{owner}' and '{pair.entry.ClipName}' share the trigger '{trigger}', which plays '{owner}': no transition leads to '{pair.entry.ClipName}', so it plays only from a script.",
-                        "Give each clip its own action word (attack, slash and punch are three different triggers), then rebuild with overwrite=true."
-                    );
+                    foreach (var transition in state.transitions)
+                        Visit(transition);
+                    if (state.motion is BlendTree tree)
+                        Visit(tree);
                 }
-                else
-                {
-                    triggerOwners.Add(trigger, pair.entry.ClipName);
-                    var tr = rootSM.AddAnyStateTransition(state);
-                    tr.AddCondition(AnimatorConditionMode.If, 0, trigger);
-                    tr.hasExitTime = false;
-                    tr.duration = 0f;
-                    // On, a repeated trigger restarts the clip. Off, Unity would leave that trigger
-                    // set, and it would replay the state as soon as the Animator left it.
-                    tr.canTransitionToSelf = true;
-                }
-
-                // A one-shot state hands control back to idle, else locomotion. With
-                // neither, the default is another one-shot, and exiting into it would
-                // just chain one stuck state into the next. A death gets no exit and holds
-                // its last frame; a trigger the game fires still leaves it, from Any State.
-                var exitTarget = idleState != null ? idleState : locomotionState;
-                if (exitTarget != null && !pair.entry.Loop && !pair.entry.Terminal)
-                {
-                    var exitTr = state.AddTransition(exitTarget);
-                    exitTr.hasExitTime = true;
-                    exitTr.exitTime = 1f;
-                    exitTr.hasFixedDuration = false;
-                    exitTr.duration = 0f;
-                }
+                else if (item is BlendTree blend)
+                    foreach (var child in blend.children)
+                        if (child.motion is BlendTree nested)
+                            Visit(nested);
             }
+            foreach (var layer in controller.layers)
+                Visit(layer.stateMachine);
+            return graph;
+        }
 
-            // ── Generic / single animation ───────────────────────────────────────
-
-            foreach (var pair in entries.Where(e => e.entry.Category == SpriteAnimCategory.Generic))
-            {
-                var state = rootSM.AddState(pair.entry.ClipName);
-                state.motion = pair.clip;
-                if (rootSM.defaultState == null)
-                    rootSM.defaultState = state;
-                if (rootSM.defaultState != state)
-                    diagnostics.AddWarning(
-                        "STATE_UNREACHABLE",
-                        $"Clip '{pair.entry.ClipName}' matches no action word, so no transition leads to its state: it plays only from a script, or after you rename the clip to an action word.",
-                        "Rename the clip to include an action word such as attack, jump or hurt, then rebuild with overwrite=true."
-                    );
-            }
-
+        private static void RemoveGraph(AnimatorController controller, IEnumerable<Object> graph)
+        {
+            foreach (Object item in graph)
+                if (item != null)
+                    Object.DestroyImmediate(item, true);
             EditorUtility.SetDirty(controller);
             AssetDatabase.SaveAssetIfDirty(controller);
-            folders.Complete();
-
-            return (controllerPath, rootSM.states.Length);
         }
     }
 }

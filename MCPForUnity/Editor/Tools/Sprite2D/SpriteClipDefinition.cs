@@ -56,6 +56,19 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 return false;
             }
             if (
+                overwrite
+                && File.Exists(fullPath)
+                && (AssetDatabase.LoadMainAssetAtPath(path) is not UnityEngine.AnimationClip clip || AssetPathUtility.PendingAssetEdits(clip) != null)
+            )
+            {
+                diagnostics.AddWarning(
+                    "CLIP_DESTINATION_CONFLICT",
+                    $"Clip '{name}': type conflict or unsaved edits at '{path}' - skipped.",
+                    "Resolve the destination before retrying."
+                );
+                return false;
+            }
+            if (
                 !overwrite
                 && (
                     File.Exists(fullPath)

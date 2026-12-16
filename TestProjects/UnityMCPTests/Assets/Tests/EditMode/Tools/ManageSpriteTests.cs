@@ -1818,6 +1818,11 @@ namespace MCPForUnityTests.Editor.Tools
             AssetDatabase.CreateAsset(sentinel, $"{TempRoot}/walk.anim");
             AssetDatabase.SaveAssets();
 
+            string guid = AssetDatabase.AssetPathToGUID($"{TempRoot}/walk.anim");
+            var peer = AnimatorController.CreateAnimatorControllerAtPath($"{TempRoot}/Peer.controller");
+            var state = peer.layers[0].stateMachine.AddState("Walk");
+            state.motion = sentinel;
+            AssetDatabase.SaveAssets();
             var result = Run(
                 new JObject
                 {
@@ -1831,6 +1836,10 @@ namespace MCPForUnityTests.Editor.Tools
 
             Assert.AreEqual(1, result.Value<int>("clip_count"));
             var after = AssetDatabase.LoadAssetAtPath<AnimationClip>($"{TempRoot}/walk.anim");
+            Assert.IsTrue(sentinel != null && sentinel == after, "The loaded clip must retain its native identity");
+            Assert.IsTrue(state.motion != null && state.motion == after, "The peer must still reference the clip");
+            Assert.That(File.ReadAllText($"{TempRoot}/Peer.controller"), Does.Contain(guid));
+            Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID($"{TempRoot}/walk.anim"));
             Assert.AreEqual(12f, after.frameRate, "an authorised overwrite must actually replace it");
         }
 
@@ -2312,6 +2321,21 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void SetupController_RebuildKeepsSharedBlendTree()
+        {
+            var clips = BuildClips("sharedLocomotion", "walk", "run");
+            Assert.IsTrue(SetupController(clips).Value<bool>("success"));
+            string path = $"{TempRoot}/Hero.controller";
+            var old = AssetDatabase.LoadAllAssetsAtPath(path).OfType<BlendTree>().Single();
+            var peer = AnimatorController.CreateAnimatorControllerAtPath($"{TempRoot}/TreePeer.controller");
+            var state = peer.layers[0].stateMachine.AddState("Other");
+            state.motion = old;
+            AssetDatabase.SaveAssets();
+            Assert.IsTrue(SetupController(clips, true).Value<bool>("success"));
+            Assert.IsTrue(old != null && old == state.motion);
+        }
+
+        [Test]
         public void SetupController_ExistingControllerWithOverwrite_Replaces()
         {
             var clips = BuildClips("overwrite", "idle", "walk");
@@ -2323,14 +2347,48 @@ namespace MCPForUnityTests.Editor.Tools
             first.AddParameter("SentinelFromFirstBuild", AnimatorControllerParameterType.Bool);
             AssetDatabase.SaveAssets();
 
-            Assert.IsTrue(SetupController(clips, overwrite: true).Value<bool>("success"));
+            string guid = AssetDatabase.AssetPathToGUID(ctrlPath);
+            var root = new GameObject("Loaded");
+            try
+            {
+                var animator = root.AddComponent<Animator>();
+                animator.runtimeAnimatorController = first;
+                var prefab = PrefabUtility.SaveAsPrefabAsset(root, $"{TempRoot}/Loaded.prefab");
+                int count = AssetDatabase.LoadAllAssetsAtPath(ctrlPath).Length;
+                for (int i = 0; i < 2; i++)
+                {
+                    var result = SetupController(clips, overwrite: true);
+                    Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                    Assert.AreSame(first, animator.runtimeAnimatorController);
+                    Assert.AreSame(first, prefab.GetComponent<Animator>().runtimeAnimatorController);
+                    Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(ctrlPath));
+                    Assert.AreEqual(count, AssetDatabase.LoadAllAssetsAtPath(ctrlPath).Length);
+                }
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(root);
+            }
 
             var second = AssetDatabase.LoadAssetAtPath<AnimatorController>(ctrlPath);
             Assert.That(
                 second.parameters.Select(p => p.name),
                 Has.No.Member("SentinelFromFirstBuild"),
-                "an authorised overwrite must build a new controller, not reuse the old one"
+                "An overwrite replaces the state graph while retaining the controller."
             );
+        }
+
+        [Test]
+        public void PendingControllerEditsPreventOverwrite()
+        {
+            var clips = BuildClips("pending", "idle");
+            Assert.IsTrue(SetupController(clips).Value<bool>("success"));
+            string path = $"{TempRoot}/Hero.controller";
+            var controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(path);
+            controller.AddParameter("Unsaved", AnimatorControllerParameterType.Float);
+            EditorUtility.SetDirty(controller);
+            Assert.IsFalse(SetupController(clips, overwrite: true).Value<bool>("success"));
+            Assert.AreEqual("Unsaved", controller.parameters.Last().name);
         }
 
         [Test]
