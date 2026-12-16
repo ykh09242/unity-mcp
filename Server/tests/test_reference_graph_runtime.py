@@ -485,3 +485,15 @@ def test_empty_runtime_does_not_rebuild_the_key_catalog(capture, monkeypatch):
         assert not db.execute("SELECT ready FROM graph_admission").fetchone()[0]
     workspace.finish_admission("worker")
     assert seen
+
+
+@pytest.mark.parametrize("state", ["stopped", "interrupted", "storage_backpressure"])
+def test_final_runtime_state_survives_stale_page_and_accepts_queued_events(capture, state):
+    workspace, runtime, identity = capture
+    stopped = {**page([], 0, state), "stop_reason": "stopped_by_user", "has_more": True}
+    runtime.ingest(identity, 0, stopped)
+    runtime.ingest(identity, 0, page([], 0))
+    runtime.ingest(identity, 0, page([event()], 100))
+    actual = RuntimeObservations(GraphWorkspace(workspace.store)).status(identity)
+    assert actual["state"] == state and actual["metadata"]["stop_reason"] == "stopped_by_user"
+    assert (actual["events"], actual["offset"]) == (1, 100)

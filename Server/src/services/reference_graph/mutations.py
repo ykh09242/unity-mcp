@@ -204,9 +204,18 @@ class MutationReceipts:
                 )
             ]
 
-    def events(self, identity, changes, epoch, after):
+    def events(self, identity, changes, epoch, after, *, expected=None):
         with self.store._connect(write=True) as connection:
-            self._row(connection, identity)
+            current = self._row(connection, identity)
+            position = json.loads(current["checkpoint"])
+            if (
+                current["state"] != "pending"
+                or expected is not None
+                and position != expected
+                or position["epoch"] != epoch
+                or after <= position["after"]
+            ):
+                raise RevisionConflict("Mutation journal advanced during import verification")
             connection.executemany(
                 "INSERT OR REPLACE INTO graph_mutation_events VALUES (?,?,?)",
                 (
@@ -296,7 +305,8 @@ class MutationReceipts:
         """Repair only mismatching imported targets, including legacy stamps."""
         with self.store._connect(write=True) as connection:
             self._require_token(connection, token)
-            self._row(connection, identity)
+            if self._row(connection, identity)["state"] == "synchronized":
+                raise RevisionConflict("Mutation receipt already synchronized")
             changed = False
             for probe in probes:
                 if probe.get("present") and not probe.get("folder"):
@@ -325,7 +335,8 @@ class MutationReceipts:
         with self.store._connect(write=True) as connection:
             actual = self._require_token(connection, token)
             key = _json({**native, "graph_revision": revision, "admission": actual})
-            self._row(connection, identity)
+            if self._row(connection, identity)["state"] == "synchronized":
+                raise RevisionConflict("Mutation receipt already synchronized")
             row = connection.execute(
                 "SELECT checkpoint,after_path FROM graph_mutation_validation WHERE receipt=?",
                 (identity,),

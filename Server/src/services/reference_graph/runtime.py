@@ -253,6 +253,14 @@ class RuntimeObservations:
                 for key in ("build", "runtime_session", "playing")
             ):
                 raise RevisionConflict("Runtime capture identity changed; start a separate capture")
+            # A final native state can precede its last page of queued events.
+            # Continue importing those rows without reopening the session.
+            state = page.get("state", "unknown")
+            if session["state"] not in ("starting", "active", "finishing", "unknown"):
+                state = session["state"]
+                metadata = previous
+            elif session["state"] == "finishing" and state in ("starting", "active", "unknown"):
+                state, metadata = session["state"], previous
             if session["offset"] != after:
                 if session["offset"] == page["next_offset"]:
                     return self.status(identity)
@@ -403,7 +411,7 @@ class RuntimeObservations:
             connection.execute(
                 "UPDATE graph_runtime_sessions SET state=?,offset=?,metadata=?,accepted=?,sequence=? WHERE id=?",
                 (
-                    page.get("state", "unknown"),
+                    state,
                     page["next_offset"],
                     _json(metadata),
                     accepted,

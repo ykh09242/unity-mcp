@@ -76,7 +76,9 @@ async def step(entry, receipts, identity):
             )
             if following <= position["after"]:
                 raise RevisionConflict("Import journal did not advance")
-            await drained_thread(receipts.events, identity, changes, page["epoch"], following)
+            await drained_thread(
+                receipts.events, identity, changes, page["epoch"], following, expected=position
+            )
             position = {"epoch": page["epoch"], "after": following}
             await entry.check()
             if position["after"] < editor["revision"]:

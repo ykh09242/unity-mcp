@@ -1807,3 +1807,20 @@ def test_target_validation_ignores_unrelated_receipts_at_same_path(graph):
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(w.store, "_connect", bounded)
         assert r.check_targets(receipt, [probe()], replacement_epoch=True) == "awaiting_collection"
+
+
+def test_delayed_import_page_cannot_change_newer_checkpoint_or_finished_receipt(graph):
+    workspace, receipts = graph
+    identity = begin(receipts)
+    receipts.finish(identity, "accepted", "tool_response")
+    old = receipts.read(identity)["checkpoint"]
+    receipts.events(identity, [{"path": PATH, "revision": 4}], "epoch", 4, expected=old)
+    with pytest.raises(RevisionConflict):
+        receipts.events(identity, [{"path": PATH, "revision": 3}], "epoch", 5, expected=old)
+    latest = receipts.read(identity)["checkpoint"]
+    receipts.complete(
+        identity, {"epoch": "epoch", "revision": 4}, workspace.store.status()["revision"]
+    )
+    with pytest.raises(RevisionConflict):
+        receipts.events(identity, [], "epoch", 6, expected=latest)
+    assert receipts.read(identity)["checkpoint"] == latest
