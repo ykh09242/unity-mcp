@@ -104,3 +104,68 @@ def test_proof_marker_sql_work_does_not_recount_accumulated_evidence(tmp_path):
             print(f"proof marker rows={count} vm_steps={steps}")
         assert samples[1] <= samples[0] * 2
         assert samples[1] < 100
+
+
+def test_runtime_upgrade_and_target_lookup_stay_owner_bounded(tmp_path):
+    from services.reference_graph.mutation_capture import missing_version
+
+    store = GraphStore.open(tmp_path, GraphScope("user", "editor", "project"))
+    workspace = GraphWorkspace(store)
+    with store._connect(write=True) as db:
+        db.executemany(
+            "INSERT INTO graph_assets VALUES (?,?,'{}','',0)",
+            ((str(i), str(i)) for i in range(10000)),
+        )
+        db.execute("INSERT INTO graph_collected_versions SELECT guid,'{}' FROM graph_assets")
+        db.execute(
+            "INSERT INTO edges SELECT guid,'asset:'||guid,'unity',guid,'ref','{}' FROM graph_assets"
+        )
+        db.execute("CREATE TEMP TABLE new_mutation_owners(owner TEXT PRIMARY KEY) WITHOUT ROWID")
+        db.execute(
+            "INSERT INTO new_mutation_owners SELECT 'asset:'||guid FROM graph_assets LIMIT 32"
+        )
+        result, steps, statements = measure(db, lambda: missing_version(db))
+        assert result is None and steps < 2000
+        assert "SCAN o" in " ".join(r[3] for r in db.execute("EXPLAIN QUERY PLAN " + statements[0]))
+        db.execute("DELETE FROM graph_collected_versions WHERE guid='0'")
+        assert missing_version(db)
+        db.execute("UPDATE graph_assets SET dirty=1 WHERE guid='0'")
+        assert not missing_version(db)
+    for stage in ("initial", "runtime", "legacy", "reopened"):
+        if stage == "runtime":
+            RuntimeObservations(workspace)
+        if stage == "reopened":
+            GraphWorkspace(store)
+        with store._connect(write=True) as db:
+            if stage == "legacy":
+                db.execute("DROP INDEX edges_provider")
+                db.execute("CREATE INDEX edges_provider ON edges(provider,id)")
+            elif stage != "initial":
+                assert [r[2] for r in db.execute("PRAGMA index_info(edges_provider)")] == [
+                    "provider",
+                    "owner",
+                ]
+                assert (
+                    "edges_provider"
+                    in db.execute(
+                        "EXPLAIN QUERY PLAN SELECT rowid FROM edges WHERE provider='runtime:test' LIMIT 10"
+                    ).fetchone()[3]
+                )
+            db.execute(
+                "INSERT OR REPLACE INTO observations VALUES('asset:1','unity','f',1,'pending',NULL)"
+            )
+            db.execute("INSERT OR REPLACE INTO edges VALUES('1','asset:1','unity','1','ref','{}')")
+            result, steps, statements = measure(
+                db,
+                lambda: workspace._publish(
+                    db,
+                    "asset:1",
+                    "unity",
+                    1,
+                    SimpleNamespace(edges=[], unresolved=[], coverage="direct"),
+                ),
+            )
+            assert result and steps < 1500, (stage, steps)
+            deletion = next(q for q in statements if q.startswith("DELETE FROM edges WHERE owner="))
+            assert "edges_outgoing" in db.execute("EXPLAIN QUERY PLAN " + deletion).fetchone()[3]
+            assert db.execute("SELECT count(*) FROM edges").fetchone()[0] == 9999

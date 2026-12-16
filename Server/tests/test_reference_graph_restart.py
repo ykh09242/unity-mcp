@@ -560,3 +560,56 @@ def test_legacy_unowned_scope_never_silently_broadens_policy(tmp_path, old_first
             "Assets/Private/x.asset"
         )
     assert copy.is_file()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_index", [False, True])
+async def test_restart_reuse_only_visits_proved_assets(tmp_path, legacy_index, monkeypatch):
+    from contextlib import contextmanager
+
+    old = open_workspace(tmp_path, GraphScope("alice", "first", "project"))
+    editor = VersionedEditor()
+    editor.add(1, "Assets/Stable.txt")
+    assert await Reconciler(old, editor, allowed).reconcile()
+    with old.store._connect(write=True) as db:
+        db.executemany(
+            "INSERT INTO edges VALUES(?,?,'unity','x','ref','{}')",
+            ((str(i), str(i)) for i in range(10000)),
+        )
+        if legacy_index:
+            db.execute("CREATE INDEX edges_provider ON edges(provider,id)")
+    new = open_workspace(tmp_path, GraphScope("alice", "second", "project"))
+    editor.instance, editor.epoch, editor.snapshot = "second", "two", None
+    engine = Reconciler(new, editor, allowed)
+    assert new.acquire(engine.worker)
+    try:
+        status = await editor("status")
+        engine.progress = {"editor": status}
+        await engine._ignore_rules(status)
+        await engine._census(status, force=True)
+        proofs = (await editor("probe", paths=["Assets/Stable.txt"]))["targets"]
+        with new.store._connect(write=True) as db:
+            db.executemany(
+                "INSERT INTO graph_assets VALUES (?,?,'{}','',1)",
+                ((str(i), str(i)) for i in range(10000)),
+            )
+        steps = []
+        write = new._write
+
+        @contextmanager
+        def counted(*args, **kwargs):
+            with write(*args, **kwargs) as db:
+                db.set_progress_handler(lambda: steps.append(1) or 0, 100)
+                try:
+                    yield db
+                finally:
+                    db.set_progress_handler(None, 0)
+
+        monkeypatch.setattr(new, "_write", counted)
+        result = reuse_assets(
+            new, engine.worker, "first", proofs, CollectionBudget(CollectionLimits())
+        )
+        assert list(result) == [proofs[0]["guid"]]
+        assert len(steps) < 200
+    finally:
+        new.release(engine.worker)

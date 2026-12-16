@@ -27,6 +27,14 @@ ROWS = 128
 MEMBERS = "(SELECT ?1 UNION ALL SELECT batch FROM graph_mutation_batches WHERE receipt=?1)"
 
 
+def missing_version(reader):
+    """Look up the bounded target set even when almost every asset is clean."""
+    return reader.execute(
+        "SELECT 1 FROM new_mutation_owners o CROSS JOIN graph_assets a ON a.guid=substr(o.owner,7) "
+        "LEFT JOIN graph_collected_versions v ON v.guid=a.guid WHERE a.dirty=0 AND v.guid IS NULL LIMIT 1"
+    ).fetchone()
+
+
 def initialize(db):
     db.execute(
         "CREATE TABLE IF NOT EXISTS graph_mutation_batches(receipt TEXT NOT NULL,batch TEXT NOT NULL,"
@@ -441,13 +449,7 @@ def capture(receipts, mode, identity, probes, native, revision, token):
         receipts._capture(reader, previous)
         # Existing databases missing historical collection stamps repair only
         # registered owners. Usually every candidate already has a version.
-        legacy = (
-            mode != "complete"
-            and reader.execute(
-                "SELECT 1 FROM new_mutation_owners o JOIN graph_assets a ON a.guid=substr(o.owner,7) "
-                "LEFT JOIN graph_collected_versions v ON v.guid=a.guid WHERE a.dirty=0 AND v.guid IS NULL LIMIT 1"
-            ).fetchone()
-        )
+        legacy = mode != "complete" and missing_version(reader)
         reader.commit()
 
         work = packets(records(reader, guard, mode == "complete"))

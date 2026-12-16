@@ -1699,7 +1699,7 @@ class GraphWorkspace:
                 return
             self._invalidate(connection, [owner])
             connection.execute("DELETE FROM graph_documents WHERE owner=?", (owner,))
-            connection.execute("DELETE FROM edges WHERE owner=? AND provider='code'", (owner,))
+            connection.execute("DELETE FROM edges WHERE owner=? AND +provider='code'", (owner,))
             connection.execute(
                 "DELETE FROM graph_analysis WHERE owner=? AND provider='code'", (owner,)
             )
@@ -1866,7 +1866,7 @@ class GraphWorkspace:
             with self._write(worker) as connection:
                 require_current(connection)
                 connection.execute(
-                    "DELETE FROM edges WHERE owner=? AND provider=?", (owner, provider)
+                    "DELETE FROM edges WHERE owner=? AND +provider=?", (owner, provider)
                 )
                 connection.execute(
                     "INSERT INTO edges SELECT identity,owner,?,json_extract(payload,'$.target'),json_extract(payload,'$.kind'),payload FROM graph_staging s WHERE worker=? AND owner=? AND generation=? AND kind='edge' AND NOT EXISTS (SELECT 1 FROM graph_excluded_nodes x WHERE x.id=s.owner OR x.id=json_extract(s.payload,'$.target'))",
@@ -1912,7 +1912,7 @@ class GraphWorkspace:
     ) -> bool:
         if not self.store._current(connection, owner, provider, generation):
             return False
-        connection.execute("DELETE FROM edges WHERE owner=? AND provider=?", (owner, provider))
+        connection.execute("DELETE FROM edges WHERE owner=? AND +provider=?", (owner, provider))
         for edge in analysis.edges:
             self.store._insert_edge(connection, owner, provider, edge)
         connection.execute(

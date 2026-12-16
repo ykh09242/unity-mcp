@@ -36,9 +36,14 @@ def initialize_bindings(connection) -> None:
 def initialize_retirement(connection) -> None:
     """Add indexed provider reclamation without copying or rewriting saved events."""
     reclamation.initialize(connection)
+    # Older v3/v4 stores used (provider,id), making a single-owner publish scan
+    # every edge of that provider. Check the shape in both writable open paths.
+    columns = [row[2] for row in connection.execute("PRAGMA index_info(edges_provider)")]
+    if columns != ["provider", "owner"]:
+        connection.execute("DROP INDEX IF EXISTS edges_provider")
+        connection.execute("CREATE INDEX edges_provider ON edges(provider,owner)")
     if connection.execute("SELECT version FROM graph_runtime_schema").fetchone()[0] < 3:
         for statement in (
-            "CREATE INDEX IF NOT EXISTS edges_provider ON edges(provider,id)",
             "CREATE INDEX IF NOT EXISTS observations_provider ON observations(provider,owner)",
             "CREATE INDEX IF NOT EXISTS evidence_context_provider ON evidence_context(provider,owner)",
         ):

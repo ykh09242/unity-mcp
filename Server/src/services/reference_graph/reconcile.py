@@ -1075,7 +1075,13 @@ class Reconciler:
                 await self.check()
                 reused.update(
                     await drained_thread(
-                        reuse_assets, self.workspace, self.worker, donor, proofs, self._budget
+                        reuse_assets,
+                        self.workspace,
+                        self.worker,
+                        donor,
+                        proofs,
+                        self._budget,
+                        _cancel_event=self.stopped,
                     )
                 )
         return reused

@@ -842,7 +842,7 @@ class GraphStore:
                 results.append(current)
                 if current:
                     connection.execute(
-                        "DELETE FROM edges WHERE owner=? AND provider=?", (owner, provider)
+                        "DELETE FROM edges WHERE owner=? AND +provider=?", (owner, provider)
                     )
                     for edge in edges:
                         self._insert_edge(connection, owner, provider, edge)

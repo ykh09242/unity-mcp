@@ -280,10 +280,10 @@ def reuse_assets(
                      (json_extract(a.payload,'$.source_format')='csharp' AND d.format='csharp'
                       AND d.compilation_signature=json_extract(p.value,'$.binding'))))) AS source_ready
             FROM json_each(?) p
-            JOIN main.graph_assets a ON a.guid=json_extract(p.value,'$.guid') AND a.dirty=1
-            JOIN prior.graph_assets old ON old.guid=a.guid AND old.path=a.path AND old.dirty=0
-            JOIN prior.graph_collected_versions v ON v.guid=a.guid
-            JOIN prior.observations o ON o.owner='asset:'||a.guid AND o.provider='unity' AND o.state='ready'
+            CROSS JOIN main.graph_assets a ON a.guid=json_extract(p.value,'$.guid') AND a.dirty=1
+            CROSS JOIN prior.graph_assets old ON old.guid=a.guid AND old.path=a.path AND old.dirty=0
+            CROSS JOIN prior.graph_collected_versions v ON v.guid=a.guid
+            CROSS JOIN prior.observations o ON o.owner='asset:'||a.guid AND o.provider='unity' AND o.state='ready'
             LEFT JOIN prior.graph_documents d ON d.owner=o.owner
             WHERE a.path=json_extract(p.value,'$.path')
               AND NOT EXISTS (SELECT 1 FROM main.observations WHERE owner=o.owner AND provider='unity')
@@ -292,9 +292,9 @@ def reuse_assets(
               AND json_extract(v.payload,'$.stamp')=json_extract(p.value,'$.stamp')
               AND json_extract(v.payload,'$.dependency')=json_extract(p.value,'$.dependency')
               AND o.fingerprint=json_extract(v.payload,'$.dependency')
-              AND (SELECT count(*) FROM prior.edges e WHERE e.owner=o.owner AND e.provider='unity')
+              AND (SELECT count(*) FROM prior.edges e WHERE e.owner=o.owner AND +e.provider='unity')
                     =json_extract(p.value,'$.dependency_count')
-              AND NOT EXISTS (SELECT 1 FROM prior.edges e WHERE e.owner=o.owner AND e.provider='unity'
+              AND NOT EXISTS (SELECT 1 FROM prior.edges e WHERE e.owner=o.owner AND +e.provider='unity'
                 AND NOT EXISTS (SELECT 1 FROM main.graph_asset_paths t WHERE t.guid=substr(e.target,7)))
               AND json_extract(a.payload,'$.source_format')=json_extract(old.payload,'$.source_format')
               """,
@@ -320,7 +320,7 @@ def reuse_assets(
         )
         db.execute(
             "INSERT INTO main.edges SELECT e.id,e.owner,e.provider,e.target,e.kind,e.payload FROM verified v CROSS JOIN prior.edges e ON e.owner=v.owner "
-            "AND e.provider='unity' WHERE NOT EXISTS (SELECT 1 FROM main.graph_excluded_nodes x WHERE x.id=e.target)"
+            "AND +e.provider='unity' WHERE NOT EXISTS (SELECT 1 FROM main.graph_excluded_nodes x WHERE x.id=e.target)"
         )
         db.execute(
             "INSERT INTO main.graph_analysis SELECT owner,'unity','direct_asset_database_dependencies',1 FROM verified"
