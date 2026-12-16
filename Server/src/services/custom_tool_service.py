@@ -601,8 +601,10 @@ class CustomToolService:
     def _poll_identity_error(identity, *, started: bool | None) -> MCPResponse | None:
         # Only bounded identities may outlive a charged response, including a
         # late start or an ambiguous timeout on the first request.
-        if identity is None or (
-            type(identity) is str and 1 <= len(identity) <= 256 and identity.strip()
+        if (
+            identity is None
+            or type(identity) in (bool, int)
+            or (type(identity) is str and 1 <= len(identity) <= 256 and identity.strip())
         ):
             return None
         return MCPResponse(
@@ -684,9 +686,7 @@ class CustomToolService:
             ):
                 data = initial_response.get("data")
                 job_id = data.get("job_id") if isinstance(data, dict) else None
-                if job_id is not None and (
-                    type(job_id) is not str or len(job_id) > 256 or job_id.strip()
-                ):
+                if type(job_id) is str and (len(job_id) > 256 or job_id.strip()):
                     poll_params["job_id"] = job_id
             job_id = None
 

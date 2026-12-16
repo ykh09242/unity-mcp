@@ -164,3 +164,25 @@ async def test_terminal_initial_response_does_not_poll_or_change_payload(monkeyp
     assert result.success is response["success"]
     assert result.error == response.get("error")
     assert result.data == response["data"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", [False, 0, 42, True, {"value": 1}, ["x"]])
+async def test_nonstring_pending_id_never_overwrites_caller_identity(monkeypatch, identity):
+    service = object.__new__(CustomToolService)
+    send = AsyncMock(return_value={"success": True, "data": {"value": 0}})
+    monkeypatch.setattr(module, "send_with_unity_instance", send)
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+    result = await service._poll_until_complete(
+        "fixture",
+        "Project@hash",
+        {"action": "start", "job_id": identity},
+        {"_mcp_status": "pending", "data": {"job_id": 123}},
+        "status",
+    )
+    if isinstance(identity, (list, dict)):
+        assert result.data["reason"] == "invalid_custom_job_id"
+        send.assert_not_awaited()
+    else:
+        assert result.success
+        assert send.call_args.args[3]["job_id"] is identity
