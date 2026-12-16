@@ -228,3 +228,52 @@ def test_ordinary_resources_on_both_sides_of_merge(repo):
         git(repo, "commit", "-m", branch)
     code, report = _invoke(repo)
     assert code == 0 and "merged" in report["trees"], report
+
+
+def test_resource_parse_cache_is_local_and_keyed_by_path_and_blob(monkeypatch):
+    import services.verification.merge_resources as resources
+
+    calls = []
+    parse = resources.parse_csharp
+
+    def counted(path, owner, source, **kwargs):
+        calls.append((path, source))
+        return parse(path, owner, source, **kwargs)
+
+    monkeypatch.setattr(resources, "parse_csharp", counted)
+    monkeypatch.setattr(
+        resources,
+        "_tree_files",
+        lambda _git, tree, _prefix: {
+            "Assets/First.cs": (b"100644", b"1" * 40),
+            "Assets/Second.cs": (b"100644", (b"1" if tree in ("base", "target") else b"2") * 40),
+        },
+    )
+
+    class Fixture:
+        @contextmanager
+        def blobs(self, requested):
+            yield (
+                (path, ("class C" + blob[0] + " {}").encode()) for path, blob in requested.items()
+            )
+
+    trees = {key: key for key in ("base", "target", "head", "merged")}
+    result = compare_resources(Fixture(), trees, "")
+    assert len(set(calls)) == len(calls) == 3
+    assert compare_resources(Fixture(), trees, "") == result
+    assert len(calls) == 6
+    monkeypatch.setattr(resources, "_ANALYSIS_SECONDS", 0)
+    with pytest.raises(ValueError, match="analysis_deadline"):
+        compare_resources(Fixture(), trees, "")
+
+
+def test_merge_parser_does_not_consume_git_process_budget(monkeypatch, tmp_path):
+    import services.verification.git_draft as draft
+
+    now = [0.0]
+    monkeypatch.setattr(draft, "monotonic", lambda: now[0])
+    git_context = draft._Git(tmp_path)
+    now[0] += 4
+    with git_context.analysis_window():
+        now[0] += 70
+    assert git_context.remaining() == 56

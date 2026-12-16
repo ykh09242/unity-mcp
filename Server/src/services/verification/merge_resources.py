@@ -1,14 +1,17 @@
 """Compare static Unity Resources lookups in immutable Git trees."""
 
+from time import monotonic
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from services.reference_graph.analysis import AnalysisIndex, Catalog, Edge, parse_csharp
-from services.verification.git_draft import _GUID, _OID, _eligible, _records
+from services.verification.git_draft import _GUID, _OID, _Git, _eligible, _records
 from services.verification.player_runner import _resource_key
 
 
 _FILES_LIMIT = 4096
+_ANALYSIS_SECONDS = 300
 _FINDINGS_LIMIT = 1024
 _LOOKUPS = {
     prefix + method
@@ -62,7 +65,7 @@ def _tree_files(git, tree, prefix):
     return files
 
 
-def _inspect(git, tree, prefix):
+def _inspect(git, tree, prefix, parsed, check):
     files = _tree_files(git, tree, prefix)
     scripts, resource_metadata = set(), {}
     for path in files:
@@ -91,33 +94,48 @@ def _inspect(git, tree, prefix):
             raise ValueError(f"candidate_anticipated_merge_nonregular_input: {path}")
         blobs[path] = oid.decode("ascii")
 
-    def check():
-        git.remaining()
+    # Drain the bounded batch (32 MiB per tree) before running the parser.
+    # The git process has its own hard timeout, including while stdout is full.
+    with git.blobs(blobs) as contents:
+        sources = list(contents)
+    with git.analysis_window() if isinstance(git, _Git) else nullcontext():
+        check()
+        return _analyze(sources, scripts, resource_metadata, blobs, parsed, check)
+
+
+def _analyze(sources, scripts, resource_metadata, blobs, parsed, check):
 
     facts, assets = [], []
     asset_paths = {}
-    with git.blobs(blobs) as contents:
-        for path, raw in contents:
-            if path in scripts:
-                try:
-                    source = raw.decode("utf-8-sig")
-                except UnicodeDecodeError:
-                    raise ValueError(
-                        f"candidate_anticipated_merge_source_encoding: {path}"
-                    ) from None
-                facts.append(parse_csharp(path, path, source, check=check))
+    for path, raw in sources:
+        check()
+        if path in scripts:
+            identity = (path, blobs[path])
+            if identity in parsed:
+                facts.append(parsed[identity])
                 continue
-            asset_path, key = resource_metadata[path]
-            guids = _GUID.findall(raw)
-            if len(guids) != 1:
-                raise ValueError(f"candidate_anticipated_merge_invalid_resource_metadata: {path}")
-            guid = guids[0].decode("ascii")
-            if guid in asset_paths:
-                raise ValueError(f"candidate_anticipated_merge_duplicate_resource_guid: {path}")
-            asset_paths[guid] = asset_path
-            assets.append(
-                {"guid": guid, "path": asset_path, "keys": [{"scheme": "resources", "value": key}]}
-            )
+            try:
+                source = raw.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                raise ValueError(f"candidate_anticipated_merge_source_encoding: {path}") from None
+            item = parse_csharp(path, path, source, check=check)
+            # Retain at most one side's worth of distinct paths and blobs.
+            # The catalog and resolution are always rebuilt for each tree.
+            if len(parsed) < _FILES_LIMIT:
+                parsed[identity] = item
+            facts.append(item)
+            continue
+        asset_path, key = resource_metadata[path]
+        guids = _GUID.findall(raw)
+        if len(guids) != 1:
+            raise ValueError(f"candidate_anticipated_merge_invalid_resource_metadata: {path}")
+        guid = guids[0].decode("ascii")
+        if guid in asset_paths:
+            raise ValueError(f"candidate_anticipated_merge_duplicate_resource_guid: {path}")
+        asset_paths[guid] = asset_path
+        assets.append(
+            {"guid": guid, "path": asset_path, "keys": [{"scheme": "resources", "value": key}]}
+        )
 
     catalog = Catalog(assets)
     index = AnalysisIndex(facts, catalog, check=check)
@@ -154,8 +172,18 @@ def _matching_providers(snapshot, row, check):
 
 def compare_resources(git, trees, prefix):
     snapshots = {}
+    parsed = {}
+    deadline = monotonic() + _ANALYSIS_SECONDS
+
+    def check():
+        if monotonic() >= deadline:
+            raise ValueError("candidate_anticipated_merge_analysis_deadline")
+
     for tree in dict.fromkeys(trees.values()):
-        snapshots[tree] = _inspect(git, tree, prefix)
+        check()
+        snapshots[tree] = _inspect(git, tree, prefix, parsed, check)
+    parsed.clear()
+    check()
     base, target, head, merged = (
         snapshots[trees[name]] for name in ("base", "target", "head", "merged")
     )
@@ -166,7 +194,7 @@ def compare_resources(git, trees, prefix):
         former = {
             pair
             for snapshot in (base, target, head)
-            for pair in _matching_providers(snapshot, row, git.remaining)
+            for pair in _matching_providers(snapshot, row, check)
         }
         regressions.append(
             {
@@ -177,7 +205,7 @@ def compare_resources(git, trees, prefix):
                 ],
                 "merged_providers": [
                     {"guid": guid, "path": path}
-                    for guid, path in sorted(_matching_providers(merged, row, git.remaining))
+                    for guid, path in sorted(_matching_providers(merged, row, check))
                 ],
             }
         )

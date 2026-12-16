@@ -67,6 +67,16 @@ class _Git:
         return seconds
 
     @contextmanager
+    def analysis_window(self):
+        """Exclude separately bounded local analysis while no git command runs."""
+        self.remaining()
+        start = monotonic()
+        try:
+            yield
+        finally:
+            self.deadline += monotonic() - start
+
+    @contextmanager
     def _process(self, *args, stdin=subprocess.DEVNULL, accepted=(0,)):
         # A repository can sit inside a larger checkout. Keep pathnames relative to
         # the selected project and never invoke a diff driver, hook, pager or smudge filter.
