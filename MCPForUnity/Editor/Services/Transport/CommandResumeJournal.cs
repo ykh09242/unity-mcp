@@ -427,6 +427,75 @@ namespace MCPForUnity.Editor.Services.Transport
             }
         }
 
+        private static JToken RetainedCancellation(JToken result)
+        {
+            var full = RetainedResult(result);
+            if (full != null || result is not JObject envelope || envelope["result"] is not JObject response)
+                return full;
+            // A canceled batch may contain a large successful read before the
+            // final published mutation. Retain recovery facts, never a replay.
+            var rows = (response["data"] as JObject)?["results"] as JArray;
+            var last = rows?.Last as JObject;
+            var receipt = rows == null ? response : last?["result"] as JObject;
+            if (
+                receipt?["code"]?.Type != JTokenType.String
+                || (string)receipt["code"] != "model_import_canceled_after_publication"
+                || receipt["data"] is not JObject data
+                || !JToken.DeepEquals(data["retry_safe"], new JValue(false))
+            )
+                return null;
+            var facts = new JObject { ["details_omitted"] = true };
+            foreach (
+                string field in new[]
+                {
+                    "retry_safe",
+                    "source_saved",
+                    "execution_status",
+                    "asset_path",
+                    "asset_guid",
+                    "published_asset_path",
+                    "bundle_root",
+                    "model_import_stage",
+                    "recovery_action",
+                    "placed",
+                    "controller_path",
+                    "prefab_path",
+                    "export_path",
+                }
+            )
+                if (data[field] is JValue value)
+                    facts[field] = value;
+            var compact = new JObject
+            {
+                ["success"] = false,
+                ["code"] = receipt["code"],
+                ["error"] = receipt["code"],
+                ["data"] = facts,
+            };
+            if (rows != null)
+                compact = new JObject
+                {
+                    ["success"] = false,
+                    ["data"] = new JObject
+                    {
+                        ["results"] = new JArray(
+                            new JObject
+                            {
+                                ["tool"] = last["tool"] as JValue,
+                                ["callSucceeded"] = false,
+                                ["result"] = compact,
+                            }
+                        ),
+                        ["priorResultsOmitted"] = rows.Count - 1,
+                        ["executionStatus"] = "partial",
+                        ["rollbackPerformed"] = false,
+                        ["attemptedCount"] = (response["data"] as JObject)?["attemptedCount"] as JValue,
+                        ["notRunCount"] = (response["data"] as JObject)?["notRunCount"] as JValue,
+                    },
+                };
+            return RetainedResult(new JObject { ["status"] = envelope["status"] as JValue, ["result"] = compact });
+        }
+
         internal Admission Complete(Ticket ticket, JToken result, bool notStarted = false, string refusalReason = null)
         {
             lock (gate)
@@ -438,7 +507,7 @@ namespace MCPForUnity.Editor.Services.Transport
                     // Cancellation fences replay, not facts from work that has now actually settled.
                     // Keep ownership until the transport's normal Release; bound the late receipt
                     // exactly like any other terminal result without changing the canceled state.
-                    entry.result = RetainedResult(result);
+                    entry.result = RetainedCancellation(result);
                     if (!Persist(entry))
                         return Reply(ticket.Request, "unavailable");
                 }

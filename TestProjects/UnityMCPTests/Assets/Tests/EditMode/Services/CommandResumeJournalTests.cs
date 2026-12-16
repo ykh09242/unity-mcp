@@ -574,6 +574,59 @@ namespace MCPForUnityTests.Editor.Services
             Assert.IsNotNull(journal.Admit(Request("resume"), "test", new JObject()).Ticket);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void LargeCanceledImportRetainsPublicationAndCannotReplayAfterReload(bool batch)
+        {
+            string name = batch ? "batch_execute" : "blender_bridge";
+            var admitted = journal.Admit(Request(), name, new JObject());
+            Assert.IsTrue(journal.TryStart(admitted.Ticket));
+            journal.Admit(Request("cancel"), name, new JObject());
+            var receipt = new JObject
+            {
+                ["code"] = "model_import_canceled_after_publication",
+                ["success"] = false,
+                ["data"] = new JObject
+                {
+                    ["retry_safe"] = false,
+                    ["asset_path"] = "Assets/kept.fbx",
+                    ["placed"] = true,
+                    ["prefab_path"] = "Assets/kept.prefab",
+                    ["verification"] = new string('x', 10000),
+                },
+            };
+            var value = batch
+                ? new JObject
+                {
+                    ["success"] = false,
+                    ["data"] = new JObject
+                    {
+                        ["attemptedCount"] = 2,
+                        ["notRunCount"] = 1,
+                        ["results"] = new JArray(
+                            new JObject { ["tool"] = "read", ["result"] = new string('x', 10000) },
+                            new JObject { ["tool"] = "blender_bridge", ["result"] = receipt }
+                        ),
+                    },
+                }
+                : receipt;
+            journal.Complete(admitted.Ticket, new JObject { ["status"] = "success", ["result"] = value });
+            journal.Release(admitted.Ticket);
+            journal = Open();
+            var resumed = journal.Admit(Request("resume"), name, new JObject());
+            Assert.AreEqual("canceled", resumed.State);
+            Assert.IsNull(resumed.Ticket);
+            var result = resumed.Payload["result"];
+            if (batch)
+            {
+                Assert.AreEqual(1, (int)result["data"]["priorResultsOmitted"]);
+                result = result["data"]["results"][0]["result"];
+            }
+            Assert.IsFalse((bool)result["data"]["retry_safe"]);
+            Assert.AreEqual("Assets/kept.fbx", (string)result["data"]["asset_path"]);
+            Assert.AreEqual("Assets/kept.prefab", (string)result["data"]["prefab_path"]);
+        }
+
         [Test]
         public void LateCompletionCannotEraseCancellationAndLargeResultsNeverReplay()
         {
