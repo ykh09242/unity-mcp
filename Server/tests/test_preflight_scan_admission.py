@@ -203,3 +203,75 @@ def test_resource_scan_guidance_distinguishes_progress_and_native_priority(
     assert result["recommended_next_action"] == ("retry_later" if compiling else expected)
     if not compiling and not progress:
         assert result["recommended_retry_after_ms"] is None
+
+
+@pytest.mark.asyncio
+async def test_old_clean_pass_cannot_admit_while_a_new_one_is_incomplete(
+    local_scanner, admission, monkeypatch
+):
+    refresh = AsyncMock(return_value={"success": False, "error": "refresh_observed"})
+    monkeypatch.setattr("services.tools.refresh_unity.refresh_unity", refresh)
+    monkeypatch.setattr(preflight, "remote_operation_allowed", AsyncMock(return_value=True))
+    scanner, root = local_scanner
+    path = root / "Assets" / "payload.bin"
+    path.write_bytes(b"a" * 128)
+    assert scanner.update_and_get("owned")["external_changes_scan_complete"]
+    scanner._max_scan_bytes = 32
+    path.write_bytes(b"b" * 128)
+    admission.states = [lambda: scanner.update_and_get("owned")]
+    with scanner_module.force_external_scan():
+        result = await preflight.preflight(
+            None,
+            requires_no_tests=True,
+            wait_for_no_compile=True,
+            refresh_if_dirty=True,
+            max_wait_s=8,
+        )
+    assert admission.observations >= 5
+    refresh.assert_awaited_once()
+    assert result.error == "refresh_observed"
+
+
+@pytest.mark.asyncio
+async def test_finishing_a_pass_started_before_request_is_not_new_evidence(
+    local_scanner, monkeypatch
+):
+    scanner, root = local_scanner
+    path = root / "Assets" / "file"
+    path.write_bytes(b"x" * 128)
+    scanner._scan_interval_ms = 0
+    assert scanner.update_and_get("owned")["external_changes_scan_complete"]
+    scanner._max_scan_bytes = 32
+    assert scanner.update_and_get("owned")["external_changes_scan_in_progress"]
+    monkeypatch.setattr(scanner, "_continue_pending_scan", lambda: None)
+    scanner._max_scan_bytes = 1024
+    with scanner_module.force_external_scan():
+        older = await scanner.update_and_get_async("owned")
+        assert (
+            not older["external_changes_scan_complete"]
+            and older["external_changes_scan_in_progress"]
+        )
+        assert scanner._states["owned"].scan_complete
+        path.write_bytes(b"y" * 128)
+        newer = await scanner.update_and_get_async("owned")
+        assert newer["external_changes_scan_complete"] and newer["external_changes_dirty"]
+
+
+@pytest.mark.asyncio
+async def test_refresh_finishes_fresh_pass_without_another_poll(local_scanner):
+    scanner, root = local_scanner
+    path = root / "Assets" / "file"
+    path.write_bytes(b"x" * 128)
+    scanner._scan_interval_ms = 0
+    assert scanner.update_and_get("owned")["external_changes_scan_complete"]
+    scanner._max_scan_bytes = 32
+    assert scanner.update_and_get("owned")["external_changes_scan_in_progress"]
+    scanner._scan_interval_ms = 60_000
+    scanner._max_scan_bytes = 1024
+    request = scanner_module.ScanRequest()
+    with scanner_module.force_external_scan(request):
+        result = await scanner.update_and_get_async("owned")
+        assert result["external_changes_scan_in_progress"]
+    await scanner._progress_task
+    state = scanner._states["owned"]
+    assert state.verified_order > request.after and not state.follow_up

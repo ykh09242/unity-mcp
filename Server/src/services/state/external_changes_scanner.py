@@ -9,7 +9,8 @@ import threading
 from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import Context, ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from itertools import count
 import logging
 from pathlib import Path
 from typing import Awaitable, Callable, Iterable
@@ -19,10 +20,15 @@ from core.config import config
 from services.state.external_changes_walk import ScanCursor
 
 
+# One clock for request and pass order, independent of wall-clock resolution.
+_scan_order = count()
+
+
 @dataclass
 class ScanRequest:
-    """One admission owns one start, even when its first Editor RPC fails."""
+    """Only a verified pass started after admission can satisfy this request."""
 
+    after: int = field(default_factory=lambda: next(_scan_order), init=False)
     pending: bool = True
 
 
@@ -89,6 +95,9 @@ class ExternalChangesState:
     revision: int = 0
     # Coverage is unknown until a verified local project root is available.
     scan_complete: bool | None = None
+    pass_order: int = -1
+    follow_up: bool = False
+    verified_order: int = -1
     scan_limited: bool | None = None
     scan_limited_reason: str | None = None
     scan_started_unix_ms: int | None = None
@@ -268,6 +277,7 @@ class ExternalChangesScanner:
             return True
 
     def _release_state(self, state: ExternalChangesState) -> None:
+        state.follow_up = False
         if state is self._scan_state and self._active_stop is not None:
             self._active_stop.set()
         elif state.cursor is not None:
@@ -462,23 +472,68 @@ class ExternalChangesScanner:
         st.extra_roots = deduped
         return self._existing_directory_roots(deduped)
 
+    def _needs_pass(self, instance_id: str, request: ScanRequest | None) -> bool:
+        if request is None:
+            return False
+        with self._state_lock:
+            st = self._states.get(instance_id)
+            return st is None or st.scan_complete is not True or st.verified_order <= request.after
+
+    def _admission_result(
+        self, instance_id: str, request: ScanRequest
+    ) -> dict[str, int | bool | str | None]:
+        # Publish the generation and its dirty bit together. Routine observations
+        # retain the previous complete pass while a new one is in progress.
+        with self._state_lock:
+            result = self._cached_result(instance_id)
+            request.pending = self._needs_pass(instance_id, request)
+            st = self._states.get(instance_id)
+            if (
+                request.pending
+                and st is not None
+                and not st.suspended
+                and st.project_root
+                and st.pass_order >= 0
+                and st.pass_order <= request.after
+                and not st.scan_limited
+            ):
+                # A poll may finish an older cursor and be the last observation
+                # of a refresh. Own the fresh pass even without another poll.
+                st.follow_up = True
+            if request.pending and result["external_changes_scan_complete"] is True:
+                result.update(
+                    external_changes_scan_complete=False,
+                    external_changes_scan_in_progress=True,
+                    external_changes_scan_retry_after_ms=500,
+                )
+            return result
+
     def update_and_get(self, instance_id: str) -> dict[str, int | bool | str | None]:
         """Run one bounded local scan, or return cached state when another is active."""
         if config.http_remote_hosted or len(instance_id) > 256:
             return _EMPTY_RESULT.copy()
-        if not self._scan_lock.acquire(blocking=False):
-            return self._cached_result(instance_id)
-        return self._run_update_locked(instance_id, threading.Event())
+        request = _force_scan.get()
+        if self._scan_lock.acquire(blocking=False):
+            result = self._run_update_locked(
+                instance_id, threading.Event(), self._needs_pass(instance_id, request)
+            )
+        else:
+            result = self._cached_result(instance_id)
+        return result if request is None else self._admission_result(instance_id, request)
 
     async def update_and_get_async(self, instance_id: str) -> dict[str, int | bool | str | None]:
         """Offload local traversal; cancellation requests cooperative worker stop."""
         if config.http_remote_hosted or len(instance_id) > 256:
             return _EMPTY_RESULT.copy()
         request = _force_scan.get()
-        force = request is not None and request.pending
+        force = self._needs_pass(instance_id, request)
         while not self._scan_lock.acquire(blocking=False):
             if not force:
-                return self._cached_result(instance_id)
+                return (
+                    self._cached_result(instance_id)
+                    if request is None
+                    else self._admission_result(instance_id, request)
+                )
             # Only a strict admission waits, inside the caller's observation timeout.
             await asyncio.sleep(0.01)
             if config.http_remote_hosted:
@@ -488,6 +543,7 @@ class ExternalChangesScanner:
         # retaining the same state expiry and LRU updates as a worker read.
         with self._state_lock:
             st = self._get_state(instance_id)
+            force = st.follow_up or self._needs_pass(instance_id, request)
             if (
                 st.last_scan_unix_ms is not None
                 and st.cursor is None
@@ -496,7 +552,11 @@ class ExternalChangesScanner:
                 < max(self._scan_interval_ms, st.routine_delay_ms)
             ):
                 self._scan_lock.release()
-                return self._cached_result(instance_id)
+                return (
+                    self._cached_result(instance_id)
+                    if request is None
+                    else self._admission_result(instance_id, request)
+                )
         stop = threading.Event()
         try:
             from services.execution_receipt_context import submit_owned_executor
@@ -515,11 +575,8 @@ class ExternalChangesScanner:
             raise
         try:
             result = await asyncio.shield(future)
-            if (
-                request is not None
-                and result.get("external_changes_scan_started_unix_ms") is not None
-            ):
-                request.pending = False
+            if request is not None:
+                result = self._admission_result(instance_id, request)
             self._continue_pending_scan()
             return result
         finally:
@@ -530,7 +587,7 @@ class ExternalChangesScanner:
         if self._progress_task is not None and not self._progress_task.done():
             return
         with self._state_lock:
-            if any(state.cursor is not None for state in self._states.values()):
+            if any(state.cursor is not None or state.follow_up for state in self._states.values()):
                 self._progress_task = asyncio.create_task(
                     self._finish_pending_scans(), context=Context()
                 )
@@ -545,7 +602,7 @@ class ExternalChangesScanner:
                         (
                             (key, value)
                             for key, value in self._states.items()
-                            if value.cursor is not None
+                            if value.cursor is not None or value.follow_up
                         ),
                         None,
                     )
@@ -553,7 +610,9 @@ class ExternalChangesScanner:
                     break
                 instance_id, state = pending
                 await asyncio.sleep(0.01)
-                if self._states.get(instance_id) is not state or state.cursor is None:
+                if self._states.get(instance_id) is not state or (
+                    state.cursor is None and not state.follow_up
+                ):
                     continue
                 await self.update_and_get_async(instance_id)
         except asyncio.CancelledError:
@@ -691,6 +750,7 @@ class ExternalChangesScanner:
             st.last_scan_unix_ms is not None
             and st.cursor is None
             and not force
+            and not st.follow_up
             and (now - st.last_scan_unix_ms) < max(self._scan_interval_ms, st.routine_delay_ms)
         ):
             return {
@@ -721,6 +781,7 @@ class ExternalChangesScanner:
                 **self._scan_progress(st),
             }
 
+        started_order = next(_scan_order)
         root = Path(project_root)
         paths = [root / "Assets", root / "ProjectSettings", root / "Packages"]
         # Include any local package roots referenced by file: deps in Packages/manifest.json
@@ -747,6 +808,9 @@ class ExternalChangesScanner:
             st.cursor.close()
             st.cursor = None
             st.scan_complete = False
+        if st.cursor is None:
+            st.pass_order = started_order
+            st.follow_up = False
         newest = self._scan_paths_max_mtime_ns(paths)
         with self._state_lock:
             if (
@@ -783,6 +847,7 @@ class ExternalChangesScanner:
                 if not st.scan_limited:
                     st.fingerprint = current
                     st.scan_complete = True
+                    st.verified_order = st.pass_order
                 if newest is not None:
                     st.last_seen_mtime_ns = (
                         newest
