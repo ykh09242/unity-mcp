@@ -56,7 +56,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             {
                 CapturedUnixMs = now,
                 ActiveScene = PlayScenarioEngine.Bounded(SceneManager.GetActiveScene().path, 4096),
-                Target = step?.Target,
+                Target = step?.Target ?? step?.TargetId,
                 Observation = PlayScenarioEngine.Bounded(state.Error ?? state.PendingError, 2048),
             };
             if (state.Cursor >= 0 && state.Cursor < state.Steps.Count)
