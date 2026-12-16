@@ -87,6 +87,8 @@ def _normalize_archive_model_path(value: str | None) -> str | None:
         "relative entry (backslashes normalize to slashes). Omit it for FBX/OBJ first, then GLB/glTF, "
         "with ordinal path ordering within each group. Selection is limited to 1024 models, 512 UTF-8 "
         "bytes per path and 32 segments; extraction allows 16384 entries and 8 GiB total while retaining compression-ratio protection. "
+        "Inspection reads at most 512 MiB before extraction, counting decompressed image payloads traversed and shared-buffer rereads "
+        "(also limited to three times the allowed entries' uncompressed bytes plus 64 MiB). Split larger texture sets. "
         "archive_selection reports complete candidates, chosen paths and extraction state. Missing, "
         "conflicting or over-limit selections fail; an unusable selected model never falls back to another. "
         "All allowed archive files are extracted/imported; the selector determines the returned model."

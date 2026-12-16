@@ -125,6 +125,9 @@ namespace MCPForUnityTests.Editor.AssetGen
             bytes.BytesRead = 0;
             var error = Assert.Throws<InvalidDataException>(() => ArchiveAssetAdmission.Validate(archive, Allowed, maxReadBytes: limit));
             StringAssert.Contains("aggregate read budget", error.Message);
+            StringAssert.Contains("512 MiB", error.Message);
+            StringAssert.Contains("image payload", error.Message);
+            StringAssert.DoesNotContain("export metadata before", error.Message);
             Assert.Greater(bytes.BytesRead, prefix, "The first image's prefix must run before another view is rejected; the signature itself is buffered.");
             Assert.Less(bytes.BytesRead, limit, "An unaffordable repeated prefix must be rejected before any of it is decompressed.");
         }

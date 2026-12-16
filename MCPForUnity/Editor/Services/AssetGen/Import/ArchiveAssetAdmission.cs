@@ -91,7 +91,9 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                 cancellationToken.ThrowIfCancellationRequested();
                 if (bytes > remaining)
                     throw new InvalidDataException(
-                        "Archive metadata exceeds the aggregate read budget; export metadata before image data or reduce shared-buffer rescanning."
+                        "Archive inspection exceeds the aggregate read budget (up to 512 MiB). "
+                            + "It includes decompressed image payloads traversed to reach later headers and repeated reads of shared buffers. "
+                            + "Reduce texture sizes, split the archive, or import the extracted model with its local resources."
                     );
             }
 
