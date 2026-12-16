@@ -3,6 +3,22 @@ using NUnit.Framework;
 
 namespace MCPForUnityTests.Editor.Services.Server
 {
+    public class ListenerRowTests
+    {
+        [TestCase("TCP 127.0.0.1:8080 0.0.0.0:0 LISTENING 34", true)]
+        [TestCase("TCP [::]:8080 [::]:0 ABHÖREN 34", true)]
+        [TestCase("TCP 0.0.0.0:8080 0.0.0.0:0 EN ÉCOUTE 34", true)]
+        [TestCase("TCP 127.0.0.1:18080 0.0.0.0:0 LISTENING 34", false)]
+        [TestCase("TCP 127.0.0.1:8080 127.0.0.1:8081 ESTABLISHED 34", false)]
+        [TestCase("UDP 127.0.0.1:8080 *:* 34", false)]
+        public void MatchesListenerEndpointAcrossStateLabels(string row, bool expected)
+        {
+            Assert.AreEqual(expected, ProcessDetector.TryReadWindowsListener(row, 8080, out int pid));
+            if (expected)
+                Assert.AreEqual(34, pid);
+        }
+    }
+
     /// <summary>
     /// Unit tests for ProcessDetector component.
     /// These tests execute subprocess commands (ps, lsof, tasklist, wmic) which can be slow.

@@ -113,6 +113,19 @@ namespace MCPForUnity.Editor.Services.Server
             }
         }
 
+        internal static bool TryReadWindowsListener(string row, int port, out int pid)
+        {
+            pid = 0;
+            var columns = row.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+            // netstat localizes the state column. A TCP listener has no remote endpoint.
+            return columns.Length >= 5
+                && columns[0].Equals("TCP", StringComparison.OrdinalIgnoreCase)
+                && columns[1].EndsWith($":{port}", StringComparison.Ordinal)
+                && (columns[2] == "0.0.0.0:0" || columns[2] == "[::]:0")
+                && int.TryParse(columns[columns.Length - 1], out pid)
+                && pid > 0;
+        }
+
         /// <inheritdoc/>
         public List<int> GetListeningProcessIdsForPort(int port)
         {
@@ -133,27 +146,9 @@ namespace MCPForUnity.Editor.Services.Server
                     // Process stdout regardless of success flag - netstat might still produce valid output
                     if (!string.IsNullOrEmpty(stdout))
                     {
-                        string portSuffix = $":{port}";
-                        var lines = stdout.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                        foreach (var line in lines)
-                        {
-                            // Windows netstat format: Proto  Local Address          Foreign Address        State           PID
-                            // Example: TCP    0.0.0.0:8080           0.0.0.0:0              LISTENING       12345
-                            if (line.Contains("LISTENING") && line.Contains(portSuffix))
-                            {
-                                var parts = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-                                // Verify the local address column actually ends with :{port}
-                                // parts[0] = Proto (TCP), parts[1] = Local Address, parts[2] = Foreign Address, parts[3] = State, parts[4] = PID
-                                if (parts.Length >= 5)
-                                {
-                                    string localAddr = parts[1];
-                                    if (localAddr.EndsWith(portSuffix) && int.TryParse(parts[parts.Length - 1], out int parsedPid))
-                                    {
-                                        results.Add(parsedPid);
-                                    }
-                                }
-                            }
-                        }
+                        foreach (var line in stdout.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                            if (TryReadWindowsListener(line, port, out int pid))
+                                results.Add(pid);
                     }
                 }
                 else
