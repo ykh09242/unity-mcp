@@ -26,6 +26,8 @@ def hook_repo(tmp_path: Path) -> Path:
         "website/docs/reference/tools/core/handbook.md": "authored example\n",
         "website/docs/reference/resources/index.md": "resources\n",
         "website/docs/reference/cli-commands.md": "cli\n",
+        "tools/public_contracts.py": "VALUE = 'initial'\n",
+        "Server/tests/fixtures/public_mcp_contracts.json": "{}\n",
         "tools/cli_example_validation.py": "VALUE = 'initial'\n",
         "tools/cli_reference.py": "VALUE = 'initial'\n",
         "mcp_source.py": "VALUE = 'initial'\n",
@@ -37,6 +39,7 @@ def hook_repo(tmp_path: Path) -> Path:
             f"source = root / {SOURCE!r}\n"
             f"output = root / {REFERENCE!r}\n"
             "(root / '.generator-ran').write_text('ran', encoding='utf-8')\n"
+            "(root / 'Server/tests/fixtures/public_mcp_contracts.json').write_text('[]', encoding='utf-8')\n"
             "if source.exists():\n"
             "    output.write_text('generated:' + source.read_text(encoding='utf-8'), "
             "encoding='utf-8', newline='\\n')\n"
@@ -97,6 +100,8 @@ def run_hook(repo: Path) -> subprocess.CompletedProcess[str]:
     "dirty_path",
     [
         SOURCE,
+        "tools/public_contracts.py",
+        "Server/tests/fixtures/public_mcp_contracts.json",
         "Server/src/services/resources/unstaged.py",
         REFERENCE,
         "website/docs/reference/tools/core/handbook.md",
@@ -158,7 +163,9 @@ def test_hook_stages_generated_additions_updates_and_deletions_when_inputs_are_c
     assert (hook_repo / ".generator-ran").exists()
     assert git(hook_repo, "diff", "--", "website/docs/reference") == b""
     changed = git(hook_repo, "diff", "--cached", "--name-only").decode().splitlines()
-    assert set(changed) == (
+    fixture = "Server/tests/fixtures/public_mcp_contracts.json"
+    assert git(hook_repo, "show", ":" + fixture) == b"[]"
+    assert set(changed) == {fixture} | (
         {SOURCE, REFERENCE}
         if deleted
         else {SOURCE, REFERENCE, "website/docs/reference/tools/core/new.md"}
@@ -181,9 +188,10 @@ def test_hook_leaves_author_work_alone_when_no_tool_change_is_staged(hook_repo: 
     assert reference.read_bytes() == b"authored change\n"
 
 
-def test_hook_stages_new_pages_when_existing_pages_are_unchanged(hook_repo: Path) -> None:
+@pytest.mark.parametrize("module", ["Server/src/services/tools/new.py", "Server/src/cli/main.py"])
+def test_hook_stages_new_pages_when_existing_pages_are_unchanged(hook_repo: Path, module) -> None:
     # Given: a new staged module and a generator run that adds only a new page.
-    module = "Server/src/services/tools/new.py"
+    (hook_repo / module).parent.mkdir(parents=True, exist_ok=True)
     (hook_repo / module).write_text("new module\n", encoding="utf-8", newline="\n")
     git(hook_repo, "add", module)
     # When: generation has no tracked reference modification to trigger staging.
@@ -192,5 +200,6 @@ def test_hook_stages_new_pages_when_existing_pages_are_unchanged(hook_repo: Path
     assert result.returncode == 0, result.stdout + result.stderr
     assert set(git(hook_repo, "diff", "--cached", "--name-only").decode().splitlines()) == {
         module,
+        "Server/tests/fixtures/public_mcp_contracts.json",
         "website/docs/reference/tools/core/new.md",
     }

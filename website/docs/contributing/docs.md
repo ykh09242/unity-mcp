@@ -83,11 +83,11 @@ URL changes break external links. Always add a redirect:
 
 ## When tool/resource registries change
 
-The pre-commit hook (installed via `tools/install-hooks.sh`) auto-regenerates `website/docs/reference/` whenever you stage a change under `Server/src/services/{tools,resources,registry}/`. Without the hook:
+The pre-commit hook installed by `tools/install-hooks.sh` regenerates the website reference and `Server/tests/fixtures/public_mcp_contracts.json` for tool, resource, registry and generator changes, including `tools/public_contracts.py`. To refresh both manually, run
 
 ```bash
 uv run --directory Server --locked --extra dev python ../tools/generate_docs_reference.py
-git add website/docs/reference/
+git add website/docs/reference/ Server/tests/fixtures/public_mcp_contracts.json
 ```
 
 CI (`.github/workflows/docs-generate.yml`) fails the PR if the committed reference is stale.

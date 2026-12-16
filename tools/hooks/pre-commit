@@ -15,7 +15,7 @@ if [[ ! -f "$GENERATOR" ]]; then
   exit 0
 fi
 
-relevant_paths='^Server/src/services/(tools|resources|registry)/'
+relevant_paths='^(Server/src/|tools/(public_contracts|generate_docs_reference|cli_reference|cli_example_validation)\.py$|mcp_source\.py$)'
 
 # Include removals and the old paths of moves so obsolete pages are regenerated.
 staged=$(git diff --cached --name-only --no-renames)
@@ -29,6 +29,8 @@ fi
 # This deliberately rejects partial staging instead of committing unstaged work.
 generation_inputs=(
   Server/src
+    tools/public_contracts.py
+    Server/tests/fixtures/public_mcp_contracts.json
   tools/generate_docs_reference.py
   tools/cli_reference.py
   tools/cli_example_validation.py
@@ -54,6 +56,7 @@ fi
 # The preflight guarantees that these deltas belong to this generator run.
 # Limit ownership to its output paths, and include new pages and deletions.
 generated_outputs=(
+    Server/tests/fixtures/public_mcp_contracts.json
   website/docs/reference/tools
   website/docs/reference/resources
   website/docs/reference/cli-commands.md
