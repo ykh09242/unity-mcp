@@ -121,3 +121,40 @@ entry.main()
     assert result.returncode == 0, result.stderr
     assert "✅ 완료".encode(encoding, "backslashreplace") in result.stdout
     assert "❌ 오류".encode(encoding, "backslashreplace") in result.stderr
+
+
+@pytest.mark.parametrize("encoding", ["cp949", "cp1252", "utf-8"])
+def test_cli_search_roundtrips_json_in_redirected_stream(encoding):
+    query = "😀é한글"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "cli.main",
+            "--no-project-context",
+            "tool",
+            "search",
+            "--selection",
+            "agent",
+            query,
+        ],
+        env={
+            **os.environ,
+            "PYTHONIOENCODING": encoding,
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+        },
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.decode(encoding))["query"] == query
+
+
+@pytest.mark.parametrize("action", ["--help", "--version"])
+def test_basic_cli_does_not_load_network_stack(action):
+    probe = run_probe(
+        "import atexit\n@atexit.register\ndef ensure_light():\n    print([n for n in ('httpx','core.telemetry') if n in sys.modules])\ncli(prog_name='unity-mcp')\n",
+        [action],
+    )
+    assert probe.returncode == 0 and probe.stdout.rstrip().endswith("[]"), probe.stdout

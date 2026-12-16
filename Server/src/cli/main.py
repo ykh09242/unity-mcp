@@ -1,5 +1,7 @@
 """Unity MCP Command Line Interface - Main Entry Point."""
 
+import codecs
+import json
 import sys
 
 import click
@@ -351,6 +353,13 @@ for command in COMMANDS:
     cli.add_command(command)
 
 
+def _escape_unencodable(exc):
+    """Use escapes valid in both a JSON string and a plain diagnostic."""
+    if not isinstance(exc, UnicodeEncodeError):
+        raise exc
+    return json.dumps(exc.object[exc.start : exc.end], ensure_ascii=True)[1:-1], exc.end
+
+
 def main():
     """Main entry point for the CLI."""
     for stream in (sys.stdout, sys.stderr):
@@ -358,7 +367,8 @@ def main():
             getattr(stream, "reconfigure", None)
             and (stream.encoding or "").lower().replace("-", "") != "utf8"
         ):
-            stream.reconfigure(errors="backslashreplace")
+            codecs.register_error("unity_mcp_json_escape", _escape_unencodable)
+            stream.reconfigure(errors="unity_mcp_json_escape")
     # Click supplies the context and option values when invoking this command.
     cli()  # pylint: disable=no-value-for-parameter
 
