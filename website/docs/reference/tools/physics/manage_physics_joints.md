@@ -14,7 +14,7 @@ description: "Add, configure or remove 2D/3D joints."
 
 ## Description
 
-Add, configure or remove 2D/3D joints.
+Add, configure or remove 2D/3D joints. Use motor, limits, spring and drive only with configure_joint.
 
 ## Parameters
 

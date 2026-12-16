@@ -2674,6 +2674,11 @@ Cast a shape (sphere, box, capsule) along a direction.
 | --size | text | required | nargs=1 | — | — | Radius, box vector or 2D capsule JSON with width, height and optional direction. |
 | --max-distance | float | optional | nargs=1 | — | — | Max distance. |
 | --dimension | text | optional | nargs=1 | "3d" | — | 3d or 2d. |
+| --height | float range: [0..None] | optional | nargs=1 | — | — | 3D capsule height, including the end caps. |
+| --capsule-direction | integer range: [0..2] | optional | nargs=1 | — | — | 3D capsule axis, 0 for X, 1 for Y, 2 for Z. |
+| --point1 | text | optional | nargs=1 | — | — | First 3D capsule endpoint as x,y,z. Requires --point2. |
+| --point2 | text | optional | nargs=1 | — | — | Second 3D capsule endpoint as x,y,z. Requires --point1. |
+| --angle | float | optional | nargs=1 | — | — | Rotation in degrees for 2D box and capsule casts. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp physics simulate`

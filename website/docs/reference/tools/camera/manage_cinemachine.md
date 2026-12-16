@@ -14,7 +14,7 @@ description: "Configure Cinemachine brains, tracking, extensions and camera blen
 
 ## Description
 
-Configure Cinemachine brains, tracking, extensions and camera blends.
+Configure Cinemachine brains, tracking, extensions and camera blends. For force_camera, set_blend and get_brain_status, use properties.brain (camera name, path or ID) when several Brains are active.
 
 ## Parameters
 
