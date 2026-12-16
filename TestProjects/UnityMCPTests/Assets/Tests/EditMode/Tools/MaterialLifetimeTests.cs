@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Tools;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
@@ -102,6 +103,65 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(source, renderer.sharedMaterials[0]);
             Assert.AreEqual(1, generated.Count);
             AssertNativeInstanceCount(1);
+        }
+
+        [Serializable]
+        private sealed class MaterialHolder
+        {
+            public Material value;
+        }
+
+        private sealed class ArrayConsumer : ScriptableObject
+        {
+            public bool[] flags = new bool[512];
+            public long[] counts = new long[512];
+            public double[] samples = new double[512];
+            public Vector3[] vertices = new Vector3[512];
+            public Material[] slots = new Material[2];
+            public MaterialHolder[] nested = { new MaterialHolder(), new MaterialHolder() };
+
+            [SerializeReference]
+            public object[] managed = { null, new MaterialHolder() };
+        }
+
+        [TestCase("slots", 2)]
+        [TestCase("slots", 64)]
+        [TestCase("nested", 2)]
+        [TestCase("nested", 64)]
+        [TestCase("managed", 2)]
+        [TestCase("managed", 64)]
+        public void ScalarArraysAreSkippedWithoutHidingLaterConsumers(string consumer, int count)
+        {
+            Command("set_render_state", new JObject { ["renderState"] = new JObject { ["render_queue"] = 2501 } });
+            var clone = renderer.sharedMaterials[1];
+            var asset = ScriptableObject.CreateInstance<ArrayConsumer>();
+            try
+            {
+                Array.Resize(ref asset.slots, count);
+                Array.Resize(ref asset.nested, count);
+                Array.Resize(ref asset.managed, count);
+                if (consumer == "slots")
+                    asset.slots[1] = clone;
+                else if (consumer == "nested")
+                    asset.nested[1].value = clone;
+                else
+                    ((MaterialHolder)asset.managed[1]).value = clone;
+                using (var serialized = new SerializedObject(asset))
+                {
+                    foreach (string name in new[] { "flags", "counts", "samples", "vertices", "slots", "nested", "managed" })
+                    {
+                        using var array = serialized.FindProperty(name);
+                        Assert.AreEqual(name is "slots" or "nested" or "managed", MaterialLifetimeStore.ArrayMayHoldReferences(array), name);
+                    }
+                }
+                Command("set_render_state", new JObject { ["renderState"] = new JObject { ["render_queue"] = 2502 } });
+                Assert.AreEqual(2501, clone.renderQueue);
+                Assert.AreEqual(2502, renderer.sharedMaterials[1].renderQueue);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(asset);
+            }
         }
 
         [TestCase("scriptable")]
@@ -260,14 +320,21 @@ namespace MCPForUnityTests.Editor.Tools
         [UnityEngine.TestTools.UnityTest]
         public System.Collections.IEnumerator RedoAfterEmptyPruneRestartsOwnershipCleanup()
         {
-            Command("set_render_state", new JObject { ["renderState"] = new JObject { ["render_queue"] = 2501 } });
-            yield return null;
-            Undo.FlushUndoRecordObjects();
             Type type = typeof(ManageMaterial).Assembly.GetType("MCPForUnity.Editor.Helpers.MaterialLifetimeStore", true);
             object store = type.GetProperty("instance", BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy).GetValue(null);
             var flags = BindingFlags.Instance | BindingFlags.NonPublic;
             var prune = type.GetMethod("Prune", flags);
             var scheduled = type.GetField("scheduled", flags);
+            // A previous test can leave a destroyed owner pending the ten-second prune.
+            // Start the Undo group with the empty registry this regression requires.
+            prune.Invoke(store, null);
+            Assert.AreEqual(0, type.GetProperty("OwnedCount", flags).GetValue(store));
+            // The Standard inspector validates the opaque queue on the next frame.
+            // Keep a non-default value within that blend mode's range across Undo / Redo.
+            Command("set_render_state", new JObject { ["renderState"] = new JObject { ["render_queue"] = 2101 } });
+            yield return null;
+            Assert.AreEqual(2101, renderer.sharedMaterials[1].renderQueue);
+            Undo.FlushUndoRecordObjects();
             Undo.PerformUndo();
             yield return null;
             Assert.AreEqual(source, renderer.sharedMaterials[1]);
@@ -277,10 +344,11 @@ namespace MCPForUnityTests.Editor.Tools
             yield return null;
             Material restored = renderer.sharedMaterials[1];
             generated.Add(restored);
-            Assert.AreEqual(2501, restored.renderQueue);
+            Assert.AreEqual(2101, restored.renderQueue);
             Assert.AreEqual(1, type.GetProperty("OwnedCount", flags).GetValue(store));
             Assert.IsTrue((bool)scheduled.GetValue(store), "Redo must restart cleanup after restoring ownership entries.");
-            Command("set_render_state", new JObject { ["renderState"] = new JObject { ["render_queue"] = 2502 } });
+            Command("set_render_state", new JObject { ["renderState"] = new JObject { ["render_queue"] = 2102 } });
+            Assert.AreEqual(2102, renderer.sharedMaterials[1].renderQueue);
             Assert.AreEqual(restored, renderer.sharedMaterials[1], "The restored ownership must keep subsequent edits on the same material.");
             AssertNativeInstanceCount(1);
             UnityEngine.Object.DestroyImmediate(target);

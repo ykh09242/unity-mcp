@@ -181,27 +181,42 @@ namespace MCPForUnity.Editor.Helpers
                 descend = property.propertyType == SerializedPropertyType.Generic;
                 if (property.propertyType == SerializedPropertyType.ManagedReference)
                     descend = (managed ??= new HashSet<long>()).Add(property.managedReferenceId);
-                if (
-                    descend
-                    && property.isArray
-                    && property.arrayElementType
-                        is "int"
-                            or "float"
-                            or "UInt8"
-                            or "string"
-                            or "bool"
-                            or "double"
-                            or "SInt8"
-                            or "SInt16"
-                            or "UInt16"
-                            or "SInt32"
-                            or "UInt32"
-                            or "SInt64"
-                            or "UInt64"
-                )
-                    descend = false;
+                if (descend && property.isArray)
+                    descend = ArrayMayHoldReferences(property);
             }
             return false;
+        }
+
+        internal static bool ArrayMayHoldReferences(SerializedProperty array)
+        {
+            // Inspect the serialized shape, not a type-name string. A user type
+            // can share a primitive's name. Managed elements can vary by index.
+            // Copying an iterator for every tiny array in a large serialized
+            // object can cost more than simply visiting those elements.
+            if (array.arraySize < 32)
+                return true;
+            using var element = array.GetArrayElementAtIndex(0);
+            return element == null
+                || element.propertyType
+                    is not (
+                        SerializedPropertyType.Integer
+                        or SerializedPropertyType.Boolean
+                        or SerializedPropertyType.Float
+                        or SerializedPropertyType.String
+                        or SerializedPropertyType.Character
+                        or SerializedPropertyType.Enum
+                        or SerializedPropertyType.Color
+                        or SerializedPropertyType.Vector2
+                        or SerializedPropertyType.Vector3
+                        or SerializedPropertyType.Vector4
+                        or SerializedPropertyType.Quaternion
+                        or SerializedPropertyType.Rect
+                        or SerializedPropertyType.Bounds
+                        or SerializedPropertyType.Vector2Int
+                        or SerializedPropertyType.Vector3Int
+                        or SerializedPropertyType.RectInt
+                        or SerializedPropertyType.BoundsInt
+                    );
         }
 
         internal static bool IsExclusive(Material material, Renderer owner = null, int slot = -1) =>
