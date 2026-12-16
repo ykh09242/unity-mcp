@@ -581,7 +581,31 @@ namespace MCPForUnityTests.EditMode.Windows
                         var codexToggle = window.rootVisualElement.Q("clients-list").Query<Toggle>().ToList()[0];
                         Assert.AreEqual(changed != "unchanged", codexToggle.value);
                         Assert.AreEqual(changed != "unchanged", codexToggle.enabledSelf);
-                        Invoke(window, "OnConfigureSelectedClicked");
+                        if (changed == "unchanged")
+                        {
+                            // A delayed poll can need another capability check before completion.
+                            var first = new TaskCompletionSource<bool>();
+                            var second = new TaskCompletionSource<bool>();
+                            Set(
+                                window,
+                                "checkCodexSupport",
+                                (Func<Task<bool>>)(
+                                    () =>
+                                        !first.Task.IsCompleted ? first.Task
+                                        : !second.Task.IsCompleted ? second.Task
+                                        : null
+                                )
+                            );
+                            Invoke(window, "OnConfigureSelectedClicked");
+                            Assert.Zero(completed);
+                            first.SetResult(true);
+                            Invoke(window, "PollCodexSupport");
+                            Assert.Zero(completed);
+                            second.SetResult(true);
+                            Invoke(window, "PollCodexSupport");
+                        }
+                        else
+                            Invoke(window, "OnConfigureSelectedClicked");
                         Assert.AreEqual(changed == "unchanged" ? 1 : 2, calls[codex.Id]);
                         Assert.AreEqual(2, calls[http.Id]);
                         Assert.AreEqual(McpStatus.Configured, http.Status);
@@ -595,6 +619,22 @@ namespace MCPForUnityTests.EditMode.Windows
                         Assert.AreEqual(1, completed);
                         Assert.IsTrue(window.rootVisualElement.Q("open-connection-controls-button").ClassListContains("hidden"));
                         Assert.That(window.rootVisualElement.Q("clients-list").Query<Label>().ToList().All(label => !label.text.Contains("synthetic-private")));
+                        if (changed == "unchanged")
+                        {
+                            var probe = new TaskCompletionSource<bool>();
+                            Set(window, "checkCodexSupport", (Func<Task<bool>>)(() => probe.Task.IsCompleted ? null : probe.Task));
+                            CodexHttpAuth.SupportsHeadersHelper = () => probe.Task.IsCompleted;
+                            Invoke(window, "OnFocus");
+                            var list = window.rootVisualElement.Q("clients-list");
+                            Assert.IsTrue(list.Query<Label>().ToList().Any(l => l.text.Contains("Checking Codex HTTP")));
+                            Assert.IsFalse(list.Query<Toggle>().ToList()[0].enabledSelf);
+                            Assert.AreEqual(originalCodexToml, System.IO.File.ReadAllText(originalCodexFile));
+                            probe.SetResult(true);
+                            Invoke(window, "PollCodexSupport");
+                            Assert.IsFalse(list.Query<Label>().ToList().Any(l => l.text.Contains("Checking Codex HTTP")));
+                            Assert.IsFalse(list.Query<Toggle>().ToList()[0].enabledSelf);
+                            Assert.AreEqual(1, calls[codex.Id]);
+                        }
                         if (changed == "unchanged")
                         {
                             System.IO.File.WriteAllText(tokenFile, "synthetic-private-rotated-token");

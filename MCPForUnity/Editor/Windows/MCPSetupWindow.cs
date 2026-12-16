@@ -95,6 +95,10 @@ namespace MCPForUnity.Editor.Windows
         private readonly HashSet<string> changedConfigurations = new();
         private readonly HashSet<string> localServerRequiredClients = new();
         private bool stdioBridgeSwitchPending;
+        private Func<Task<bool>> checkCodexSupport = () => CodexHttpAuth.RequiresProbe ? CodexHttpAuth.EnsureCapabilityAsync() : null;
+        private Task<bool> codexSupport;
+        private bool finishAfterSupportCheck;
+        private const string CheckingCodex = "Checking Codex HTTP support...";
         private readonly Dictionary<string, bool> clientSelections = new();
         private readonly Dictionary<string, string> clientResults = new();
         private readonly Dictionary<string, Label> clientResultLabels = new();
@@ -395,10 +399,21 @@ namespace MCPForUnity.Editor.Windows
                 RequireConfigurationReview(id);
             foreach (var c in installed)
             {
-                bool configured = IsConfiguredForCurrentTarget(c);
+                string registrationRoot = null,
+                    registrationError = null;
+                bool unavailable =
+                    c is ClaudeCliMcpConfigurator
+                    && !ClaudeCliMcpConfigurator.TryLocalRegistrationRoot(
+                        ClaudeCliMcpConfigurator.GetClientProjectDir(),
+                        out registrationRoot,
+                        out registrationError
+                    );
+                if (unavailable && configuredClients.ContainsKey(c.Id))
+                    RequireConfigurationReview(c.Id);
+                bool configured = !unavailable && IsConfiguredForCurrentTarget(c);
                 bool needsStdioSwitch = configured && useHttpTransport() && ClientConfigurationService.RequiresStdioBridge(c.SupportedTransports);
                 stdioBridgeSwitchPending |= needsStdioSwitch;
-                bool blocked = inspectionRequiredClients.Contains(c.Id);
+                bool blocked = unavailable || inspectionRequiredClients.Contains(c.Id);
                 var toggle = new Toggle(c.DisplayName)
                 {
                     value = c.SupportsAutoConfigure && !configured && !blocked && (!clientSelections.TryGetValue(c.Id, out bool selected) || selected),
@@ -412,8 +427,7 @@ namespace MCPForUnity.Editor.Windows
                 {
                     bool claude = c is ClaudeCliMcpConfigurator;
                     string description = claude
-                        ? "Local registration directory (shared by projects in this repository): "
-                            + ClaudeCliMcpConfigurator.LocalRegistrationRoot(ClaudeCliMcpConfigurator.GetClientProjectDir())
+                        ? registrationError ?? ("Local registration directory (shared by projects in this repository): " + registrationRoot)
                         : "Configuration destination: " + c.GetConfigPath();
                     if (claude && ClaudeCliMcpConfigurator.HasUnscopedDirectoryPreference)
                         description += "\nTo use a previous global directory, select it for this project in Client Configuration.";
@@ -426,7 +440,8 @@ namespace MCPForUnity.Editor.Windows
                     clientsList.Add(destination);
                 }
                 string instructions =
-                    configured ? "Configured for the current settings."
+                    configured && c is CodexMcpConfigurator && codexSupport != null ? CheckingCodex
+                    : configured ? "Configured for the current settings."
                     : c.SupportsAutoConfigure
                         ? clientResults.TryGetValue(c.Id, out string message) ? message
                             : ""
@@ -452,6 +467,7 @@ namespace MCPForUnity.Editor.Windows
                     !configurationInProgress
                         && clientToggles.Exists(item =>
                             item.client.SupportsAutoConfigure
+                            && item.toggle.enabledSelf
                             && !configuredClients.ContainsKey(item.client.Id)
                             && !inspectionRequiredClients.Contains(item.client.Id)
                         )
@@ -529,6 +545,16 @@ namespace MCPForUnity.Editor.Windows
             {
                 try
                 {
+                    if (client is CodexMcpConfigurator && completed.Transport == ConfiguredTransport.Http)
+                    {
+                        codexSupport ??= checkCodexSupport();
+                        if (codexSupport != null)
+                        {
+                            EditorApplication.update -= PollCodexSupport;
+                            EditorApplication.update += PollCodexSupport;
+                            return true;
+                        }
+                    }
                     if (client is ClaudeCliMcpConfigurator || ClientConfigurationService.IsConfigurationComplete(client.CheckStatus(attemptAutoRewrite: false)))
                         return true;
                     // A local static token can rotate without changing the entry on disk.
@@ -550,6 +576,33 @@ namespace MCPForUnity.Editor.Windows
             clientSelections[client.Id] = true;
             clientResults[client.Id] = "Configuration settings changed. Configure this client again for the current settings.";
             return false;
+        }
+
+        private void PollCodexSupport()
+        {
+            if (codexSupport == null || !codexSupport.IsCompleted || configurationInProgress)
+                return;
+            EditorApplication.update -= PollCodexSupport;
+            var completed = codexSupport;
+            codexSupport = null;
+            bool finish = finishAfterSupportCheck;
+            finishAfterSupportCheck = false;
+            if (configurationLifetime.IsCancellationRequested)
+                return;
+            if (completed.IsFaulted || completed.IsCanceled)
+            {
+                _ = completed.Exception;
+                foreach (var client in clientToggles.Where(item => item.client is CodexMcpConfigurator))
+                    RequireConfigurationReview(client.client.Id);
+            }
+            // This reads the saved entry and destination again after the asynchronous probe.
+            PopulateClientsList();
+            if (finish && codexSupport != null)
+                finishAfterSupportCheck = true;
+            else if (finish && changedConfigurations.Count == 0 && inspectionRequiredClients.Count == 0 && !stdioBridgeSwitchPending)
+                CompleteSetup();
+            else if (finish)
+                clientsResult.text = "Review client settings before finishing setup.";
         }
 
         private void OnSkipClientsClicked() => CompleteSetup();
@@ -582,6 +635,7 @@ namespace MCPForUnity.Editor.Windows
         {
             if (configurationInProgress || configurationLifetime.IsCancellationRequested)
                 return;
+            finishAfterSupportCheck = false;
             PopulateClientsList();
             configurationSuccess = configurationFailure = 0;
             configurationQueue.Clear();
@@ -794,6 +848,12 @@ namespace MCPForUnity.Editor.Windows
                 clientsResult.text += "Open connection controls to switch to stdio and connect, or choose Skip to finish later.";
                 return;
             }
+            if (codexSupport != null)
+            {
+                finishAfterSupportCheck = true;
+                clientsResult.text = CheckingCodex;
+                return;
+            }
             CompleteSetup();
         }
 
@@ -985,6 +1045,9 @@ namespace MCPForUnity.Editor.Windows
 
         protected void OnDisable()
         {
+            EditorApplication.update -= PollCodexSupport;
+            codexSupport = null;
+            finishAfterSupportCheck = false;
             configurationLifetime.Cancel();
             if (configuringClient != null)
             {

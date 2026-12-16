@@ -136,6 +136,58 @@ namespace MCPForUnityTests.Editor.Windows
             }
         }
 
+        [TestCase("plain", false)]
+        [TestCase("plain", true)]
+        [TestCase("worktree", false)]
+        [TestCase("worktree", true)]
+        [TestCase("submodule", false)]
+        [TestCase("submodule", true)]
+        public void RegistrationDisplayHandlesLinkedGitMarkers(string kind, bool linked)
+        {
+            string alias = Path.Combine(root, "alias");
+            if (kind != "plain")
+                File.WriteAllText(
+                    Path.Combine(projectA, ".git"),
+                    kind == "worktree" ? "gitdir: ../b/.git/worktrees/example" : "gitdir: ../b/.git/modules/example"
+                );
+            if (linked)
+            {
+                var info =
+                    Path.DirectorySeparatorChar == '\\'
+                        ? new System.Diagnostics.ProcessStartInfo("cmd.exe", "/d /c mklink /J \"" + alias + "\" \"" + projectA + "\"")
+                        : new System.Diagnostics.ProcessStartInfo("/bin/ln", "-s \"" + projectA + "\" \"" + alias + "\"");
+                info.UseShellExecute = false;
+                info.CreateNoWindow = true;
+                using var child = System.Diagnostics.Process.Start(info);
+                Assert.IsTrue(child.WaitForExit(5000));
+                Assert.Zero(child.ExitCode);
+            }
+            try
+            {
+                string project = linked ? alias : projectA;
+                bool ok = ClaudeCliMcpConfigurator.TryLocalRegistrationRoot(project, out var registration, out var reason);
+                // Plain folders have no git pointer to follow and keep their selected identity.
+                Assert.AreEqual(!linked || kind == "plain", ok);
+                if (ok)
+                    Assert.AreEqual(kind == "worktree" ? projectB : project, registration);
+                else
+                {
+                    Assert.IsNull(registration);
+                    StringAssert.Contains("unavailable", reason);
+                }
+                SelectProject(project);
+                var section = CreateSection();
+                var field = (UnityEngine.UIElements.TextField)
+                    typeof(McpClientConfigSection).GetField("clientProjectDirField", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(section);
+                StringAssert.Contains(ok ? registration : reason, field.tooltip);
+            }
+            finally
+            {
+                if (linked)
+                    Directory.Delete(alias);
+            }
+        }
+
         [UnityTest]
         public IEnumerator NestedAndLinkedFoldersUseOneRegistrationForConfigureAndRemove()
         {

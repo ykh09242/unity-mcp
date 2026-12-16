@@ -1291,6 +1291,30 @@ namespace MCPForUnity.Editor.Clients
             return null;
         }
 
+        internal static bool TryLocalRegistrationRoot(string projectDir, out string registrationRoot, out string reason)
+        {
+            try
+            {
+                registrationRoot = LocalRegistrationRoot(projectDir);
+                reason = null;
+                return true;
+            }
+            catch (Exception error)
+                when (error
+                        is IOException
+                            or UnauthorizedAccessException
+                            or InvalidOperationException
+                            or ArgumentException
+                            or NotSupportedException
+                            or System.Security.SecurityException
+                )
+            {
+                registrationRoot = null;
+                reason = "Registration directory unavailable. Select a readable project directory without symbolic links or junctions.";
+                return false;
+            }
+        }
+
         internal static string LocalRegistrationRoot(string projectDir)
         {
             var selected = new DirectoryInfo(Path.GetFullPath(projectDir));

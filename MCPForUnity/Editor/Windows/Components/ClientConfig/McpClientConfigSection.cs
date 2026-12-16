@@ -558,8 +558,9 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             {
                 clientProjectDirRow.style.display = DisplayStyle.Flex;
                 string projectDir = ClaudeCliMcpConfigurator.GetClientProjectDir();
-                string registrationRoot = ClaudeCliMcpConfigurator.LocalRegistrationRoot(projectDir);
-                clientProjectDirField.tooltip = $"Claude Code local registration is shared by projects using {registrationRoot}.";
+                clientProjectDirField.tooltip = ClaudeCliMcpConfigurator.TryLocalRegistrationRoot(projectDir, out var registrationRoot, out var reason)
+                    ? $"Claude Code local registration is shared by projects using {registrationRoot}."
+                    : reason;
                 if (ClaudeCliMcpConfigurator.HasClientProjectDirOverride)
                 {
                     clientProjectDirField.value = projectDir + "  (override)";
@@ -1349,7 +1350,12 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
             if (client is ClaudeCliMcpConfigurator)
             {
-                if (
+                if (!ClaudeCliMcpConfigurator.TryLocalRegistrationRoot(ClaudeCliMcpConfigurator.GetClientProjectDir(), out _, out string unavailable))
+                {
+                    showChecking = true;
+                    customMessage = unavailable;
+                }
+                else if (
                     cliStatuses.TryGetValue(client, out var state)
                     && state.Revision == cliRevision
                     && !state.Token.IsCancellationRequested
