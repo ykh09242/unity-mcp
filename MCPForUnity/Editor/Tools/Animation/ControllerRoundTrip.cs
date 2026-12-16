@@ -60,8 +60,23 @@ namespace MCPForUnity.Editor.Tools.Animation
                 );
                 if (delete)
                 {
+                    var unused = new HashSet<UnityEngine.Object>();
                     if (stateAction)
+                    {
                         node.Machine.states = node.Machine.states.Where(child => child.state != node.Asset).ToArray();
+                        if (
+                            node.Asset is AnimatorState state
+                            && state.motion is BlendTree tree
+                            && AssetDatabase.GetAssetPath(tree) == AssetDatabase.GetAssetPath(graph.Controller)
+                        )
+                        {
+                            unused.Add(node.Asset);
+                            unused.Add(tree);
+                            ControllerBlendTrees.KeepSharedTrees(graph.Controller, unused);
+                            if (unused.Contains(tree))
+                                Undo.DestroyObjectImmediate(tree);
+                        }
+                    }
                     else
                         RemoveTransition(node);
                     Undo.DestroyObjectImmediate(node.Asset);

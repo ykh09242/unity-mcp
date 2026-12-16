@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -9,6 +11,44 @@ namespace MCPForUnity.Editor.Tools.Animation
 {
     internal static class ControllerBlendTrees
     {
+        // State motions can be shared between controllers or referenced by another tree.
+        internal static void KeepSharedTrees(AnimatorController controller, HashSet<UnityEngine.Object> removing)
+        {
+            if (!removing.Any(item => item is BlendTree))
+                return;
+            string owner = AssetDatabase.GetAssetPath(controller);
+            void Preserve(Motion motion)
+            {
+                if (motion is BlendTree tree && removing.Remove(tree))
+                    foreach (var child in tree.children)
+                        Preserve(child.motion);
+            }
+            void Inspect(UnityEngine.Object item)
+            {
+                if (removing.Contains(item))
+                    return;
+                if (item is AnimatorState state)
+                    Preserve(state.motion);
+                if (item is BlendTree tree)
+                    foreach (var child in tree.children)
+                        Preserve(child.motion);
+            }
+            foreach (var state in UnityEngine.Resources.FindObjectsOfTypeAll<AnimatorState>())
+                Inspect(state);
+            foreach (var tree in UnityEngine.Resources.FindObjectsOfTypeAll<BlendTree>())
+                Inspect(tree);
+            if (!removing.Any(item => item is BlendTree))
+                return;
+            foreach (var guid in AssetDatabase.FindAssets("t:AnimatorController"))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (path == owner || !AssetDatabase.GetDependencies(path, false).Contains(owner))
+                    continue;
+                foreach (var item in AssetDatabase.LoadAllAssetsAtPath(path))
+                    Inspect(item);
+            }
+        }
+
         public static object CreateBlendTree1D(JObject @params)
         {
             string controllerPath = @params["controllerPath"]?.ToString();
@@ -62,6 +102,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             };
 
             AssetDatabase.AddObjectToAsset(blendTree, controller);
+            Undo.RegisterCreatedObjectUndo(blendTree, "Create Blend Tree");
             state.motion = blendTree;
 
             EditorUtility.SetDirty(controller);
@@ -154,6 +195,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             };
 
             AssetDatabase.AddObjectToAsset(blendTree, controller);
+            Undo.RegisterCreatedObjectUndo(blendTree, "Create Blend Tree");
             state.motion = blendTree;
 
             EditorUtility.SetDirty(controller);
