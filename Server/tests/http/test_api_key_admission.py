@@ -484,7 +484,8 @@ async def test_uvicorn_preserves_socket_peer_for_http_and_websocket(
                     "Sec-WebSocket-Version": "13",
                 },
             )
-            assert response.status_code == 403
+            assert response.status_code == 429
+            assert response.headers["retry-after"] == "1"
         assert peers == [("http", "127.0.0.1"), ("websocket", "127.0.0.1")]
         assert admission.requests == ["socket-http"]
         assert list(admission.service._sources) == ["127.0.0.1"]
