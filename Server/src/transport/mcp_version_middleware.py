@@ -1,9 +1,7 @@
 """Reject modern body metadata hidden behind a legacy HTTP version header."""
 
 import json
-from array import array
 from collections.abc import Callable
-from json.decoder import WHITESPACE
 from typing import Final
 
 from anyio.lowlevel import checkpoint
@@ -18,7 +16,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from starlette.routing import Route
 from starlette._utils import get_route_path
 
-from transport.json_decoder import JSONValue
+from transport.json_decoder import JSONValue, select_json_paths
 
 
 def mcp_request_body_limit(app) -> Callable[[], int]:
@@ -51,7 +49,6 @@ _METADATA_PATHS = frozenset(
         ("params", "_meta", "io.modelcontextprotocol/clientCapabilities"),
     }
 )
-_METADATA_SCAN_STEPS: Final = 1024
 
 
 async def _metadata(raw: bytearray) -> JSONValue:
@@ -65,72 +62,11 @@ async def _metadata(raw: bytearray) -> JSONValue:
     """
     await checkpoint()
     text = raw.decode(json.detect_encoding(raw), "surrogatepass")
-    decoder = json.JSONDecoder()
-    # Each unselected container costs one byte, even for deeply nested input.
-    # Object states are first/next/after = 0/1/2; array states = 3/4/5.
-    stack = array("B")
-    selected_objects: dict[int, tuple[tuple[str, ...], dict[str, JSONValue]]] = {}
-    index = 0
-
-    def value(path: tuple[str, ...] | None) -> JSONValue:
-        nonlocal index
-        index = WHITESPACE.match(text, index).end()
-        opening = text[index : index + 1]
-        if opening in ("{", "["):
-            index += 1
-            stack.append(0 if opening == "{" else 3)
-            if path is not None:
-                if opening == "{":
-                    selected: dict[str, JSONValue] = {}
-                    selected_objects[len(stack)] = (path, selected)
-                    return selected
-                return []
-            return None
-        result, index = decoder.raw_decode(text, index)
-        return result
-
-    result = value(())
-    steps = 0
-    while stack:
-        if steps == _METADATA_SCAN_STEPS:
-            await checkpoint()
-            steps = 0
-        steps += 1
-        state = stack[-1]
-        is_object = state < 3
-        index = WHITESPACE.match(text, index).end()
-        token = text[index : index + 1]
-        if token == ("}" if is_object else "]") and state in (0, 2, 3, 5):
-            index += 1
-            selected_objects.pop(len(stack), None)
-            stack.pop()
-            continue
-        if state in (2, 5):
-            if token != ",":
-                raise ValueError("Expected JSON container delimiter")
-            index += 1
-            stack[-1] = 1 if is_object else 4
-            continue
-        key = ""
-        if is_object:
-            if token != '"':
-                raise ValueError("Expected JSON object key")
-            key, index = decoder.raw_decode(text, index)
-            index = WHITESPACE.match(text, index).end()
-            if text[index : index + 1] != ":":
-                raise ValueError("Expected JSON key separator")
-            index += 1
-        selected_object = selected_objects.get(len(stack))
-        path = (*selected_object[0], key) if selected_object is not None else None
-        if path not in _METADATA_PATHS:
-            path = None
-        stack[-1] = 2 if is_object else 5
-        item = value(path)
-        if path is not None and selected_object is not None:
-            selected_object[1][key] = item
-    if WHITESPACE.match(text, index).end() != len(text):
-        raise ValueError("Extra data after JSON value")
-    return result
+    # Without the mandatory key (or an escape that could spell it), this
+    # envelope cannot match. The SDK still validates the original bytes.
+    if "io.modelcontextprotocol/protocolVersion" not in text and "\\" not in text:
+        return None
+    return await select_json_paths(text, _METADATA_PATHS)
 
 
 async def _mismatched_modern_id(raw: bytearray) -> str | int | None:

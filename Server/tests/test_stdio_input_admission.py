@@ -37,7 +37,11 @@ async def test_deep_envelope_is_refused_before_sdk_and_next_line_survives(monkey
         calls.append(line)
         return original.validate_json(line, **options)
 
-    monkeypatch.setattr(delivery, "jsonrpc_message_adapter", SimpleNamespace(validate_json=decode))
+    monkeypatch.setattr(
+        delivery,
+        "jsonrpc_message_adapter",
+        SimpleNamespace(validate_json=decode, dump_json=original.dump_json),
+    )
     deep = '{"jsonrpc":"2.0","id":1,"method":"x","params":{"v":' + "[" * 73 + "0" + "]" * 73 + "}}"
     normal = '{"jsonrpc":"2.0","id":2,"method":"ping"}'
     with io.BytesIO() as output:
@@ -45,11 +49,11 @@ async def test_deep_envelope_is_refused_before_sdk_and_next_line_survives(monkey
             stdin=TextInput(deep, normal), binary_stdout=output
         ) as (read, write):
             async with read, write:
-                rejected = await read.receive()
                 accepted = await read.receive()
-    assert isinstance(rejected, ValueError)
-    assert calls == [normal]
-    assert isinstance(accepted, SessionMessage) and accepted.message.id == 2
+        assert calls == [normal]
+        assert isinstance(accepted, SessionMessage) and accepted.message.id == 2
+        rejected = json.loads(output.getvalue())
+        assert rejected["id"] == 1 and rejected["error"]["code"] == -32600
 
 
 @pytest.mark.asyncio
@@ -380,3 +384,67 @@ async def test_sdk_request_burst_reuses_decoder_budget_while_handlers_are_runnin
     assert {item["id"]: item["result"] for item in responses} == {
         index: {"value": index} for index in range(count)
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("request_id", [0, "caller"])
+@pytest.mark.parametrize(
+    "params", ['{"bad":"\\ud800"}', '"wrong type"', '{"v":' + "[" * 75 + "0" + "]" * 75 + "}"]
+)
+async def test_refused_request_gets_one_reply_without_claiming_previous_delivery(
+    params, request_id
+):
+    bad = (
+        '{"jsonrpc":"2.0","method":"tools/call","params":'
+        + params
+        + ',"id":'
+        + json.dumps(request_id)
+        + "}"
+    )
+    normal = '{"jsonrpc":"2.0","id":19,"method":"ping"}'
+    with io.BytesIO() as output:
+        async with delivery.retained_stdio_server(
+            stdin=TextInput(bad, normal), binary_stdout=output
+        ) as (read, write):
+            async with read, write:
+                accepted = await read.receive()
+                assert accepted.message.id == 19
+        response = json.loads(output.getvalue())
+        assert response["id"] == request_id and response["error"]["code"] == -32600
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"jsonrpc":"2.0","method":"x","params":false}',
+        '{"jsonrpc":"2.0","id":1,"result":false,"error":"x"}',
+        '{"jsonrpc":"2.0","method":"x","id":true,"params":false}',
+    ],
+)
+async def test_invalid_notification_or_reply_does_not_get_a_request_error(raw):
+    async with StdioInputAdmission().parse(
+        raw, delivery.jsonrpc_message_adapter.validate_json
+    ) as result:
+        assert not isinstance(result, delivery.RefusedRequest)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blob", ["9" * 5000, '"' + "a" * 1048576 + '\\ud83d\\ude00"'])
+async def test_refusal_recovers_id_without_materializing_unadmitted_scalars(blob):
+    import tracemalloc
+
+    raw = '{"jsonrpc":"2.0","method":"x","params":' + "[" * 75 + blob + "]" * 75 + ',"id":7}'
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        async with StdioInputAdmission().parse(
+            raw, delivery.jsonrpc_message_adapter.validate_json
+        ) as message:
+            assert message.request_id == 7
+        if not tracing:
+            assert tracemalloc.get_traced_memory()[1] < 3 * 1024 * 1024
+    finally:
+        if not tracing:
+            tracemalloc.stop()

@@ -407,3 +407,25 @@ async def test_cancelled_metadata_scan_releases_its_input_and_ingress_capacity(m
     accepted, _ = await invoke(app, scope, [{"type": "http.request", "body": b"{}"}])
     assert accepted[0]["status"] == 200
     assert dispatched == [b"{}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-32"])
+async def test_absent_version_key_skips_scan_but_escaped_key_still_matches(encoding, monkeypatch):
+    import transport.mcp_version_middleware as middleware
+
+    body = json.dumps(_body("server/discover"))
+    escaped = body.replace("protocolVersion", r"protocol\u0056ersion")
+    assert (
+        await _mismatched_modern_id(bytearray(escaped.encode(encoding))) == json.loads(body)["id"]
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            middleware.json, "JSONDecoder", lambda: pytest.fail("decoded an irrelevant envelope")
+        )
+        assert (
+            await _mismatched_modern_id(
+                bytearray(('{"params":[' + "0," * 20000 + "0]}").encode(encoding))
+            )
+            is None
+        )

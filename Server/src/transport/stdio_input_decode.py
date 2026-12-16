@@ -7,6 +7,7 @@ from sys import getsizeof
 from threading import Lock
 from typing import Any, Final
 
+from transport.json_decoder import select_json_paths
 from models.response_limits import bounded_json_profile
 from services.tools.response_work import response_work
 
@@ -26,6 +27,34 @@ class InputFailure(Enum):
         # Construct outside the decoder's except block. Never forward a validation
         # exception: its fields and traceback can retain the entire rejected graph.
         return ValueError(self.value)
+
+
+class RefusedRequest(ValueError):
+    def __init__(self, request_id: str | int, failure: InputFailure):
+        super().__init__(failure.value)
+        self.request_id = request_id
+
+
+async def _refusal(text: str, failure: InputFailure) -> ValueError:
+    # A refused request is never handed to the SDK. Recover only the envelope,
+    # preserving notifications and client responses as one-way messages.
+    try:
+        envelope = await select_json_paths(
+            text, frozenset({("id",), ("method",), ("jsonrpc",)}), refusal=True
+        )
+        if (
+            isinstance(envelope, dict)
+            and envelope.get("jsonrpc") == "2.0"
+            and isinstance(envelope.get("method"), str)
+        ):
+            request_id = envelope.get("id")
+            if type(request_id) is int or (isinstance(request_id, str) and len(request_id) <= 4096):
+                if isinstance(request_id, str):
+                    request_id.encode("utf-8")
+                return RefusedRequest(request_id, failure)
+    except (ValueError, OverflowError):
+        pass
+    return failure.exception()
 
 
 class StdioInputAdmission:
@@ -108,9 +137,9 @@ class StdioInputAdmission:
             else:
                 await response_work(decode, large=True)
             if isinstance(result, InputFailure):
+                result = await _refusal(line, result) if reserved else result.exception()
                 line = ""
                 reserve(0)
-                result = result.exception()
             yield result
         finally:
             # response_work drains a started worker under repeated cancellation;

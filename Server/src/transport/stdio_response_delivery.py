@@ -19,7 +19,7 @@ from mcp.types import ErrorData, JSONRPCError, JSONRPCResponse, jsonrpc_message_
 
 from models.response_limits import ResponseOwner
 from transport.response_delivery import MAX_MCP_RESPONSE_BYTES
-from transport.stdio_input_decode import stdio_input_admission
+from transport.stdio_input_decode import RefusedRequest, stdio_input_admission
 from transport.stdio_input_read import StdioInputRead
 from transport.stdio_output_write import StdioOutputWrite
 
@@ -448,6 +448,10 @@ async def _owned_stdio_server(
         raise RuntimeError("Installed MCP stdio context stream API is unsupported")
     read_writer, read = streams(0)
     write, write_reader = streams(0)
+
+    class RefusalMessage(SessionMessage):
+        """A local refusal cannot acknowledge another response with a matching ID."""
+
     input_scope = anyio.CancelScope()
 
     async def input_reader():
@@ -460,6 +464,17 @@ async def _owned_stdio_server(
                                 line, jsonrpc_message_adapter.validate_json
                             ) as message:
                                 line = None
+                                if isinstance(message, RefusedRequest):
+                                    await write.send(
+                                        RefusalMessage(
+                                            JSONRPCError(
+                                                jsonrpc="2.0",
+                                                id=message.request_id,
+                                                error=ErrorData(code=-32600, message=str(message)),
+                                            )
+                                        )
+                                    )
+                                    continue
                                 await read_writer.send(
                                     message
                                     if isinstance(message, Exception)
@@ -489,7 +504,9 @@ async def _owned_stdio_server(
                 async for envelope in write_reader:
                     message = envelope.message
                     entry = None
-                    if isinstance(message, (JSONRPCResponse, JSONRPCError)):
+                    if not isinstance(envelope, RefusalMessage) and isinstance(
+                        message, (JSONRPCResponse, JSONRPCError)
+                    ):
                         entry = delivery.pending.get((type(message.id), message.id))
                     try:
                         payload = jsonrpc_message_adapter.dump_json(
