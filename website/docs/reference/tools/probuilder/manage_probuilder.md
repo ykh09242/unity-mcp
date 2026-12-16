@@ -34,6 +34,7 @@ MESH EDITING:
 - merge_faces: Merge faces into one (faceIndices).
 - combine_meshes: Combine multiple ProBuilder objects (targets: list of GameObjects).
 - merge_objects: Merge objects into one ProBuilder mesh (targets list, auto-converts).
+  Both merge actions allow up to 65,534 vertices after conversion. Other sources stay in the scene and can overlap the result.
 - duplicate_and_flip: Create double-sided geometry (faceIndices).
 - create_polygon: Connect existing vertices into a new face (vertexIndices, unordered).
 
@@ -65,7 +66,7 @@ SMOOTHING:
 MESH UTILITIES:
 - center_pivot: Move pivot point to mesh bounds center.
 - set_pivot: Set pivot to arbitrary world position (position [x,y,z]).
-- freeze_transform: Bake position/rotation/scale into vertex data, reset transform.
+- freeze_transform: Bake the transform into vertex data, preserve UVs as manual, reset transform. Children follow the reset.
 - validate_mesh: Check mesh health (degenerate triangles, unused vertices). Read-only.
 - repair_mesh: Auto-fix degenerate triangles and unused vertices.
 

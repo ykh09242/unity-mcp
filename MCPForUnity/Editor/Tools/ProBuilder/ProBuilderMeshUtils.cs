@@ -101,6 +101,25 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
                 || float.IsInfinity(value.z)
             );
 
+        private static void MovePivot(Transform target, Vector3 position)
+        {
+            var children = new List<(Transform child, Vector3 position)>();
+            foreach (Transform child in target)
+            {
+                Undo.RecordObject(child, "Preserve Child Position");
+                children.Add((child, child.position));
+            }
+            target.position = position;
+            foreach (var item in children)
+            {
+                item.child.position = item.position;
+                if (PrefabUtility.IsPartOfPrefabInstance(item.child))
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(item.child);
+            }
+            if (PrefabUtility.IsPartOfPrefabInstance(target))
+                PrefabUtility.RecordPrefabInstancePropertyModifications(target);
+        }
+
         internal static object CenterPivot(JObject @params)
         {
             var pbMesh = ManageProBuilder.RequireProBuilderMesh(@params);
@@ -136,9 +155,11 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
 
             // Move transform to compensate
             var worldOffset = pbMesh.transform.TransformVector(localCenter);
-            pbMesh.transform.position += worldOffset;
+            MovePivot(pbMesh.transform, pbMesh.transform.position + worldOffset);
 
             ManageProBuilder.RefreshMesh(pbMesh);
+            if (PrefabUtility.IsPartOfPrefabInstance(pbMesh))
+                PrefabUtility.RecordPrefabInstancePropertyModifications(pbMesh);
 
             return new SuccessResponse(
                 "Pivot centered to mesh bounds center",
@@ -159,6 +180,15 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
             if (positions == null || positions.Count == 0)
                 return new ErrorResponse("Could not read vertex positions.");
 
+            var faces = ManageProBuilder.GetFacesByIndices(pbMesh, null);
+            var faceType = ManageProBuilder._faceType;
+            var manual = faceType.GetProperty("manualUV");
+            var field = faceType.GetField("manualUV");
+            var scale = pbMesh.transform.localScale;
+            bool flip = (scale.x < 0) ^ (scale.y < 0) ^ (scale.z < 0);
+            var reverse = faceType.GetMethod(ManageProBuilder.LegacyMesh ? "ReverseIndices" : "Reverse", Type.EmptyTypes);
+            if ((manual?.CanWrite != true && field == null) || (flip && reverse == null))
+                return new ErrorResponse("This ProBuilder version cannot preserve face orientation and UVs while freezing.");
             Undo.RecordObject(pbMesh, "Freeze Transform");
             Undo.RecordObject(pbMesh.transform, "Freeze Transform");
 
@@ -175,11 +205,23 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
             for (int i = 0; i < worldPositions.Length; i++)
                 worldPositions[i] = pbMesh.transform.InverseTransformPoint(worldPositions[i]);
 
+            foreach (var face in faces)
+            {
+                if (manual?.CanWrite == true)
+                    manual.SetValue(face, true);
+                else
+                    field.SetValue(face, true);
+                if (flip)
+                    reverse.Invoke(face, null);
+            }
             SetVertexPositions(pbMesh, worldPositions);
 
             ManageProBuilder.RefreshMesh(pbMesh);
 
-            return new SuccessResponse("Transform frozen into vertex data", new { vertexCount = worldPositions.Length });
+            return new SuccessResponse(
+                "Transform frozen into vertex data. Children follow the reset transform.",
+                new { vertexCount = worldPositions.Length, reversedFaces = flip }
+            );
         }
 
         internal static object ValidateMesh(JObject @params)
@@ -282,9 +324,11 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
             SetVertexPositions(pbMesh, newPositions);
 
             // Move transform to new pivot position
-            pbMesh.transform.position = worldPosition;
+            MovePivot(pbMesh.transform, worldPosition);
 
             ManageProBuilder.RefreshMesh(pbMesh);
+            if (PrefabUtility.IsPartOfPrefabInstance(pbMesh))
+                PrefabUtility.RecordPrefabInstancePropertyModifications(pbMesh);
 
             return new SuccessResponse(
                 "Pivot set to world position",

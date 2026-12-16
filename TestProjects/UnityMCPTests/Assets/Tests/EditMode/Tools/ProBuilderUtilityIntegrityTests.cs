@@ -60,13 +60,6 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.That(report["findings"].ToString(), Does.Contain("invalid_triangle_indices"));
         }
 
-#if UNITY_6000_7_OR_NEWER
-        private const MaterialGlobalIlluminationFlags BakedEmission = MaterialGlobalIlluminationFlags.BakedEmission;
-        private const MaterialGlobalIlluminationFlags RealtimeEmission = MaterialGlobalIlluminationFlags.RealtimeIndirectEmission;
-#else
-        private const MaterialGlobalIlluminationFlags BakedEmission = MaterialGlobalIlluminationFlags.BakedEmissive;
-        private const MaterialGlobalIlluminationFlags RealtimeEmission = MaterialGlobalIlluminationFlags.RealtimeEmissive;
-#endif
         private readonly List<GameObject> ownedObjects = new List<GameObject>();
         private readonly HashSet<Mesh> ownedMeshes = new HashSet<Mesh>();
         private readonly Dictionary<FieldInfo, object> savedResolutionFields = new Dictionary<FieldInfo, object>();
@@ -102,7 +95,7 @@ namespace MCPForUnityTests.Editor.Tools
             if (PrefabStageUtility.GetCurrentPrefabStage() != null)
                 Assert.Ignore("An unowned prefab stage is open.");
 
-            // Use real package types without invoking the unrelated default-material patch.
+            // Use real package types without probing unrelated optional operations.
             foreach (FieldInfo field in typeof(ManageProBuilder).GetFields(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
                 if (field.FieldType == typeof(Type) || field.FieldType == typeof(bool))
                     savedResolutionFields.Add(field, field.GetValue(null));
@@ -227,67 +220,44 @@ namespace MCPForUnityTests.Editor.Tools
             var material = AssetDatabase.LoadAssetAtPath<Material>("Packages/com.unity.probuilder/Content/Resources/Materials/ProBuilderDefault.mat");
             if (material == null)
                 Assert.Ignore("Optional ProBuilder default material is unavailable.");
-            MaterialGlobalIlluminationFlags original = material.globalIlluminationFlags;
-            var colors = new[] { "_EmissionColor", "_EmissionColorUI", "_EmissionColorWithMapUI" }
-                .Where(material.HasProperty)
-                .ToDictionary(name => name, material.GetColor);
-            try
-            {
-                material.globalIlluminationFlags = BakedEmission | RealtimeEmission;
-                var expected = material.globalIlluminationFlags;
-                SetResolutionField("_typesResolved", false);
-                var response = JObject.FromObject(ManageProBuilder.HandleCommand(new JObject { ["action"] = action }));
-                Assert.AreEqual(action == "ping", response.Value<bool>("success"), response.ToString());
-                Assert.AreEqual(expected, material.globalIlluminationFlags, "Type lookup/read/rejected creation must not alter shared material state.");
-            }
-            finally
-            {
-                material.globalIlluminationFlags = original;
-                foreach (var color in colors)
-                    material.SetColor(color.Key, color.Value);
-            }
+            string before = EditorJsonUtility.ToJson(material);
+            int dirty = EditorUtility.GetDirtyCount(material);
+            SetResolutionField("_typesResolved", false);
+            var response = JObject.FromObject(ManageProBuilder.HandleCommand(new JObject { ["action"] = action }));
+            Assert.AreEqual(action == "ping", response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(before, EditorJsonUtility.ToJson(material));
+            Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(material));
         }
 
         [Test]
-        public void SuccessfulShapeCreationStillPatchesDefaultMaterial()
+        public void SuccessfulShapeCreationPreservesTheSharedPackageMaterial()
         {
             var material = AssetDatabase.LoadAssetAtPath<Material>("Packages/com.unity.probuilder/Content/Resources/Materials/ProBuilderDefault.mat");
             if (material == null)
                 Assert.Ignore("Optional ProBuilder default material is unavailable.");
-            MaterialGlobalIlluminationFlags original = material.globalIlluminationFlags;
-            var colors = new[] { "_EmissionColor", "_EmissionColorUI", "_EmissionColorWithMapUI" }
-                .Where(material.HasProperty)
-                .ToDictionary(name => name, material.GetColor);
-            try
+            string before = EditorJsonUtility.ToJson(material);
+            int dirty = EditorUtility.GetDirtyCount(material);
+            SetResolutionField("_typesResolved", false);
+            var response = JObject.FromObject(
+                ManageProBuilder.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "create_shape",
+                        ["properties"] = new JObject { ["shapeType"] = "Cube" },
+                    }
+                )
+            );
+            if (response.Value<bool>("success"))
             {
-                material.globalIlluminationFlags = BakedEmission;
-                SetResolutionField("_typesResolved", false);
-                var response = JObject.FromObject(
-                    ManageProBuilder.HandleCommand(
-                        new JObject
-                        {
-                            ["action"] = "create_shape",
-                            ["properties"] = new JObject { ["shapeType"] = "Cube" },
-                        }
-                    )
-                );
-                if (response.Value<bool>("success"))
-                {
-                    var created = ownedScene.GetRootGameObjects().Single(go => go.GetInstanceIDCompat() == response["data"].Value<int>("instanceId"));
-                    ownedObjects.Add(created);
-                    var filter = created.GetComponent<MeshFilter>();
-                    if (filter != null && filter.sharedMesh != null)
-                        ownedMeshes.Add(filter.sharedMesh);
-                }
-                Assert.IsTrue(response.Value<bool>("success"), response.ToString());
-                Assert.AreEqual(MaterialGlobalIlluminationFlags.EmissiveIsBlack, material.globalIlluminationFlags);
+                var created = ownedScene.GetRootGameObjects().Single(go => go.GetInstanceIDCompat() == response["data"].Value<int>("instanceId"));
+                ownedObjects.Add(created);
+                var filter = created.GetComponent<MeshFilter>();
+                if (filter != null && filter.sharedMesh != null)
+                    ownedMeshes.Add(filter.sharedMesh);
             }
-            finally
-            {
-                material.globalIlluminationFlags = original;
-                foreach (var color in colors)
-                    material.SetColor(color.Key, color.Value);
-            }
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(before, EditorJsonUtility.ToJson(material));
+            Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(material));
         }
 
         private GameObject Parent(string name)
@@ -315,6 +285,71 @@ namespace MCPForUnityTests.Editor.Tools
             JObject result = JObject.FromObject(ManageProBuilder.HandleCommand(request));
             CaptureMesh();
             return result;
+        }
+
+        [TestCase("merge_objects", false)]
+        [TestCase("combine_meshes", false)]
+        [TestCase("merge_objects", true)]
+        [TestCase("combine_meshes", true)]
+        public void MergeBoundProtectsAllPublicSources(string action, bool oversized)
+        {
+            var other = UnityEngine.Object.Instantiate(mesh.gameObject);
+            ownedObjects.Add(other);
+            other.name = "__McpSecond_" + Guid.NewGuid().ToString("N");
+            var secondMesh = other.GetComponent(meshType);
+            if (oversized)
+            {
+                using var serialized = new SerializedObject(secondMesh);
+                serialized.FindProperty("m_Positions").arraySize = 65530;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+            }
+            var result = Send(action, new JObject { ["targets"] = new JArray(mesh.gameObject.name, other.name) });
+            Assert.AreEqual(!oversized, result.Value<bool>("success"), result.ToString());
+            Assert.IsTrue(other != null && secondMesh != null);
+            if (oversized)
+                StringAssert.Contains("65,534", result.ToString());
+            else
+                Assert.IsTrue(result["data"].Value<bool>("sourcesRetained"), result.ToString());
+            Assert.AreEqual(oversized ? 6 : 12, ManageProBuilder.GetVertexCount(mesh));
+            Assert.AreEqual(oversized ? 65530 : 6, ManageProBuilder.GetVertexCount(secondMesh));
+        }
+
+        [TestCase("center_pivot")]
+        [TestCase("set_pivot")]
+        public void PivotPreservesChildWorldPose(string action)
+        {
+            GameObject child = Parent("Child");
+            child.transform.SetParent(mesh.transform, false);
+            child.transform.position = new Vector3(5, 2, 0);
+            Vector3 saved = child.transform.position;
+            JObject result = Send(action, new JObject { ["position"] = new JArray(5, 0, 10) });
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.Less(Vector3.Distance(saved, child.transform.position), .001f);
+        }
+
+        [TestCase(-1, 1, 1, true)]
+        [TestCase(-1, -1, 1, false)]
+        [TestCase(-1, -1, -1, true)]
+        public void FreezePinsUvsAndCompensatesForReflections(int x, int y, int z, bool flip)
+        {
+            mesh.transform.localScale = new Vector3(x, y, z);
+            var before = mesh.GetComponent<MeshFilter>().sharedMesh.triangles;
+            var result = Send("freeze_transform");
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            var after = mesh.GetComponent<MeshFilter>().sharedMesh.triangles;
+            Assert.AreEqual(before.Length, after.Length);
+            for (int i = 0; i < before.Length; i += 3)
+                Assert.AreEqual(flip ? before[i + 2] : before[i], after[i]);
+            foreach (var face in (System.Collections.IEnumerable)meshType.GetProperty("faces").GetValue(mesh))
+                Assert.IsTrue((bool)face.GetType().GetProperty("manualUV").GetValue(face));
+        }
+
+        [Test]
+        public void MeshLimitIncludesTheTargetAndEveryConvertedSource()
+        {
+            Assert.IsTrue(ManageProBuilder.FitsOneMesh(new[] { 2, 65532 }));
+            Assert.IsFalse(ManageProBuilder.FitsOneMesh(new[] { 2, 65532, 1 }));
+            Assert.IsFalse(ManageProBuilder.FitsOneMesh(new[] { -1, 1 }));
         }
 
         [Test]

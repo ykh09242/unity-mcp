@@ -191,52 +191,6 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
             return true;
         }
 
-        /// <summary>
-        /// Patches <c>ProBuilderDefault.mat</c> in memory to suppress unintended emission in URP projects.
-        /// </summary>
-        /// <remarks>
-        /// <b>Root cause:</b> The ProBuilder default material was authored in an HDRP context and ships
-        /// with <c>_EmissionColor = {1,1,1,1}</c> (full white) and
-        /// <c>m_LightmapFlags = RealtimeEmissive | BakedEmissive</c>.
-        /// In a URP project Unity's GI system reads these material properties <i>directly</i>,
-        /// bypassing the shader's own Emission block (which is correctly wired to black).
-        /// The result is that every fresh ProBuilder mesh is treated as a full-white emitter,
-        /// and any URP Bloom volume in the scene amplifies this into a visible glow artefact.
-        ///
-        /// <b>Fix:</b> Zero all emission colour properties and set
-        /// <c>globalIlluminationFlags = EmissiveIsBlack</c> on the loaded <see cref="Material"/>
-        /// object.  The change is in-memory only — package assets are read-only on disk — but
-        /// the GI system and Bloom post-process both re-query the material each frame, so the
-        /// patch is effective for the entire session. It is applied after a successful MCP
-        /// shape creation so type discovery and rejected commands do not alter shared materials.
-        /// </remarks>
-        private static void PatchProBuilderDefaultMaterial()
-        {
-            const string defaultMatPath = "Packages/com.unity.probuilder/Content/Resources/Materials/ProBuilderDefault.mat";
-            var mat = AssetDatabase.LoadAssetAtPath<Material>(defaultMatPath);
-            if (mat == null)
-                return;
-
-            bool changed = false;
-            foreach (var prop in new[] { "_EmissionColor", "_EmissionColorUI", "_EmissionColorWithMapUI" })
-            {
-                if (mat.HasProperty(prop) && mat.GetColor(prop) != Color.black)
-                {
-                    mat.SetColor(prop, Color.black);
-                    changed = true;
-                }
-            }
-
-            if (mat.globalIlluminationFlags != MaterialGlobalIlluminationFlags.EmissiveIsBlack)
-            {
-                mat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.EmissiveIsBlack;
-                changed = true;
-            }
-
-            if (changed)
-                Debug.Log("[MCP] Patched ProBuilderDefault material: zeroed emission and set GI flags to EmissiveIsBlack.");
-        }
-
         [ThreadStatic]
         private static List<Component> observationTargets;
 
@@ -805,7 +759,6 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
                         vertexCount = GetVertexCount(pbMesh),
                     }
                 );
-                PatchProBuilderDefaultMaterial();
                 completed = true;
                 return response;
             }
@@ -1161,7 +1114,6 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
                         vertexCount = GetVertexCount(pbMesh),
                     }
                 );
-                PatchProBuilderDefaultMaterial();
                 completed = true;
                 return response;
             }
@@ -1662,6 +1614,24 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
             return new SuccessResponse($"Merged {faces.Length} face(s)", new { facesMerged = faces.Length, faceCount = GetFaceCount(pbMesh) });
         }
 
+        internal static bool FitsOneMesh(IEnumerable<int> counts)
+        {
+            int available = 65534;
+            foreach (int count in counts)
+            {
+                if (count < 0 || count > available)
+                    return false;
+                available -= count;
+            }
+            return true;
+        }
+
+        private static void RequireOneOutput(List<Component> inputs)
+        {
+            if (!FitsOneMesh(inputs.Select(GetVertexCount)))
+                throw new InvalidOperationException("A single ProBuilder merge requires at most 65,534 vertices after conversion. Merge smaller groups.");
+        }
+
         private static object CombineMeshes(JObject @params)
         {
             var props = ExtractProperties(@params);
@@ -1700,15 +1670,17 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
             if (combineMethod == null)
                 return new ErrorResponse("CombineMeshes.Combine method not found.");
 
+            RequireOneOutput(pbMeshes);
             Undo.RegisterCompleteObjectUndo(pbMeshes[0], "Combine Meshes");
             combineMethod.Invoke(null, new object[] { typedList, pbMeshes[0] });
             RefreshMesh(pbMeshes[0]);
 
             return new SuccessResponse(
-                $"Combined {pbMeshes.Count} meshes",
+                $"Combined {pbMeshes.Count} meshes into the first target. Other source objects remain in the scene and can overlap the result.",
                 new
                 {
                     meshesCombined = pbMeshes.Count,
+                    sourcesRetained = true,
                     targetName = pbMeshes[0].gameObject.name,
                     faceCount = GetFaceCount(pbMeshes[0]),
                 }
@@ -1939,6 +1911,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
                 if (pbMeshes.Count < 2)
                     throw new InvalidOperationException("Need at least 2 meshes after conversion.");
 
+                RequireOneOutput(pbMeshes);
                 Undo.RegisterCompleteObjectUndo(pbMeshes[0], "Merge Objects");
 
                 var typedList = Activator.CreateInstance(listType) as System.Collections.IList;
@@ -1957,10 +1930,11 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
 
                 Undo.CollapseUndoOperations(group);
                 return new SuccessResponse(
-                    $"Merged {targets.Length} objects into '{pbMeshes[0].gameObject.name}'",
+                    $"Merged {targets.Length} objects into '{pbMeshes[0].gameObject.name}'. Other source objects remain in the scene and can overlap the result.",
                     new
                     {
                         mergedCount = targets.Length,
+                        sourcesRetained = true,
                         convertedCount = nonPbObjects.Count,
                         targetName = pbMeshes[0].gameObject.name,
                         faceCount = GetFaceCount(pbMeshes[0]),
