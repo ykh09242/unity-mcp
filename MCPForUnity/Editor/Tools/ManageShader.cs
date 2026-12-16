@@ -169,8 +169,10 @@ namespace MCPForUnity.Editor.Tools
         private static object CreateShader(string fullPath, string relativePath, string name, string contents)
         {
             // Check if shader already exists
-            if (File.Exists(fullPath))
+            if (AssetPathUtility.IsAssetDestinationOccupied(relativePath))
             {
+                if (!File.Exists(fullPath))
+                    return new ErrorResponse($"Shader destination '{relativePath}' is occupied by metadata or another asset.");
                 return new ErrorResponse($"Shader already exists at '{relativePath}'. Use 'update' action to modify.");
             }
 
@@ -195,6 +197,8 @@ namespace MCPForUnity.Editor.Tools
                 using var folders = new AssetFolderScope();
                 folders.EnsureParentDirectory(relativePath);
                 fullPath = AssetPathUtility.GetFullAssetPath(relativePath);
+                if (AssetPathUtility.IsAssetDestinationOccupied(relativePath))
+                    return new ErrorResponse($"Shader destination '{relativePath}' is occupied.");
                 AtomicAssetFile.Create(fullPath, StrictUtf8.GetBytes(contents));
                 saved = true;
                 AssetDatabase.ImportAsset(relativePath, ImportAssetOptions.ForceSynchronousImport);

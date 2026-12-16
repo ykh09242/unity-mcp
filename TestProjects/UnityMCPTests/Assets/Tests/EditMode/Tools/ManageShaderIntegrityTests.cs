@@ -65,6 +65,22 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void OrphanedImporterMetadataPreventsCreation()
+        {
+            Directory.CreateDirectory(FullAssetRoot);
+            string meta = ShaderPath + ".meta";
+            const string contents = "fileFormatVersion: 2\nguid: 187b2df470994a8eb30c625337c80a01\n";
+            File.WriteAllText(meta, contents);
+            var request = Request("create");
+            request["contents"] = ValidShader();
+            var error = AssertFailure(request);
+            StringAssert.Contains("occupied", error.ToString());
+            StringAssert.DoesNotContain("Use 'update'", error.ToString());
+            Assert.IsFalse(File.Exists(ShaderPath));
+            Assert.AreEqual(contents, File.ReadAllText(meta));
+        }
+
+        [Test]
         public void NullRequestReturnsStructuredError()
         {
             AssertFailure(null);
