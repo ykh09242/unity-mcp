@@ -1,4 +1,5 @@
 using MCPForUnity.Editor.Services.ScriptQuality;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 
 namespace ScriptDiagnosticsHost.Tests;
@@ -32,6 +33,8 @@ public class InstallationTests
         await AnalysisHostInstallation.InstallAsync(package, cache, owner, CancellationToken.None);
         string host = AnalysisHostInstallation.ResolveVerifiedHost(cache);
         Assert.That(File.Exists(host), Is.True);
+        string stage = Path.GetDirectoryName(Path.GetDirectoryName(host)!)!;
+        Assert.That(Directory.GetFileSystemEntries(stage), Is.EquivalentTo(new[] { Path.Combine(stage, "publish") }));
         byte[] pointer = File.ReadAllBytes(Path.Combine(cache, "current.json"));
         File.WriteAllText(Path.Combine(cache, "unowned.txt"), "preserve");
         using var canceled = new CancellationTokenSource();
@@ -47,6 +50,45 @@ public class InstallationTests
         Assert.That(System.Text.Encoding.UTF8.GetString(result), Does.Contain("\"protocol\":1"));
         string installedSource = AnalysisHostInstallation.SourceSignature(package);
         Assert.That(AnalysisHostInstallation.ResolveVerifiedHost(cache, installedSource), Is.EqualTo(host));
+        Assert.That(Directory.GetDirectories(cache), Has.Length.EqualTo(1));
+        string keep = Path.Combine(stage, "keep.txt");
+        File.WriteAllText(keep, "user");
+        using (owner.RetainInstallation())
+        {
+            await AnalysisHostInstallation.InstallAsync(package, cache, owner, CancellationToken.None);
+            Assert.That(File.Exists(host), Is.True);
+            Assert.That(Directory.GetFiles(cache, ".cleanup-*.json"), Has.Length.EqualTo(1));
+            // A canceled publish and a successful successor can have the same predecessor.
+            string aborted = Guid.NewGuid().ToString("N");
+            string incomplete = Path.Combine(cache, aborted);
+            Directory.CreateDirectory(Path.Combine(incomplete, "publish"));
+            File.WriteAllText(Path.Combine(incomplete, "current.json"), "");
+            File.WriteAllText(Path.Combine(incomplete, "publish", "partial.dll"), "partial");
+            JObject previous = JObject.Parse(System.Text.Encoding.UTF8.GetString(pointer));
+            var plan = new JObject
+            {
+                ["schema"] = previous["schema"],
+                ["directory"] = aborted,
+                ["previous"] = previous,
+            };
+            File.WriteAllText(Path.Combine(cache, ".cleanup-" + aborted + ".json"), plan.ToString());
+            if (OperatingSystem.IsWindows())
+            {
+                using var locked = File.Open(host, FileMode.Open, FileAccess.Read, FileShare.Read);
+                AnalysisHostInstallation.ResumeCleanup(cache);
+                Assert.That(File.Exists(host), Is.True);
+                Assert.That(Directory.GetFiles(cache, ".cleanup-*.json"), Has.Length.EqualTo(1));
+            }
+            // Simulate a fresh domain resuming cleanup after confirming the prior reader exited.
+            AnalysisHostInstallation.ResumeCleanup(cache);
+            Assert.That(Directory.Exists(incomplete), Is.False);
+            Assert.That(File.Exists(host), Is.False);
+            Assert.That(Directory.GetFiles(cache, ".cleanup-*.json"), Is.Empty);
+        }
+        Assert.That(File.Exists(host), Is.False);
+        Assert.That(File.ReadAllText(keep), Is.EqualTo("user"));
+        pointer = File.ReadAllBytes(Path.Combine(cache, "current.json"));
+        Assert.That(File.Exists(AnalysisHostInstallation.ResolveVerifiedHost(cache)), Is.True);
         File.AppendAllText(Path.Combine(package, "Protocol.cs"), "\n// newer shipped host\n");
         string changedSource = AnalysisHostInstallation.SourceSignature(package);
         Assert.That(changedSource, Is.Not.EqualTo(installedSource));

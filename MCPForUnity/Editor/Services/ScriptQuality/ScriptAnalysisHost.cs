@@ -26,6 +26,24 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
         {
             AssemblyReloadEvents.beforeAssemblyReload += Shutdown;
             EditorApplication.quitting += Shutdown;
+            EditorApplication.delayCall += ResumeCleanup;
+        }
+
+        private static double nextCheck;
+
+        private static void ResumeCleanup()
+        {
+            if (EditorApplication.timeSinceStartup < nextCheck)
+                return;
+            EditorApplication.update -= ResumeCleanup;
+            if (HasUnsettledProcess() || ScriptAnalysisHostInstaller.Installing || Owner.Occupied != 0)
+            {
+                nextCheck = EditorApplication.timeSinceStartup + 2;
+                EditorApplication.update += ResumeCleanup;
+                return;
+            }
+            string root = CacheRoot;
+            AnalysisHostInstallation.ResumeCleanup(root);
         }
 
         private static void Shutdown()
@@ -100,6 +118,7 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             }
             CheckConsent();
             string sourceSignature = ScriptAnalysisHostInstaller.ExpectedSourceSignature();
+            using var installation = Owner.RetainInstallation();
             string host = await Task.Run(() => ScriptAnalysisHostInstaller.ResolveVerifiedHost(cache, sourceSignature), cancellation);
             using var payload = new LimitedMemoryStream(272L * 1024 * 1024 + 4);
             payload.Write(new byte[4], 0, 4);

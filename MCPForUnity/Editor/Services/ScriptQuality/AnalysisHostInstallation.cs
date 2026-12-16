@@ -132,108 +132,264 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             string sourceSignature = SourceSignature(source);
             string pointer = Path.Combine(root, "current.json");
             string? expected = File.Exists(pointer) ? Hash(pointer) : null;
-            if (expected != null && Inspect(root, out _) == null)
+            JObject? previous = expected == null ? null : Inspect(root, out _);
+            if (expected != null && previous == null)
                 throw new IOException("unowned_host_manifest");
             string id = Guid.NewGuid().ToString("N");
             string stage = Path.Combine(root, id);
-            Directory.CreateDirectory(stage);
-            // Only this unique stage is written. Never remove or overwrite a prior install or unknown file.
-            foreach (string name in SourceFiles)
+            bool committed = false;
+            cancellation.ThrowIfCancellationRequested();
+            Directory.CreateDirectory(root);
+            string plan = Path.Combine(root, ".cleanup-" + id + ".json");
+            using (var file = new FileStream(plan, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(file, new UTF8Encoding(false)))
+                writer.Write(
+                    new JObject
+                    {
+                        ["schema"] = Schema,
+                        ["directory"] = id,
+                        ["previous"] = previous,
+                    }.ToString(Formatting.None)
+                );
+            try
             {
-                string input = Path.Combine(source, name);
-                RequireUnlinked(input);
-                if (new FileInfo(input).Length > 2 * 1024 * 1024)
-                    throw new IOException("host_source_limit");
-                File.Copy(input, Path.Combine(stage, name), false);
+                Directory.CreateDirectory(stage);
+                // The same atomic switch that publishes the host consumes this file.
+                // A canceled build keeps it even when a later build replaces the pointer.
+                string pending = Path.Combine(stage, "current.json");
+                using (File.Create(pending)) { }
+                foreach (string name in SourceFiles)
+                {
+                    string input = Path.Combine(source, name);
+                    RequireUnlinked(input);
+                    if (new FileInfo(input).Length > 2 * 1024 * 1024)
+                        throw new IOException("host_source_limit");
+                    File.Copy(input, Path.Combine(stage, name), false);
+                }
+                if (SourceSignature(stage) != sourceSignature)
+                    throw new IOException("host_source_changed");
+                File.WriteAllText(
+                    Path.Combine(stage, "NuGet.Config"),
+                    "<configuration><packageSources><clear/><add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" /></packageSources></configuration>",
+                    new UTF8Encoding(false)
+                );
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                deadline.CancelAfter(TimeSpan.FromMinutes(10));
+                string sdk = Encoding.UTF8.GetString(await owner.RunAsync("dotnet", new[] { "--version" }, stage, null, false, deadline.Token)).Trim();
+                if (!Version.TryParse(sdk, out var version) || version.Major < 10)
+                    throw new IOException("dotnet_sdk_10_required");
+                // Freeze the selected SDK for this stage; target projects/global imports are never built.
+                File.WriteAllText(
+                    Path.Combine(stage, "global.json"),
+                    new JObject
+                    {
+                        ["sdk"] = new JObject { ["version"] = sdk, ["rollForward"] = "disable" },
+                    }.ToString()
+                );
+                await owner.RunAsync(
+                    "dotnet",
+                    new[]
+                    {
+                        "publish",
+                        Path.Combine(stage, "ScriptDiagnosticsHost.csproj"),
+                        "--configuration",
+                        "Release",
+                        "--output",
+                        Path.Combine(stage, "publish"),
+                        "--disable-build-servers",
+                        "--nologo",
+                        "--verbosity",
+                        "quiet",
+                        "-nodeReuse:false",
+                        "-maxcpucount:1",
+                        "-p:RestoreLockedMode=true",
+                        "-p:UseSharedCompilation=false",
+                        "-p:ImportDirectoryBuildProps=false",
+                        "-p:ImportDirectoryBuildTargets=false",
+                        "-p:ImportDirectoryPackagesProps=false",
+                        "-p:RestoreConfigFile=" + Path.Combine(stage, "NuGet.Config"),
+                    },
+                    stage,
+                    null,
+                    false,
+                    deadline.Token
+                );
+                string publish = Path.Combine(stage, "publish");
+                byte[] capabilities = await owner.RunAsync(
+                    "dotnet",
+                    new[] { Path.Combine(publish, "ScriptDiagnosticsHost.dll"), "--capabilities" },
+                    stage,
+                    null,
+                    true,
+                    deadline.Token
+                );
+                var result = JObject.Parse(Encoding.UTF8.GetString(capabilities));
+                if ((int?)result["protocol"] != 1 || (bool?)result["complete"] != true)
+                    throw new IOException("host_protocol_mismatch");
+                File.Copy(Path.Combine(stage, "THIRD-PARTY-NOTICES.md"), Path.Combine(publish, "THIRD-PARTY-NOTICES.md"), false);
+                var hashes = new JObject();
+                foreach (string file in Directory.GetFiles(publish, "*", SearchOption.AllDirectories).OrderBy(p => p, StringComparer.Ordinal))
+                    hashes[Relative(publish, file)] = Hash(file);
+                var manifest = new JObject
+                {
+                    ["schema"] = Schema,
+                    ["source_signature"] = sourceSignature,
+                    ["directory"] = id,
+                    ["sdk"] = sdk,
+                    ["runtime"] = result["providers"]?["runtime"],
+                    ["verified_at_unix_ms"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    ["providers"] = result["providers"],
+                    ["hashes"] = hashes,
+                };
+                File.WriteAllText(pending, manifest.ToString(Formatting.None), new UTF8Encoding(false));
+                deadline.Token.ThrowIfCancellationRequested();
+                if (SourceSignature(source) != sourceSignature)
+                    throw new IOException("host_source_changed");
+                RequireUnlinked(root);
+                if ((File.Exists(pointer) ? Hash(pointer) : null) != expected)
+                    throw new IOException("host_installation_changed");
+                if (expected == null)
+                    File.Move(pending, pointer);
+                else
+                    File.Replace(pending, pointer, null);
+                committed = true;
+                return manifest;
             }
-            if (SourceSignature(stage) != sourceSignature)
-                throw new IOException("host_source_changed");
-            File.WriteAllText(
-                Path.Combine(stage, "NuGet.Config"),
-                "<configuration><packageSources><clear/><add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" /></packageSources></configuration>",
-                new UTF8Encoding(false)
-            );
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-            deadline.CancelAfter(TimeSpan.FromMinutes(10));
-            string sdk = Encoding.UTF8.GetString(await owner.RunAsync("dotnet", new[] { "--version" }, stage, null, false, deadline.Token)).Trim();
-            if (!Version.TryParse(sdk, out var version) || version.Major < 10)
-                throw new IOException("dotnet_sdk_10_required");
-            // Freeze the selected SDK for this stage; target projects/global imports are never built.
-            File.WriteAllText(
-                Path.Combine(stage, "global.json"),
-                new JObject
-                {
-                    ["sdk"] = new JObject { ["version"] = sdk, ["rollForward"] = "disable" },
-                }.ToString()
-            );
-            await owner.RunAsync(
-                "dotnet",
-                new[]
-                {
-                    "publish",
-                    Path.Combine(stage, "ScriptDiagnosticsHost.csproj"),
-                    "--configuration",
-                    "Release",
-                    "--output",
-                    Path.Combine(stage, "publish"),
-                    "--disable-build-servers",
-                    "--nologo",
-                    "--verbosity",
-                    "quiet",
-                    "-nodeReuse:false",
-                    "-maxcpucount:1",
-                    "-p:RestoreLockedMode=true",
-                    "-p:UseSharedCompilation=false",
-                    "-p:ImportDirectoryBuildProps=false",
-                    "-p:ImportDirectoryBuildTargets=false",
-                    "-p:ImportDirectoryPackagesProps=false",
-                    "-p:RestoreConfigFile=" + Path.Combine(stage, "NuGet.Config"),
-                },
-                stage,
-                null,
-                false,
-                deadline.Token
-            );
-            string publish = Path.Combine(stage, "publish");
-            byte[] capabilities = await owner.RunAsync(
-                "dotnet",
-                new[] { Path.Combine(publish, "ScriptDiagnosticsHost.dll"), "--capabilities" },
-                stage,
-                null,
-                true,
-                deadline.Token
-            );
-            var result = JObject.Parse(Encoding.UTF8.GetString(capabilities));
-            if ((int?)result["protocol"] != 1 || (bool?)result["complete"] != true)
-                throw new IOException("host_protocol_mismatch");
-            File.Copy(Path.Combine(stage, "THIRD-PARTY-NOTICES.md"), Path.Combine(publish, "THIRD-PARTY-NOTICES.md"), false);
-            var hashes = new JObject();
-            foreach (string file in Directory.GetFiles(publish, "*", SearchOption.AllDirectories).OrderBy(p => p, StringComparer.Ordinal))
-                hashes[Relative(publish, file)] = Hash(file);
-            var manifest = new JObject
+            finally
             {
-                ["schema"] = Schema,
-                ["source_signature"] = sourceSignature,
-                ["directory"] = id,
-                ["sdk"] = sdk,
-                ["runtime"] = result["providers"]?["runtime"],
-                ["verified_at_unix_ms"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                ["providers"] = result["providers"],
-                ["hashes"] = hashes,
-            };
-            string pending = Path.Combine(stage, "current.json");
-            File.WriteAllText(pending, manifest.ToString(Formatting.None), new UTF8Encoding(false));
-            deadline.Token.ThrowIfCancellationRequested();
-            if (SourceSignature(source) != sourceSignature)
-                throw new IOException("host_source_changed");
-            RequireUnlinked(root);
-            if ((File.Exists(pointer) ? Hash(pointer) : null) != expected)
-                throw new IOException("host_installation_changed");
-            if (expected == null)
-                File.Move(pending, pointer);
-            else
-                File.Replace(pending, pointer, null);
-            return manifest;
+                owner.CheckRetirements(() =>
+                {
+                    FinishCleanup(stage, committed, root, previous, plan);
+                });
+            }
+        }
+
+        // A reload drops in-memory callbacks. Only resume uniquely identified plans
+        // after the previous Editor domain's child is confirmed gone.
+        internal static void ResumeCleanup(string root)
+        {
+            try
+            {
+                RequireUnlinked(root);
+                if (!Directory.Exists(root))
+                    return;
+                var current = Inspect(root, out _);
+                if (current == null && File.Exists(Path.Combine(root, "current.json")))
+                    return;
+                foreach (string plan in Directory.GetFiles(root, ".cleanup-*.json"))
+                {
+                    try
+                    {
+                        RequireUnlinked(plan);
+                        if (new FileInfo(plan).Length > 256 * 1024)
+                            continue;
+                        var record = JObject.Parse(File.ReadAllText(plan));
+                        string? id = (string?)record["directory"];
+                        if (
+                            (string?)record["schema"] != Schema
+                            || id == null
+                            || !Guid.TryParseExact(id, "N", out _)
+                            || Path.GetFileName(plan) != ".cleanup-" + id + ".json"
+                        )
+                            continue;
+                        var previous = record["previous"] as JObject;
+                        if (previous != null && ((string?)previous["schema"] != Schema || !Guid.TryParseExact((string?)previous["directory"], "N", out _)))
+                            continue;
+                        string stage = Path.Combine(root, id);
+                        string pending = Path.Combine(stage, "current.json");
+                        RequireUnlinked(pending);
+                        bool published = current != null && ((string?)current["directory"] == id || !File.Exists(pending));
+                        FinishCleanup(stage, published, root, previous, plan);
+                    }
+                    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is JsonException || e is ArgumentException) { }
+                }
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
+        }
+
+        private static void FinishCleanup(string stage, bool committed, string root, JObject? previous, string plan)
+        {
+            try
+            {
+                CleanupStage(stage, committed);
+                if (committed && previous != null)
+                    RetirePrevious(root, previous);
+                File.Delete(plan);
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is JsonException) { }
+        }
+
+        private static void DeleteBuildTree(string directory)
+        {
+            RequireUnlinked(directory);
+            if (!Directory.Exists(directory))
+                return;
+            foreach (string entry in Directory.EnumerateFileSystemEntries(directory))
+            {
+                RequireUnlinked(entry);
+                if (Directory.Exists(entry))
+                    DeleteBuildTree(entry);
+                else
+                    File.Delete(entry);
+            }
+            Directory.Delete(directory);
+        }
+
+        private static void CleanupStage(string stage, bool committed)
+        {
+            // Propagate failed deletes to FinishCleanup so it retains the retry plan.
+            RequireUnlinked(stage);
+            if (!Directory.Exists(stage))
+                return;
+            foreach (string name in SourceFiles.Concat(new[] { "NuGet.Config", "global.json" }))
+            {
+                string file = Path.Combine(stage, name);
+                RequireUnlinked(file);
+                File.Delete(file);
+            }
+            DeleteBuildTree(Path.Combine(stage, "bin"));
+            DeleteBuildTree(Path.Combine(stage, "obj"));
+            if (!committed)
+            {
+                DeleteBuildTree(Path.Combine(stage, "publish"));
+                string pending = Path.Combine(stage, "current.json");
+                RequireUnlinked(pending);
+                File.Delete(pending);
+                if (!Directory.EnumerateFileSystemEntries(stage).Any())
+                    Directory.Delete(stage);
+            }
+        }
+
+        private static void RetirePrevious(string root, JObject previous)
+        {
+            string id = (string)previous["directory"]!;
+            var current = Inspect(root, out _);
+            if (current == null)
+                throw new IOException("host_pointer_unavailable");
+            if (id == (string?)current["directory"] || !(previous["hashes"] is JObject hashes) || hashes.Count > 512)
+                return;
+            string stage = Path.Combine(root, id);
+            string publish = Path.Combine(stage, "publish");
+            RequireUnlinked(publish);
+            // Enumerate actual entries, never treat manifest names as deletion paths.
+            if (Directory.Exists(publish))
+                RetirePublishedFiles(publish, publish, hashes);
+            if (Directory.Exists(stage) && !Directory.EnumerateFileSystemEntries(stage).Any())
+                Directory.Delete(stage);
+        }
+
+        private static void RetirePublishedFiles(string root, string directory, JObject hashes)
+        {
+            foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+            {
+                RequireUnlinked(entry);
+                if (Directory.Exists(entry))
+                    RetirePublishedFiles(root, entry, hashes);
+                else if (hashes[Relative(root, entry)] is JValue value && value.Type == JTokenType.String && Hash(entry) == (string?)value)
+                    File.Delete(entry);
+            }
+            if (!Directory.EnumerateFileSystemEntries(directory).Any())
+                Directory.Delete(directory);
         }
 
         private static string Relative(string root, string path) => path.Substring(root.Length + 1).Replace('\\', '/');

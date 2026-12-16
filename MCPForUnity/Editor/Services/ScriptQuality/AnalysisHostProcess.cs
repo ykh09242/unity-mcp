@@ -19,6 +19,41 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
         private readonly object _gate = new object();
         private Process? _active;
         private string? _activeJobId;
+        private int _installReaders;
+        private Action? _retireInstall;
+
+        // Pin a verified path through queueing, execution and any late process exit.
+        internal IDisposable RetainInstallation()
+        {
+            lock (_gate)
+                _installReaders++;
+            return new InstallationLease(this);
+        }
+
+        private sealed class InstallationLease : IDisposable
+        {
+            private AnalysisHostProcess? _owner;
+
+            internal InstallationLease(AnalysisHostProcess owner) => _owner = owner;
+
+            public void Dispose() => Interlocked.Exchange(ref _owner, null)?.CheckRetirements(release: true);
+        }
+
+        internal void CheckRetirements(Action? cleanup = null, bool release = false)
+        {
+            Action? ready;
+            lock (_gate)
+            {
+                if (release)
+                    _installReaders--;
+                _retireInstall += cleanup;
+                if (_installReaders != 0 || _active != null)
+                    return;
+                ready = _retireInstall;
+                _retireInstall = null;
+            }
+            ready?.Invoke();
+        }
 
         // Tests can leave an actual child alive to exercise asynchronous reclamation.
         internal Func<Process, bool>? ReapOverride;
@@ -191,6 +226,7 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             if (acquired)
                 _slot.Release();
             Interlocked.Decrement(ref _occupied);
+            CheckRetirements();
         }
 
         internal bool Stop() => Stop(out _);
