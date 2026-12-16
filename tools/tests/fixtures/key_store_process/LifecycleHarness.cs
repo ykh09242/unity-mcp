@@ -36,7 +36,6 @@ internal static class LifecycleHarness
             ("linux set", () => new LinuxSecretToolKeyStore().Set("fixture", "fixture-value"), StorageFailure),
             ("linux delete", () => new LinuxSecretToolKeyStore().Delete("fixture"), RemovalFailure),
             ("mac get", () => CreateMacStore().TryGet("fixture", out _), LookupFailure),
-            ("mac set", () => CreateMacStore().Set("fixture", "fixture-value"), StorageFailure),
             ("mac delete", () => CreateMacStore().Delete("fixture"), RemovalFailure),
         };
         foreach (var action in actions)
@@ -83,9 +82,21 @@ internal static class LifecycleHarness
             var store = CreateMacStore();
             Require(store.TryGet("fixture", out string value) && value == " fixture-value ", "Value changed");
             store.Set("fixture", "fixture-input");
-            Require(FakeProcess.All[^1].StartInfo.ArgumentList.Contains("fixture-input"), "Argument value changed");
+            Require(nativeWrites == 1 && FakeProcess.StoredValue == "fixture-input", "Native write not executed");
+            Require(FakeProcess.All.TrueForAll(p => !p.StartInfo.ArgumentList.Contains("fixture-input")), "Write disclosed the value in process arguments");
             Require(FakeProcess.All.TrueForAll(p => p.Kills == 0 && p.Disposed), "Successful child was killed or not disposed");
             CheckLookupRefusal(store);
+        });
+        Check("native refusal clears the attempted value", () =>
+        {
+            byte[] attempt = null;
+            var store = new MacKeychainKeyStore(null, null, null, (_, _, data) =>
+            {
+                attempt = data;
+                return -1;
+            });
+            RequireSaveRefused(store);
+            Require(attempt != null && attempt.Length > 0 && Array.TrueForAll(attempt, b => b == 0), "Native write was skipped or retained clear text");
         });
         Check("read paths drain stdout and stderr asynchronously", () =>
         {
@@ -137,7 +148,9 @@ internal static class LifecycleHarness
                         FakeProcess.ExitStatus = failure == "nonzero" ? 9 : 0;
                         FakeProcess.FailureStage = failure == "start" ? "start" : null;
                         FakeProcess.Completes = failure != "timeout";
+                        int attempts = FakeProcess.All.Count;
                         RequireSaveRefused(store);
+                        Require(mac ? nativeWrites == 1 : FakeProcess.All.Count == attempts + 1, "No write attempt observed");
                         FakeProcess.ExitStatus = 0;
                         FakeProcess.FailureStage = null;
                         FakeProcess.Completes = true;
@@ -164,6 +177,7 @@ internal static class LifecycleHarness
     private static void Check(string name, Action action)
     {
         checks++;
+        nativeWrites = 0;
         FakeProcess.All.Clear();
         FakeProcess.Completes = true;
         FakeProcess.ExitStatus = 0;
@@ -193,8 +207,25 @@ internal static class LifecycleHarness
             throw new InvalidOperationException(message);
     }
 
+    private static int nativeWrites;
+
     private static MacKeychainKeyStore CreateMacStore() =>
-        new(null, null, (_, _, _, _, _, _, _, _) => throw new InvalidOperationException("Unexpected native Keychain lookup in process fixture"));
+        new(
+            null,
+            null,
+            (_, _, _, _, _, _, _, _) => throw new InvalidOperationException("Unexpected native Keychain lookup in process fixture"),
+            (service, account, data) =>
+            {
+                nativeWrites++;
+                if (FakeProcess.FailureStage == "start")
+                    throw new InvalidOperationException("fixture backend failure");
+                if (!FakeProcess.Completes)
+                    return -128;
+                if (FakeProcess.ExitStatus == 0)
+                    FakeProcess.StoredValue = Encoding.UTF8.GetString(data);
+                return FakeProcess.ExitStatus;
+            }
+        );
 
     private static void CheckLookupRefusal(ISecureKeyStore store)
     {
@@ -304,8 +335,6 @@ namespace System.Diagnostics
                 {
                     if (StartInfo.ArgumentList.Contains("store"))
                         StoredValue = InputValue;
-                    if (StartInfo.ArgumentList.Contains("add-generic-password"))
-                        StoredValue = StartInfo.ArgumentList[^1];
                     if (StartInfo.ArgumentList.Contains("clear") || StartInfo.ArgumentList.Contains("delete-generic-password"))
                         StoredValue = null;
                 }
