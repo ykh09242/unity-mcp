@@ -247,6 +247,24 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             /// <summary>The frame names the sheet had before this call, in sheet order.</summary>
             public string[] FrameNames => spritesheet.Select(s => s.name).ToArray();
 
+            public bool PreserveMatchingFrames(SpriteMetaData[] grid, out string[] retained)
+            {
+                var frames = spritesheet
+                    .GroupBy(row => (row.name, row.rect))
+                    .Where(group => group.Count() == 1)
+                    .ToDictionary(group => group.Key, group => group.First());
+                var kept = new System.Collections.Generic.List<string>();
+                for (int i = 0; i < grid.Length; i++)
+                {
+                    if (!frames.TryGetValue((grid[i].name, grid[i].rect), out var original))
+                        continue;
+                    grid[i] = original;
+                    kept.Add(original.name);
+                }
+                retained = kept.ToArray();
+                return spriteImportMode == SpriteImportMode.Multiple && kept.Count == grid.Length && grid.Length == spritesheet.Length;
+            }
+
             public void Restore(TextureImporter importer)
             {
                 bool changed = false;
@@ -491,12 +509,15 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 }
             }
 
+            // Reassigning even identical metadata erases serialized per-frame outlines.
+            bool unchanged = snapshot.PreserveMatchingFrames(metas, out var retained);
             // Source dimensions do not require conversion first. Apply the validated grid and
             // disable NPOT scaling together so Unity only imports once and can emit all sprites.
             importer.textureType = TextureImporterType.Sprite;
             importer.npotScale = TextureImporterNPOTScale.None;
             importer.spriteImportMode = SpriteImportMode.Multiple;
-            importer.spritesheet = metas;
+            if (!unchanged)
+                importer.spritesheet = metas;
             importer.filterMode = filterMode;
             // Assigning spritesheet on an already-Multiple importer does not mark it dirty, so
             // SaveAndReimport would restore the old grid - measured, a second slice did nothing.
@@ -527,6 +548,12 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             // had six of them missing after a 2x1 re-slice, and the response said nothing;
             // slicing 4x2 again brought all eight back. After the generation check, because a
             // refusal restores the old frames and the warning would then be false.
+            if (!unchanged && retained.Length > 0)
+                diagnostics.AddWarning(
+                    "SLICE_CHANGED_GRID",
+                    $"The grid changed. Pivots, alignment and borders were retained on matching rectangles. Reimport can reset custom physics shapes on {retained.Length} retained frames, including {string.Join(", ", retained.Take(10))}.",
+                    "Check the retained frames in the Sprite Editor."
+                );
             string[] before = snapshot.FrameNames;
             string[] removed = before.Except(metas.Select(m => m.name)).ToArray();
             if (removed.Length > 0)

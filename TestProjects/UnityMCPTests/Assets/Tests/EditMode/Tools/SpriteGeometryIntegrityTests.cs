@@ -192,8 +192,11 @@ namespace MCPForUnityTests.Editor.Tools
             try
             {
                 primary = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                // Unity refuses another additive scene while an untitled scene is open.
+                Assert.IsTrue(EditorSceneManager.SaveScene(primary, folder + "/Primary.unity"));
                 additive = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-                Assert.IsTrue(SceneManager.SetActiveScene(additive));
+                Assert.IsTrue(EditorSceneManager.SaveScene(additive, folder + "/Additive.unity"));
+                Assert.IsTrue(SceneManager.GetActiveScene() == additive || SceneManager.SetActiveScene(additive));
                 string name = "AdditiveIcon_" + Guid.NewGuid().ToString("N");
                 var imported = Sprites()[0];
                 new GameObject(name).AddComponent<SpriteRenderer>().sprite = imported;
@@ -204,7 +207,7 @@ namespace MCPForUnityTests.Editor.Tools
                     ["guid"] = guid,
                     ["file_id"] = id.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 };
-                Assert.IsTrue(SceneManager.SetActiveScene(primary));
+                Assert.IsTrue(SceneManager.GetActiveScene() == primary || SceneManager.SetActiveScene(primary));
                 JObject unique = Send("resolve_reference", request);
                 Assert.AreEqual("loaded_scenes", unique.Value<string>("target_scope"));
                 Assert.AreEqual(true, unique.Value<bool?>("identity_matches"), unique.ToString());

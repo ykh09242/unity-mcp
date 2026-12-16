@@ -972,6 +972,29 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void IdenticalGridPreservesAuthoredSpriteMetadata()
+        {
+            string path = CreateSheet("preserve", 2, 2);
+            Assert.IsTrue(Slice(path, 2, 2).Value<bool>("success"));
+            var importer = (TextureImporter)AssetImporter.GetAtPath(path);
+#pragma warning disable CS0618
+            var frames = importer.spritesheet;
+            frames[1].alignment = (int)SpriteAlignment.Custom;
+            frames[1].pivot = new Vector2(.3f, .7f);
+            frames[1].border = new Vector4(1, 2, 2, 1);
+            importer.spritesheet = frames;
+            EditorUtility.SetDirty(importer);
+            importer.SaveAndReimport();
+            Assert.IsTrue(Slice(path, 2, 2).Value<bool>("success"));
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+            var after = ((TextureImporter)AssetImporter.GetAtPath(path)).spritesheet.Single(frame => frame.name == frames[1].name);
+#pragma warning restore CS0618
+            Assert.AreEqual(frames[1].pivot, after.pivot);
+            Assert.AreEqual(frames[1].alignment, after.alignment);
+            Assert.AreEqual(frames[1].border, after.border);
+        }
+
+        [Test]
         public void SliceSheet_ProducesOneSpritePerGridCell()
         {
             string path = CreateSheet("grid", 4, 2);

@@ -135,7 +135,7 @@ def _sprite_image_result(result: dict[str, Any], image_base64: str) -> ToolResul
         "Each row in slices has a zero-based frame_index and a persistent file_id string. Frame order uses natural name sorting in the Editor's current culture, "
         "then the exact ordinal name and numeric file ID to break ties. It also returns "
         "the source sheet as an image block for PNG or JPEG sources; "
-        "slice_sheet applies a grid, replacing the sheet's existing slices; "
+        "slice_sheet preserves an identical grid. Changing it can replace frames and reset pivots, borders or physics shapes without Undo; "
         "setup_clips creates AnimationClips from the slices; "
         "setup_controller builds a controller from clip names (idle = default state, one walk/run "
         "clip = a plain state and two or more = a Speed-driven 1D blend tree, jump/attack/hurt-type "
