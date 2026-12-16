@@ -49,6 +49,29 @@ namespace MCPForUnityTests
         }
 
         [Test]
+        public void PlayerBuildRejectsUnsavedChangesInItsOwnSceneOnly()
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            string path = "Assets/ScenarioBuild_" + Guid.NewGuid().ToString("N") + ".unity";
+            try
+            {
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene, path));
+                var check = typeof(PlayScenarioPlayerBuild).GetMethod("EnsureEditorReady", BindingFlags.NonPublic | BindingFlags.Static);
+                check.Invoke(null, new object[] { new[] { path } });
+                EditorSceneManager.MarkSceneDirty(scene);
+                check.Invoke(null, new object[] { new[] { "Assets/Unrelated.unity" } });
+                var error = Assert.Throws<TargetInvocationException>(() => check.Invoke(null, new object[] { new[] { path } }));
+                StringAssert.Contains(path, error.InnerException.Message);
+                Assert.IsTrue(scene.isDirty);
+            }
+            finally
+            {
+                EditorSceneManager.CloseScene(scene, true);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [Test]
         public void LargeLoadedSceneKeepsLateTargetsAndCompleteMetrics()
         {
             Scene previous = SceneManager.GetActiveScene();
@@ -66,6 +89,8 @@ namespace MCPForUnityTests
                 Assert.That(host.CaptureQueryCounts().HierarchyVisits, Is.EqualTo(100001));
                 var metrics = host.CaptureMetrics(1, 0);
                 Assert.That(metrics.ObjectCount, Is.GreaterThanOrEqualTo(100001));
+                var editorMetrics = UnityPlayScenarioDiagnostics.CaptureMetrics(1, 0, 0);
+                Assert.That(editorMetrics.ObjectCount, Is.GreaterThanOrEqualTo(100001), editorMetrics.Error);
             }
             finally
             {

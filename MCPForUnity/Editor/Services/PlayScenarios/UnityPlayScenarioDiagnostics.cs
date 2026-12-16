@@ -1,6 +1,7 @@
 using System;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Runtime.Helpers;
+using MCPForUnity.Runtime.PlayScenarios;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Profiling;
@@ -29,8 +30,10 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     throw new InvalidOperationException("Unity allocated-memory statistics are unavailable.");
                 snapshot.AllocatedBytes = allocated;
                 GameObject[] objects = UnityEngine.Resources.FindObjectsOfTypeAll<GameObject>();
-                if (objects.Length > 100000)
-                    throw new InvalidOperationException("Object sampling exceeded the 100000-entry inspection limit.");
+                if (objects.Length > PlayScenarioHierarchyQuery.MaximumInspectedObjects)
+                    throw new InvalidOperationException(
+                        $"Object sampling exceeded the {PlayScenarioHierarchyQuery.MaximumInspectedObjects}-entry inspection limit."
+                    );
                 int count = 0;
                 foreach (GameObject item in objects)
                     if (

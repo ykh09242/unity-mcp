@@ -138,7 +138,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             if (Directory.Exists(output) && Directory.EnumerateFileSystemEntries(output).Any())
                 throw new IOException("Player output directory must be empty.");
             BuildTarget buildTarget = Target(target);
-            bool hasUntitledScene = EnsureEditorReady();
+            bool hasUntitledScene = EnsureEditorReady(scenes);
             PreflightBackend(target, backend, buildTarget);
             foreach (string path in scenes)
                 if (AssetDatabase.LoadAssetAtPath<SceneAsset>(path) == null)
@@ -421,7 +421,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             }
         }
 
-        private static bool EnsureEditorReady()
+        private static bool EnsureEditorReady(string[] scenes = null)
         {
             ValidateNativeAdmission();
             if (
@@ -439,6 +439,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 Scene scene = SceneManager.GetSceneAt(index);
                 if (!scene.isLoaded)
                     continue;
+                if (scenes != null && scene.isDirty && !string.IsNullOrEmpty(scene.path) && scenes.Contains(scene.path, StringComparer.OrdinalIgnoreCase))
+                    throw new InvalidOperationException($"Save the scenario scene with unsaved changes before building: {scene.path}");
                 hasUntitledScene |= string.IsNullOrEmpty(scene.path);
                 pristineBatchStartup &= string.IsNullOrEmpty(scene.path) && !scene.isDirty;
             }
