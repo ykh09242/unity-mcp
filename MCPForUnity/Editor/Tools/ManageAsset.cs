@@ -1297,7 +1297,7 @@ namespace MCPForUnity.Editor.Tools
                 convertedValue = null;
                 return !type.IsValueType || Nullable.GetUnderlyingType(type) != null;
             }
-            convertedValue = Helpers.PropertyConversion.TryConvertToType(value, type);
+            convertedValue = Helpers.PropertyConversion.PrepareValue(value, type);
             return convertedValue != null;
         }
 

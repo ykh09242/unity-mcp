@@ -476,7 +476,7 @@ namespace MCPForUnity.Runtime.Serialization
                     if (!string.IsNullOrEmpty(path))
                     {
                         path = MCPForUnity.Runtime.Helpers.UnityAssetPath.Resolve(path, allowPackages: true, allowBuiltIn: true);
-                        if (jo["spriteName"] != null || jo["fileID"] != null)
+                        if (HasSpriteSelector(jo))
                         {
                             var selected = SelectedSprite(jo, path, out string error);
                             if (selected == null)
@@ -616,16 +616,24 @@ namespace MCPForUnity.Runtime.Serialization
         }
 
 #if UNITY_EDITOR
+        internal static bool HasSpriteSelector(JObject selector) => selector["spriteName"] != null || selector["fileID"] != null || selector["file_id"] != null;
+
         internal static Sprite SelectedSprite(JObject selector, string path, out string error)
         {
             string name = selector["spriteName"]?.ToString();
-            long id = selector["fileID"] == null ? 0 : (long)JsonScalarConversion.Read(selector["fileID"], typeof(long));
+            var file = selector["fileID"] ?? selector["file_id"];
+            if (selector["fileID"] != null && selector["file_id"] != null && !JToken.DeepEquals(selector["fileID"], selector["file_id"]))
+            {
+                error = "Conflicting fileID and file_id selectors.";
+                return null;
+            }
+            long id = file == null ? 0 : (long)JsonScalarConversion.Read(file, typeof(long));
             Sprite match = null;
             foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(path))
             {
                 if (asset is not Sprite sprite || (name != null && sprite.name != name))
                     continue;
-                if (selector["fileID"] != null && (id == 0 || !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(sprite, out _, out long local) || local != id))
+                if (file != null && (id == 0 || !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(sprite, out _, out long local) || local != id))
                     continue;
                 if (match != null)
                 {

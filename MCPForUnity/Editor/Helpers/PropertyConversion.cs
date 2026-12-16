@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Runtime.Serialization;
@@ -69,7 +70,7 @@ namespace MCPForUnity.Editor.Helpers
                 {
                     if (entry.Value.Type == JTokenType.Null && child.IsValueType && Nullable.GetUnderlyingType(child) == null)
                         throw new ArgumentException($"Cannot assign null to '{name}'.");
-                    item = ConvertToType(entry.Value, child);
+                    item = PrepareValue(entry.Value, child);
                     if (item == null && entry.Value.Type != JTokenType.Null)
                         throw new ArgumentException($"Invalid value for '{name}'.");
                 }
@@ -81,7 +82,31 @@ namespace MCPForUnity.Editor.Helpers
             return result;
         }
 
-        internal static object PrepareValue(JToken token, Type type) => IsPatch(token, type) ? Patch((JObject)token, type, null) : ConvertToType(token, type);
+        internal static object PrepareValue(JToken token, Type type)
+        {
+            if (IsPatch(token, type))
+                return Patch((JObject)token, type, null);
+            if (token is JArray array && (type.IsArray && type.GetArrayRank() == 1 || type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>)))
+            {
+                var element = type.IsArray ? type.GetElementType() : type.GetGenericArguments()[0];
+                if (array.Any(item => IsPatch(item, element)))
+                {
+                    var values = type.IsArray ? Array.CreateInstance(element, array.Count) : (System.Collections.IList)Activator.CreateInstance(type);
+                    for (int i = 0; i < array.Count; i++)
+                    {
+                        if (array[i].Type == JTokenType.Null && element.IsValueType && Nullable.GetUnderlyingType(element) == null)
+                            throw new ArgumentException("Cannot assign null to a value-type element.");
+                        var item = PrepareValue(array[i], element);
+                        if (type.IsArray)
+                            values[i] = item;
+                        else
+                            values.Add(item);
+                    }
+                    return values;
+                }
+            }
+            return ConvertToType(token, type);
+        }
 
         internal static object MemberValue(object receiver, MemberInfo member, JToken input, object prepared, UnityEngine.Object owner)
         {

@@ -20,6 +20,7 @@ namespace MCPForUnityTests.Editor.Tools
         public int count;
         public Light[] lightReferences;
         public ObjectReferenceData data;
+        public ObjectReferenceData[] entries;
         public Sprite icon;
         public List<Sprite> icons;
         public Sprite[] frames;
@@ -74,6 +75,16 @@ namespace MCPForUnityTests.Editor.Tools
         {
             int id = value.GetInstanceIDCompat();
             return objectForm ? new JObject { ["instanceID"] = id } : new JValue(id);
+        }
+
+        [Test]
+        public void UnknownCollectionMemberIsRefusedBeforeAssignment()
+        {
+            var prior = probe.entries = new[] { new ObjectReferenceData { first = light } };
+            var value = new JArray(new JObject { ["unknownMember"] = 1 });
+            Assert.IsFalse(ComponentOps.SetProperty(probe, "entries", value, out _));
+            Assert.AreSame(prior, probe.entries);
+            Assert.IsFalse(ComponentOps.TryPrepareProperty(typeof(ObjectReferenceProbe), "entries", value, out _, out _));
         }
 
         [Test]

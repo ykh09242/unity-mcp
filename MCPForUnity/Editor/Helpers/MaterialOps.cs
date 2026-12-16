@@ -380,7 +380,7 @@ namespace MCPForUnity.Editor.Helpers
                         }
                         else if (value is JObject)
                             texture = value.ToObject<Texture>(serializer);
-                        if (texture == null)
+                        if (texture == null || (EditorUtility.IsPersistent(material) && !EditorUtility.IsPersistent(texture)))
                             return false;
                         apply = () => material.SetTexture(propertyName, texture);
                         return true;

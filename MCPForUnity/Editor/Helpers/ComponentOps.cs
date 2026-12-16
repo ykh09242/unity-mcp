@@ -902,7 +902,7 @@ namespace MCPForUnity.Editor.Helpers
                         component,
                         propInfo,
                         value,
-                        PropertyConversion.IsPatch(value, propInfo.PropertyType) ? null : PropertyConversion.ConvertToType(value, propInfo.PropertyType),
+                        PropertyConversion.IsPatch(value, propInfo.PropertyType) ? null : PropertyConversion.PrepareValue(value, propInfo.PropertyType),
                         component as UnityEngine.Object
                     );
                     if (convertedValue == null && value.Type != JTokenType.Null)
@@ -938,7 +938,7 @@ namespace MCPForUnity.Editor.Helpers
                         component,
                         fieldInfo,
                         value,
-                        PropertyConversion.IsPatch(value, fieldInfo.FieldType) ? null : PropertyConversion.ConvertToType(value, fieldInfo.FieldType),
+                        PropertyConversion.IsPatch(value, fieldInfo.FieldType) ? null : PropertyConversion.PrepareValue(value, fieldInfo.FieldType),
                         component as UnityEngine.Object
                     );
                     if (convertedValue == null && value.Type != JTokenType.Null)
@@ -974,7 +974,7 @@ namespace MCPForUnity.Editor.Helpers
                         component,
                         fieldInfo,
                         value,
-                        PropertyConversion.IsPatch(value, fieldInfo.FieldType) ? null : PropertyConversion.ConvertToType(value, fieldInfo.FieldType),
+                        PropertyConversion.IsPatch(value, fieldInfo.FieldType) ? null : PropertyConversion.PrepareValue(value, fieldInfo.FieldType),
                         component as UnityEngine.Object
                     );
                     if (convertedValue == null && value.Type != JTokenType.Null)
@@ -1409,7 +1409,7 @@ namespace MCPForUnity.Editor.Helpers
                 string componentFilter = jObj["component"]?.ToString();
 
                 var idToken = jObj["instanceID"];
-                if (idToken != null)
+                if (idToken != null && !(jObj["guid"] != null && MCPForUnity.Runtime.Serialization.UnityEngineObjectConverter.HasSpriteSelector(jObj)))
                 {
                     int id = ParamCoercion.CoerceInt(idToken, 0);
                     var resolved = GameObjectLookup.ResolveInstanceID(id);
@@ -1431,7 +1431,7 @@ namespace MCPForUnity.Editor.Helpers
                         return false;
                     }
 
-                    if (jObj["spriteName"] != null || jObj["fileID"] != null)
+                    if (MCPForUnity.Runtime.Serialization.UnityEngineObjectConverter.HasSpriteSelector(jObj))
                     {
                         var selected = MCPForUnity.Runtime.Serialization.UnityEngineObjectConverter.SelectedSprite(jObj, path, out error);
                         return selected != null && (assignExact ?? assign)(selected, null, out error);
