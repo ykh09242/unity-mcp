@@ -56,7 +56,10 @@ namespace MCPForUnity.Editor.Tools.Animation
 
             // Resolve position offset from target GameObject or explicit offset parameter.
             // localPosition rather than absolute origin, preventing objects from jumping to (0,0,0).
-            Vector3 offset = Vector3.zero;
+            Vector3 offset = Vector3.zero,
+                euler = Vector3.zero,
+                scale = Vector3.one;
+            bool hasTarget = false;
             var targetToken = @params["target"];
             if (targetToken != null && targetToken.Type != JTokenType.Null)
             {
@@ -65,6 +68,9 @@ namespace MCPForUnity.Editor.Tools.Animation
                 if (go == null)
                     return new { success = false, message = "The supplied animation preset target was not found." };
                 offset = go.transform.localPosition;
+                euler = go.transform.localEulerAngles;
+                scale = go.transform.localScale;
+                hasTarget = true;
             }
             var offsetToken = @params["offset"];
             if (offsetToken is JArray offsetArray && offsetArray.Count >= 3)
@@ -137,6 +143,9 @@ namespace MCPForUnity.Editor.Tools.Animation
                     default:
                         return new { success = false, message = $"Unknown preset '{preset}'. Valid: {string.Join(", ", ValidPresets)}" };
                 }
+
+                if (hasTarget)
+                    ApplyTargetPose(clip, preset, duration, offset, euler, scale);
 
                 folders.EnsureParentDirectory(clipPath);
                 AssetPathUtility.GetFullAssetPath(clipPath);
@@ -376,6 +385,61 @@ namespace MCPForUnity.Editor.Tools.Animation
             SetTransformCurve(clip, "localScale.z", curve);
         }
 
+        private static void ApplyTargetPose(AnimationClip clip, string preset, float duration, Vector3 offset, Vector3 euler, Vector3 scale)
+        {
+            // Animator drives complete Transform properties, including unkeyed axes.
+            string group = preset switch
+            {
+                "bounce" or "hover" or "bob" or "shake" or "slide_in" => "localPosition",
+                "rotate" or "spin" or "sway" or "wiggle" => "localEulerAnglesRaw",
+                "pulse" or "blink" or "elastic" or "grow" or "shrink" => "localScale",
+                _ => null,
+            };
+            if (group == null)
+                return;
+            for (int axis = 0; axis < 3; axis++)
+            {
+                string name = group + "." + "xyz"[axis];
+                if (group == "localPosition")
+                {
+                    bool animated = preset switch
+                    {
+                        "shake" => axis != 1,
+                        "bob" => axis == 2,
+                        "slide_in" => axis == 0,
+                        _ => axis == 1,
+                    };
+                    if (!animated)
+                        SetTransformCurve(clip, name, AnimationCurve.Constant(0, duration, offset[axis]));
+                    continue;
+                }
+                var binding = EditorCurveBinding.FloatCurve("", typeof(Transform), name);
+                var curve = AnimationUtility.GetEditorCurve(clip, binding);
+                bool rotate = group == "localEulerAnglesRaw";
+                if (curve == null)
+                {
+                    SetTransformCurve(clip, name, AnimationCurve.Constant(0, duration, rotate ? euler[axis] : scale[axis]));
+                    continue;
+                }
+                var keys = curve.keys;
+                for (int i = 0; i < keys.Length; i++)
+                {
+                    if (rotate)
+                        keys[i].value += euler[axis];
+                    else
+                    {
+                        keys[i].value *= scale[axis];
+                        if (!float.IsInfinity(keys[i].inTangent))
+                            keys[i].inTangent *= scale[axis];
+                        if (!float.IsInfinity(keys[i].outTangent))
+                            keys[i].outTangent *= scale[axis];
+                    }
+                }
+                curve.keys = keys;
+                AnimationUtility.SetEditorCurve(clip, binding, curve);
+            }
+        }
+
         /// <summary>
         /// Sets an animation curve on a Transform property using AnimationUtility.SetEditorCurve
         /// instead of clip.SetCurve to avoid marking the clip as legacy. Legacy clips cannot be
@@ -384,9 +448,7 @@ namespace MCPForUnity.Editor.Tools.Animation
         /// </summary>
         private static void SetTransformCurve(AnimationClip clip, string propertyName, AnimationCurve curve)
         {
-            // Editor clips store Euler curves under the raw Euler binding, not the Transform getter.
-            if (propertyName.StartsWith("localEulerAngles.", StringComparison.Ordinal))
-                propertyName = "localEulerAnglesRaw." + propertyName.Substring("localEulerAngles.".Length);
+            propertyName = ClipCreate.StoredProperty(typeof(Transform), propertyName);
             var binding = EditorCurveBinding.FloatCurve("", typeof(Transform), propertyName);
             AnimationUtility.SetEditorCurve(clip, binding, curve);
         }

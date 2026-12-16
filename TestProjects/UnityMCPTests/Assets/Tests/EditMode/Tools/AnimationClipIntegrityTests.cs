@@ -636,5 +636,81 @@ namespace MCPForUnityTests.Editor.Tools
             var expected = Quaternion.Euler(yAxis ? new Vector3(0, expectedAngle, 0) : new Vector3(0, 0, expectedAngle));
             Assert.That(Quaternion.Angle(expected, target.transform.localRotation), Is.LessThan(0.1f));
         }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void EulerCurvesAndReplacementSurviveReload(bool vector)
+        {
+            var clip = CreateClip();
+            string path = AssetDatabase.GetAssetPath(clip);
+            var request = new JObject
+            {
+                ["action"] = vector ? "clip_set_vector_curve" : "clip_set_curve",
+                ["clip_path"] = path,
+                ["property_path"] = vector ? "localEulerAngles" : "localEulerAngles.y",
+                ["keys"] = vector ? JArray.Parse(@"[{'time':0,'value':[0,0,0]},{'time':1,'value':[0,720,0]}]") : JArray.Parse("[[0,0],[1,360]]"),
+            };
+            var reply = Call(request);
+            Assert.IsTrue(reply.Value<bool>("success"), reply.ToString());
+            StringAssert.Contains("localEulerAnglesRaw", reply["data"].ToString());
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+            clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
+            var binding = EditorCurveBinding.FloatCurve("", typeof(Transform), "localEulerAnglesRaw.y");
+            Assert.AreEqual(vector ? 720 : 360, AnimationUtility.GetEditorCurve(clip, binding).Evaluate(1));
+            var target = new GameObject("Curve sample");
+            ownedObjects.Add(target);
+            clip.SampleAnimation(target, 0.25f);
+            Assert.That(Quaternion.Angle(Quaternion.identity, target.transform.localRotation), Is.GreaterThan(10f));
+            request["action"] = "clip_add_curve";
+            request["property_path"] = "localEulerAngles.y";
+            request["keys"] = JArray.Parse("[[1,82],[2,95]]");
+            reply = Call(request);
+            Assert.IsTrue(reply.Value<bool>("success"), reply.ToString());
+            Assert.AreEqual(1, (int)reply["data"]["added"]);
+            Assert.AreEqual(1, (int)reply["data"]["replaced"]);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+            Assert.AreEqual(82, AnimationUtility.GetEditorCurve(AssetDatabase.LoadAssetAtPath<AnimationClip>(path), binding).Evaluate(1));
+        }
+
+        [TestCase("pulse")]
+        [TestCase("rotate")]
+        [TestCase("spin")]
+        [TestCase("shake")]
+        [TestCase("sway")]
+        [TestCase("hover")]
+        [TestCase("bob")]
+        [TestCase("bounce")]
+        [TestCase("wiggle")]
+        [TestCase("blink")]
+        [TestCase("elastic")]
+        [TestCase("grow")]
+        [TestCase("shrink")]
+        [TestCase("slide_in")]
+        public void TargetedPresetsRetainPoseOnAllAxes(string preset)
+        {
+            EnsureOwnedRoot();
+            var target = new GameObject("Pose" + Guid.NewGuid().ToString("N"));
+            ownedObjects.Add(target);
+            var position = target.transform.localPosition = new Vector3(7, 8, 9);
+            var rotation = target.transform.localRotation = Quaternion.Euler(10, 20, 30);
+            var scale = target.transform.localScale = new Vector3(3, 2, 3);
+            var request = CreateRequest(true);
+            request["preset"] = preset;
+            request["loop"] = false;
+            request["target"] = target.name;
+            var reply = Call(request);
+            Assert.IsTrue(reply.Value<bool>("success"), reply.ToString());
+            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(assetRoot + "/Fixture.anim");
+            clip.SampleAnimation(target, 0);
+            if (preset == "shake")
+                Assert.Less(Vector3.Distance(position + new Vector3(1, 0, -.5f), target.transform.localPosition), .001f);
+            if (preset == "wiggle")
+                Assert.Less(Quaternion.Angle(Quaternion.Euler(10, 20, 31), target.transform.localRotation), .1f);
+            if (preset is "grow" or "slide_in" or "shake" or "wiggle")
+                clip.SampleAnimation(target, 1f);
+            Assert.That(Vector3.Distance(position, target.transform.localPosition), Is.LessThan(0.001f));
+            Assert.That(Quaternion.Angle(rotation, target.transform.localRotation), Is.LessThan(0.1f));
+            Assert.That(Vector3.Distance(scale, target.transform.localScale), Is.LessThan(0.001f));
+        }
     }
 }

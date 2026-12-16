@@ -171,6 +171,13 @@ namespace MCPForUnity.Editor.Tools.Animation
             return SetOrAddCurve(@params, append: false);
         }
 
+        internal static string StoredProperty(Type component, string path)
+        {
+            if (typeof(Transform).IsAssignableFrom(component) && (path == "localEulerAngles" || path.StartsWith("localEulerAngles.", StringComparison.Ordinal)))
+                return "localEulerAnglesRaw" + path.Substring("localEulerAngles".Length);
+            return path;
+        }
+
         private static object SetOrAddCurve(JObject @params, bool append)
         {
             string clipPath = @params["clipPath"]?.ToString();
@@ -205,6 +212,8 @@ namespace MCPForUnity.Editor.Tools.Animation
                 return new { success = false, message = "Failed to parse keyframes. Use [{\"time\":0,\"value\":0},...] or [[0,0],[1,1],...]" };
 
             AnimationCurve curve;
+            propertyPath = StoredProperty(componentType, propertyPath);
+            int replaced = 0;
             var binding = EditorCurveBinding.FloatCurve(relativePath, componentType, propertyPath);
 
             if (append)
@@ -212,7 +221,12 @@ namespace MCPForUnity.Editor.Tools.Animation
                 curve = AnimationUtility.GetEditorCurve(clip, binding) ?? new AnimationCurve();
                 foreach (var kf in keyframes)
                 {
-                    curve.AddKey(kf);
+                    if (curve.AddKey(kf) >= 0)
+                        continue;
+                    var index = Array.FindIndex(curve.keys, existing => existing.time == kf.time);
+                    if (index < 0 || curve.MoveKey(index, kf) < 0)
+                        return new { success = false, message = "Cannot add this key at an occupied time." };
+                    replaced++;
                 }
             }
             else
@@ -231,16 +245,20 @@ namespace MCPForUnity.Editor.Tools.Animation
                 throw new ArgumentException(conflict);
             AssetDatabase.SaveAssetIfDirty(clip);
 
-            string verb = append ? "Added" : "Set";
+            int added = keyframes.Length - replaced;
             return new
             {
                 success = true,
-                message = $"{verb} curve on '{propertyPath}' ({typeName}) with {keyframes.Length} keyframes",
+                message = append
+                    ? $"Updated curve on '{propertyPath}' ({typeName}), added {added}, replaced {replaced}"
+                    : $"Set curve on '{propertyPath}' ({typeName}) with {keyframes.Length} keyframes",
                 data = new
                 {
                     clipPath,
                     propertyPath,
                     type = typeName,
+                    added,
+                    replaced,
                     keyframeCount = curve.length,
                     verification = AnimationObservation.Curve(clip, binding, false, clipPath),
                 },
@@ -298,6 +316,7 @@ namespace MCPForUnity.Editor.Tools.Animation
                     break;
             }
 
+            property = StoredProperty(componentType, property);
             var xKeys = new List<Keyframe>();
             var yKeys = new List<Keyframe>();
             var zKeys = new List<Keyframe>();
