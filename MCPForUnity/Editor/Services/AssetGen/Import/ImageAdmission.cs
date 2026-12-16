@@ -256,8 +256,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                     Require(work > 0 && ++scans <= 256, "invalid JPEG scan count");
                     while (true)
                     {
-                        if (r.Byte() != 255)
-                            continue;
+                        r.ReadThroughJpegMarker();
                         do
                         {
                             marker = r.Byte();
@@ -1097,6 +1096,25 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                 var result = new byte[count];
                 Read(result, count);
                 return result;
+            }
+
+            internal void ReadThroughJpegMarker()
+            {
+                while (true)
+                {
+                    // Read handles short streams, cancellation and aggregate read charges.
+                    if (cursor == available && Byte() == 255)
+                        return;
+                    token.ThrowIfCancellationRequested();
+                    int marker = Array.IndexOf(buffered, (byte)255, cursor, available - cursor);
+                    int count = (marker < 0 ? available : marker + 1) - cursor;
+                    operations += count;
+                    Require(operations <= Math.Max(16000000L, Length * 2), "image inspection step limit exceeded");
+                    Position += count;
+                    cursor += count;
+                    if (marker >= 0)
+                        return;
+                }
             }
 
             internal int Byte()

@@ -37,6 +37,27 @@ namespace MCPForUnityTests.Editor.AssetGen
             StringAssert.Contains("exceeds file length", error.Message);
         }
 
+        [TestCase(8191)]
+        [TestCase(8192)]
+        [TestCase(8193)]
+        public void JpegRestartAndStuffingCanCrossTheInspectionBuffer(int boundary)
+        {
+            var pixel = OnePixelJpeg();
+            byte[] bytes = new byte[boundary + 8192 + 2];
+            Array.Copy(pixel, bytes, pixel.Length - 2);
+            bytes[boundary] = 255;
+            bytes[boundary + 1] = 0;
+            bytes[boundary + 2] = 255;
+            bytes[boundary + 3] = 0xd3;
+            bytes[bytes.Length - 2] = 255;
+            bytes[bytes.Length - 1] = 0xd9;
+            var admission = new ImageAdmission();
+            Inspect(admission, bytes, ".jpg");
+            Assert.AreEqual(8, admission.WorkBytes);
+            bytes[bytes.Length - 2] = 0;
+            Assert.Throws<InvalidDataException>(() => Inspect(new ImageAdmission(), bytes, ".jpg"));
+        }
+
         [Test]
         public void ImagePath_DirectoryRejectedWithoutRemovingIt()
         {
