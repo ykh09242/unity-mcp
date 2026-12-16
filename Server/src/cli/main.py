@@ -353,6 +353,12 @@ for command in COMMANDS:
 
 def main():
     """Main entry point for the CLI."""
+    for stream in (sys.stdout, sys.stderr):
+        if (
+            getattr(stream, "reconfigure", None)
+            and (stream.encoding or "").lower().replace("-", "") != "utf8"
+        ):
+            stream.reconfigure(errors="backslashreplace")
     # Click supplies the context and option values when invoking this command.
     cli()  # pylint: disable=no-value-for-parameter
 

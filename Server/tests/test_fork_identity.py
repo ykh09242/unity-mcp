@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import tomllib
 
-from core import telemetry
+from core import telemetry, package_version
 from core.config import ServerConfig, config
 
 
@@ -49,7 +49,7 @@ def test_version_uses_checkout_when_fork_is_not_installed(monkeypatch: pytest.Mo
     def unavailable_version(name: str) -> str:
         raise metadata.PackageNotFoundError(name)
 
-    monkeypatch.setattr(telemetry.metadata, "version", unavailable_version)
+    monkeypatch.setattr(package_version.metadata, "version", unavailable_version)
     with (Path(__file__).parents[1] / "pyproject.toml").open("rb") as manifest:
         expected_version = tomllib.load(manifest)["project"]["version"]
 
@@ -68,8 +68,8 @@ def test_checkout_version_skips_invalid_nested_toml(tmp_path, monkeypatch):
         '[project]\nname = "ykh09242-unity-mcp-server"\nversion = "9.8.7"\n',
         encoding="utf-8",
     )
-    monkeypatch.setattr(telemetry, "__file__", str(core / "telemetry.py"))
-    assert telemetry._version_from_local_pyproject() == "9.8.7"
+    monkeypatch.setattr(package_version, "__file__", str(core / "telemetry.py"))
+    assert package_version._version_from_local_pyproject() == "9.8.7"
 
 
 @pytest.fixture

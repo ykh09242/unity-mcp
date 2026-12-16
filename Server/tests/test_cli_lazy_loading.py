@@ -98,3 +98,26 @@ def test_registered_command_lookup_resolves_only_the_inspected_group():
     diagnostics, _, loaded = proc.stderr.rstrip().rpartition("\n")
     assert proc.returncode == 0, (proc.stdout, diagnostics)
     assert json.loads(loaded) == ["cli.commands.vfx"]
+
+
+@pytest.mark.parametrize("encoding", ["cp949", "cp1252", "utf-8"])
+def test_redirected_cli_output_preserves_status_and_diagnostics(encoding):
+    env = dict(
+        os.environ,
+        PYTHONIOENCODING=encoding,
+        PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"),
+    )
+    script = """
+import cli.main as entry
+def show():
+    entry.print_success("완료")
+    entry.print_error("오류")
+entry.cli=show
+entry.main()
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", script], env=env, capture_output=True, timeout=30
+    )
+    assert result.returncode == 0, result.stderr
+    assert "✅ 완료".encode(encoding, "backslashreplace") in result.stdout
+    assert "❌ 오류".encode(encoding, "backslashreplace") in result.stderr

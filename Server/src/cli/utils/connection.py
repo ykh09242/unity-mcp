@@ -1,5 +1,6 @@
 """Connection utilities for CLI to communicate with Unity via MCP server."""
 
+from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -12,18 +13,27 @@ import sys
 from typing import Any, Callable, Dict, Final, Optional, TypeVar
 
 import click
-import httpx
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import httpx
 
 from cli.utils.config import get_config, CLIConfig
 from cli.utils.input_errors import CLIInputError
-from cli.utils.instance_inventory import InstanceInventory
 from cli.utils.project_context import exact_hash, is_loopback
 from core.local_auth import LOCAL_AUTH_HEADER, read_local_auth_token
-from models.unity_response import normalize_unity_response, start_was_refused
-from models.connection_diagnosis import no_unity_instances_response
 from services.animator_actions import guarded_animator_batch_member, guarded_animator_parameters
 from services.execution_receipt_identity import ReceiptOptions
 from services.test_selectors import is_test_cleanup, validate_test_selectors
+
+
+def __getattr__(name: str):
+    # Keep the existing module attribute available to callers substituting a transport.
+    if name == "httpx":
+        import httpx
+
+        return httpx
+    raise AttributeError(name)
 
 
 class UnityConnectionError(Exception):
@@ -197,6 +207,8 @@ def valid_project_target(config: CLIConfig, *, receipt_control: bool = False) ->
 
 
 def _http_client(config: CLIConfig) -> httpx.AsyncClient:
+    import httpx
+
     warn_if_remote_host(config)
     # A loopback launch token must never reach an intermediary selected by HTTP_PROXY.
     if is_loopback(config.host.strip("[]").lower().removesuffix(".")):
@@ -224,6 +236,8 @@ def _raise_known_no_editor(response: httpx.Response) -> None:
         failure = response.json()
     except ValueError:
         return
+    from models.connection_diagnosis import no_unity_instances_response
+
     expected = no_unity_instances_response()
     if (
         isinstance(failure, dict)
@@ -415,6 +429,9 @@ async def send_command(
     if cfg.verbose:
         visible = {**payload, "expected_project": "<redacted>"} if guarded else payload
         click.echo(f"> POST {url} {json.dumps(visible)}", err=True)
+
+    from models.unity_response import normalize_unity_response, start_was_refused
+    import httpx
 
     entered_post = False
     try:
@@ -616,6 +633,9 @@ async def list_unity_instances(
     """Return a validated public inventory and, when supported, selection evidence."""
     cfg = config or get_config()
     url = _server_url(cfg, "/api/instances")
+    from cli.utils.instance_inventory import InstanceInventory
+    import httpx
+
     try:
         async with _http_client(cfg) as client:
             headers = {**_auth_headers(cfg), "Accept-Encoding": "identity"}
@@ -670,6 +690,8 @@ async def list_custom_tools(config: Optional[CLIConfig] = None) -> Dict[str, Any
     params: Dict[str, Any] = {}
     if cfg.unity_instance:
         params["instance"] = cfg.unity_instance
+
+    import httpx
 
     try:
         async with _http_client(cfg) as client:
