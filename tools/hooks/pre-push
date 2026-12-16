@@ -11,7 +11,8 @@ SCRIPT="${REPO_ROOT}/tools/check-unity-versions.sh"
 HEAD_SHA="$(git rev-parse --verify HEAD)"
 # Include checker, package and project configuration consumed by compilation.
 inputs=(MCPForUnity TestProjects/UnityMCPTests/Assets TestProjects/UnityMCPTests/Packages
-  TestProjects/UnityMCPTests/ProjectSettings tools/check-unity-versions.sh
+        TestProjects/UnityMCPTests/ProjectSettings tools/check-unity-versions.sh
+        tools/check-unity-versions.ps1 tools/unity_ci_packages.py
   tools/unity-versions.json tools/hooks/pre-push .github/workflows/unity-tests.yml)
 
 refuse() {
@@ -77,8 +78,16 @@ if [[ $relevant -eq 0 ]]; then
 fi
 
 clean_inputs
-[[ -x "$SCRIPT" ]] || refuse "checker missing or not executable: $SCRIPT."
 echo "pre-push: checking pushed SHA $HEAD_SHA (local compile-only; unavailable Unity versions may skip)."
-"$SCRIPT" --pre-push
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    powershell="$(command -v pwsh.exe || command -v powershell.exe)" || refuse "PowerShell is required."
+    "$powershell" -NoProfile -NonInteractive -File tools/check-unity-versions.ps1 -PrePush
+    ;;
+  *)
+    [[ -x "$SCRIPT" ]] || refuse "checker missing or not executable: $SCRIPT."
+    "$SCRIPT" --pre-push
+    ;;
+esac
 clean_inputs
 echo "pre-push: checker completed for pushed SHA $HEAD_SHA."

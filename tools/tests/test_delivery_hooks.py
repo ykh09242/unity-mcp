@@ -69,6 +69,11 @@ def repo(tmp_path):
         newline="\n",
     )
     checker.chmod(0o755)
+    (root / "tools/check-unity-versions.ps1").write_text(
+        "param([switch]$PrePush)\nif (-not $PrePush) {exit 2}\nbash tools/check-unity-versions.sh --pre-push\nexit $LASTEXITCODE\n",
+        encoding="utf-8",
+        newline="\n",
+    )
     (root / SOURCE).parent.mkdir(parents=True)
     (root / SOURCE).write_text("initial\n", encoding="utf-8")
     (root / ".gitignore").write_text(
