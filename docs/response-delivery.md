@@ -33,6 +33,13 @@ Ordinary tool results, resource/prompt reads and completed wait-task observation
 pinned SDK metadata. The stdio writer additionally checks actual serialized UTF-8
 bytes, including the newline, before writing a frame.
 
+The Python SDK's legacy HTTP mode can fail earlier. A single server-sent event
+includes both the text and structured representations, so a result of about
+0.5 MiB can already exceed the client's event buffer. Use the SDK's default
+modern protocol, or request smaller pages or projections in legacy mode. A
+client-side read failure does not establish whether a mutation ran. Check its
+outcome before retrying.
+
 Known tool/resource/template/prompt inventory methods, modern `server/discover`
 and legacy initialization are also bounded. Oversized inventories return an
 explicit MCP error with a retained handle in `error.data.delivery`; the server
