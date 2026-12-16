@@ -50,6 +50,7 @@ namespace MCPForUnity.Editor.Helpers
             string existingJson = null;
             byte[] snapshot = null;
             Encoding encoding = new UTF8Encoding(false, true);
+            ClientConfigurationChangeService.ValidatePath(configPath);
             if (File.Exists(configPath))
             {
                 try
@@ -157,6 +158,7 @@ namespace MCPForUnity.Editor.Helpers
 
             string existingToml = string.Empty;
             byte[] snapshot = null;
+            ClientConfigurationChangeService.ValidatePath(configPath);
             if (File.Exists(configPath))
             {
                 try
@@ -296,6 +298,7 @@ namespace MCPForUnity.Editor.Helpers
 
         private static bool MatchesExpectedFile(string path, byte[] expected)
         {
+            ClientConfigurationChangeService.ValidatePath(path);
             if (!File.Exists(path))
                 return expected == null;
             if (expected == null)
@@ -385,6 +388,7 @@ namespace MCPForUnity.Editor.Helpers
             Action afterBackup = null
         )
         {
+            ClientConfigurationChangeService.ValidatePath(path);
             string attempt = Guid.NewGuid().ToString("N");
             string tmp = path + "." + attempt + ".tmp";
             string backup = path + "." + attempt + ".backup";
@@ -399,6 +403,7 @@ namespace MCPForUnity.Editor.Helpers
                     if (!MatchesExpectedFile(path, expected))
                         throw new ConfigurationConflictException();
                 }
+                ClientConfigurationChangeService.ValidatePath(path);
                 try
                 {
                     // An expected-absent target must never replace a file created after comparison.

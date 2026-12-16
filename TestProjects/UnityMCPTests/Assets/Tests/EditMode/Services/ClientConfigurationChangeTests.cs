@@ -505,6 +505,48 @@ namespace MCPForUnityTests.Editor.Services
             CollectionAssert.AreEquivalent(before, Tree(root));
         }
 
+#if UNITY_EDITOR_WIN
+        [System.Runtime.InteropServices.DllImport("kernel32", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        private static extern byte CreateSymbolicLinkW(string path, string target, int flags);
+#else
+        [System.Runtime.InteropServices.DllImport("libc")]
+        private static extern int symlink(string target, string path);
+#endif
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AtomicConfigurationPreservesLinks(bool parent)
+        {
+            var real = Directory.CreateDirectory(Path.Combine(root, "real")).FullName;
+            var file = Path.Combine(real, "config");
+            File.WriteAllText(file, "original");
+            var link = Path.Combine(root, "alias");
+            var target = parent ? real : file;
+#if UNITY_EDITOR_WIN
+            if (CreateSymbolicLinkW(link, target, (parent ? 1 : 0) | 2) == 0)
+#else
+            if (symlink(target, link) != 0)
+#endif
+                Assert.Ignore("Symbolic link creation unavailable on this host.");
+            try
+            {
+                var path = parent ? Path.Combine(link, "config") : link;
+                if (parent)
+                    McpConfigurationHelper.WriteAtomicFile(path, "changed");
+                else
+                    Assert.Catch<IOException>(() => McpConfigurationHelper.WriteAtomicFile(path, "changed"));
+                Assert.AreEqual(parent ? "changed" : "original", File.ReadAllText(file));
+                Assert.IsTrue((File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0);
+            }
+            finally
+            {
+                if (parent)
+                    Directory.Delete(link);
+                else
+                    File.Delete(link);
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void ExistingAtomicWriter_ControlPreservesUnrelatedSidecars(bool exists)

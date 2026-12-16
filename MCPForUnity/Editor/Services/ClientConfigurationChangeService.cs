@@ -112,7 +112,11 @@ namespace MCPForUnity.Editor.Services
 
     internal sealed class ConfigurationLimitException : Exception { }
 
-    internal sealed class ConfigurationPathException : Exception { }
+    internal sealed class ConfigurationPathException : IOException
+    {
+        internal ConfigurationPathException()
+            : base("Choose a regular configuration file. A linked parent directory is supported.") { }
+    }
 
     internal sealed class ConfigurationLayoutException : FormatException { }
 
@@ -489,13 +493,17 @@ namespace MCPForUnity.Editor.Services
             : error is FormatException || error is JsonException ? "invalid_configuration"
             : "write_failed";
 
-        private static void ValidatePath(string path)
+        internal static void ValidatePath(string path)
         {
-            if (Directory.Exists(path))
-                throw new ConfigurationPathException();
-            for (string current = path; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
-                if ((File.Exists(current) || Directory.Exists(current)) && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+            // A parent link remains intact across a same-directory replacement.
+            // Replacing a linked leaf would remove the user's indirection.
+            try
+            {
+                if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
                     throw new ConfigurationPathException();
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
         }
 
         private static byte[] Read(string path)
