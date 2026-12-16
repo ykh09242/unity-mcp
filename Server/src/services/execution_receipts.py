@@ -287,6 +287,9 @@ class ExecutionReceiptStore:
         self._poisoned = False
         self._closed = False
         self._records: dict[str, ReceiptRecord] = {}
+        # One durable comparison point per coalescing invocation. In-flight
+        # observations remain readable without weakening external change checks.
+        self._coalesced_base: dict[str, ReceiptRecord] = {}
         self._sizes: dict[str, int] = {}
         self._keys: dict[tuple[str, str, str], str] = {}
         self._owned: dict[str, _Owned] = {}
@@ -638,6 +641,7 @@ class ExecutionReceiptStore:
             self._poisoned = True
             raise ReceiptUnavailable("receipt_commit_uncertain") from error
         self._records[record.receipt_id] = record
+        self._coalesced_base.pop(record.receipt_id, None)
         self._sizes[record.receipt_id] = len(raw)
 
     def _check_record_counts(self) -> None:
@@ -703,6 +707,7 @@ class ExecutionReceiptStore:
                 except Exception as error:
                     self._poisoned = True
                     raise ReceiptUnavailable("receipt_prune_uncertain") from error
+                self._coalesced_base.pop(record.receipt_id, None)
                 self._records.pop(record.receipt_id)
                 self._sizes.pop(record.receipt_id)
                 key = self._key(record)
@@ -888,9 +893,10 @@ class ExecutionReceiptStore:
     def _read_record(self, receipt_id: str) -> ReceiptRecord:
         try:
             record = self._decode(self._files.read(receipt_id), receipt_id)
-            if record != self._records[receipt_id]:
+            current = self._records[receipt_id]
+            if record != self._coalesced_base.get(receipt_id, current):
                 raise ReceiptUnavailable("receipt_record_changed_outside_writer")
-            return record
+            return current
         except (OSError, ReceiptUnavailable) as error:
             self._poisoned = True
             raise ReceiptUnavailable("receipt_lookup_unavailable") from error
@@ -1069,6 +1075,7 @@ class ExecutionReceiptStore:
                 and attempt.session_id is not None
                 and attempt.generation is not None
             ):
+                self._coalesced_base.setdefault(receipt_id, record)
                 self._records[receipt_id] = updated
             else:
                 self._commit(updated)

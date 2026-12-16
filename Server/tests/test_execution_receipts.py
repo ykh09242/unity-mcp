@@ -1574,14 +1574,21 @@ def test_busy_retries_coalesce_only_within_the_durable_target(opened, monkeypatc
         invocation.observe_attempt(
             **metadata, dispatched=False, observed=False, cause="dispatching"
         )
+        if index in (1, 19, 20, 21):
+            assert admit(store).status == "pending"
         observation = dict(
             **metadata, dispatched=True, observed=True, cause="observed", new_attempt=False
         )
         invocation.observe_attempt(**observation, not_started=index < 49)
+        if index in (0, 1, 19, 20, 21):
+            scope = ReceiptScope("stable-user-A", PROJECT)
+            active = store.get(scope, store_id=store.store_id, grants=GRANTS, idempotency_key=KEY)
+            assert active.status == "pending" and active.attempt_count == index + 1
         invocation.observe_attempt(**observation)
     assert len(saved) == 3
     view = invocation.finish("completed")
     assert view.attempt_count == 50 and len(view.attempts) == 8 and len(saved) == 4
+    assert not store._coalesced_base
     store.close()
     persisted = admit(create())
     assert (
