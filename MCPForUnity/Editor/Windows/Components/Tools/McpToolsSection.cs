@@ -181,7 +181,7 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
 
             if (projectScopedToolsToggle != null)
             {
-                projectScopedToolsToggle.value = EditorPrefs.GetBool(EditorPrefKeys.ProjectScopedToolsLocalHttp, false);
+                projectScopedToolsToggle.value = EditorPrefKeys.ProjectScopedToolsEnabled;
                 projectScopedToolsToggle.tooltip =
                     "When enabled, register project-scoped tools with HTTP Local and stdio transports. Allows per-project tool customization.";
                 projectScopedToolsToggle.RegisterValueChangedCallback(evt =>

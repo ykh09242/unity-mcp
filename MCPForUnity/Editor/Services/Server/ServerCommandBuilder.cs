@@ -67,7 +67,7 @@ namespace MCPForUnity.Editor.Services.Server
             args.AddRange(AssetPathUtility.GetUvxDevFlagsList());
             args.AddRange(AssetPathUtility.GetBetaServerFromArgsList());
             args.AddRange(new[] { packageName, "--transport", "http", "--http-url", httpUrl });
-            bool projectScopedTools = EditorPrefs.GetBool(EditorPrefKeys.ProjectScopedToolsLocalHttp, true);
+            bool projectScopedTools = EditorPrefKeys.ProjectScopedToolsEnabled;
             if (projectScopedTools)
                 args.Add("--project-scoped-tools");
             args.AddRange(StartupToolProfile.Arguments(StartupToolProfile.Selection));

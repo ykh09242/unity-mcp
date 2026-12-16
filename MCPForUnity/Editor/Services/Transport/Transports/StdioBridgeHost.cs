@@ -2419,10 +2419,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 }
                 catch { }
 
-                bool projectScopedTools = EditorPrefs.GetBool(
-                    EditorPrefKeys.ProjectScopedToolsLocalHttp,
-                    false // must match McpToolsSection toggle default so UI and heartbeat agree
-                );
+                bool projectScopedTools = EditorPrefKeys.ProjectScopedToolsEnabled;
 
                 var payload = new
                 {
