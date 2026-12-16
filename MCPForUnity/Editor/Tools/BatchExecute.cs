@@ -462,7 +462,17 @@ namespace MCPForUnity.Editor.Tools
                         targetObservation?.Dispose();
                         verification?.Dispose();
                         var result = await CommandRegistry.InvokeCommandAsync(toolName, commandParams, cancellationToken, parentLease).ConfigureAwait(true);
-                        cancellationToken.ThrowIfCancellationRequested();
+                        // A settled publication cannot be replaced by a generic cancellation.
+                        bool publishedCancellation =
+                            cancellationToken.IsCancellationRequested
+                            && result switch
+                            {
+                                ErrorResponse error => error.Code == "model_import_canceled_after_publication",
+                                JObject receipt => (string)receipt["code"] == "model_import_canceled_after_publication",
+                                _ => false,
+                            };
+                        if (!publishedCancellation)
+                            cancellationToken.ThrowIfCancellationRequested();
                         bool callSucceeded = DetermineCallSucceeded(result);
                         SetOutcome(outcomes, index, callSucceeded ? "succeeded" : "failed", callSucceeded ? "ok" : "handler_failed");
                         if (callSucceeded)
@@ -484,6 +494,12 @@ namespace MCPForUnity.Editor.Tools
                             }
                         );
 
+                        if (publishedCancellation)
+                        {
+                            for (int remaining = index + 1; remaining < outcomes.Count; remaining++)
+                                SetOutcome(outcomes, remaining, "not_run", "canceled");
+                            break;
+                        }
                         if (!callSucceeded && failFast)
                         {
                             break;

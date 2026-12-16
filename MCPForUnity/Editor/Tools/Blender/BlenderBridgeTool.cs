@@ -357,20 +357,16 @@ namespace MCPForUnity.Editor.Tools.Blender
 
             // The public importer only accepts Assets-contained sources. Stage this bridge's
             // own export there without broadening that boundary to arbitrary local files.
-            using var stagedExport = await StageExportForImportAsync(exportPath, ProjectRoot(), cancellationToken);
             JObject importResult;
-            try
+            using (var stagedExport = await StageExportForImportAsync(exportPath, ProjectRoot(), cancellationToken))
             {
                 importParams["sourcePath"] = stagedExport.Path;
-                cancellationToken.ThrowIfCancellationRequested();
-                // Once admitted, the shared synchronous import may finish. Keep its published asset.
-                importResult = JObject.FromObject(ImportModelFile.HandleCommand(importParams));
+                importResult = JObject.FromObject(await ImportModelFile.HandleCommand(importParams, cancellationToken));
             }
-            finally
-            {
-                stagedExport.Dispose();
-            }
-            cancellationToken.ThrowIfCancellationRequested();
+            // Cancellation before publication throws. After publication the importer
+            // returns ownership and recovery details that must survive this adapter.
+            if ((string)importResult["code"] == "model_import_canceled_after_publication")
+                return importResult;
             if (!(importResult.Value<bool?>("success") ?? false))
                 return MapImportFailure(importResult);
 
@@ -384,71 +380,86 @@ namespace MCPForUnity.Editor.Tools.Blender
                 ["blender_output"] = Truncate(stdout, 400),
                 ["placed"] = false,
             };
-            if (verifyImport)
-                data["verification"] = ImportObservation.Read(assetPath, data.Value<string>("asset_guid"), "model");
-
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!place || string.IsNullOrEmpty(assetPath))
-                return export.Preserve(new SuccessResponse($"Imported {assetPath} (not placed).", data));
-
-            cancellationToken.ThrowIfCancellationRequested();
-            string sourceAssetPath = NormalizedModelVariant.ResolveSourceAssetPath(assetPath);
-            if (fmt == "fbx" && autoAnimate)
-                ConfigureFbxClipLooping(sourceAssetPath, cancellationToken);
-
-            // 3. Place the pipeline's verified output. AutoNormalize and nonpositive targets must
-            // have identical meaning with or without placement; never rescale a second time here.
-            cancellationToken.ThrowIfCancellationRequested();
-            var root = MCPForUnity.Editor.Helpers.SceneEditing.CreationRoot;
-            GameObject go = PlaceImportedModelWithCancellation(
-                assetPath,
-                name,
-                position,
-                root == null ? SceneManager.GetActiveScene() : root.scene,
-                cancellationToken
-            );
-            cancellationToken.ThrowIfCancellationRequested();
-            if (go == null)
+            try
             {
-                data["note"] = "Asset has no GameObject root to instantiate.";
-                return export.Preserve(new SuccessResponse($"Imported {assetPath} but could not instantiate it.", data));
+                cancellationToken.ThrowIfCancellationRequested();
+                if (verifyImport)
+                    data["verification"] = ImportObservation.Read(assetPath, data.Value<string>("asset_guid"), "model");
+
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!place || string.IsNullOrEmpty(assetPath))
+                    return export.Preserve(new SuccessResponse($"Imported {assetPath} (not placed).", data));
+
+                cancellationToken.ThrowIfCancellationRequested();
+                string sourceAssetPath = NormalizedModelVariant.ResolveSourceAssetPath(assetPath);
+                if (fmt == "fbx" && autoAnimate)
+                    ConfigureFbxClipLooping(sourceAssetPath, cancellationToken);
+
+                // 3. Place the pipeline's verified output. AutoNormalize and nonpositive targets must
+                // have identical meaning with or without placement; never rescale a second time here.
+                cancellationToken.ThrowIfCancellationRequested();
+                var root = MCPForUnity.Editor.Helpers.SceneEditing.CreationRoot;
+                GameObject go = PlaceImportedModelWithCancellation(
+                    assetPath,
+                    name,
+                    position,
+                    root == null ? SceneManager.GetActiveScene() : root.scene,
+                    cancellationToken
+                );
+                if (go == null)
+                {
+                    data["note"] = "Asset has no GameObject root to instantiate.";
+                    return export.Preserve(new SuccessResponse($"Imported {assetPath} but could not instantiate it.", data));
+                }
+                // Finish registering an already-created instance as a single Undo step.
+                MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
+                Undo.RegisterCreatedObjectUndo(go, "Import from Blender");
+                MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(go.scene);
+                data["placed"] = true;
+                data["game_object"] = go.name;
+                cancellationToken.ThrowIfCancellationRequested();
+                Selection.activeGameObject = go;
+
+                data["scene"] = go.scene.name;
+                data["scale_factor_applied"] = 1f; // Placement applied no additional scale.
+                if (TryGetWorldBounds(go, out Bounds b1))
+                {
+                    data["bounds_size"] = new JArray(b1.size.x, b1.size.y, b1.size.z);
+                    data["bounds_center"] = new JArray(b1.center.x, b1.center.y, b1.center.z);
+                }
+
+                // 4. Optional finishing touches: play imported clips, keep a prefab, make emission glow.
+                cancellationToken.ThrowIfCancellationRequested();
+                JObject animation = SetupAnimationWithCancellation(go, assetPath, name, autoAnimate, null, cancellationToken, data);
+                if (animation != null)
+                    data["animation"] = animation;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (savePrefab)
+                    data["prefab_path"] = SavePrefabWithCancellation(go, assetPath, name, cancellationToken, data);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (ensureBloom && HasEmissiveMaterial(go))
+                    data["bloom"] = await SetupBloomAsync(cancellationToken, parentLease);
+
+                if (verifyImport)
+                    data["verification"] = ImportObservation.Placed(assetPath, data.Value<string>("asset_guid"), go);
+
+                cancellationToken.ThrowIfCancellationRequested();
+                return export.Preserve(new SuccessResponse($"Imported {assetPath} and placed '{go.name}' in the scene.", data));
             }
-            cancellationToken.ThrowIfCancellationRequested();
-            MCPForUnity.Editor.Helpers.SceneEditing.ParentInCurrentStage(go);
-            Undo.RegisterCreatedObjectUndo(go, "Import from Blender");
-
-            cancellationToken.ThrowIfCancellationRequested();
-            MCPForUnity.Editor.Helpers.SceneEditing.MarkDirty(go.scene);
-            cancellationToken.ThrowIfCancellationRequested();
-            Selection.activeGameObject = go;
-
-            data["placed"] = true;
-            data["game_object"] = go.name;
-            data["scene"] = go.scene.name;
-            data["scale_factor_applied"] = 1f; // Placement applied no additional scale.
-            if (TryGetWorldBounds(go, out Bounds b1))
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                data["bounds_size"] = new JArray(b1.size.x, b1.size.y, b1.size.z);
-                data["bounds_center"] = new JArray(b1.center.x, b1.center.y, b1.center.z);
+                // Keep the cancellation receipt small enough for recovery. Neither
+                // clip inventories nor verification observations identify a write.
+                data.Remove("verification");
+                data.Remove("animation");
+                data.Remove("blender_output");
+                data["execution_status"] = "canceled";
+                data["source_saved"] = true;
+                data["retry_safe"] = false;
+                data["model_import_stage"] = importResult["data"]?["model_import_stage"];
+                data["recovery_action"] = "inspect_retained_import_and_placement";
+                return export.Preserve(new ErrorResponse("model_import_canceled_after_publication", data));
             }
-
-            // 4. Optional finishing touches: play imported clips, keep a prefab, make emission glow.
-            cancellationToken.ThrowIfCancellationRequested();
-            JObject animation = SetupAnimationWithCancellation(go, assetPath, name, autoAnimate, null, cancellationToken);
-            if (animation != null)
-                data["animation"] = animation;
-            cancellationToken.ThrowIfCancellationRequested();
-            if (savePrefab)
-                data["prefab_path"] = SavePrefabWithCancellation(go, assetPath, name, cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-            if (ensureBloom && HasEmissiveMaterial(go))
-                data["bloom"] = await SetupBloomAsync(cancellationToken, parentLease);
-
-            if (verifyImport)
-                data["verification"] = ImportObservation.Placed(assetPath, data.Value<string>("asset_guid"), go);
-
-            cancellationToken.ThrowIfCancellationRequested();
-            return export.Preserve(new SuccessResponse($"Imported {assetPath} and placed '{go.name}' in the scene.", data));
         }
 
         /// <summary>
@@ -638,7 +649,8 @@ print(json.dumps(result))
             string name,
             bool autoAnimate,
             AnimationClip[] clips,
-            CancellationToken cancellationToken
+            CancellationToken cancellationToken,
+            JObject publication = null
         )
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -709,6 +721,8 @@ print(json.dumps(result))
             if (AssetPathUtility.IsAssetDestinationOccupied(controllerPath))
                 throw new InvalidOperationException($"Controller path '{controllerPath}' is occupied.");
             var controller = UnityEditor.Animations.AnimatorController.CreateAnimatorControllerAtPath(controllerPath);
+            if (controller != null && publication != null)
+                publication["controller_path"] = controllerPath;
             cancellationToken.ThrowIfCancellationRequested();
             var stateMachine = controller.layers[0].stateMachine;
             foreach (AnimationClip clip in clips)
@@ -754,7 +768,13 @@ print(json.dumps(result))
         private static string SavePrefab(GameObject go, string assetPath, string name) =>
             SavePrefabWithCancellation(go, assetPath, name, CancellationToken.None);
 
-        private static string SavePrefabWithCancellation(GameObject go, string assetPath, string name, CancellationToken cancellationToken)
+        private static string SavePrefabWithCancellation(
+            GameObject go,
+            string assetPath,
+            string name,
+            CancellationToken cancellationToken,
+            JObject publication = null
+        )
         {
             cancellationToken.ThrowIfCancellationRequested();
             string parent = (Path.GetDirectoryName(assetPath) ?? "Assets").Replace('\\', '/');
@@ -768,7 +788,11 @@ print(json.dumps(result))
             cancellationToken.ThrowIfCancellationRequested();
             var saved = PrefabUtility.SaveAsPrefabAssetAndConnect(go, prefabPath, InteractionMode.AutomatedAction);
             if (saved != null)
-                folders.Complete(); // Keep a published prefab even if this admitted save observed cancellation.
+            {
+                folders.Complete();
+                if (publication != null)
+                    publication["prefab_path"] = prefabPath;
+            }
             cancellationToken.ThrowIfCancellationRequested();
             if (saved == null)
                 throw new IOException($"Failed to save prefab at '{prefabPath}'.");
@@ -1817,16 +1841,13 @@ print(json.dumps(result))
             var go = PrefabUtility.InstantiatePrefab(prefab, destinationScene) as GameObject;
             if (go == null)
             {
-                cancellationToken.ThrowIfCancellationRequested();
                 go = UnityEngine.Object.Instantiate(prefab);
-                cancellationToken.ThrowIfCancellationRequested();
                 SceneManager.MoveGameObjectToScene(go, destinationScene);
             }
-            cancellationToken.ThrowIfCancellationRequested();
+            // Do not observe cancellation between creation and registration. A
+            // partially initialized root would otherwise be invisible to Undo.
             go.name = name;
-            cancellationToken.ThrowIfCancellationRequested();
             go.transform.position = position;
-            cancellationToken.ThrowIfCancellationRequested();
             return go;
         }
 

@@ -303,7 +303,7 @@ namespace MCPForUnityTests.Editor.Blender
         }
 
         [UnityTest]
-        public IEnumerator CancelDuringSynchronousImport_PreservesAssetButSkipsPlacement()
+        public IEnumerator CancelDuringImport_ReturnsRetainedModelReceiptAndSkipsPlacement()
         {
             var peer = NewPeer();
             var cancellation = NewCancellation();
@@ -314,7 +314,13 @@ namespace MCPForUnityTests.Editor.Blender
             peer.Release.Set();
             yield return Until(() => command.IsCompleted && peer.Completion.IsCompleted);
             Assert.IsTrue(cancellation.IsCancellationRequested, "The real import callback must execute.");
-            AssertCanceled(command, cancellation.Token);
+            var receipt = JObject.FromObject(command.Result);
+            Assert.IsFalse((bool)receipt["success"]);
+            Assert.AreEqual("model_import_canceled_after_publication", (string)receipt["code"]);
+            Assert.IsFalse((bool)receipt["data"]["retry_safe"]);
+            Assert.IsTrue((bool)receipt["data"]["source_saved"]);
+            StringAssert.StartsWith(root + "/", (string)receipt["data"]["published_asset_path"]);
+            Assert.IsTrue(File.Exists((string)receipt["data"]["published_asset_path"]));
             string[] models = AssetDatabase.FindAssets("t:GameObject", new[] { root });
             Assert.IsNotEmpty(models, "An admitted synchronous import is retained, not rolled back.");
             Assert.IsTrue(
@@ -327,6 +333,42 @@ namespace MCPForUnityTests.Editor.Blender
                     )
             );
             Assert.AreEqual(0, scene.rootCount);
+        }
+
+        [UnityTest]
+        public IEnumerator Batch_CancelDuringImport_KeepsPublishedReceiptAndStopsFollowingCommand()
+        {
+            int following = 0;
+            ReplaceHandler("gen08_following", _ =>
+            {
+                following++;
+                return new { success = true };
+            });
+            var peer = NewPeer();
+            var cancellation = NewCancellation();
+            BlenderImportCancellationPostprocessor.OwnedPrefix = root + "/";
+            BlenderImportCancellationPostprocessor.Cancel = cancellation.Cancel;
+            var parameters = new JObject
+            {
+                ["commands"] = new JArray(
+                    new JObject { ["tool"] = "blender_bridge", ["params"] = ImportParameters() },
+                    new JObject { ["tool"] = "gen08_following", ["params"] = new JObject() }
+                ),
+            };
+            var command = context.Start(() => BatchExecute.HandleCommand(parameters, cancellation.Token));
+            settlements.Add(command);
+            yield return Until(() => peer.Request.Task.IsCompleted);
+            peer.Release.Set();
+            yield return Until(() => command.IsCompleted && peer.Completion.IsCompleted);
+            Assert.IsTrue(cancellation.IsCancellationRequested);
+            var result = JObject.FromObject(command.Result);
+            var receipt = result["data"]["results"][0]["result"];
+            Assert.AreEqual("model_import_canceled_after_publication", (string)receipt["code"]);
+            Assert.IsFalse((bool)receipt["data"]["retry_safe"]);
+            Assert.IsTrue(File.Exists((string)receipt["data"]["published_asset_path"]));
+            Assert.AreEqual("not_run", (string)result["data"]["outcomes"][1]["state"]);
+            Assert.AreEqual(0, following);
+            Assert.Zero(scene.rootCount);
         }
 
         [UnityTest]
@@ -680,16 +722,9 @@ namespace MCPForUnityTests.Editor.Blender
                 cancellation.Cancel();
             };
             MethodInfo method = typeof(BlenderBridgeTool).GetMethod("SetupAnimationWithCancellation", PrivateStatic);
-            object[] arguments;
-            if (method != null)
-                arguments = new object[] { instance, root + "/Model.fbx", unique, true, new[] { clip }, cancellation.Token };
-            else
-            {
-                // The saved baseline has the same real helper without token plumbing. Execute it
-                // so RED observes actual late controller binding, not a missing-signature failure.
-                method = typeof(BlenderBridgeTool).GetMethod("SetupAnimation", PrivateStatic);
-                arguments = new object[] { instance, root + "/Model.fbx", unique, true, new[] { clip } };
-            }
+            var publication = new JObject();
+            Assert.NotNull(method);
+            object[] arguments = new object[] { instance, root + "/Model.fbx", unique, true, new[] { clip }, cancellation.Token, publication };
             Exception failure = null;
             try
             {
@@ -704,6 +739,7 @@ namespace MCPForUnityTests.Editor.Blender
             string[] controllers = AssetDatabase.FindAssets("t:AnimatorController", new[] { root });
             Assert.AreEqual(1, controllers.Length, "The already-admitted controller creation is retained.");
             string path = AssetDatabase.GUIDToAssetPath(controllers[0]);
+            Assert.AreEqual(path, (string)publication["controller_path"]);
             var controller = AssetDatabase.LoadAssetAtPath<UnityEditor.Animations.AnimatorController>(path);
             Assert.IsNotNull(controller);
             Assert.IsTrue(File.Exists(Absolute(path)));
