@@ -13,6 +13,28 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
         private static readonly Assembly Product = typeof(PlayScenarioService).Assembly;
 
         [Test]
+        public void FailureDiagnosticsResolveTargetIdsAsWellAsPaths()
+        {
+            string id = "probe-" + Guid.NewGuid().ToString("N");
+            var go = new GameObject(id);
+            try
+            {
+                go.AddComponent<MCPForUnity.Runtime.PlayScenarios.PlayScenarioTarget>().TargetId = id;
+                var run = new PlayScenarioRun { Error = "failure", Cursor = -1 };
+                var byId = UnityPlayScenarioDiagnostics.DescribeFailure(run, new PlayScenarioStep { TargetId = id }, 1);
+                Assert.AreEqual(id, byId.Target);
+                StringAssert.Contains("Exact ID matches: 1", byId.TargetDetail);
+                var byPath = UnityPlayScenarioDiagnostics.DescribeFailure(run, new PlayScenarioStep { Target = id }, 2);
+                StringAssert.Contains("Exact path matches: 1", byPath.TargetDetail);
+                StringAssert.Contains("no object target", UnityPlayScenarioDiagnostics.DescribeFailure(run, null, 3).TargetDetail);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go);
+            }
+        }
+
+        [Test]
         public void NativeMetricSampleUsesScalarValuesAndObservesOwnedSceneObjects()
         {
             var method = Product

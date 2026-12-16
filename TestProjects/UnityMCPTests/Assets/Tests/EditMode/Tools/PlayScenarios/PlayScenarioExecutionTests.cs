@@ -113,6 +113,32 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
         }
 
         [Test]
+        public void SubsystemRegistrationReleasesPreviousPlainParticipantAndOldTokenCannotUnregisterNewOwner()
+        {
+            const string id = "execution.reloadless";
+            var type = typeof(PlayScenarioResetRegistry);
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var entries = (System.Collections.IDictionary)type.GetField("Entries", flags).GetValue(null);
+            if (entries.Count != 0)
+                Assert.Ignore("The test must not clear registrations owned outside this fixture.");
+            var first = new ResetParticipant();
+            var second = new ResetParticipant();
+            var old = Register(id, first);
+            Assert.Throws<InvalidOperationException>(() => Register(id, second));
+            var method = type.GetMethod("ClearRegistrations", flags);
+            var hook = (RuntimeInitializeOnLoadMethodAttribute)Attribute.GetCustomAttribute(method, typeof(RuntimeInitializeOnLoadMethodAttribute));
+            Assert.AreEqual(RuntimeInitializeLoadType.SubsystemRegistration, hook.loadType);
+            method.Invoke(null, null);
+            Register(id, second);
+            old.Dispose();
+            PlayScenarioResetRegistry.Resolve(new[] { id }).Begin();
+            Assert.Zero(first.Begins);
+            Assert.AreEqual(1, second.Begins);
+            GC.KeepAlive(first);
+            GC.KeepAlive(second);
+        }
+
+        [Test]
         public void ResetBeginsOncePerIterationAndOnlyPollsCompletion()
         {
             var participant = new ResetParticipant();

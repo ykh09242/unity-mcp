@@ -32,6 +32,56 @@ namespace MCPForUnityTests.PlayScenarios.Integration
         }
 
         [UnityTest]
+        public IEnumerator MissingTargetIdSurvivesFailureStatusAndSavedReport()
+        {
+            const string id = "test.missing-target-id";
+            var step = ObjectStep("missing", "wait_object", null, 1);
+            step.Remove("target");
+            step["target_id"] = id;
+            SaveHardening(new JArray(step), cleanup: false);
+            yield return new EnterPlayMode();
+            StartHardening();
+            yield return Finish(NextId);
+            JObject done = Status(NextId);
+            Assert.AreEqual("timed_out", (string)done["status"], done.ToString());
+            Assert.AreEqual("target_missing", (string)done["failure"]["code"]);
+            AssertReport(done);
+            string file = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Application.dataPath), (string)done["report_path"]);
+            foreach (JObject view in new[] { done, JObject.Parse(System.IO.File.ReadAllText(file)) })
+            {
+                var diagnostics = view["failure_diagnostics"];
+                Assert.AreEqual(id, (string)diagnostics["target"], view.ToString());
+                StringAssert.Contains("Exact ID matches: 0", (string)diagnostics["target_detail"]);
+            }
+        }
+
+        private sealed class PlainResetOwner : IPlayScenarioResetParticipant
+        {
+            public void BeginReset() { }
+
+            public bool IsResetComplete => true;
+        }
+
+        [UnityTest]
+        public IEnumerator ResetOwnerCanRegisterAcrossTwoPlaySessionsWithoutDomainReload()
+        {
+            EditorSettings.enterPlayModeOptions = EnterPlayModeOptions.DisableDomainReload;
+            EditorSettings.enterPlayModeOptionsEnabled = true;
+            const string id = "test.repeated-play-reset";
+            yield return new EnterPlayMode(false);
+            var first = new PlainResetOwner();
+            using var stale = PlayScenarioResetRegistry.Register(id, first);
+            yield return new ExitPlayMode();
+            yield return new EnterPlayMode(false);
+            var second = new PlainResetOwner();
+            using var current = PlayScenarioResetRegistry.Register(id, second);
+            stale.Dispose();
+            Assert.Throws<System.InvalidOperationException>(() => PlayScenarioResetRegistry.Register(id, first));
+            System.GC.KeepAlive(first);
+            System.GC.KeepAlive(second);
+        }
+
+        [UnityTest]
         public IEnumerator EditorServiceIncludesFinalWaitStateReadInGcBudget()
         {
             const string id = "test.editor-final-read";
