@@ -271,3 +271,48 @@ def test_repeated_wakeup_failure_does_not_cancel_cleanup_again(suppress_cancella
             runner.run(run_with_wakeup_guard(serve))
         assert runner.get_loop().get_exception_handler() is None
     assert cleaned == ["worker drained"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file sharing semantics")
+def test_shared_log_preserves_history_and_backs_off_until_other_writer_closes(entry, tmp_path):
+    import logging
+
+    path = tmp_path / "server.log"
+    first, second = tmp_path / "server.log.1", tmp_path / "server.log.2"
+    first.write_text("previous", encoding="utf-8")
+    second.write_text("oldest", encoding="utf-8")
+    handler = entry.WindowsSafeRotatingFileHandler(
+        path, maxBytes=2, backupCount=2, encoding="utf-8"
+    )
+    record = logging.makeLogRecord({"msg": "progress"})
+    try:
+        with path.open("a", encoding="utf-8"):
+            handler.emit(record)
+            handler.emit(record)
+            assert handler._retry_after > entry.time.monotonic()
+            assert not handler.shouldRollover(record)
+            assert first.read_text() == "previous" and second.read_text() == "oldest"
+        handler._retry_after = 0
+        handler.emit(record)
+        assert first.read_text().splitlines() == ["progress"] * 2
+        assert second.read_text() == "previous"
+        assert path.read_text().splitlines() == ["progress"]
+    finally:
+        handler.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file sharing semantics")
+def test_rotation_recovers_after_process_exit_between_rename_and_publish(entry, tmp_path):
+    path = tmp_path / "server.log"
+    path.write_text("current", encoding="utf-8")
+    pending = tmp_path / "server.log.rotating"
+    pending.write_text("interrupted", encoding="utf-8")
+    handler = entry.WindowsSafeRotatingFileHandler(path, maxBytes=2, backupCount=2)
+    try:
+        handler.doRollover()
+        assert (tmp_path / "server.log.2").read_text() == "interrupted"
+        assert (tmp_path / "server.log.1").read_text() == "current"
+        assert not pending.exists()
+        assert not list(tmp_path.glob("*.lock"))
+    finally:
+        handler.close()

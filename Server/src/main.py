@@ -140,14 +140,45 @@ if TYPE_CHECKING:
 class WindowsSafeRotatingFileHandler(RotatingFileHandler):
     """RotatingFileHandler that gracefully handles Windows file locking during rotation."""
 
+    _retry_after = 0.0
+
+    def shouldRollover(self, record):
+        return time.monotonic() >= self._retry_after and super().shouldRollover(record)
+
     def doRollover(self):
-        """Override to catch PermissionError on Windows when log file is locked."""
+        if os.name != "nt" or self.backupCount < 1:
+            return super().doRollover()
+        # Another Editor can have the log open. On Windows rename refuses
+        # either a locked source or an existing destination. Only advance
+        # history once this writer owns the closed file.
+        if self.stream:
+            self.stream.close()
+            self.stream = None
+        pending = self.baseFilename + ".rotating"
         try:
-            super().doRollover()
-        except PermissionError:
-            # On Windows, another process may have the log file open.
-            # Skip rotation this time - we'll try again on the next rollover.
-            pass
+            # The OS removes the exclusive marker even on process termination.
+            marker = os.open(
+                pending + ".lock", os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_TEMPORARY
+            )
+            try:
+                if os.path.exists(pending):
+                    self._publish_rotation(pending)
+                os.rename(self.baseFilename, pending)
+                self._publish_rotation(pending)
+            finally:
+                os.close(marker)
+        except OSError:
+            self._retry_after = time.monotonic() + 30
+        finally:
+            if not self.delay:
+                self.stream = self._open()
+
+    def _publish_rotation(self, pending):
+        for index in range(self.backupCount - 1, 0, -1):
+            source = self.rotation_filename(f"{self.baseFilename}.{index}")
+            if os.path.exists(source):
+                os.replace(source, self.rotation_filename(f"{self.baseFilename}.{index + 1}"))
+        os.replace(pending, self.rotation_filename(self.baseFilename + ".1"))
 
 
 # Configure logging using settings from config
