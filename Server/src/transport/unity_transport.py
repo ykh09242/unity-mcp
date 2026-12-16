@@ -189,6 +189,9 @@ async def send_with_unity_instance(
             retry_on_reload = True
 
         read_options = {"_progress": _progress} if _progress is not None else {}
+        if kwargs.get("_expected_generation") is not None:
+            read_options["_expected_generation"] = kwargs.pop("_expected_generation")
+            retry_on_reload = False
         if "_catalog_guard" in kwargs:
             read_options["_catalog_guard"] = kwargs.pop("_catalog_guard")
             retry_on_reload = False

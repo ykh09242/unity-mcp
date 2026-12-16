@@ -180,6 +180,11 @@ class VerificationIO:
                 retry_on_reload=False,
                 _deadline=deadline,
                 **(
+                    {"_expected_generation": target.transport_generation}
+                    if getattr(target, "transport_generation", None)
+                    else {}
+                ),
+                **(
                     {"_preserve_queue_refusal": True}
                     if command == "run_tests" or before_send is not None
                     else {}
@@ -336,6 +341,77 @@ class VerificationService:
                 self.runners.pop(identity, None)
                 self.tasks.pop(identity, None)
 
+    def pending_imports(self, io):
+        return {
+            identity
+            for identity, runner in self.runners.items()
+            if io.resume
+            and self.tasks[identity].done()
+            and runner.io.owner == io.owner
+            and runner.io.resume == io.resume
+            and any(
+                child["kind"] == "import" and not child.get("job_id") and not child["settled"]
+                for child in runner.report["children"]
+            )
+        }
+
+    def reconcile_process(self, io, target, *, import_barrier=()):
+        """Release native ownership only. Neither a result nor a pass is inferred."""
+        if (
+            not io.resume
+            or not target.is_current()
+            or target.scope.key != io.owner
+            or target.resume_generation != io.resume
+        ):
+            return
+        quality = getattr(io.ctx.fastmcp, "_script_quality_service", None)
+        if isinstance(quality, ScriptQualityService):
+            quality.reconcile_process(target)
+        for key, preparation in list(self.preparations.items()):
+            if (
+                preparation["owner"] != io.owner
+                or not preparation["resume"]
+                or preparation["resume"] == io.resume
+                or preparation["baseline_lock"].locked()
+            ):
+                continue
+            # An old preparation can never run in this Editor. Release its
+            # admission slot, leaving existing reports independently readable.
+            del self.preparations[key]
+        for identity, runner in list(self.runners.items()):
+            task = self.tasks.get(identity)
+            if (
+                not task
+                or not task.done()
+                or runner.report["native_settled"]
+                or runner.io.owner != io.owner
+            ):
+                continue
+            previous = runner.io.resume
+            if not previous or identity not in self.store.records:
+                continue
+            changed = False
+            for child in runner.report["children"]:
+                if child["settled"] or child["kind"] == "standalone_player":
+                    continue
+                if previous != io.resume:
+                    reason = "editor_process_ended"
+                elif (
+                    identity in import_barrier
+                    and child["kind"] == "import"
+                    and not child.get("job_id")
+                ):
+                    reason = "subsequent_editor_command"
+                else:
+                    continue
+                child.update(settled=True, settlement=reason)
+                changed = True
+            if changed:
+                runner.publish()
+                self.store.finish(
+                    identity, io.owner, runner.report, settled=runner.report["native_settled"]
+                )
+
     async def observe_baseline(self, preparation, io, deadline):
         async with preparation["baseline_lock"]:
             if preparation["ready"] or preparation.get("failed"):
@@ -433,6 +509,7 @@ class VerificationService:
         io = VerificationIO(bound, target)
         await io.authorize("manage_verification", {"action": action, "options": parsed})
         owner, deadline = target.scope.key, monotonic() + 30
+        self.reconcile_process(io, target)
         if action in {"observe_assembly", "observe_texture"}:
             return await io.native("manage_verification", {"action": action, **parsed}, deadline)
         if action in {"profiles", "set_profile", "prepare"}:
@@ -464,7 +541,10 @@ class VerificationService:
                 }
             if "candidate_id" in parsed and config.http_remote_hosted:
                 return self.error("verification_local_operator_required")
+            prior_imports = self.pending_imports(io)
             project = await io.native("get_project_info", {}, deadline)
+            if project.get("success") is True:
+                self.reconcile_process(io, target, import_barrier=prior_imports)
             info = (project.get("data") or {}) if project.get("success") is True else {}
             installation = {
                 "project_scope": owner[1],
@@ -673,6 +753,20 @@ class VerificationService:
             required_permissions=permissions,
             **(metadata or {}),
         )
+        if any(
+            not record["settled"] and record["owner"] == owner
+            for record in self.store.records.values()
+        ):
+            target = await io.target()
+            prior_imports = self.pending_imports(io)
+            if prior_imports:
+                try:
+                    response = await io.native("get_project_info", {}, monotonic() + 5)
+                except (OSError, RuntimeError, ValueError):
+                    response = {}
+                if response.get("success") is not True:
+                    prior_imports.clear()
+            self.reconcile_process(io, target, import_barrier=prior_imports)
         run_id = self.store.create(owner, runner.report)
         runner.report["run_id"] = run_id
         runner.emit = lambda report: self.store.update(run_id, owner, report)
@@ -763,7 +857,19 @@ class VerificationService:
 
     async def observe_settlement(self, runner, deadline, *, cancel):
         for child in runner.report["children"]:
-            if child.get("settled") or not child.get("job_id"):
+            if child.get("settled"):
+                continue
+            if child["kind"] == "import" and not child.get("job_id") and runner.io.resume:
+                # This ordinary main-thread read cannot complete during the
+                # synchronous refresh. Never resend the original import.
+                try:
+                    response = await runner.io.native("get_project_info", {}, deadline)
+                except (OSError, ValueError, RuntimeError):
+                    continue
+                if response.get("success") is True:
+                    child.update(settled=True, settlement="subsequent_editor_command")
+                continue
+            if not child.get("job_id"):
                 continue
             confirmed = False
             try:

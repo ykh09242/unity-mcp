@@ -4810,6 +4810,7 @@ class PluginHub(WebSocketEndpoint):
         on_editor_state_clock: Callable[[EditorStateClock], None] | None = None,
         _catalog_guard=None,
         _progress: ProgressSink | None = None,
+        _expected_generation: str | None = None,
     ) -> dict[str, Any]:
         """Send with one total execution budget, including recovery and admission.
 
@@ -4846,6 +4847,11 @@ class PluginHub(WebSocketEndpoint):
                         editor_state_read_mode=editor_state_read_mode,
                         budget=budget,
                         _catalog_guard=_catalog_guard,
+                        **(
+                            {"_expected_generation": _expected_generation}
+                            if _expected_generation is not None
+                            else {}
+                        ),
                         **({"_progress": _progress} if _progress is not None else {}),
                     )
             except OperationPermissionError:
@@ -4899,6 +4905,7 @@ class PluginHub(WebSocketEndpoint):
         editor_state_read_mode: Literal["ordinary", "authoritative"] | None = None,
         _catalog_guard=None,
         _progress: ProgressSink | None = None,
+        _expected_generation: str | None = None,
     ) -> dict[str, Any]:
         phase_diagnostics.step(command_type, "preflight")
         requester = await require_credential_lease(user_id) if config.http_remote_hosted else None
@@ -4977,6 +4984,14 @@ class PluginHub(WebSocketEndpoint):
             if not await cls._ensure_live_connection(session_id):
                 return VerifiedNotDispatched(cls._unavailable_retry_response("stale_connection"))
 
+        if (
+            _expected_generation is not None
+            and getattr(
+                getattr(cls._connections.get(session_id), "state", None), "plugin_generation", None
+            )
+            != _expected_generation
+        ):
+            return VerifiedNotDispatched(cls._unavailable_retry_response("stale_connection"))
         probe_allowed = True
         if requester is not None:
             websocket = cls._connections.get(session_id)
@@ -5117,6 +5132,11 @@ class PluginHub(WebSocketEndpoint):
             command_type,
             params,
             _budget=budget,
+            **(
+                {"_expected_generation": _expected_generation}
+                if _expected_generation is not None
+                else {}
+            ),
             **({"_catalog_guard": _catalog_guard} if _catalog_guard is not None else {}),
             **({"_progress": _progress} if _progress is not None else {}),
         )

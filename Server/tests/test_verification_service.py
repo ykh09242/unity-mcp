@@ -456,7 +456,7 @@ async def test_abandoned_baselines_release_capacity_and_preserve_live_jobs(
     target.scope.key = ("other", "p")
     assert (await subject.execute(ctx, "prepare", {"paths": ["Assets/B.cs"]}))["success"]
     target.scope.key = ("u", "p")
-    target.resume_generation = "other-editor"
+    target.resume_generation = None  # Absence is not evidence of a different process.
     await subject.execute(ctx, "prepare", {"paths": ["Assets/B.cs"]})
     send.assert_not_awaited()
     target.resume_generation = "process"
@@ -1531,3 +1531,62 @@ async def test_terminal_proof_survives_short_native_history(analysis_service, ba
     else:
         report = await subject.execute(ctx, "status", {"run_id": next(iter(subject.runners))})
         assert report["data"]["native_settled"]
+
+
+@pytest.mark.asyncio
+async def test_new_editor_reclaims_abandoned_analyses_and_baseline_without_replay(
+    analysis_service, service
+):
+    subject, ctx, quality, send = analysis_service
+    _, _, target, _ = service
+    send.side_effect = ConnectionError("lost")
+    options = {"paths": ["Assets/A.cs"], "wait_seconds": 2}
+    ids = [(await subject.execute(ctx, "run", options))["data"]["run_id"] for _ in range(2)]
+    assert (await subject.execute(ctx, "run", options))["code"] == "verification_capacity"
+    await subject.execute(ctx, "prepare", {"paths": ["Assets/A.cs"], "capture_baseline": True})
+    assert len(quality.results.active) == 3
+    target.resume_generation = None
+    await subject.execute(ctx, "profiles", {})
+    assert len(quality.results.active) == 3
+    target.resume_generation = "next-process"
+    await subject.execute(ctx, "profiles", {})
+    assert not quality.results.active
+    assert not subject.preparations
+    for identity in ids:
+        report = (await subject.execute(ctx, "status", {"run_id": identity}))["data"]
+        assert (
+            report["native_settled"]
+            and report["children"][0]["settlement"] == "editor_process_ended"
+        )
+        assert report["state"] == "incomplete"
+    assert send.await_count == 3
+    assert (await subject.execute(ctx, "run", options))["success"]
+
+
+@pytest.mark.asyncio
+async def test_unknown_import_requires_a_later_successful_command_on_its_bound_process(
+    service, monkeypatch
+):
+    from services.verification.service import VerificationIO
+
+    subject, ctx, _, send = service
+
+    async def lost(io, policy, deadline):
+        io.on_refresh({})
+        raise ConnectionError("lost import")
+
+    monkeypatch.setattr(VerificationIO, "freshness", lost)
+    result = await subject.execute(ctx, "run", {"paths": ["Assets/A.cs"], "wait_seconds": 2})
+    assert not result["data"]["native_settled"]
+    opts = {"run_id": result["data"]["run_id"]}
+    send.reset_mock()
+    send.return_value = {"success": False}
+    assert not (await subject.execute(ctx, "status", opts))["data"]["native_settled"]
+    send.return_value = {"success": True, "data": {"unityVersion": "6000"}}
+    report = (await subject.execute(ctx, "status", opts))["data"]
+    assert (
+        report["native_settled"]
+        and report["children"][0]["settlement"] == "subsequent_editor_command"
+    )
+    assert report["state"] == "incomplete"
+    assert [call.args[2] for call in send.await_args_list] == ["get_project_info"] * 2

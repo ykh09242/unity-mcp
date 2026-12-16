@@ -132,6 +132,8 @@ class VerificationRunner:
         self.report["native_settled"] = all(
             child.get("settled") is True for child in self.report["children"]
         )
+        if not self.report["native_settled"] and self.report.get("state") == "passed":
+            self.report["state"] = "incomplete"
         self.emit(self.report)
 
     def until(self, stage):

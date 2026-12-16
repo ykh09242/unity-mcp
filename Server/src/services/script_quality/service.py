@@ -36,6 +36,8 @@ class QualityJob:
     observation: bytes | None = None
     collection_expires: float | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    resume_generation: str | None = None
+    process_ended: bool = False
 
     def bind_observation(self, observation):
         if self.observation is not None and self.observation != observation:
@@ -50,6 +52,23 @@ class ScriptQualityService:
         self.jobs: dict[str, QualityJob] = {}
         self.results = QualityResults()
         self._cursor_secret = secrets.token_bytes(32)
+
+    def reconcile_process(self, target):
+        current = getattr(target, "resume_generation", None)
+        if not current or not target.is_current():
+            return
+        for identity in tuple(self.results.active):
+            job = self.jobs[identity]
+            if (
+                job.owner != target.scope.key
+                or not job.resume_generation
+                or job.resume_generation == current
+            ):
+                continue
+            job.terminal = True
+            job.process_ended = True
+            job.collection_expires = None
+            self.results.settle(identity, job.owner)
 
     async def execute(
         self, ctx, action: str, options: dict | None, *, on_dispatch=None, expected_target=None
@@ -93,6 +112,7 @@ class ScriptQualityService:
                 "analysis_target_changed", "The selected Editor connection changed before dispatch."
             )
         owner = target.scope.key
+        self.reconcile_process(target)
         now = self.results.clock()
         for identity in list(self.results.active):
             pending = self.jobs[identity]
@@ -107,6 +127,10 @@ class ScriptQualityService:
                 return self.error(
                     "analysis_not_found",
                     "This analysis is unavailable in the authenticated project scope.",
+                )
+            if getattr(job, "process_ended", False):
+                return self.error(
+                    "analysis_not_found", "The original Editor process ended before collection."
                 )
             if job.retained and action in {"status", "cancel"}:
                 return self._page(job_id, job, parsed)
@@ -202,7 +226,12 @@ class ScriptQualityService:
             if oldest is not None:
                 del self.jobs[oldest]
             job = self.jobs[job_id] = QualityJob(
-                owner, instance, action, parsed.get("baseline_id"), monotonic()
+                owner,
+                instance,
+                action,
+                parsed.get("baseline_id"),
+                monotonic(),
+                resume_generation=getattr(target, "resume_generation", None),
             )
             if parsed.get("baseline_id"):
                 baseline = self.results.record(parsed["baseline_id"], owner, baseline=True)
@@ -429,6 +458,11 @@ class ScriptQualityService:
                 params,
                 retry_on_reload=False,
                 _deadline=deadline,
+                **(
+                    {"_expected_generation": target.transport_generation}
+                    if getattr(target, "transport_generation", None)
+                    else {}
+                ),
                 **({"_preserve_queue_refusal": True} if before_send is not None else {}),
             ),
             remaining,
