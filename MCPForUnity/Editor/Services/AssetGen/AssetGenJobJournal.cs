@@ -227,7 +227,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
                             cp.Deadline = now + remaining;
                             if (cp.ReadNotBefore > 0)
                                 cp.ReadNotBefore = now + Math.Max(0, cp.ReadNotBefore - observed - elapsed);
-                            job["_resume_v1"] = JObject.FromObject(cp);
+                            AssetGenJobCheckpoint.WriteResume(job, cp);
                         }
                         if (!cp.Validate(id, now))
                             throw new IOException("Execution clock could not be reconciled.");

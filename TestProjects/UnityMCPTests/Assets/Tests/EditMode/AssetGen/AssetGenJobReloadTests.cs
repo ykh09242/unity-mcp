@@ -146,6 +146,39 @@ namespace MCPForUnityTests.Editor.AssetGen
             AssetGenJobManager.RestoreJobs();
         }
 
+        [TestCase(0)]
+        [TestCase(2)]
+        public void StrictV1ResumeKeepsRetryFieldsOutsideTheLegacyContract(int retries)
+        {
+            var cp = Checkpoint();
+            cp.ReadRetries = retries;
+            cp.ReadNotBefore = retries == 0 ? 0 : 217;
+            var job = new AssetGenJob
+            {
+                JobId = cp.JobId,
+                Kind = cp.Kind,
+                Provider = cp.Provider,
+                State = AssetGenJobState.Running,
+            };
+            var record = JObject.Parse(AssetGenJobCheckpoint.Project(job, cp).ToString(Formatting.None));
+            Assert.IsNull(record["_resume_v1"]["ReadRetries"]);
+            Assert.IsNull(record["_resume_v1"]["ReadNotBefore"]);
+            var restored = AssetGenJobCheckpoint.Read(record, cp.JobId, 150);
+            Assert.AreEqual(cp.Receipt, restored.Receipt);
+            Assert.AreEqual(cp.ReadRetries, restored.ReadRetries);
+            Assert.AreEqual(cp.ReadNotBefore, restored.ReadNotBefore);
+            var legacy = (JObject)record.DeepClone();
+            legacy.Remove("_resume_read_v1");
+            Assert.AreEqual(0, AssetGenJobCheckpoint.Read(legacy, cp.JobId, 150).ReadRetries);
+            legacy["_resume_v1"] = JObject.FromObject(cp);
+            Assert.AreEqual(cp.ReadRetries, AssetGenJobCheckpoint.Read(legacy, cp.JobId, 150).ReadRetries);
+            if (retries != 0)
+            {
+                record["_resume_v1"]["ReadRetries"] = 0;
+                Assert.Throws<System.IO.InvalidDataException>(() => AssetGenJobCheckpoint.Read(record, cp.JobId, 150));
+            }
+        }
+
         [TestCase(429)]
         [TestCase(200)]
         public void ProviderBackoffSurvivesReloadWithoutResubmission(int status)

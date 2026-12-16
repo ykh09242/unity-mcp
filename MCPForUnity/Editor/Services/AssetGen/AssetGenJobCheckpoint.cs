@@ -241,11 +241,42 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 return null;
             if (token.Type != JTokenType.Object || Encoding.UTF8.GetByteCount(token.ToString(Formatting.None)) > MaxCheckpointBytes)
                 throw new InvalidDataException("checkpoint_size_invalid");
+            // Older v1 readers reject unknown members. Keep retry timing in a
+            // separate record field, but also accept the briefly shipped inline form.
+            if (record["_resume_read_v1"] is JToken extension)
+            {
+                if (
+                    extension is not JObject retry
+                    || retry.Count != 2
+                    || retry["ReadRetries"]?.Type != JTokenType.Integer
+                    || retry["ReadNotBefore"]?.Type is not (JTokenType.Float or JTokenType.Integer)
+                    || token["ReadRetries"] != null
+                    || token["ReadNotBefore"] != null
+                )
+                    throw new InvalidDataException("checkpoint_invalid");
+                var combined = (JObject)token.DeepClone();
+                combined["ReadRetries"] = retry["ReadRetries"];
+                combined["ReadNotBefore"] = retry["ReadNotBefore"];
+                token = combined;
+            }
             var serializer = JsonSerializer.Create(new JsonSerializerSettings { MissingMemberHandling = MissingMemberHandling.Error, MaxDepth = MaxDepth });
             var checkpoint = token.ToObject<AssetGenJobCheckpoint>(serializer);
             if (checkpoint == null || !checkpoint.Validate(id, now))
                 throw new InvalidDataException("checkpoint_invalid");
             return checkpoint;
+        }
+
+        internal static void WriteResume(JObject record, AssetGenJobCheckpoint checkpoint)
+        {
+            var token = JObject.FromObject(checkpoint);
+            token.Remove(nameof(ReadRetries));
+            token.Remove(nameof(ReadNotBefore));
+            if (Encoding.UTF8.GetByteCount(token.ToString(Formatting.None)) > MaxCheckpointBytes)
+                throw new InvalidDataException("checkpoint_size_invalid");
+            record["_resume_v1"] = token;
+            record.Remove("_resume_read_v1");
+            if (checkpoint.ReadRetries != 0 || checkpoint.ReadNotBefore != 0)
+                record["_resume_read_v1"] = new JObject { [nameof(ReadRetries)] = checkpoint.ReadRetries, [nameof(ReadNotBefore)] = checkpoint.ReadNotBefore };
         }
 
         // Persist only known schema, never opaque public error strings or extension objects.
@@ -278,10 +309,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
             {
                 if (!checkpoint.Validate(job.JobId, double.MaxValue))
                     throw new InvalidDataException("checkpoint_invalid");
-                var token = JObject.FromObject(checkpoint);
-                if (Encoding.UTF8.GetByteCount(token.ToString(Formatting.None)) > MaxCheckpointBytes)
-                    throw new InvalidDataException("checkpoint_size_invalid");
-                record["_resume_v1"] = token;
+                WriteResume(record, checkpoint);
             }
             if (Encoding.UTF8.GetByteCount(record.ToString(Formatting.None)) > MaxRecordBytes)
                 throw new InvalidDataException("record_size_invalid");
