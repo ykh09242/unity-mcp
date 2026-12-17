@@ -2513,6 +2513,47 @@ namespace MCPForUnityTests.Editor.Tools
 
         [TestCase(false)]
         [TestCase(true)]
+        public void RebuildPreservesNestedBehaviourReferencesRetainedFromAnotherFile(bool cycle)
+        {
+            var clips = BuildClips("nestedBehaviour", "walk", "run");
+            Assert.IsTrue(SetupController(clips).Value<bool>("success"));
+            string path = $"{TempRoot}/Hero.controller";
+            var owner = AssetDatabase.LoadAssetAtPath<AnimatorController>(path);
+            var state = owner.layers[0].stateMachine.states[0].state;
+            var tree = AssetDatabase.LoadAllAssetsAtPath(path).OfType<BlendTree>().Single();
+            var holder = ScriptableObject.CreateInstance<VerificationAsset>();
+            var first = ScriptableObject.CreateInstance<SpriteBehaviourFixture>();
+            var second = ScriptableObject.CreateInstance<SpriteBehaviourFixture>();
+            AssetDatabase.AddObjectToAsset(first, owner);
+            AssetDatabase.AddObjectToAsset(second, owner);
+            state.behaviours = new StateMachineBehaviour[] { first, second };
+            first.reference = cycle ? (Object)second : tree;
+            second.reference = first;
+            second.other = tree;
+            holder.reference = first;
+            string peerPath = $"{TempRoot}/Peer.asset";
+            AssetDatabase.CreateAsset(holder, peerPath);
+            foreach (Object item in new Object[] { owner, state, first, second, holder })
+                EditorUtility.SetDirty(item);
+            AssetDatabase.SaveAssets();
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(tree, out string guid, out long id));
+
+            Assert.IsTrue(SetupController(clips, true).Value<bool>("success"));
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+            AssetDatabase.ImportAsset(peerPath, ImportAssetOptions.ForceUpdate);
+            var restored = (SpriteBehaviourFixture)AssetDatabase.LoadAssetAtPath<VerificationAsset>(peerPath).reference;
+            Assert.IsTrue(restored != null);
+            Assert.IsTrue(restored.reference != null);
+            var target = cycle ? ((SpriteBehaviourFixture)restored.reference).other : restored.reference;
+            Assert.IsTrue(target is BlendTree);
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(target, out string kept, out long keptId));
+            Assert.AreEqual(guid, kept);
+            Assert.AreEqual(id, keptId);
+            Assert.AreEqual(cycle ? 2 : 1, AssetDatabase.LoadAllAssetsAtPath(path).OfType<SpriteBehaviourFixture>().Count());
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
         public void RebuildRetiresStateMachineStateAndSyncedLayerBehaviours(bool shared)
         {
             var clips = BuildClips("behaviours", "idle", "walk");

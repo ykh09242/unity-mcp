@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Runtime.Helpers;
@@ -16,6 +17,28 @@ namespace MCPForUnity.Editor.Helpers
     /// </summary>
     public static class AssetPathUtility
     {
+        // Reject whole batches without a direct dependency before resolving individual paths.
+        internal static IEnumerable<string> DirectDependents(string owner, string filter)
+        {
+            const int batchSize = 128;
+            var paths = AssetDatabase
+                .FindAssets(filter)
+                .Select(AssetDatabase.GUIDToAssetPath)
+                .Where(path => path != owner && !string.IsNullOrEmpty(path))
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            for (int offset = 0; offset < paths.Length; offset += batchSize)
+            {
+                var batch = new string[Math.Min(batchSize, paths.Length - offset)];
+                Array.Copy(paths, offset, batch, 0, batch.Length);
+                if (!AssetDatabase.GetDependencies(batch, false).Contains(owner))
+                    continue;
+                foreach (string path in batch)
+                    if (AssetDatabase.GetDependencies(path, false).Contains(owner))
+                        yield return path;
+            }
+        }
+
         /// <summary>Returns a canonical Assets path after checking the physical filesystem boundary.</summary>
         public static string GetContainedAssetPath(string path)
         {

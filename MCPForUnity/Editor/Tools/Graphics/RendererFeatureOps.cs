@@ -28,6 +28,26 @@ namespace MCPForUnity.Editor.Tools.Graphics
             _scriptableRendererFeatureType = Type.GetType("UnityEngine.Rendering.Universal.ScriptableRendererFeature, Unity.RenderPipelines.Universal.Runtime");
         }
 
+        private static bool UsedByAnotherRenderer(UnityEngine.Object owner, ScriptableObject feature, PropertyInfo features)
+        {
+            var rendererType = features.DeclaringType;
+            bool Uses(UnityEngine.Object item) =>
+                item != owner && rendererType.IsInstanceOfType(item) && features.GetValue(item) is System.Collections.IList list && list.Contains(feature);
+
+            // Unsaved additions are visible only in memory. Unsaved removals can
+            // hide the last saved reference, so preserve uncertain dependencies.
+            if (UnityEngine.Resources.FindObjectsOfTypeAll(rendererType).Any(Uses))
+                return true;
+            var ownerPath = AssetDatabase.GetAssetPath(owner);
+            foreach (var path in AssetPathUtility.DirectDependents(ownerPath, "t:ScriptableRendererData"))
+            {
+                var assets = AssetDatabase.LoadAllAssetsAtPath(path);
+                if (assets.Length == 0 || assets.Any(item => item == null || EditorUtility.IsDirty(item) || Uses(item)))
+                    return true;
+            }
+            return false;
+        }
+
         // === feature_list ===
         internal static object ListFeatures(JObject @params)
         {
@@ -336,14 +356,15 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 if (rendererFeaturesPropSo == null || !rendererFeaturesPropSo.isArray)
                     return new ErrorResponse("m_RendererFeatures array not found.");
 
-                Undo.RecordObject(rendererData as UnityEngine.Object, "Remove Renderer Feature");
                 ownsFeature =
                     rendererOwner != null
                     && feature != null
                     && EditorUtility.IsPersistent(rendererOwner)
                     && EditorUtility.IsPersistent(feature)
                     && AssetDatabase.IsSubAsset(feature)
-                    && string.Equals(AssetDatabase.GetAssetPath(rendererOwner), AssetDatabase.GetAssetPath(feature), StringComparison.Ordinal);
+                    && string.Equals(AssetDatabase.GetAssetPath(rendererOwner), AssetDatabase.GetAssetPath(feature), StringComparison.Ordinal)
+                    && !UsedByAnotherRenderer(rendererOwner, feature, featuresProp);
+                Undo.RecordObject(rendererOwner, "Remove Renderer Feature");
                 RemoveSerializedFeatureSlot(rendererFeaturesPropSo, targetIndex);
                 so.ApplyModifiedProperties();
 

@@ -19,11 +19,12 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (!CandidatesRemain())
                 return;
             string owner = AssetDatabase.GetAssetPath(controller);
-            void Preserve(Motion motion)
+            var retained = new Queue<UnityEngine.Object>();
+            void Preserve(UnityEngine.Object target)
             {
-                if (motion is BlendTree tree && removing.Remove(tree))
-                    foreach (var child in tree.children)
-                        Preserve(child.motion);
+                // Removing at enqueue time also breaks cycles between behaviours.
+                if ((target is StateMachineBehaviour || target is BlendTree) && removing.Remove(target))
+                    retained.Enqueue(target);
             }
             void Inspect(UnityEngine.Object item)
             {
@@ -47,21 +48,17 @@ namespace MCPForUnity.Editor.Tools.Animation
                         children = property.propertyType == SerializedPropertyType.Generic || property.propertyType == SerializedPropertyType.ManagedReference;
                         if (property.propertyType != SerializedPropertyType.ObjectReference)
                             continue;
-                        var target = property.objectReferenceValue;
-                        if (target is StateMachineBehaviour)
-                            removing.Remove(target);
-                        else if (target is BlendTree motion)
-                            Preserve(motion);
+                        Preserve(property.objectReferenceValue);
                     }
                 }
                 if (item is AnimatorStateMachine machine)
                     foreach (var behaviour in machine.behaviours)
-                        removing.Remove(behaviour);
+                        Preserve(behaviour);
                 if (item is AnimatorState state)
                 {
                     Preserve(state.motion);
                     foreach (var behaviour in state.behaviours)
-                        removing.Remove(behaviour);
+                        Preserve(behaviour);
                 }
                 if (item is BlendTree tree)
                     foreach (var child in tree.children)
@@ -87,36 +84,25 @@ namespace MCPForUnity.Editor.Tools.Animation
                 return;
             // File dependencies narrow the search. Inspect actual object references,
             // since another asset may retain just one nested tree from this controller.
-            var paths = AssetDatabase
-                .FindAssets("t:AnimatorController t:ScriptableObject")
-                .Select(AssetDatabase.GUIDToAssetPath)
-                .Where(path => path != owner && !string.IsNullOrEmpty(path))
-                .Distinct(StringComparer.Ordinal)
-                .ToArray();
-            const int batchSize = 128;
-            for (int offset = 0; offset < paths.Length && CandidatesRemain(); offset += batchSize)
+            foreach (string path in AssetPathUtility.DirectDependents(owner, "t:AnimatorController t:ScriptableObject"))
             {
-                var batch = new string[Math.Min(batchSize, paths.Length - offset)];
-                Array.Copy(paths, offset, batch, 0, batch.Length);
-                if (!AssetDatabase.GetDependencies(batch, false).Contains(owner))
-                    continue;
-                foreach (string path in batch)
+                if (!CandidatesRemain())
+                    return;
+                foreach (var item in AssetDatabase.LoadAllAssetsAtPath(path))
                 {
-                    if (!AssetDatabase.GetDependencies(path, false).Contains(owner))
-                        continue;
-                    foreach (var item in AssetDatabase.LoadAllAssetsAtPath(path))
+                    if (item == null || EditorUtility.IsDirty(item))
                     {
-                        if (item == null || EditorUtility.IsDirty(item))
-                        {
-                            // A missing object or an unsaved edit may hide the saved
-                            // reference, including one on a native state or blend tree.
-                            removing.RemoveWhere(candidate => candidate is BlendTree || candidate is StateMachineBehaviour);
-                            return;
-                        }
-                        Inspect(item);
+                        // A missing object or an unsaved edit may hide the saved
+                        // reference, including one on a native state or blend tree.
+                        removing.RemoveWhere(candidate => candidate is BlendTree || candidate is StateMachineBehaviour);
+                        return;
                     }
+                    Inspect(item);
                 }
             }
+            // A holder discovered last can restore an earlier skipped behaviour.
+            while (retained.Count != 0 && CandidatesRemain())
+                Inspect(retained.Dequeue());
         }
 
         public static object CreateBlendTree1D(JObject @params)

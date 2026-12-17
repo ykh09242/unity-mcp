@@ -178,6 +178,63 @@ namespace MCPForUnityTests.EditMode.Tools
             );
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RemovingOwnerSlotKeepsSavedRendererReference(bool dirtyPeer)
+        {
+            var add = new JObject
+            {
+                ["action"] = "feature_add",
+                ["type"] = featureType,
+                ["name"] = "Shared",
+            };
+            Assert.IsTrue(JObject.FromObject(ManageGraphics.HandleCommand(add)).Value<bool>("success"));
+            var feature = AssetDatabase.LoadAllAssetsAtPath(rendererPath).Single(item => item.name == "Shared");
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(feature, out string guid, out long id));
+            string peerPath = assetRoot + "/Other.asset";
+            var other = ScriptableObject.CreateInstance(renderer.GetType());
+            AssetDatabase.CreateAsset(other, peerPath);
+            using (var serialized = new SerializedObject(other))
+            {
+                var slots = serialized.FindProperty("m_RendererFeatures");
+                var map = serialized.FindProperty("m_RendererFeatureMap");
+                slots.arraySize = map.arraySize = 1;
+                slots.GetArrayElementAtIndex(0).objectReferenceValue = feature;
+                map.GetArrayElementAtIndex(0).longValue = id;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+            }
+            AssetDatabase.SaveAssetIfDirty(other);
+            if (dirtyPeer)
+            {
+                using var modified = new SerializedObject(other);
+                modified.FindProperty("m_RendererFeatures").ClearArray();
+                modified.FindProperty("m_RendererFeatureMap").ClearArray();
+                modified.ApplyModifiedPropertiesWithoutUndo();
+                EditorUtility.SetDirty(other);
+            }
+            var remove = new JObject { ["action"] = "feature_remove", ["name"] = "Shared" };
+            var response = JObject.FromObject(ManageGraphics.HandleCommand(remove));
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            using (var updated = new SerializedObject(renderer))
+                Assert.Zero(updated.FindProperty("m_RendererFeatures").arraySize);
+            AssetDatabase.ImportAsset(rendererPath, ImportAssetOptions.ForceUpdate);
+            if (dirtyPeer)
+            {
+                Assert.IsTrue(EditorUtility.IsDirty(other));
+                using var modified = new SerializedObject(other);
+                Assert.Zero(modified.FindProperty("m_RendererFeatures").arraySize);
+            }
+            string savedPath = assetRoot + "/SavedPeer.asset";
+            File.Copy(FullPath(peerPath), FullPath(savedPath));
+            AssetDatabase.ImportAsset(savedPath, ImportAssetOptions.ForceSynchronousImport);
+            using var reopened = new SerializedObject(AssetDatabase.LoadMainAssetAtPath(savedPath));
+            var saved = reopened.FindProperty("m_RendererFeatures").GetArrayElementAtIndex(0).objectReferenceValue;
+            Assert.IsTrue(saved != null);
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(saved, out string kept, out long keptId));
+            Assert.AreEqual(guid, kept);
+            Assert.AreEqual(id, keptId);
+        }
+
         [Test]
         public void ValidInitialPropertiesPersistWithCreatedFeature()
         {
