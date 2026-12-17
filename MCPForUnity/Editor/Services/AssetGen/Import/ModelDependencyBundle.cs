@@ -92,7 +92,6 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
     internal static class ModelDependencyBundle
     {
         private static readonly UTF8Encoding Utf8 = new(false, true);
-        private static readonly HashSet<string> ObjStatements = new(StringComparer.Ordinal) { "v", "vt", "vn", "vp", "p", "l", "f", "o", "g", "s", "usemtl" };
         private static readonly HashSet<string> MtlValues = new(StringComparer.Ordinal)
         {
             "newmtl",
@@ -503,73 +502,99 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             using var input = new FileStream(ResolveSource(plan, entry.RelativePath), FileMode.Open, FileAccess.Read, FileShare.Read);
             using var hash = new ArtifactDigest();
             using var reader = new StreamReader(hash.TrackReads(input), Utf8, true, 16384);
-            var line = new StringBuilder();
             char[] buffer = new char[4096];
+            int pending = 0;
             int number = 1;
-            int count;
             while (true)
             {
                 plan.CancellationToken.ThrowIfCancellationRequested();
-                count = reader.Read(buffer, 0, buffer.Length);
+                // The extra character allows a delimiter directly after a full line.
+                if (pending == buffer.Length)
+                    Array.Resize(ref buffer, (int)Math.Min((long)plan.Limits.MaxLineBytes + 1, buffer.Length * 2L));
+                int count = reader.Read(buffer, pending, Math.Min(4096, buffer.Length - pending));
                 plan.CancellationToken.ThrowIfCancellationRequested();
                 if (count == 0)
                     break;
                 if (input.Position > entry.Length)
                     throw Error(plan, "dependency_source_changed", "Model/material grew beyond its inspected byte budget.", entry.RelativePath);
+                int total = pending + count;
                 int start = 0;
-                while (start < count)
+                // Only search newly decoded characters. Carry an unfinished line
+                // in place so a long statement is scanned once, even across reads.
+                int search = pending;
+                while (search < total)
                 {
-                    int delimiter = Array.IndexOf(buffer, '\n', start, count - start);
-                    int length = (delimiter < 0 ? count : delimiter) - start;
-                    if (length > plan.Limits.MaxLineBytes - line.Length)
+                    int delimiter = Array.IndexOf(buffer, '\n', search, total - search);
+                    int length = (delimiter < 0 ? total : delimiter) - start;
+                    if (length > plan.Limits.MaxLineBytes)
                         throw Error(plan, "dependency_limit_exceeded", "Model/material line exceeds the bounded line length.", entry.RelativePath);
-                    line.Append(buffer, start, length);
                     if (delimiter < 0)
                         break;
-                    Statement(plan, entry, line.ToString().TrimEnd('\r'), mtl, number++);
-                    line.Clear();
-                    start = delimiter + 1;
+                    Statement(plan, entry, buffer, start, length, mtl, number++);
+                    start = search = delimiter + 1;
                 }
+                pending = total - start;
+                if (pending > 0 && start != 0)
+                    Array.Copy(buffer, start, buffer, 0, pending);
             }
             if (input.Position != entry.Length)
                 throw Error(plan, "dependency_source_changed", "Model/material changed while being inspected.", entry.RelativePath);
-            if (line.Length != 0)
-                Statement(plan, entry, line.ToString().TrimEnd('\r'), mtl, number);
+            if (pending != 0)
+                Statement(plan, entry, buffer, 0, pending, mtl, number);
             entry.MetadataHash = hash.Finish();
         }
 
-        private static void Statement(BundlePlan plan, BundleEntry entry, string line, bool mtl, int number)
+        private static bool IsGeometry(char[] line, int start, int length)
         {
-            if (Utf8.GetByteCount(line) > plan.Limits.MaxLineBytes)
+            if (length == 1)
+                return line[start] is 'v' or 'p' or 'l' or 'f' or 'o' or 'g' or 's';
+            if (length == 2)
+                return line[start] == 'v' && line[start + 1] is 't' or 'n' or 'p';
+            const string material = "usemtl";
+            if (length != material.Length)
+                return false;
+            for (int i = 0; i < length; i++)
+                if (line[start + i] != material[i])
+                    return false;
+            return true;
+        }
+
+        private static void Statement(BundlePlan plan, BundleEntry entry, char[] line, int start, int length, bool mtl, int number)
+        {
+            int end = start + length;
+            while (end > start && line[end - 1] == '\r')
+                end--;
+            if (Utf8.GetByteCount(line, start, end - start) > plan.Limits.MaxLineBytes)
                 throw Error(plan, "dependency_limit_exceeded", "Model/material line exceeds the byte limit.", entry.RelativePath);
             string Location() => entry.RelativePath + ":" + number;
-            line = line.Trim();
-            if (line.Length == 0 || line.StartsWith("#", StringComparison.Ordinal))
+            while (start < end && char.IsWhiteSpace(line[start]))
+                start++;
+            if (start == end || line[start] == '#')
                 return;
-            if (line.IndexOf('\\') >= 0 || line.IndexOf('"') >= 0 || line.IndexOf('\0') >= 0)
-                throw Error(
-                    plan,
-                    "unsupported_dependency_form",
-                    "Quoted/escaped filenames and line continuations are outside the local dependency subset.",
-                    Location()
-                );
-            int comment = line.IndexOf('#');
-            if (comment >= 0)
+            int comment = end;
+            for (int i = start; i < end; i++)
             {
-                if (!char.IsWhiteSpace(line[comment - 1]))
-                    throw Error(plan, "unsafe_dependency_path", "Fragments are not supported in local dependency paths.", Location());
-                line = line.Substring(0, comment).TrimEnd();
+                // Retain the escape/continuation checks even after an inline comment.
+                if (line[i] is '\\' or '"' or '\0')
+                    throw Error(
+                        plan,
+                        "unsupported_dependency_form",
+                        "Quoted/escaped filenames and line continuations are outside the local dependency subset.",
+                        Location()
+                    );
+                if (line[i] == '#' && comment == end)
+                    comment = i;
             }
-            // Geometry and object declarations cannot name external files.
-            // Keep all line and character checks above, but avoid an array of
-            // coordinates and a diagnostic location for every vertex or face.
-            int end = 0;
-            while (end < line.Length && !char.IsWhiteSpace(line[end]))
-                end++;
-            string keyword = line.Substring(0, end);
-            if (!mtl && ObjStatements.Contains(keyword))
+            if (comment != end && !char.IsWhiteSpace(line[comment - 1]))
+                throw Error(plan, "unsafe_dependency_path", "Fragments are not supported in local dependency paths.", Location());
+            // Only statements that can name dependencies need strings.
+            int keywordEnd = start;
+            while (keywordEnd < comment && !char.IsWhiteSpace(line[keywordEnd]))
+                keywordEnd++;
+            if (!mtl && IsGeometry(line, start, keywordEnd - start))
                 return;
-            string[] words = line.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+            string[] words = new string(line, start, comment - start).Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+            string keyword = words[0];
             if (!mtl && keyword == "mtllib")
             {
                 if (words.Length < 2)

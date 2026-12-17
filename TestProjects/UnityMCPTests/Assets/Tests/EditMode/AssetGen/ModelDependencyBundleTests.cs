@@ -59,6 +59,30 @@ namespace MCPForUnityTests.Editor.AssetGen
             CollectionAssert.AreEqual(sha.ComputeHash(material), plan.Entries[1].MetadataHash);
         }
 
+        [TestCase(4095)]
+        [TestCase(4096)]
+        [TestCase(4097)]
+        [TestCase(8192)]
+        public void ObjStatementsRespectExactLineLimitAndSplitKeywords(int length)
+        {
+            string geometry = "v " + new string('1', length - 2);
+            string rows = "\r\nvt\t0\nvn 0\nvp 0\np 1\nl 1\nf 1\no x\ng x\ns 1\nusemtl x # ok\n";
+            string padding = "#" + new string('x', 4091) + "\n";
+            string source = Write("m.obj", padding + "mtllib\u2003model.mtl\n" + geometry + "\n" + rows + geometry);
+            Write("model.mtl", "newmtl x\nKd 0 0 0");
+            var limits = new BundleLimits { MaxLineBytes = length };
+            Assert.AreEqual(2, ModelDependencyBundle.Plan(source, limits).Entries.Count);
+            limits.MaxLineBytes--;
+            var error = Assert.Throws<BundleImportException>(() => ModelDependencyBundle.Plan(source, limits));
+            Assert.AreEqual("dependency_limit_exceeded", (string)error.Evidence["error_code"]);
+        }
+
+        [TestCase("v 1 2 3 # bad\\")]
+        [TestCase("v 1 2 3 # bad\0")]
+        [TestCase("v 1 2 3 # bad\"")]
+        [TestCase("usemtL x")]
+        [TestCase("vt2 0")]
+        [TestCase("vv 0")]
         [TestCase("v 1 2 3#fragment")]
         [TestCase("vn 0 1 2\\")]
         [TestCase("vt 1 2\0")]
@@ -68,6 +92,20 @@ namespace MCPForUnityTests.Editor.AssetGen
         {
             string path = Write("m.obj", statement + "\n");
             Assert.Throws<BundleImportException>(() => ModelDependencyBundle.Plan(path));
+        }
+
+        [Test]
+        public void SplitLineKeepsCrLimitAndStatementDiagnostic()
+        {
+            string row = "v " + new string('0', 4093) + "\r\n";
+            string path = Write("m.obj", row + "\r\nvt 1 2#fragment");
+            var limits = new BundleLimits { MaxLineBytes = 4096 };
+            var error = Assert.Throws<BundleImportException>(() => ModelDependencyBundle.Plan(path, limits));
+            Assert.AreEqual("unsafe_dependency_path", (string)error.Evidence["error_code"]);
+            Assert.AreEqual("m.obj:3", (string)error.Evidence["reference"]);
+            limits.MaxLineBytes--;
+            error = Assert.Throws<BundleImportException>(() => ModelDependencyBundle.Plan(path, limits));
+            Assert.AreEqual("dependency_limit_exceeded", (string)error.Evidence["error_code"]);
         }
 
         [Test]
