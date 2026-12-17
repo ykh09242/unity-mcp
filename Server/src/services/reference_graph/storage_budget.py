@@ -139,7 +139,7 @@ def _slots(manifest):
     return manifest, manifest.with_suffix(".alternate.json")
 
 
-def _publish_scopes(entry):
+def _publish_scopes(entry, *, admitting: bool):
     payload = json.dumps(
         [next(_sequence), [_hash((name,)) for name in tuple(entry.counts)]], separators=(",", ":")
     )
@@ -161,6 +161,14 @@ def _publish_scopes(entry):
             except PermissionError:
                 if slot != path:
                     raise
+        if admitting:
+            # Additions run under the ledger lock. Retire any older subset
+            # before granting this claim. Even if the latest file disappears,
+            # a peer can then see only a safe superset or no usable inventory.
+            # Releases need neither the ledger lock nor an extra unlink.
+            for other in _slots(path):
+                if other != slot:
+                    other.unlink(missing_ok=True)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -212,10 +220,14 @@ def claim_directory(root: Path, owner: object) -> weakref.finalize:
                 entry = _Directory(lock, _scope_manifest(marker))
                 _directory_owners[key] = entry
             first = owner.path.name not in entry.counts
+            if first and (entry.publishing or entry.batched):
+                # Reentrant releases can be coalesced. An addition must never
+                # return until its own inventory change is visible to peers.
+                raise StorageBudgetError("Scope inventory publication is in progress; retry")
             release = _retain_owner(owner, key, entry)
             if first:
                 try:
-                    _sync_claims(key, entry)
+                    _sync_claims(key, entry, admitting=True)
                 except BaseException:
                     release()
                     raise
@@ -263,7 +275,7 @@ class LiveScope:
                         _sync_release(key, entry)
 
 
-def _sync_claims(key, entry):
+def _sync_claims(key, entry, *, admitting=False):
     # Serializing the list can invoke another owner's GC finalizer on
     # this same thread. Only the outermost caller may publish or unlock.
     entry.dirty = True
@@ -273,7 +285,7 @@ def _sync_claims(key, entry):
     try:
         while entry.counts and entry.dirty:
             entry.dirty = False
-            _publish_scopes(entry)
+            _publish_scopes(entry, admitting=admitting)
     finally:
         entry.publishing = False
         if not entry.counts:

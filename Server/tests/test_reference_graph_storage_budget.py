@@ -547,7 +547,8 @@ except StorageBudgetError:
     assert recovered.query("owner")["edges"][0]["target"] == "target"
 
 
-def test_peer_keeps_only_its_own_write_allowance_under_pressure(tmp_path, monkeypatch):
+@pytest.mark.parametrize("lost_slot", ["primary", "alternate"])
+def test_peer_keeps_only_its_own_write_allowance_under_pressure(tmp_path, monkeypatch, lost_slot):
     import gc
 
     monkeypatch.setenv(
@@ -583,9 +584,36 @@ except StorageBudgetError:
         assert result.returncode in (0, 17), result.stderr
         return result.returncode
 
+    # Force a release through the fallback slot, then re-admit the donor.
+    # Losing the newest list must not let a separate writer shrink its lease.
+    (marker,) = tmp_path.glob(".graph-live-*.lock")
+    manifest = storage_budget._scope_manifest(marker)
+    replace = os.replace
+
+    def held_primary(src, dst):
+        if dst == manifest:
+            raise PermissionError("Primary still open for reading")
+        replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        if lost_slot == "primary":
+            patch.setattr(os, "replace", held_primary)
+        donor._directory_owner()
+    with monkeypatch.context() as patch:
+        if lost_slot == "alternate":
+            patch.setattr(os, "replace", held_primary)
+        donor = GraphStore.open(tmp_path, GraphScope("owner", "idle", "project"))
+    latest = manifest if lost_slot == "primary" else manifest.with_suffix(".alternate.json")
+    latest.unlink()
+    with pytest.raises(storage_budget.StorageBudgetError):
+        storage_budget._peer_scopes(marker)
     del live
     gc.collect()
     assert peer() == 17
+    with closing(sqlite3.connect(tmp_path / ".storage.sqlite")) as db:
+        assert db.execute("SELECT reserved FROM scopes WHERE name=?", (name,)).fetchone() == (
+            original,
+        )
     del donor
     gc.collect()
     assert peer() == 0
@@ -689,6 +717,28 @@ def test_pressure_reader_keeps_old_inventory_open_through_release(tmp_path, monk
     assert storage_budget._peer_scopes(marker) == {storage_budget._hash((live.path.name,))}
     reopened = GraphStore.open(tmp_path, GraphScope("owner", "second", "project"))
     assert len(storage_budget._peer_scopes(marker)) == 2
+    # Losing the newest slot must never publish the older list as current.
+    path.unlink()
+    with pytest.raises(storage_budget.StorageBudgetError):
+        storage_budget._peer_scopes(marker)
     reopened._directory_owner()
     live._directory_owner()
     assert not list(tmp_path.glob(".graph-scopes-*"))
+
+
+def test_reentrant_new_scope_cannot_be_granted_before_publication(tmp_path):
+    live = GraphStore.open(tmp_path, GraphScope("owner", "live", "project"))
+    kept = storage_budget.LiveScope(live)
+    added = GraphScope("owner", "another", "project")
+
+    def releasing():
+        yield kept
+        with pytest.raises(storage_budget.StorageBudgetError):
+            GraphStore.open(tmp_path, added)
+
+    storage_budget.LiveScope.release_all(releasing())
+    retry = GraphStore.open(tmp_path, added)
+    (marker,) = tmp_path.glob(".graph-live-*.lock")
+    assert storage_budget._peer_scopes(marker) == {
+        storage_budget._hash((store.path.name,)) for store in (live, retry)
+    }
