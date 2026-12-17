@@ -407,13 +407,20 @@ namespace MCPForUnity.Editor.Tools
                 // Only an unpaged count asks for the newest matches. Unity holds a
                 // single entry snapshot, so stop as soon as that suffix is complete.
                 bool selectNewest = !usePaging && count.HasValue;
+                var arguments = new object[] { null, logEntryInstance };
+                bool errors = types.Contains("error");
+                bool exceptions = errors || types.Contains("exception");
+                bool asserts = errors || types.Contains("assert");
+                bool warnings = types.Contains("warning");
+                bool logs = types.Contains("log");
                 for (int step = 0; step < totalEntries; step++)
                 {
                     int i = selectNewest ? totalEntries - step - 1 : step;
                     // Get the entry data into our instance using reflection
                     if (metrics != null)
                         metrics.EntryReads++;
-                    object entryResult = _getEntryMethod.Invoke(null, new object[] { i, logEntryInstance });
+                    arguments[0] = i;
+                    object entryResult = _getEntryMethod.Invoke(null, arguments);
                     if (entryResult is bool entryAvailable && !entryAvailable)
                         continue;
 
@@ -431,20 +438,14 @@ namespace MCPForUnity.Editor.Tools
                     // Severity comes from Unity, not words or API names in the user's message.
                     LogType unityType = GetLogTypeFromMode(mode);
 
-                    bool want;
-                    // Treat Exception/Assert as errors for filtering convenience
-                    if (unityType == LogType.Exception)
+                    bool want = unityType switch
                     {
-                        want = types.Contains("error") || types.Contains("exception");
-                    }
-                    else if (unityType == LogType.Assert)
-                    {
-                        want = types.Contains("error") || types.Contains("assert");
-                    }
-                    else
-                    {
-                        want = types.Contains(unityType.ToString().ToLowerInvariant());
-                    }
+                        LogType.Exception => exceptions,
+                        LogType.Assert => asserts,
+                        LogType.Error => errors,
+                        LogType.Warning => warnings,
+                        _ => logs,
+                    };
 
                     if (!want)
                         continue;
@@ -589,6 +590,7 @@ namespace MCPForUnity.Editor.Tools
             private readonly string savedFilter;
             private readonly FieldInfo globalIndex;
             private readonly object entry;
+            private readonly object[] arguments;
             private bool flagsSaved;
             private bool filterSaved;
             private bool started;
@@ -615,6 +617,7 @@ namespace MCPForUnity.Editor.Tools
                 if (globalIndex == null)
                     throw new NotSupportedException();
                 entry = Activator.CreateInstance(type);
+                arguments = new object[] { null, entry };
                 try
                 {
                     savedFlags = (int)_consoleFlagsProperty.GetValue(null);
@@ -639,7 +642,8 @@ namespace MCPForUnity.Editor.Tools
             public ConsoleTailRow Read(int index)
             {
                 EntryReads++;
-                object available = _getEntryMethod.Invoke(null, new object[] { index, entry });
+                arguments[0] = index;
+                object available = _getEntryMethod.Invoke(null, arguments);
                 if (!(available is bool exists) || !exists)
                     return null;
                 return new ConsoleTailRow
