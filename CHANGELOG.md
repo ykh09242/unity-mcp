@@ -4,7 +4,7 @@ Changes in the ykh09242 fork of Unity MCP. Open a version heading for its instal
 
 ## Unreleased
 
-Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.7.0) on the beta branch. This section includes local work that has not been published. The checkout and the server selected by the package launcher both use **2.7.1.dev0**. The launcher now selects `5c06bd061`. The GitHub archive will only be available once that commit is published. See [source pin updates](docs/source-pin-updates.md) for the delivery check.
+Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.7.0) on the beta branch. This section includes local work that has not been published. The checkout and the server selected by the package launcher both use **2.7.1.dev0**. The launcher now selects `99567860a`. The GitHub archive will only be available once that commit is published. See [source pin updates](docs/source-pin-updates.md) for the delivery check.
 
 ### Before you update
 
@@ -32,6 +32,8 @@ Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh0924
 
 ### Inspect, preview and save Unity content
 
+- Independent scene searches can reuse an existing sort after checking every root ID. Replacing a root still invalidates the old cursor.
+- UI and asset searches share folder checks within one discovery pass. If a parent disappears before publication, start a fresh search. Filling the folder cache does not truncate the results.
 - Object selection checks the intended scene, stage and owning asset before a write. Prefab overrides can check reviewed field values. Preview tracks moved children across sibling reordering, and camera targeting checks cross-stage references.
 - Partial property edits isolate native Unity values. Default reads expose more serialized values and avoid invalid Animator and navigation getters. Shared-material edits protect cached defaults. Prefab saves skip transient helper renderers and report missing particle materials.
 - Animation and sprite updates keep dirty siblings and shared sub-assets intact. Undo covers controller rebuilds and blend-tree creation. Rotation edits refuse Euler curves that existing quaternion bindings would mask.
@@ -41,6 +43,8 @@ Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh0924
 
 ### Inspect references and verify changes at scale
 
+- A restarted Editor checks prior project identity and policy history before inheriting exclusions. If the graph reports `policy_choice_required`, inspect the policy and restore the intended rules. Use the returned version for subsequent edits.
+- A second server can no longer reclaim a live write allowance from an outdated fallback inventory if the latest file goes missing after a scope was reopened.
 - Servers sharing one graph directory can reclaim unused write allowances when every active owner confirms a scope is idle. Older peers without that evidence prevent reclamation. Database files and receipts remain available, and idle scopes still count toward the default limit of 128 per principal.
 - List saved snapshots, compare logical and same-asset references, trace paths between exact Unity objects and page declaration versions and mutation receipts. Passive graph status can be read without starting collection.
 - Graph reconciliation narrows scans and joins to relevant owners, reuses current SQLite schemas and allows a claimed receipt to be read beside an active writer. Storage diagnostics identify the linked SQLite runtime. Live graph allocations, open capture streams, archive recovery and retired receipts participate in the relevant budgets.
@@ -50,7 +54,8 @@ Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh0924
 
 - The resume journal reuses unchanged rows and streams its checksum. It keeps the v1 format and each durable phase transition.
 - Local and provider ZIP imports move inspection and extraction to a worker on the asynchronous path. Unity still imports assets on the Editor thread. Staging verifies the planned files and owner before publication. Cleanup skips replacements and avoids rescanning every deferred file on each download increment.
-- OBJ and MTL inspection and UXML stylesheet edits hash the original file bytes while decoding. Large geometry files avoid allocating a list of coordinates for each line.
+- OBJ and MTL inspection and UXML stylesheet edits hash the original file bytes while decoding. The OBJ reader scans geometry in a reusable buffer while preserving byte limits and source line diagnostics.
+- The Editor can register a saved local ZIP during private extraction. Canceling a provider job can return while private files are still being removed. Disk reservations stay in effect until cleanup finishes.
 - Scenario and suite histories support compact pages. Failure reports and retained screenshots use the same accepted codes as execution. Target-ID failures carry the ID in diagnostics. Reloading a conflicting suite stops the pending action.
 - Player startup and progress have separate deadlines. Interrupted runners record terminal evidence. Soak checks reconcile final loader capture with retained iterations. Progress writes tolerate transient sharing conflicts, and invalid text from game code remains reportable.
 - Batches can preview and apply reviewed targets using signed receipts. Transport preserves observed responses through cancellation, returns bounded errors for malformed stdio requests and avoids an unnecessary metadata scan on large numeric requests.
@@ -70,13 +75,19 @@ These Windows results use controlled inputs and Unity 6000.0.69f1. Times vary wi
 | Repeated 500,000-character snippet, median cache hit | 27.37 ms | 0.014 ms |
 | Admit, start and complete one request after restoring 127 journal rows | 247 ms | 16 ms |
 | Preview 40,000 build outputs | 5.45 s | 0.54 s |
-| Inspect one million OBJ vertex rows, median | 5.21 s | 1.69 s |
+| Inspect one million OBJ vertex rows, latest comparison, median | 1.65 s | 0.63 s |
+| Start a new search of 25,000 unchanged roots, median after warm-up | 13.51 ms | 5.95 ms |
+| Retained root arrays across 32 searches, payload only | 9.6 MB | 0.3 MB |
+| Discover 800 UI style sheets with a cold inventory, median | 165.38 ms | 84.67 ms |
+| Return from canceling a provider ZIP after validation, 193 files | 355.47 ms | 6.54 ms |
 | Longest observed Editor update gap during a 336 MiB ZIP import | 1.50 s | 0.95 s |
 | New graph scopes admitted out of 50 with a second server and a 200 MiB budget | 2 | 48 |
 
+The ZIP measurement covers the cancellation call. Cleanup finished after 332 ms in that run. In a separate SQLite test with 20 Editors' policies, extra validation increased the latest-first median from 67.65 to 77.28 ms. With a rebuilt ledger in oldest-first order, peak Python allocations fell from 20.22 to 1.89 MB.
+
 ### Detailed changes since 2.7.0
 
-The groups below cover all 1,070 commits from the 2.7.0 tag through `c8671549b`, in chronological order within each group. Read the overview for current behavior. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
+The groups below cover all 1,081 commits from the 2.7.0 tag through `14cbbfa42`, in chronological order within each group. Read the overview for current behavior. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
 
 <details>
 <summary>Tool discovery, permissions and resources (41)</summary>
@@ -414,7 +425,7 @@ The groups below cover all 1,070 commits from the 2.7.0 tag through `c8671549b`,
 </details>
 
 <details>
-<summary>Reference graph, snapshots and storage (152)</summary>
+<summary>Reference graph, snapshots and storage (155)</summary>
 
 - `18d420da7` · Feature · graph — page declaration versions within the response budget
 - `69c688ff5` · Feature · graph — list user snapshots within the selected project
@@ -568,6 +579,9 @@ The groups below cover all 1,070 commits from the 2.7.0 tag through `c8671549b`,
 - `20be9a8f1` · Performance · graph — reopen current schemas and read claimed receipts beside writers
 - `59c9d41f6` · Fix · graph — renew admission before the first tracked mutation after reload
 - `5c06bd061` · Fix · graph — protect active scopes while reclaiming idle peer allowances
+- `a4cbd6c8a` · Fix · graph — retire stale scope inventories before granting storage claims
+- `336803b3a` · Test · graph — verify shutdown publishes a single release inventory
+- `99567860a` · Fix · graph — preserve exclusion history and policy revisions across editor recovery
 
 </details>
 
@@ -615,7 +629,7 @@ The groups below cover all 1,070 commits from the 2.7.0 tag through `c8671549b`,
 </details>
 
 <details>
-<summary>Assets, search and packages (35)</summary>
+<summary>Assets, search and packages (36)</summary>
 
 - `f8c7f8ac1` · Docs · assets — align search snapshot limits with the editor
 - `e59b6131b` · Fix · assets — preserve pending edits on unchanged scriptable object patches
@@ -652,6 +666,7 @@ The groups below cover all 1,070 commits from the 2.7.0 tag through `c8671549b`,
 - `6124b3fbe` · Performance · assets — reuse verified parent folders within synchronous discovery
 - `816843ba9` · Fix · assets — require exact bare names and reject missing renderer materials
 - `5bafef99b` · Fix · download — observe late name lookup faults after cancellation
+- `be187a4e3` · Performance · assets — bound folder reuse and revalidate search paths before publication
 
 </details>
 
@@ -689,7 +704,7 @@ The groups below cover all 1,070 commits from the 2.7.0 tag through `c8671549b`,
 </details>
 
 <details>
-<summary>Scenes, components, prefabs and Editor state (78)</summary>
+<summary>Scenes, components, prefabs and Editor state (79)</summary>
 
 - `d6aa02f2c` · Fix · scene — validate lifecycle selectors during tool preparation
 - `1340b8e1f` · Docs · scene — align the creation example with the editor contract
@@ -769,6 +784,7 @@ The groups below cover all 1,070 commits from the 2.7.0 tag through `c8671549b`,
 - `5a65a6dfa` · Fix · editor — preserve live process leases across Unix clock skew
 - `f5136968d` · Test · editor — invoke the current package request coroutine on failure
 - `ae2023d70` · Test · editor — exercise placement expiry and named camera capture without focus changes
+- `6245124b1` · Performance · hierarchy — reuse verified root order across independent scene searches
 
 </details>
 
@@ -901,7 +917,7 @@ The groups below cover all 1,070 commits from the 2.7.0 tag through `c8671549b`,
 </details>
 
 <details>
-<summary>Media generation, audio and Blender (23)</summary>
+<summary>Media generation, audio and Blender (25)</summary>
 
 - `dfdc0c1de` · Test · audio — verify the native importer rejection diagnostic
 - `493a91541` · Fix · audio — reject ambiguous playback targets
@@ -926,6 +942,8 @@ The groups below cover all 1,070 commits from the 2.7.0 tag through `c8671549b`,
 - `448e98065` · Refactor · asset-gen — publish only inventoried files through the production model path
 - `d3ad0ae02` · Performance · asset-gen — prepare model archives off-thread and verify publication ownership
 - `da17a5e22` · Performance · assets — hash model and UI text in blocks and skip geometry token arrays
+- `0a5313171` · Performance · assets — parse model geometry directly from a reusable character buffer
+- `6fd74c73d` · Fix · asset-gen — retire unpublished zip output off the editor thread
 
 </details>
 
@@ -1082,7 +1100,7 @@ The groups below cover all 1,070 commits from the 2.7.0 tag through `c8671549b`,
 </details>
 
 <details>
-<summary>Builds, distribution, dependency updates and qualification (89)</summary>
+<summary>Builds, distribution, dependency updates and qualification (90)</summary>
 
 - `8b885bda3` · Test · build — keep temporary .NET tool directories off the user PATH
 - `1ad7653bd` · Automation · distribution — qualify both stable and beta server archives
@@ -1173,11 +1191,12 @@ The groups below cover all 1,070 commits from the 2.7.0 tag through `c8671549b`,
 - `f9740aef3` · Maintenance · server — pin the integrated beta fixes for public clients
 - `5016023aa` · Performance · build — stream cleanup previews and recheck deletion paths
 - `722243cd6` · Maintenance · server — pin the verified graph admission changes for beta
+- `c8073d91f` · Maintenance · release — pin the server archive with graph recovery fixes
 
 </details>
 
 <details>
-<summary>Diagnostics, documentation and maintenance (68)</summary>
+<summary>Diagnostics, documentation and maintenance (71)</summary>
 
 - `402e02b5e` · Docs · reference — regenerate scene, graph, and resource contracts
 - `f1cd086d7` · Test · bench — measure sealed resource reads across editor reconnects
@@ -1306,6 +1325,9 @@ The groups below cover all 1,070 commits from the 2.7.0 tag through `c8671549b`,
 - `947699b70` · Test · tools — make isolated harness imports independent of collection order
 - `c6dd82827` · Docs · improvements — record beta scaling results and hosted failure follow-up
 - `c8671549b` · Docs · improvements — record large text import performance and digest coverage
+- `c40a343f2` · Docs · changelog — cover beta performance, compatibility and verification changes
+- `c1ae47760` · Docs · improvements — include the December 16 interim re-review on beta
+- `14cbbfa42` · Docs · improvements — record restart recovery, search reuse and archive retirement checks
 
 </details>
 
