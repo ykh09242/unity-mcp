@@ -165,3 +165,36 @@ def test_windows_ci_runs_required_hermetic_gate_without_license_condition():
     assert not job.get("continue-on-error")
     runs = [step for step in job["steps"] if "check_windows_regressions.py" in step.get("run", "")]
     assert len(runs) == 1 and not runs[0].get("continue-on-error") and "if" not in runs[0]
+
+
+def test_mixed_collection_keeps_server_helpers_and_tool_test_names(tmp_path, monkeypatch):
+    """Both suites have a tests package, but only Server is a regular package."""
+    import sys
+    from types import SimpleNamespace
+
+    from tools import check_windows_regressions as gate
+
+    root = tmp_path / "checkout"
+    server = root / "Server" / "tests"
+    tools = root / "tools" / "tests"
+    for directory in (server, tools):
+        directory.mkdir(parents=True)
+        (directory / "__init__.py").touch()
+        (directory / "conftest.py").touch()
+    (server.parent / "__init__.py").touch()
+    (server / "timing.py").write_text("value = 7\n", encoding="utf-8")
+    (server / "test_sample.py").write_text(
+        "from tests.timing import value\ndef test_sample(): assert value == 7\n", encoding="utf-8"
+    )
+    (tools / "test_sample.py").write_text("def test_sample(): pass\n", encoding="utf-8")
+    monkeypatch.setattr(gate, "ROOT", root)
+    monkeypatch.setattr(
+        gate,
+        "CASES",
+        {f"{folder}/tests/test_sample.py::test_sample": 1 for folder in ("Server", "tools")},
+    )
+    monkeypatch.setattr(gate, "sys", SimpleNamespace(platform="win32", executable=sys.executable))
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setenv("PYTEST_PLUGINS", "pytest_asyncio.plugin")
+    assert gate.main(["--output", str(tmp_path / "results")]) == 0

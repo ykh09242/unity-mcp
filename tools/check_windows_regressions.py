@@ -103,6 +103,10 @@ def main(argv: list[str] | None = None) -> int:
             "asyncio_default_fixture_loop_scope=function",
             f"--rootdir={ROOT}",
             "--import-mode=importlib",
+            # tools/ is a namespace package. Import its conftest as tools.tests
+            # so the Server's top-level tests.timing remains importable.
+            "-o",
+            "consider_namespace_packages=True",
             *CASES,
             "-q",
             "-W",
