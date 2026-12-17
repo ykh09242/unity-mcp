@@ -1045,7 +1045,11 @@ namespace MCPForUnity.Editor.Services
             DiscoverySnapshot candidate
         )
         {
-            var seen = new HashSet<string>(StringComparer.Ordinal);
+            // Keep the three native identity spaces separate. Most leaves never
+            // reach a returned page, so borrow the existing strings until then.
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            var uniqueNames = new HashSet<string>(StringComparer.Ordinal);
+            var fallbackNames = new HashSet<string>(StringComparer.Ordinal);
             var path = new List<string>();
             var pending = new Stack<(IEnumerator<ITestAdaptor> Children, bool NamedSuite)>();
             ITestAdaptor node = root;
@@ -1115,22 +1119,23 @@ namespace MCPForUnity.Editor.Services
                         continue;
                     string id = current.Id;
                     string uniqueName = string.IsNullOrEmpty(id) ? current.UniqueName : null;
-                    string identity =
-                        !string.IsNullOrEmpty(id) ? "id:" + id
-                        : !string.IsNullOrEmpty(uniqueName) ? "unique:" + uniqueName
-                        : "name:" + fullName;
-                    if (!seen.Add(identity))
+                    bool first =
+                        !string.IsNullOrEmpty(id) ? ids.Add(id)
+                        : !string.IsNullOrEmpty(uniqueName) ? uniqueNames.Add(uniqueName)
+                        : fallbackNames.Add(fullName);
+                    if (!first)
                         continue;
                     if (candidate?.Rows != null)
                     {
                         // UTF decorates generated child display names but its runtime
                         // FullNameFilter compares NUnit's underlying undecorated name.
-                        string suffix = " GeneratedTestCase" + current.ChildIndex;
-                        string prefix = fullName.EndsWith(")", StringComparison.Ordinal) ? fullName.Substring(0, fullName.Length - 1) : fullName;
-                        bool decorated = current.ChildIndex >= 0 && prefix.EndsWith(suffix, StringComparison.Ordinal);
+                        const string marker = " GeneratedTestCase";
+                        int start = fullName.LastIndexOf(marker, StringComparison.Ordinal);
+                        int end = fullName.EndsWith(")", StringComparison.Ordinal) ? fullName.Length - 1 : fullName.Length;
+                        bool decorated = start >= 0 && current.ChildIndex >= 0 && fullName.Substring(start, end - start) == marker + current.ChildIndex;
                         candidate.NoteNativeName(mode, fullName, hasFullName && !decorated);
                         if (decorated)
-                            candidate.NoteNativeName(mode, prefix.Substring(0, prefix.Length - suffix.Length) + fullName.Substring(prefix.Length), false);
+                            candidate.NoteNativeName(mode, fullName.Remove(start, end - start), false);
                     }
                     if (
                         !string.IsNullOrEmpty(filter)
@@ -1150,7 +1155,10 @@ namespace MCPForUnity.Editor.Services
                         ["full_name"] = fullName,
                         ["path"] = path.Count == 0 ? fullName : string.Join("/", path),
                         ["mode"] = modeName,
-                        ["case_id"] = identity,
+                        ["case_id"] =
+                            !string.IsNullOrEmpty(id) ? "id:" + id
+                            : !string.IsNullOrEmpty(uniqueName) ? "unique:" + uniqueName
+                            : "name:" + fullName,
                     };
                     if (candidate?.Rows != null)
                         candidate.Add(row);

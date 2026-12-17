@@ -158,6 +158,23 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public async Task FilteredDiscoveryKeepsFirstIdentityBeforeFilteringAndSeparatesNamespaces()
+        {
+            var excluded = Leaf("First", "First");
+            var duplicate = Leaf("Wanted", "Wanted");
+            excluded.Id = duplicate.Id = "Wanted";
+            var unique = Leaf("Wanted", "Wanted");
+            var fallback = Leaf("Wanted", "Wanted");
+            fallback.OmitUniqueName = true;
+            var other = Leaf("Wanted", "Wanted");
+            other.Id = "other";
+            var suite = Suite("Root", excluded, duplicate, unique, unique, fallback, other);
+            using var service = new TestRunnerService((_, complete) => complete(suite), TimeSpan.FromMinutes(1));
+            var page = await service.GetTestPageAsync(TestMode.EditMode, TimeSpan.FromMinutes(1), new PaginationRequest { PageSize = 10 }, "Wanted");
+            CollectionAssert.AreEqual(new[] { "unique:Wanted", "name:Wanted", "id:other" }, page.Items.Select(row => row["case_id"]));
+        }
+
+        [Test]
         public async Task ListPage_DistinguishesNativeIdsAndDeduplicatesRepeatedCase()
         {
             var left = Leaf("Same", "Fixture.Same");
@@ -624,7 +641,8 @@ namespace MCPForUnityTests.Editor.Services
             public string SkipReason => null;
             public string ParentId => null;
             public string ParentFullName => null;
-            public string UniqueName => FullName ?? Name;
+            public bool OmitUniqueName;
+            public string UniqueName => OmitUniqueName ? null : FullName ?? Name;
             public string ParentUniqueName => null;
             public int ChildIndex => 0;
             public TestMode TestMode => TestMode.EditMode;
