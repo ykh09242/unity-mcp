@@ -272,8 +272,6 @@ namespace MCPForUnity.Editor.Tools
 
         private static object CompileAndExecute(string code, string compiler)
         {
-            string wrappedSource = WrapUserCode(code);
-
             // Refresh before selecting a backend so a newly loaded Roslyn package can
             // recover a previous unavailable result. Initialization itself can load more
             // dependencies, so refresh the reference snapshot once more afterward.
@@ -285,16 +283,20 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse("Roslyn (Microsoft.CodeAnalysis) is not available. Install it via NuGet or use compiler='codedom'.");
 
             string[] assemblyPaths = GetAssemblyPaths();
-            string cacheKey = usedCompiler + "\n" + _cachedAssemblyGeneration + "\n" + wrappedSource;
+            string cacheKey = usedCompiler + "\n" + _cachedAssemblyGeneration;
             List<string> errors = null;
             var cache = DynamicCompilationCache.Shared;
             if (
-                !cache.TryGetOrCompile(
+                !cache.TryGetOrCompileSnippet(
                     cacheKey,
+                    code,
                     () =>
-                        usedCompiler == "roslyn"
+                    {
+                        string wrappedSource = WrapUserCode(code);
+                        return usedCompiler == "roslyn"
                             ? RoslynCompiler.Compile(wrappedSource, assemblyPaths, out errors)
-                            : CodeDomCompile(wrappedSource, assemblyPaths, out errors),
+                            : CodeDomCompile(wrappedSource, assemblyPaths, out errors);
+                    },
                     out Assembly compiled
                 )
             )

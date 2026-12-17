@@ -120,11 +120,12 @@ public class RoslynRuntimeCompiler : MonoBehaviour
                 .OrderBy(a => a.FullName, StringComparer.Ordinal)
                 .ToArray();
             string source = code ?? string.Empty;
-            string identity = "roslyn-demo\n" + string.Join("\n", assemblies.Select(a => a.ManifestModule.ModuleVersionId)) + "\n" + source;
+            string identity = "roslyn-demo\n" + string.Join("\n", assemblies.Select(a => a.ManifestModule.ModuleVersionId));
             string compilationErrors = null;
             var cache = DynamicCompilationCache.Shared;
-            bool admitted = cache.TryGetOrCompile(
+            bool admitted = cache.TryGetOrCompileSnippet(
                 identity,
+                source,
                 () =>
                 {
                     var syntaxTree = CSharpSyntaxTree.ParseText(source);

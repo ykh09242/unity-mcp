@@ -76,6 +76,31 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(cache.TryGetOrCompile("another", () => typeof(DynamicCompilationLifetimeTests).Assembly, out _));
         }
 
+        [Test]
+        public void ExactHitsReuseOnlyMatchingSourceBackendAndReferenceGeneration()
+        {
+            var cache = new DynamicCompilationCache(6);
+            int calls = 0;
+            Assembly Compile()
+            {
+                calls++;
+                return GetType().Assembly;
+            }
+            string large = new string('x', 500000);
+            Assert.IsTrue(cache.TryGetOrCompileSnippet("roslyn:1", large, Compile, out var assembly));
+            Assert.IsTrue(cache.TryGetOrCompileSnippet("roslyn:1", new string('x', 500000), Compile, out var copy));
+            Assert.AreSame(assembly, copy);
+            Assert.AreEqual(1, calls);
+            Assert.IsTrue(cache.TryGetOrCompileSnippet("roslyn:2", large, Compile, out _));
+            Assert.IsTrue(cache.TryGetOrCompileSnippet("codedom:2", large, Compile, out _));
+            Assert.IsTrue(cache.TryGetOrCompileSnippet("a", "bc", Compile, out _));
+            Assert.IsTrue(cache.TryGetOrCompileSnippet("ab", "c", Compile, out _));
+            Assert.IsTrue(cache.TryGetOrCompile("\ud800", Compile, out _));
+            Assert.IsFalse(cache.TryGetOrCompile("\ud801", Compile, out _));
+            Assert.IsTrue(cache.TryGetOrCompileSnippet("roslyn:1", large, Compile, out _));
+            Assert.AreEqual(6, calls);
+        }
+
         private static bool Compile(object cache, MethodInfo method, string key, Func<Assembly> factory)
         {
             object[] arguments = { key, factory, null };
