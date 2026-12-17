@@ -112,8 +112,18 @@ namespace MCPForUnityTests.Editor.Tools
                     properties["missing_" + i] = 1;
                 if (includeAlias)
                     properties["Value"] = 2;
-                var result = ToJObject(MCPForUnity.Editor.Tools.Graphics.SkyboxOps.SetMaterialProperties(new JObject { ["properties"] = properties }));
-                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                byte[] originalBytes = System.IO.File.ReadAllBytes(_matPath);
+                var result = ToJObject(
+                    MCPForUnity.Editor.Tools.Graphics.ManageGraphics.HandleCommand(
+                        new JObject { ["action"] = "skybox_set_properties", ["properties"] = properties }
+                    )
+                );
+                Assert.AreEqual(includeAlias, result.Value<bool>("success"), result.ToString());
+                if (!includeAlias)
+                {
+                    Assert.AreEqual("No skybox properties could be applied.", result.Value<string>("error"));
+                    CollectionAssert.AreEqual(originalBytes, System.IO.File.ReadAllBytes(_matPath));
+                }
                 JToken verification = result["data"]["verification"];
                 Assert.AreEqual("issues_found", verification.Value<string>("status"));
                 Assert.IsTrue(verification.Value<bool>("further_fixes_required"));

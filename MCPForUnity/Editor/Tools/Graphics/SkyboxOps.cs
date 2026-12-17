@@ -217,8 +217,17 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 UnityEngine.Object.DestroyImmediate(preview);
             }
 
+            var verification = RenderingObservation.Material(skyMat, observedProperties, failed: failed);
             if (set.Count == 0)
-                return new ErrorResponse("No skybox properties could be applied.", new { set, failed });
+                return new ErrorResponse(
+                    "No skybox properties could be applied.",
+                    new
+                    {
+                        set,
+                        failed,
+                        verification,
+                    }
+                );
             return new
             {
                 success = true,
@@ -228,7 +237,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
                     material = skyMat.name,
                     set,
                     failed,
-                    verification = RenderingObservation.Material(skyMat, observedProperties, failed: failed),
+                    verification,
                 },
             };
         }
