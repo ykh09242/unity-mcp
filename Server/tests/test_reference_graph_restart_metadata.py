@@ -362,3 +362,77 @@ def test_restored_older_policy_cannot_undo_acknowledged_constraints(tmp_path, re
     assert fixed.policy()["version"] == 3
     assert fixed.acquire("new")
     assert fixed.admitted("Assets/Private/test.asset") is (not replacement)
+
+
+def test_large_policy_header_checks_do_not_read_the_json_payload(tmp_path):
+    workspace = open_workspace(tmp_path, GraphScope("alice", "here", "project"))
+    assert workspace.acquire("owner")
+    with workspace.store._connect(write=True) as db:
+        workspace._record_policy(db, {"version": 23, "exclude": ["Assets/Private/**"] * 2000})
+    with workspace.store._connect() as db:
+        expected = workspace.admission_token(db)
+        assert expected[0] == 23
+        # Older SQLite versions may legitimately re-evaluate an indexed expression.
+        if sqlite3.sqlite_version_info >= (3, 40) and hasattr(db, "setlimit"):
+            old = db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4096)
+            try:
+                workspace._require_worker(db, "owner")
+                assert not workspace._policy_pending(db)
+                assert workspace.admission_token(db) == expected
+            finally:
+                db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, old)
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_policy_header_follows_the_transaction_and_peer_writes(tmp_path, indexed):
+    workspace = open_workspace(tmp_path, GraphScope("alice", "here", "project"))
+    assert workspace.acquire("owner")
+    with workspace.store._connect(write=True) as db:
+        if not indexed:
+            db.execute("DROP INDEX IF EXISTS graph_policy_version")
+        workspace._record_policy(db, {"version": 2, "exclude": ["Assets/Private/**"]})
+
+    with closing(sqlite3.connect(workspace.store.path)) as peer:
+        with workspace.store._connect() as snapshot:
+            before = workspace.admission_token(snapshot)
+            assert before[0] == 2
+            assert not workspace._policy_pending(snapshot)
+            with peer:
+                workspace._set(peer, "policy", {"version": 1, "exclude": []})
+            assert workspace.admission_token(snapshot) == before
+            workspace._require_worker(snapshot, "owner")
+        assert workspace.policy_pending()
+        assert workspace.delivery_fence()[3] == 1
+        with pytest.raises(RevisionConflict, match="set_policy"):
+            workspace.set_progress("owner", {"phase": "complete"})
+        for version in (True, 2.0, "2", None, [], {}):
+            with peer:
+                workspace._set(peer, "policy", {"version": version, "exclude": []})
+            assert workspace.policy_pending()
+        with peer:
+            peer.execute("UPDATE graph_state SET value='{' WHERE key='policy'")
+        assert workspace.policy_pending()
+        with peer:
+            peer.execute("DELETE FROM graph_state WHERE key='policy'")
+        assert workspace.policy_pending()
+        workspace._set(peer, "policy", {"version": 2, "exclude": ["Assets/Private/**"]})
+        assert not workspace._policy_pending(peer)
+        peer.rollback()
+        assert workspace.policy_pending()
+        with peer:
+            peer.execute(
+                "INSERT OR REPLACE INTO graph_state VALUES ('policy',?)",
+                (json.dumps({"version": 2, "exclude": ["Assets/Private/**"]}),),
+            )
+        assert not workspace.policy_pending()
+        with peer:
+            peer.execute("UPDATE graph_state SET value='02' WHERE key='policy_expected'")
+        assert workspace.policy_pending()
+        with peer:
+            workspace._set(peer, "policy_expected", 2)
+            workspace._set(peer, "restart_policy_pending", True)
+        assert workspace.policy_pending()
+        with peer:
+            workspace._set(peer, "restart_policy_pending", False)
+        assert workspace.renew("owner")
+        assert not workspace.admitted("Assets/Private/file.asset")

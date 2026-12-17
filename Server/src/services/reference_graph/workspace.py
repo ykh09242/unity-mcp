@@ -102,12 +102,14 @@ class GraphWorkspace:
             ready = self._schema_ready(reader)
         if not ready:
             self._initialize_workspace(store)
-        store._lookup_indexes(
-            {
-                f"{table}_provider": f"{table}(provider) WHERE provider GLOB 'external:*'"
-                for table in ("graph_analysis", "graph_issues")
-            }
+        lookups = {
+            f"{table}_provider": f"{table}(provider) WHERE provider GLOB 'external:*'"
+            for table in ("graph_analysis", "graph_issues")
+        }
+        lookups["graph_policy_version"] = (
+            f"graph_state(key,{self._INTEGER_VERSION}) WHERE {self._POLICY_ROW}"
         )
+        store._lookup_indexes(lookups)
 
     def _initialize_workspace(self, store):
 
@@ -361,12 +363,24 @@ class GraphWorkspace:
             (key, _json(value)),
         )
 
-    # The marker is absent in legacy scopes. Compare in SQLite so a large
-    # restored policy never has to cross the Python row budget for this check.
+    # A point equality prefers the unique primary key and reparses every exclusion.
+    # A closed, single-key range lets SQLite use the optional expression index.
+    # Without it (read-only or full older stores), the primary key still bounds the read.
+    _POLICY_ROW = "key BETWEEN 'policy' AND 'policy'"
+    _INTEGER_VERSION = (
+        "CASE WHEN json_valid(value) THEN CASE WHEN json_type(value,'$.version')='integer' "
+        "THEN json_extract(value,'$.version') END END"
+    )
+    # Preserve legacy projection and error behavior for non-integer or malformed rows.
+    _POLICY_VERSION = (
+        f"COALESCE((SELECT {_INTEGER_VERSION} FROM graph_state WHERE {_POLICY_ROW}),"
+        "(SELECT json_extract(value,'$.version') FROM graph_state WHERE key='policy'),0)"
+    )
+    # Compare the acknowledged version within this transaction, even after a peer
+    # has replaced or removed the row. Old scopes may have no acknowledgement.
     _POLICY_MISSING = (
         "EXISTS(SELECT 1 FROM graph_state e WHERE e.key='policy_expected' AND NOT EXISTS("
-        "SELECT 1 FROM graph_state p WHERE p.key='policy' AND CASE WHEN json_valid(p.value) THEN "
-        "json_type(p.value,'$.version')='integer' AND CAST(json_extract(p.value,'$.version') AS TEXT)=e.value END))"
+        f"SELECT 1 FROM graph_state WHERE {_POLICY_ROW} AND CAST(({_INTEGER_VERSION}) AS TEXT)=e.value))"
     )
     _PENDING = (
         "(EXISTS(SELECT 1 FROM graph_state WHERE key='restart_policy_pending' AND value<>'false') OR "
@@ -569,10 +583,12 @@ class GraphWorkspace:
 
     @staticmethod
     def _require_worker(connection, owner: str) -> None:
-        row = connection.execute("SELECT owner,expires FROM graph_worker WHERE id=1").fetchone()
+        row = connection.execute(
+            f"SELECT owner,expires,{GraphWorkspace._PENDING} FROM graph_worker WHERE id=1"
+        ).fetchone()
         if row is None or row[0] != owner or row[1] <= time.time():
             raise RevisionConflict("Reference reconciliation ownership changed")
-        if GraphWorkspace._policy_pending(connection):
+        if row[2]:
             raise RevisionConflict(GraphWorkspace.RESTART_POLICY_HINT)
 
     def set_progress(self, worker: str, value: dict) -> None:
@@ -653,7 +669,7 @@ class GraphWorkspace:
     def admission_token(connection):
         return tuple(
             connection.execute(
-                "SELECT coalesce((SELECT json_extract(value,'$.version') FROM graph_state WHERE key='policy'),0),"
+                f"SELECT {GraphWorkspace._POLICY_VERSION},"
                 "(SELECT json_extract(value,'$') FROM graph_state WHERE key='ignore_key'),revision,"
                 "coalesce((SELECT CAST(value AS INTEGER) FROM graph_state WHERE key='probe_admission_generation'),0),"
                 f"ready AND NOT {GraphWorkspace._PENDING} "
@@ -679,7 +695,7 @@ class GraphWorkspace:
             return tuple(
                 connection.execute(
                     f"SELECT m.revision,a.revision,a.ready AND NOT {GraphWorkspace._PENDING},"
-                    "COALESCE((SELECT json_extract(value,'$.version') FROM graph_state WHERE key='policy'),0),"
+                    f"{self._POLICY_VERSION},"
                     "(SELECT value FROM graph_state WHERE key='ignore_key') FROM graph_meta m CROSS JOIN graph_admission a WHERE a.id=1"
                 ).fetchone()
             )
@@ -725,9 +741,7 @@ class GraphWorkspace:
         with ExitStack() as gate, self.store._connect(write=True) as connection:
             if known is not None:
                 current = self._state(connection, "ignore_status", bounded=True)
-                version = connection.execute(
-                    "SELECT COALESCE((SELECT json_extract(value,'$.version') FROM graph_state WHERE key='policy'),0)"
-                ).fetchone()[0]
+                version = connection.execute(f"SELECT {self._POLICY_VERSION}").fetchone()[0]
                 if current is None or _json(current) != _json(known) or version != policy_version:
                     return
             gate.enter_context(self.requested_page_guard())
@@ -1039,7 +1053,7 @@ class GraphWorkspace:
             # Replacement must remain possible for legacy oversized policies without
             # loading their payload. The writer transaction still owns the CAS.
             current, authored = connection.execute(
-                "SELECT COALESCE((SELECT json_extract(value,'$.version') FROM graph_state WHERE key='policy'),0),"
+                f"SELECT {self._POLICY_VERSION},"
                 "EXISTS(SELECT 1 FROM graph_state WHERE key='policy')"
             ).fetchone()
             if current != expected_version:

@@ -463,6 +463,7 @@ def test_optional_lookup_indexes_retry_after_capacity_recovers(tmp_path, monkeyp
         "observations_provider",
         "graph_analysis_provider",
         "graph_issues_provider",
+        "graph_policy_version",
     }
     with store._connect(write=True) as db:
         for name in expected:
