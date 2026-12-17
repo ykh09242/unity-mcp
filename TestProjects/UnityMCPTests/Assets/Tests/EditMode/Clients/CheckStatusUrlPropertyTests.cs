@@ -241,11 +241,19 @@ namespace MCPForUnityTests.Editor.Clients
             Assert.AreEqual(original, File.ReadAllText(path), "Status must not rewrite the manual stdio entry");
         }
 
-        [TestCase("synthetic-current", true, McpStatus.Configured)]
-        [TestCase("synthetic-stale", true, McpStatus.IncorrectPath)]
-        [TestCase(null, true, McpStatus.IncorrectPath)]
-        [TestCase("synthetic-current", false, McpStatus.IncorrectPath)]
-        public void JsonHttpStatusChecksTransportAndToken(string token, bool preferHttp, McpStatus expected)
+        [TestCase("httpUrl", "httpUrl", "synthetic-current", true, McpStatus.Configured)]
+        [TestCase("httpUrl", "httpUrl", "synthetic-stale", true, McpStatus.IncorrectPath)]
+        [TestCase("httpUrl", "httpUrl", null, true, McpStatus.IncorrectPath)]
+        [TestCase("httpUrl", "httpUrl", "synthetic-current", false, McpStatus.IncorrectPath)]
+        [TestCase("url", "url", "synthetic-current", true, McpStatus.Configured)]
+        [TestCase("serverUrl", "serverUrl", "synthetic-current", true, McpStatus.Configured)]
+        [TestCase("url", "httpUrl", "synthetic-current", true, McpStatus.IncorrectPath)]
+        [TestCase("serverUrl", "httpUrl", "synthetic-current", true, McpStatus.IncorrectPath)]
+        [TestCase("httpUrl", "url", "synthetic-current", true, McpStatus.IncorrectPath)]
+        [TestCase("httpUrl", "serverUrl", "synthetic-current", true, McpStatus.IncorrectPath)]
+        [TestCase("url", "serverUrl", "synthetic-current", true, McpStatus.IncorrectPath)]
+        [TestCase("serverUrl", "url", "synthetic-current", true, McpStatus.IncorrectPath)]
+        public void JsonHttpStatusChecksTransportAndToken(string urlProperty, string storedProperty, string token, bool preferHttp, McpStatus expected)
         {
             EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "remote");
             EditorPrefs.SetString(EditorPrefKeys.HttpRemoteBaseUrl, "https://synthetic.example.test");
@@ -253,7 +261,9 @@ namespace MCPForUnityTests.Editor.Clients
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, preferHttp);
             EditorConfigurationCache.Instance.Refresh();
             string text =
-                "{\"mcpServers\":{\"unityMCP\":{\"httpUrl\":\"https://synthetic.example.test/mcp\""
+                "{\"mcpServers\":{\"unityMCP\":{\""
+                + storedProperty
+                + "\":\"https://synthetic.example.test/mcp\""
                 + (token == null ? "" : ",\"headers\":{\"X-API-Key\":\"" + token + "\"}")
                 + "}}}";
             string path = Path.Combine(_tempDir, "client.json");
@@ -262,13 +272,15 @@ namespace MCPForUnityTests.Editor.Clients
                 new McpClient
                 {
                     name = "Synthetic",
+                    HttpUrlProperty = urlProperty,
                     windowsConfigPath = path,
                     macConfigPath = path,
                     linuxConfigPath = path,
                 }
             );
 
-            Assert.AreEqual(expected, client.CheckStatus(attemptAutoRewrite: false));
+            Assert.AreEqual(expected, client.CheckStatus(attemptAutoRewrite: false), client.Client.configStatus);
+            Assert.AreEqual(urlProperty == storedProperty ? ConfiguredTransport.HttpRemote : ConfiguredTransport.Unknown, client.Client.configuredTransport);
             Assert.AreEqual(text, File.ReadAllText(path));
         }
 
