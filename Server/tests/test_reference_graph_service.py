@@ -2626,11 +2626,11 @@ async def test_close_coalesces_inventory_writes_and_keeps_external_store(setup, 
     writes = []
     original = storage_budget._publish_scopes
 
-    def observe(entry):
-        writes.append(len(entry.counts))
-        return original(entry)
+    def observe(entry, *, admitting):
+        writes.append((len(entry.counts), admitting))
+        return original(entry, admitting=admitting)
 
     monkeypatch.setattr(storage_budget, "_publish_scopes", observe)
     await service.aclose()
     assert held.workspace.store.status()["backend"] == "sqlite"
-    assert writes == [1]
+    assert writes == [(1, False)]
