@@ -883,6 +883,87 @@ namespace MCPForUnityTests.Editor.Tools
         private JObject Graph(AnimatorController controller) =>
             Data(Send("controller_get_graph", new JObject { ["page_size"] = 100 }, controllerPath: AssetDatabase.GetAssetPath(controller)));
 
+        [TestCase(false, false, "none")]
+        [TestCase(false, true, "none")]
+        [TestCase(true, false, "none")]
+        [TestCase(true, true, "none")]
+        [TestCase(false, false, "external")]
+        [TestCase(false, false, "embedded")]
+        [TestCase(true, false, "dirty")]
+        public void DetachedBlendGraphsPreserveOnlyReferencedChildren(bool replace, bool shared, string consumer)
+        {
+            var controller = Controller(out var first, out _, out _, out _, out _);
+            var machine = controller.layers[0].stateMachine;
+            var selected = machine.AddState("Disposable");
+            var root = new BlendTree { name = "OwnedRoot", hideFlags = HideFlags.HideInHierarchy };
+            var child = new BlendTree { name = "OwnedChild", hideFlags = HideFlags.HideInHierarchy };
+            AssetDatabase.AddObjectToAsset(root, controller);
+            AssetDatabase.AddObjectToAsset(child, controller);
+            root.AddChild(child);
+            selected.motion = root;
+            if (shared)
+                first.motion = child;
+            string referencePath = folder + "/Reference.asset";
+            bool external = consumer == "external";
+            VerificationAsset holder = null;
+            if (consumer != "none")
+            {
+                holder = ScriptableObject.CreateInstance<VerificationAsset>();
+                if (consumer == "embedded")
+                    AssetDatabase.AddObjectToAsset(holder, controller);
+                else
+                    AssetDatabase.CreateAsset(holder, referencePath);
+                if (consumer != "dirty")
+                    holder.reference = external ? root : child;
+                EditorUtility.SetDirty(holder);
+            }
+            EditorUtility.SetDirty(controller);
+            AssetDatabase.SaveAssets();
+            if (consumer == "dirty")
+            {
+                holder.reference = child;
+                EditorUtility.SetDirty(holder);
+            }
+            string childId = Id(child);
+            string path = AssetDatabase.GetAssetPath(controller);
+            string[] Trees() => AssetDatabase.LoadAllAssetsAtPath(path).OfType<BlendTree>().Select(t => t.name).OrderBy(n => n).ToArray();
+            var original = Trees();
+            Assert.AreEqual(2, original.Length);
+            string[] retained =
+                external ? original
+                : shared || holder != null ? new[] { "OwnedChild" }
+                : Array.Empty<string>();
+            var request = new JObject { ["state_id"] = Id(selected), ["expected_revision"] = Graph(controller)["revision"] };
+            if (replace)
+                request["changes"] = new JObject { ["motion"] = JValue.CreateNull() };
+            var response = Send(replace ? "controller_modify_state" : "controller_delete_state", request, controllerPath: path);
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            CollectionAssert.AreEqual(retained, Trees());
+            if (consumer == "dirty")
+            {
+                Assert.AreSame(child, holder.reference);
+                Assert.IsTrue(EditorUtility.IsDirty(holder));
+            }
+            Undo.PerformUndo();
+            CollectionAssert.AreEqual(original, Trees());
+            var restored = (BlendTree)machine.states.Single(s => s.state.name == "Disposable").state.motion;
+            Assert.AreEqual("OwnedChild", restored.children.Single().motion.name);
+            Undo.PerformRedo();
+            AssetDatabase.SaveAssetIfDirty(controller);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            CollectionAssert.AreEqual(retained, Trees());
+            if (consumer == "embedded")
+            {
+                var reopened = AssetDatabase.LoadAllAssetsAtPath(path).OfType<VerificationAsset>().Single();
+                Assert.AreEqual(childId, Id(reopened.reference));
+            }
+            if (external)
+            {
+                AssetDatabase.ImportAsset(referencePath, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+                Assert.AreEqual("OwnedRoot", AssetDatabase.LoadAssetAtPath<VerificationAsset>(referencePath).reference.name);
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void DeleteAndUndoOnlyRemoveAnUnsharedOwnedTree(bool shared)

@@ -58,32 +58,22 @@ namespace MCPForUnity.Editor.Tools.Animation
                     new UnityEngine.Object[] { graph.Controller, node.Asset, node.State != null ? (UnityEngine.Object)node.State : node.Machine },
                     name
                 );
+                var previous = stateAction ? ((AnimatorState)node.Asset).motion as BlendTree : null;
                 if (delete)
                 {
-                    var unused = new HashSet<UnityEngine.Object>();
                     if (stateAction)
-                    {
                         node.Machine.states = node.Machine.states.Where(child => child.state != node.Asset).ToArray();
-                        if (
-                            node.Asset is AnimatorState state
-                            && state.motion is BlendTree tree
-                            && AssetDatabase.GetAssetPath(tree) == AssetDatabase.GetAssetPath(graph.Controller)
-                        )
-                        {
-                            unused.Add(node.Asset);
-                            unused.Add(tree);
-                            ControllerBlendTrees.KeepSharedSubAssets(graph.Controller, unused);
-                            if (unused.Contains(tree))
-                                Undo.DestroyObjectImmediate(tree);
-                        }
-                    }
                     else
                         RemoveTransition(node);
-                    Undo.DestroyObjectImmediate(node.Asset);
                 }
                 else
                     foreach (Action change in changes)
                         change();
+
+                if (previous != null && (delete || previous != ((AnimatorState)node.Asset).motion))
+                    RetireDetachedTrees(graph.Controller, delete ? node.Asset : null, previous);
+                if (delete)
+                    Undo.DestroyObjectImmediate(node.Asset);
                 EditorUtility.SetDirty(graph.Controller);
                 if (!delete)
                     EditorUtility.SetDirty(node.Asset);
@@ -131,6 +121,34 @@ namespace MCPForUnity.Editor.Tools.Animation
             {
                 Undo.IncrementCurrentGroup();
             }
+        }
+
+        private static void RetireDetachedTrees(AnimatorController owner, UnityEngine.Object removedState, BlendTree root)
+        {
+            string path = AssetDatabase.GetAssetPath(owner);
+            // Newly saved embedded trees can report neither main nor sub-asset
+            // until the next import. Require an exact owner file and main asset.
+            if (string.IsNullOrEmpty(path) || AssetDatabase.LoadMainAssetAtPath(path) != owner)
+                return;
+            var candidates = new HashSet<UnityEngine.Object>();
+            var pending = new Stack<BlendTree>();
+            pending.Push(root);
+            while (pending.Count != 0)
+            {
+                var tree = pending.Pop();
+                if (AssetDatabase.GetAssetPath(tree) != path || !candidates.Add(tree))
+                    continue;
+                foreach (var child in tree.children)
+                    if (child.motion is BlendTree nested)
+                        pending.Push(nested);
+            }
+            if (candidates.Count == 0)
+                return;
+            if (removedState != null)
+                candidates.Add(removedState);
+            ControllerBlendTrees.KeepSharedSubAssets(owner, candidates);
+            foreach (var tree in candidates.OfType<BlendTree>())
+                Undo.DestroyObjectImmediate(tree);
         }
 
         private static void StateChange(AnimatorState state, JProperty change, List<Action> changes)

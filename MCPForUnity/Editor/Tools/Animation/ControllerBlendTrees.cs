@@ -29,12 +29,22 @@ namespace MCPForUnity.Editor.Tools.Animation
             {
                 if (removing.Contains(item))
                     return;
-                if (item is AnimatorController other)
+                if (item is AnimatorController || item is ScriptableObject)
                 {
-                    using var serialized = new SerializedObject(other);
+                    using var serialized = new SerializedObject(item);
                     using var property = serialized.GetIterator();
-                    while (property.Next(true))
+                    int visits = 0;
+                    bool children = true;
+                    while (property.Next(children))
                     {
+                        // Do not follow object references or cycle indefinitely in
+                        // polymorphic data. Keep uncertain candidates on exhaustion.
+                        if (++visits > 65536)
+                        {
+                            removing.RemoveWhere(candidate => candidate is BlendTree || candidate is StateMachineBehaviour);
+                            return;
+                        }
+                        children = property.propertyType == SerializedPropertyType.Generic || property.propertyType == SerializedPropertyType.ManagedReference;
                         if (property.propertyType != SerializedPropertyType.ObjectReference)
                             continue;
                         var target = property.objectReferenceValue;
@@ -67,13 +77,45 @@ namespace MCPForUnity.Editor.Tools.Animation
                 Inspect(other);
             if (!CandidatesRemain())
                 return;
-            foreach (var guid in AssetDatabase.FindAssets("t:AnimatorController"))
-            {
-                string path = AssetDatabase.GUIDToAssetPath(guid);
-                if (path == owner || !AssetDatabase.GetDependencies(path, false).Contains(owner))
-                    continue;
-                foreach (var item in AssetDatabase.LoadAllAssetsAtPath(path))
+            foreach (var item in AssetDatabase.LoadAllAssetsAtPath(owner).OfType<ScriptableObject>())
+                Inspect(item);
+            // The dependency database cannot see unsaved reference additions.
+            foreach (var item in UnityEngine.Resources.FindObjectsOfTypeAll<ScriptableObject>())
+                if (EditorUtility.IsPersistent(item) && EditorUtility.IsDirty(item))
                     Inspect(item);
+            if (!CandidatesRemain())
+                return;
+            // File dependencies narrow the search. Inspect actual object references,
+            // since another asset may retain just one nested tree from this controller.
+            var paths = AssetDatabase
+                .FindAssets("t:AnimatorController t:ScriptableObject")
+                .Select(AssetDatabase.GUIDToAssetPath)
+                .Where(path => path != owner && !string.IsNullOrEmpty(path))
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            const int batchSize = 128;
+            for (int offset = 0; offset < paths.Length && CandidatesRemain(); offset += batchSize)
+            {
+                var batch = new string[Math.Min(batchSize, paths.Length - offset)];
+                Array.Copy(paths, offset, batch, 0, batch.Length);
+                if (!AssetDatabase.GetDependencies(batch, false).Contains(owner))
+                    continue;
+                foreach (string path in batch)
+                {
+                    if (!AssetDatabase.GetDependencies(path, false).Contains(owner))
+                        continue;
+                    foreach (var item in AssetDatabase.LoadAllAssetsAtPath(path))
+                    {
+                        if (item == null || EditorUtility.IsDirty(item))
+                        {
+                            // A missing object or an unsaved edit may hide the saved
+                            // reference, including one on a native state or blend tree.
+                            removing.RemoveWhere(candidate => candidate is BlendTree || candidate is StateMachineBehaviour);
+                            return;
+                        }
+                        Inspect(item);
+                    }
+                }
             }
         }
 

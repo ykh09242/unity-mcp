@@ -2392,6 +2392,40 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void SetupController_RebuildKeepsSavedTreeWhenPeerHasUnsavedRemoval()
+        {
+            var clips = BuildClips("dirtyPeer", "walk", "run");
+            Assert.IsTrue(SetupController(clips).Value<bool>("success"));
+            var old = AssetDatabase.LoadAllAssetsAtPath($"{TempRoot}/Hero.controller").OfType<BlendTree>().Single();
+            var peer = AnimatorController.CreateAnimatorControllerAtPath($"{TempRoot}/TreePeer.controller");
+            var state = peer.layers[0].stateMachine.AddState("Other");
+            state.motion = old;
+            EditorUtility.SetDirty(state);
+            AssetDatabase.SaveAssets();
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(old, out string guid, out long fileId));
+            state.motion = null;
+            EditorUtility.SetDirty(state);
+            Assert.IsTrue(SetupController(clips, true).Value<bool>("success"));
+            Assert.IsTrue(old != null, "The on-disk peer still refers to this tree");
+            Assert.IsNull(state.motion);
+            Assert.IsTrue(EditorUtility.IsDirty(state));
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(old, out string kept, out long keptId));
+            Assert.AreEqual(guid, kept);
+            Assert.AreEqual(fileId, keptId);
+
+            // Import a copy of the peer's saved bytes without saving its dirty state.
+            string snapshot = $"{TempRoot}/SavedPeer.controller";
+            System.IO.File.Copy(AssetDatabase.GetAssetPath(peer), snapshot);
+            AssetDatabase.ImportAsset(snapshot, ImportAssetOptions.ForceSynchronousImport);
+            var reopened = AssetDatabase.LoadAssetAtPath<AnimatorController>(snapshot);
+            var restored = reopened.layers[0].stateMachine.states.Single().state.motion;
+            Assert.IsTrue(restored is BlendTree);
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(restored, out string saved, out long savedId));
+            Assert.AreEqual(guid, saved);
+            Assert.AreEqual(fileId, savedId);
+        }
+
+        [Test]
         public void SetupController_ExistingControllerWithOverwrite_Replaces()
         {
             var clips = BuildClips("overwrite", "idle", "walk");
