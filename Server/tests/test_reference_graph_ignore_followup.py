@@ -473,6 +473,7 @@ async def test_delivery_fence_accepts_own_mutation_and_runtime_ingestion_once(
     monkeypatch.setattr(config, "http_remote_hosted", False)
     sender = Sender()
     reads = 0
+    workspace = None
 
     async def native(instance, values):
         nonlocal reads
@@ -482,6 +483,7 @@ async def test_delivery_fence_accepts_own_mutation_and_runtime_ingestion_once(
         elif values["action"] == "runtime_read":
             reads += 1
             if restore in ("row", "both"):
+                assert workspace is not None
                 with workspace.store._connect(write=True) as db:
                     workspace._set(db, "policy", {"version": 1, "exclude": []})
                     if restore == "both":
