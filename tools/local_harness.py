@@ -2266,6 +2266,14 @@ def _print_summary(outcomes: list[LegOutcome], exit_code: int) -> None:
     print(f"== exit {exit_code} ==")
 
 
+def _cleanup_warning(message):
+    try:
+        print(message, flush=True)
+    except OSError:
+        # A closed reporting stream cannot cancel owned teardown.
+        pass
+
+
 def _main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
 
@@ -2469,35 +2477,43 @@ def _main(argv: list[str] | None = None) -> int:
                 # A pending replacement remains separate from an already-stopped
                 # resident. It has recovery identity but no exact-ID kill authority.
                 primary = pending_handle or warmup_handle or handle
-                if (resources or in_flight) and owns_status_dir:
-                    reports_dir.mkdir(parents=True, exist_ok=True)
-                    (reports_dir / "reuse.json").write_text(
-                        json.dumps(
-                            {
-                                "project_path": str(project_path),
-                                "status_dir": str(status_dir),
-                                "pid": primary.pid if primary is not None else None,
-                                "container": primary.container if primary is not None else None,
-                                "ownership_confirmed": primary is not None
-                                and primary is not pending_handle,
-                                "acquisition_in_flight": in_flight,
-                                "resources": [
-                                    {
-                                        "pid": item.pid,
-                                        "container": item.container,
-                                        "ownership_confirmed": item is not pending_handle,
-                                    }
-                                    for item in resources
-                                ],
-                                "scene": getattr(args, "_harness_scene", None),
-                            },
-                            indent=2,
+                receipt_failed = False
+                try:
+                    if (resources or in_flight) and owns_status_dir:
+                        reports_dir.mkdir(parents=True, exist_ok=True)
+                        (reports_dir / "reuse.json").write_text(
+                            json.dumps(
+                                {
+                                    "project_path": str(project_path),
+                                    "status_dir": str(status_dir),
+                                    "pid": primary.pid if primary is not None else None,
+                                    "container": primary.container if primary is not None else None,
+                                    "ownership_confirmed": primary is not None
+                                    and primary is not pending_handle,
+                                    "acquisition_in_flight": in_flight,
+                                    "resources": [
+                                        {
+                                            "pid": item.pid,
+                                            "container": item.container,
+                                            "ownership_confirmed": item is not pending_handle,
+                                        }
+                                        for item in resources
+                                    ],
+                                    "scene": getattr(args, "_harness_scene", None),
+                                },
+                                indent=2,
+                            )
+                            + "\n",
+                            encoding="utf-8",
                         )
-                        + "\n",
-                        encoding="utf-8",
+                except OSError as error:
+                    # Evidence I/O must not strand an owned Editor.
+                    _cleanup_warning(
+                        f"::error:: Could not publish Editor recovery details: {error}"
                     )
+                    receipt_failed = True
                 stopped = not in_flight
-                successful = not in_flight
+                successful = not in_flight and not receipt_failed
                 for candidate in resources:
                     if candidate is pending_handle:
                         stopped = successful = False
@@ -2521,7 +2537,7 @@ def _main(argv: list[str] | None = None) -> int:
                         launcher.teardown(candidate)
                         candidate_stopped = not launcher.is_alive(candidate)
                     except Exception as error:  # cleanup is a top-level failure boundary
-                        print(f"::error:: owned Editor cleanup failed: {error}", flush=True)
+                        _cleanup_warning(f"::error:: owned Editor cleanup failed: {error}")
                         candidate_stopped = False
                     if candidate_stopped:
                         confirmed_stopped.append(candidate)
@@ -2548,8 +2564,15 @@ def _main(argv: list[str] | None = None) -> int:
                             f"== retained Editor registry: {status_dir}; reuse handle: {reports_dir / 'reuse.json'} =="
                         )
                     return successful
-                if (resources or in_flight) and owns_status_dir:
-                    (reports_dir / "reuse.json").unlink(missing_ok=True)
+                if (resources or in_flight) and owns_status_dir and not receipt_failed:
+                    try:
+                        (reports_dir / "reuse.json").unlink(missing_ok=True)
+                    except OSError as error:
+                        print(
+                            f"::error:: Could not retire Editor recovery details: {error}",
+                            flush=True,
+                        )
+                        successful = False
                 try:
                     cleanup_ci_scene(args, project_path)
                 except OSError:
@@ -2802,6 +2825,7 @@ def _main(argv: list[str] | None = None) -> int:
         cleanup_timer.daemon = True
         cleanup_timer.start()
         try:
+            cleanup_report_failed = False
             cleanup_outcome = None
             if (
                 (handle is not None and owns_editor)
@@ -2824,8 +2848,13 @@ def _main(argv: list[str] | None = None) -> int:
                         ],
                     ),
                 )
-                write_reports(junit_path, reports_dir, [*outcomes, cleanup_outcome])
+                try:
+                    write_reports(junit_path, reports_dir, [*outcomes, cleanup_outcome])
+                except OSError as error:
+                    _cleanup_warning(f"::error:: Could not publish pending cleanup: {error}")
+                    cleanup_report_failed = True
             cleaned = do_teardown(wait_for_owner=True)
+            cleaned = cleaned and not cleanup_report_failed
             _watchdog_stop.set()
             expired = _watchdog_expired.is_set()
             if cleanup_outcome is not None:
@@ -2858,10 +2887,7 @@ def _main(argv: list[str] | None = None) -> int:
             if cleanup_outcome is not None or expired:
                 write_reports(junit_path, reports_dir, outcomes)
             if not cleaned:
-                print(
-                    "::error:: owned Editor exit could not be confirmed; registry retained",
-                    flush=True,
-                )
+                _cleanup_warning("::error:: Editor cleanup or reporting was not confirmed")
             cleaned = cleaned and not expired
             if summary_exit_code is not None:
                 _print_summary(outcomes, summary_exit_code if cleaned else 2)

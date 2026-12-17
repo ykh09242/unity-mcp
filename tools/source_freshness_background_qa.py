@@ -5,6 +5,7 @@ never adopts another Editor or changes foreground focus or global preferences.
 """
 
 import argparse
+from contextlib import contextmanager
 import ctypes
 import hashlib
 import json
@@ -206,6 +207,28 @@ class DesktopProcess:
             self.desktop = None
 
 
+def stop_desktop(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=10)
+
+
+@contextmanager
+def owned_desktop(command, project, env):
+    process = DesktopProcess(command, project, env)
+    try:
+        yield process
+    finally:
+        try:
+            stop_desktop(process)
+        finally:
+            process.close()
+
+
 def validate_witness(witness: dict, pid: int) -> list[str]:
     """Require both OS and Editor evidence and a changed loaded return value."""
     failures = []
@@ -299,74 +322,69 @@ def run(output: Path, editor: Path, label: str, timeout: float) -> int:
         env["UNITY_MCP_OWNED_TRANSPORT_TESTS"] = "1"
         env["UNITY_MCP_STATUS_DIR"] = str(output / "stdio-status")
         started = time.monotonic()
-        process = DesktopProcess(command, project, env)
-        record = {
-            "pid": process.pid,
-            "inactive_desktop": process.name,
-            "protocol_directory": str(protocol_directory),
-            "command": command,
-            "project": str(project),
-            "input_source_sha256": hashlib.sha256(original).hexdigest(),
-            "changed_source_sha256": hashlib.sha256(changed).hexdigest(),
-            "focus_samples": [],
-            "status": "INCOMPLETE",
-            "optional_script_updates_declined": 0,
-        }
-        result_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
-        wrote = False
-        try:
-            while process.poll() is None and time.monotonic() - started < timeout:
-                record["focus_samples"].append(foreground_pid())
-                if (
-                    record["optional_script_updates_declined"] < 8
-                    and process.decline_script_update()
-                ):
-                    record["optional_script_updates_declined"] += 1
-                if state_path.exists():
-                    try:
-                        state = json.loads(state_path.read_text(encoding="utf-8"))
-                    except (OSError, json.JSONDecodeError):
-                        state = {}
-                    if "before" in state and not wrote:
-                        source.write_bytes(changed)
-                        os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-                        marker.write_text("external-write-complete", encoding="utf-8")
-                        wrote = True
-                time.sleep(0.1)
-            if process.poll() is None:
-                record["reason"] = "owned_gui_timeout"
-            else:
-                record["exit_code"] = process.returncode
-                if state_path.exists():
-                    record.update(json.loads(state_path.read_text(encoding="utf-8")))
-                record["observed_old_value_after_write"] = record.get(
-                    "after_external_write", {}
-                ).get("value")
-                record["failures"] = validate_witness(record, process.pid)
-                if process.returncode == 0 and not record["failures"]:
-                    record["status"] = "PASS"
-        finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=10)
-            # Restore only the exact write owned by this run, after the held process exits.
-            if wrote and source.read_bytes() == changed:
-                source.write_bytes(original)
-            elif source.read_bytes() != original:
-                record["status"] = "INCOMPLETE"
-                record["reason"] = "probe_changed_by_another_writer"
-            record["elapsed_seconds"] = round(time.monotonic() - started, 3)
-            try:
-                verify_inputs(output, prep, editor, prep["inputs"])
-            except (OSError, ValueError) as error:
-                record["status"] = "INCOMPLETE"
-                record["reason"] = str(error)
+        with owned_desktop(command, project, env) as process:
+            record = {
+                "pid": process.pid,
+                "inactive_desktop": process.name,
+                "protocol_directory": str(protocol_directory),
+                "command": command,
+                "project": str(project),
+                "input_source_sha256": hashlib.sha256(original).hexdigest(),
+                "changed_source_sha256": hashlib.sha256(changed).hexdigest(),
+                "focus_samples": [],
+                "status": "INCOMPLETE",
+                "optional_script_updates_declined": 0,
+            }
             result_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
-            process.close()
+            wrote = False
+            try:
+                while process.poll() is None and time.monotonic() - started < timeout:
+                    record["focus_samples"].append(foreground_pid())
+                    if (
+                        record["optional_script_updates_declined"] < 8
+                        and process.decline_script_update()
+                    ):
+                        record["optional_script_updates_declined"] += 1
+                    if state_path.exists():
+                        try:
+                            state = json.loads(state_path.read_text(encoding="utf-8"))
+                        except (OSError, json.JSONDecodeError):
+                            state = {}
+                        if "before" in state and not wrote:
+                            if source.read_bytes() != original:
+                                raise ValueError("probe_changed_by_another_writer")
+                            source.write_bytes(changed)
+                            wrote = True
+                            os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                            marker.write_text("external-write-complete", encoding="utf-8")
+                    time.sleep(0.1)
+                if process.poll() is None:
+                    record["reason"] = "owned_gui_timeout"
+                else:
+                    record["exit_code"] = process.returncode
+                    if state_path.exists():
+                        record.update(json.loads(state_path.read_text(encoding="utf-8")))
+                    record["observed_old_value_after_write"] = record.get(
+                        "after_external_write", {}
+                    ).get("value")
+                    record["failures"] = validate_witness(record, process.pid)
+                    if process.returncode == 0 and not record["failures"]:
+                        record["status"] = "PASS"
+            finally:
+                stop_desktop(process)
+                # Restore only the exact write owned by this run, after the held process exits.
+                if wrote and source.read_bytes() == changed:
+                    source.write_bytes(original)
+                elif source.read_bytes() != original:
+                    record["status"] = "INCOMPLETE"
+                    record["reason"] = "probe_changed_by_another_writer"
+                record["elapsed_seconds"] = round(time.monotonic() - started, 3)
+                try:
+                    verify_inputs(output, prep, editor, prep["inputs"])
+                except (OSError, ValueError) as error:
+                    record["status"] = "INCOMPLETE"
+                    record["reason"] = str(error)
+                result_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
         print(
             json.dumps(
                 {

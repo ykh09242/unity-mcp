@@ -63,7 +63,10 @@ def validate_profiles(record):
         or reload.get("occupied") != 0
     ):
         errors.append("host_reload_unproven")
-    if not record.get("focus_samples") or record.get("pid") in record["focus_samples"]:
+    samples = record.get("focus_samples", [])
+    if len(samples) < 2 or any(
+        type(pid) is not int or pid <= 0 or pid == record.get("pid") for pid in samples
+    ):
         errors.append("foreground_editor")
     return errors
 
@@ -95,9 +98,11 @@ class Bridge:
                     await asyncio.sleep(0.025)
             output = self.directory / (identity + ".json")
             self.record["commands"].append({"id": identity, "command": command})
-            while self.process.poll() is None and time.monotonic() - started < timeout:
-                self.record["focus_samples"].append(foreground_pid())
-                self.process.decline_script_update()
+            while time.monotonic() - started < timeout:
+                exited = self.process.poll() is not None
+                if not exited:
+                    self.record["focus_samples"].append(foreground_pid())
+                    self.process.decline_script_update()
                 if output.exists():
                     try:
                         if output.stat().st_size > 2 * 1024 * 1024:
@@ -107,8 +112,26 @@ class Bridge:
                         # Observe this immutable reply again within the same deadline.
                         # No command is republished and no new native owner is created.
                         pass
+                elif exited:
+                    break
                 await asyncio.sleep(0.1)
             raise TimeoutError("owned_native_observation_timeout:" + command)
+
+
+async def quit_and_observe(bridge, process, record):
+    from tools.source_freshness_background_qa import foreground_pid
+
+    if process.poll() is not None:
+        raise ValueError("owned_process_exited_before_quit")
+    reply = await bridge.call("quit", timeout=15)
+    if not isinstance(reply, dict) or reply.get("success") is not True:
+        raise ValueError("owned_quit_unconfirmed")
+    deadline = time.monotonic() + 15
+    while process.poll() is None:
+        record["focus_samples"].append(foreground_pid())
+        if time.monotonic() >= deadline:
+            raise TimeoutError("owned_exit_timeout")
+        await asyncio.sleep(0.1)
 
 
 async def exercise(bridge, record, probe_id):
@@ -206,7 +229,7 @@ async def exercise(bridge, record, probe_id):
 
 def run(output, editor, label):
     from tools.native_test_inputs import operation_lock, verify_inputs
-    from tools.source_freshness_background_qa import DesktopProcess, foreground_pid
+    from tools.source_freshness_background_qa import owned_desktop, stop_desktop, foreground_pid
     from tools.unity_editor_transport_qa import owned_path
 
     if sys.platform != "win32":
@@ -248,75 +271,84 @@ def run(output, editor, label):
             "-logFile",
             str(log),
         ]
-        process = DesktopProcess(command, project, env)
-        record = {
-            "pid": process.pid,
-            "project": str(project),
-            "inactive_desktop": process.name,
-            "profiles": {},
-            "commands": [],
-            "focus_samples": [],
-            "status": "INCOMPLETE",
-            "scope": "real_native_handlers_and_server_composition_with_owned_file_bridge",
-            "limitations": [
-                "No public transport or remote-grant proof in this fixture.",
-                "Test profiles use explicit single-test selectors, not full-mode coverage.",
-            ],
-        }
-        bridge = Bridge(process, directory, record)
         source = project / "Assets/Scripts/TestAsmdef/SourceFreshnessProbeValue.cs"
         original = source.read_bytes()
         changed = original.replace(b"Read() => 1;", b"Read() => 2;")
-        wrote = False
-        result_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
-        try:
-            until = time.monotonic() + 180
-            while (
-                process.poll() is None
-                and time.monotonic() < until
-                and not (directory / "ready.json").exists()
-            ):
-                record["focus_samples"].append(foreground_pid())
-                process.decline_script_update()
-                time.sleep(0.1)
-            ready = json.loads((directory / "ready.json").read_text(encoding="utf-8"))
-            if ready["pid"] != process.pid:
-                raise ValueError("wrong_owned_process")
-            if original.count(b"Read() => 1;") != 1 or source.read_bytes() != original:
-                raise ValueError("unexpected_owned_source")
-            timestamp = source.stat()
-            source.write_bytes(changed)
-            os.utime(source, ns=(timestamp.st_atime_ns, timestamp.st_mtime_ns))
-            wrote = True
-            record["external_write"] = {
-                "before_sha256": hashlib.sha256(original).hexdigest(),
-                "after_sha256": hashlib.sha256(changed).hexdigest(),
-                "same_timestamp": True,
+        with owned_desktop(command, project, env) as process:
+            record = {
+                "pid": process.pid,
+                "project": str(project),
+                "inactive_desktop": process.name,
+                "profiles": {},
+                "commands": [],
+                "focus_samples": [],
+                "status": "INCOMPLETE",
+                "scope": "real_native_handlers_and_server_composition_with_owned_file_bridge",
+                "limitations": [
+                    "No public transport or remote-grant proof in this fixture.",
+                    "Test profiles use explicit single-test selectors, not full-mode coverage.",
+                ],
             }
-            asyncio.run(exercise(bridge, record, probe_id))
-            record["failures"] = validate_profiles(record)
-            if not record["failures"]:
-                record["status"] = "PASS"
-        except (OSError, ValueError, TimeoutError, KeyError) as error:
-            record["reason"] = str(error)[:2048]
-        finally:
-            if process.poll() is None:
-                try:
-                    asyncio.run(bridge.call("quit", timeout=15))
-                    process.wait(timeout=15)
-                except (TimeoutError, subprocess.TimeoutExpired):
-                    process.terminate()
-                    process.wait(timeout=10)
-            record["exit_code"] = process.returncode
-            if wrote and source.read_bytes() == changed:
-                source.write_bytes(original)
-            elif source.read_bytes() != original:
-                record["status"] = "INCOMPLETE"
-                record["reason"] = "source_changed_by_another_writer"
-            if process.returncode != 0:
-                record["status"] = "INCOMPLETE"
+            bridge = Bridge(process, directory, record)
+            completed = False
+            wrote = False
             result_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
-            process.close()
+            try:
+                until = time.monotonic() + 180
+                while (
+                    process.poll() is None
+                    and time.monotonic() < until
+                    and not (directory / "ready.json").exists()
+                ):
+                    record["focus_samples"].append(foreground_pid())
+                    process.decline_script_update()
+                    time.sleep(0.1)
+                ready = json.loads((directory / "ready.json").read_text(encoding="utf-8"))
+                if ready["pid"] != process.pid:
+                    raise ValueError("wrong_owned_process")
+                if original.count(b"Read() => 1;") != 1 or source.read_bytes() != original:
+                    raise ValueError("unexpected_owned_source")
+                timestamp = source.stat()
+                source.write_bytes(changed)
+                wrote = True
+                os.utime(source, ns=(timestamp.st_atime_ns, timestamp.st_mtime_ns))
+                record["external_write"] = {
+                    "before_sha256": hashlib.sha256(original).hexdigest(),
+                    "after_sha256": hashlib.sha256(changed).hexdigest(),
+                    "same_timestamp": True,
+                }
+                asyncio.run(exercise(bridge, record, probe_id))
+                completed = True
+            except (OSError, ValueError, TimeoutError, KeyError) as error:
+                record["reason"] = str(error)[:2048]
+                completed = False
+            finally:
+                try:
+                    asyncio.run(quit_and_observe(bridge, process, record))
+                except (OSError, ValueError, KeyError, TimeoutError) as error:
+                    record["reason"] = str(error)[:2048]
+                    completed = False
+                finally:
+                    stop_desktop(process)
+                    record["exit_code"] = process.returncode
+                    if wrote and source.read_bytes() == changed:
+                        source.write_bytes(original)
+                    elif source.read_bytes() != original:
+                        record["status"] = "INCOMPLETE"
+                        record["reason"] = "source_changed_by_another_writer"
+                try:
+                    verify_inputs(output, prep, editor, prep["inputs"])
+                except (OSError, ValueError) as error:
+                    record["reason"] = str(error)[:2048]
+                if completed:
+                    record["failures"] = validate_profiles(record)
+                    if (
+                        not record["failures"]
+                        and process.returncode == 0
+                        and not record.get("reason")
+                    ):
+                        record["status"] = "PASS"
+                result_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
         print(
             json.dumps(
                 {

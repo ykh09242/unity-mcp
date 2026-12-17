@@ -71,8 +71,19 @@ def test_docker_never_recursively_changes_supplied_directory_permissions(tmp_pat
     assert foreign.stat().st_mode == before
 
 
-@pytest.mark.parametrize("keep_alive,stop_fails", [(False, False), (True, False), (False, True)])
-def test_status_cleanup_follows_editor_lifetime(tmp_path, monkeypatch, keep_alive, stop_fails):
+@pytest.mark.parametrize(
+    "keep_alive,stop_fails,fail_write",
+    [
+        (False, False, None),
+        (True, False, None),
+        (False, True, None),
+        (False, False, "receipt"),
+        (False, False, "report"),
+    ],
+)
+def test_status_cleanup_follows_editor_lifetime(
+    tmp_path, monkeypatch, keep_alive, stop_fails, fail_write
+):
     state = {"stopped": False}
 
     def launch(editor, project, status, log, extra):
@@ -117,7 +128,20 @@ def test_status_cleanup_follows_editor_lifetime(tmp_path, monkeypatch, keep_aliv
     ]
     if keep_alive:
         args.append("--keep-alive")
-    assert lh.main(args) == (2 if stop_fails else 0)
+    if fail_write == "receipt":
+        (reports / "reuse.json").mkdir(parents=True)
+    if fail_write == "report":
+
+        def fail(*args, **kw):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(lh, "write_reports", fail)
+    try:
+        code = lh.main(args)
+    except OSError:
+        assert fail_write
+        code = 2
+    assert code == (2 if stop_fails or fail_write else 0)
     retained = keep_alive or stop_fails
     assert state["status"].exists() is retained
     assert state["stopped"] is not retained
