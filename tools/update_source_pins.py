@@ -125,6 +125,14 @@ class PinPlan:
     server: str
     skill: str
     changes: tuple[Change, ...]
+    unchanged: tuple[tuple[str, str | None], ...] = ()
+
+    def verify_unchanged(self) -> None:
+        for path, expected in self.unchanged:
+            require(
+                sha(content(safe_path(self.repo, path))) == expected,
+                "Pin inputs changed; prepare again",
+            )
 
     def describe(self) -> dict:
         return {
@@ -236,7 +244,14 @@ def prepare(repo: Path, server: str, skill: str) -> PinPlan:
         "Wrong server distribution identity",
     )
     package_path = "MCPForUnity/package.json"
-    package_bytes = content(safe_path(repo, package_path))
+    originals: dict[str, bytes | None] = {}
+
+    def read(relative: str) -> bytes | None:
+        data = content(safe_path(repo, relative))
+        originals[relative] = data
+        return data
+
+    package_bytes = read(package_path)
     package = load_json(package_bytes)
     require(package.get("name") == "com.ykh09242.unity-mcp", "Wrong Unity package identity")
     old_source, old_skill = package.get("mcpServerSource"), package.get("mcpSkillRevision")
@@ -263,7 +278,8 @@ def prepare(repo: Path, server: str, skill: str) -> PinPlan:
         require(package_bytes.count(needle) == 1, "Ambiguous package source field")
         package_bytes = package_bytes.replace(needle, json.dumps(new).encode())
     desired[package_path] = package_bytes
-    manifest = load_json(content(safe_path(repo, "manifest.json")))
+    before_manifest = read("manifest.json")
+    manifest = load_json(before_manifest)
     require(manifest.get("version") == package.get("version"), "Package/manifest versions differ")
     args = manifest.get("server", {}).get("mcp_config", {}).get("args", [])
     require(isinstance(args, list) and args.count("--from") == 1, "Manifest needs one --from")
@@ -271,11 +287,10 @@ def prepare(repo: Path, server: str, skill: str) -> PinPlan:
     require(
         position < len(args) and args[position] == old_source, "Manifest pin differs from package"
     )
-    before_manifest = content(safe_path(repo, "manifest.json"))
     require(before_manifest.count(old_source.encode()) == 1, "Ambiguous manifest pin")
     desired["manifest.json"] = before_manifest.replace(old_source.encode(), new_source.encode())
     for relative, count in DOCUMENTS.items():
-        before = content(safe_path(repo, relative))
+        before = read(relative)
         require(
             before is not None and before.count(old_source.encode()) == count,
             "Source example count changed: " + relative,
@@ -299,6 +314,7 @@ def prepare(repo: Path, server: str, skill: str) -> PinPlan:
             path = folder + "/" + relative
             safe_path(repo, path)
             current = actual.get(relative)
+            originals[path] = current
             require(
                 current is not None or relative not in previous or relative not in expected,
                 "Unreviewed skill deletion: " + path,
@@ -314,7 +330,7 @@ def prepare(repo: Path, server: str, skill: str) -> PinPlan:
                 if current is not None and current.replace(b"\r\n", b"\n") == expected.get(relative)
                 else expected.get(relative)
             )
-    previous_inputs = content(safe_path(repo, INPUTS))
+    previous_inputs = read(INPUTS)
     if previous_inputs is not None:
         require(
             load_json(previous_inputs)
@@ -337,12 +353,15 @@ def prepare(repo: Path, server: str, skill: str) -> PinPlan:
         }
     )
     require(len({p.casefold() for p in desired}) == len(desired), "Case-colliding source files")
-    changes = tuple(
-        Change(p, before, data)
-        for p, data in sorted(desired.items())
-        if (before := content(safe_path(repo, p))) != data
-    )
-    return PinPlan(repo, server, skill, changes)
+    changes = []
+    unchanged = []
+    for path, after in sorted(desired.items()):
+        before = originals[path]
+        if before != after:
+            changes.append(Change(path, before, after))
+        else:
+            unchanged.append((path, sha(before)))
+    return PinPlan(repo, server, skill, tuple(changes), tuple(unchanged))
 
 
 def write_durable(path: Path, data: bytes) -> None:
@@ -355,7 +374,11 @@ def write_durable(path: Path, data: bytes) -> None:
 def clean_journal(folder: Path, count: int) -> None:
     names = {
         "journal.json",
-        *(f"{i}.{suffix}" for i in range(count) for suffix in ("before", "after")),
+        *(
+            f"{i}.{suffix}"
+            for i in range(count)
+            for suffix in ("before", "after", "removed", "restore")
+        ),
     }
     entries = list(folder.iterdir())
     require(
@@ -368,10 +391,10 @@ def clean_journal(folder: Path, count: int) -> None:
     folder.rmdir()
 
 
-def journal_rows(repo: Path, relative: str) -> list:
+def journal_rows(repo: Path, relative: str) -> tuple[int, list]:
     journal = load_json(content(safe_path(repo, relative + "/journal.json")))
     require(
-        journal.get("schema_version") == 1 and journal.get("repository") == str(repo),
+        journal.get("schema_version") in (1, 2) and journal.get("repository") == str(repo),
         "Mismatched source pin transaction",
     )
     rows = journal.get("files")
@@ -379,7 +402,7 @@ def journal_rows(repo: Path, relative: str) -> list:
     require(
         len({row["path"].casefold() for row in rows}) == len(rows), "Repeated transaction targets"
     )
-    return rows
+    return journal["schema_version"], rows
 
 
 def clean_finalized(repo: Path) -> None:
@@ -389,7 +412,7 @@ def clean_finalized(repo: Path) -> None:
         require(not list(folder.iterdir()), "Unknown transaction files preserved")
         folder.rmdir()
     else:
-        rows = journal_rows(repo, FINALIZED)
+        _, rows = journal_rows(repo, FINALIZED)
         clean_journal(folder, len(rows))
 
 
@@ -410,10 +433,22 @@ def recover(repo: Path) -> int:
         clean_finalized(repo)
         return 0
     require(folder.is_dir(), "No source pin transaction to recover")
-    rows = journal_rows(repo, JOURNAL)
+    version, rows = journal_rows(repo, JOURNAL)
+    # A matching value alone does not prove that we wrote it. Each version 2
+    # publication atomically consumes its stage or moves a removal into the journal.
+    applied = []
     # Validate every target and backup before changing anything during recovery.
     for index, row in enumerate(rows):
         require(owned(row["path"]), "Unowned source pin target")
+        if version == 2:
+            if row["after_sha256"] is None:
+                removed = content(safe_path(repo, JOURNAL + f"/{index}.removed"))
+                if removed is None:
+                    continue
+                require(sha(removed) == row["before_sha256"], "Unexpected removed file preserved")
+            elif safe_path(repo, JOURNAL + f"/{index}.after").exists():
+                continue
+        applied.append((index, row))
         path = safe_path(repo, row["path"])
         require(
             sha(content(path)) in (row["before_sha256"], row["after_sha256"]),
@@ -421,24 +456,35 @@ def recover(repo: Path) -> int:
         )
         backup = content(safe_path(repo, JOURNAL + f"/{index}.before"))
         require(sha(backup) == row["before_sha256"], "Missing or corrupt transaction backup")
-    for index, row in enumerate(rows):
+    for index, row in applied:
         path = safe_path(repo, row["path"])
-        if sha(content(path)) == row["before_sha256"]:
+        current = sha(content(path))
+        if current == row["before_sha256"]:
             continue
+        require(current == row["after_sha256"], "Concurrent edits preserved; recovery refused")
         if row["before_sha256"] is None:
             path.unlink()
         else:
             # Preserve backup until all targets are restored, including a second crash.
-            staging = safe_path(repo, JOURNAL + f"/{index}.after")
+            staging = safe_path(repo, JOURNAL + f"/{index}.restore")
             if staging.exists():
                 staging.unlink()
-            write_durable(staging, (folder / f"{index}.before").read_bytes())
+            backup = (folder / f"{index}.before").read_bytes()
+            require(sha(backup) == row["before_sha256"], "Missing or corrupt transaction backup")
+            write_durable(staging, backup)
+            require(sha(content(path)) == current, "Concurrent edits preserved; recovery refused")
             os.replace(staging, path)
+    for _, row in applied:
+        require(
+            sha(content(safe_path(repo, row["path"]))) == row["before_sha256"],
+            "Concurrent edits preserved; recovery refused",
+        )
     finalize(repo)
     return len(rows)
 
 
 def apply(plan: PinPlan) -> int:
+    plan.verify_unchanged()
     if not plan.changes:
         return 0
     repo = plan.repo
@@ -463,7 +509,7 @@ def apply(plan: PinPlan) -> int:
         rows = plan.describe()["files"]
         write_durable(
             stage / "journal.json",
-            json_bytes({"schema_version": 1, "repository": str(repo), "files": rows}),
+            json_bytes({"schema_version": 2, "repository": str(repo), "files": rows}),
         )
         os.rename(stage, folder)
         published = True
@@ -471,10 +517,16 @@ def apply(plan: PinPlan) -> int:
             path = safe_path(repo, change.path)
             require(content(path) == change.before, "Concurrent edits preserved; apply stopped")
             if change.after is None:
-                path.unlink()
+                os.replace(path, folder / f"{index}.removed")
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(folder / f"{index}.after", path)
+        for change in plan.changes:
+            require(
+                content(safe_path(repo, change.path)) == change.after,
+                "Concurrent edits preserved; apply stopped",
+            )
+        plan.verify_unchanged()
         finalize(repo)
         return len(plan.changes)
     except BaseException:

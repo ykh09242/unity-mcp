@@ -630,3 +630,83 @@ def test_cleanup_interruption_preserves_settled_outcome_and_is_restartable(
     assert snapshot(repo) == expected
     assert not (repo / pins.JOURNAL).exists()
     assert not (repo / (pins.JOURNAL + "-finalized")).exists()
+
+
+@pytest.mark.parametrize(
+    "target", ["Server/README.md", "MCPForUnity/package.json", "manifest.json"]
+)
+def test_preparation_cannot_rebase_a_replacement_onto_a_later_edit(history, monkeypatch, target):
+    repo, _, new, _ = history
+    path = repo / target
+    data = path.read_bytes() + b"  "
+    original = pins.content
+
+    def edit_after_read(candidate):
+        result = original(candidate)
+        if candidate == path and result != data:
+            path.write_bytes(data)
+        return result
+
+    monkeypatch.setattr(pins, "content", edit_after_read)
+    with pytest.raises(ValueError, match="changed"):
+        pins.apply(pins.prepare(repo, new, new))
+    assert path.read_bytes() == data
+    assert not (repo / pins.JOURNAL).exists()
+
+
+def test_apply_and_recovery_recheck_each_target_before_settling(history, monkeypatch):
+    repo, _, new, _ = history
+    plan = pins.prepare(repo, new, new)
+    targets = [c for c in plan.changes if c.before is not None and c.after is not None]
+    first, second = targets[:2]
+    real = pins.os.replace
+    edits = iter([first, second])
+
+    def edit_peer(source, target):
+        real(source, target)
+        if target == repo / first.path:
+            (repo / next(edits).path).write_bytes(b"concurrent edit")
+
+    monkeypatch.setattr(pins.os, "replace", edit_peer)
+    with pytest.raises(ValueError, match="Concurrent"):
+        pins.apply(plan)
+    assert (repo / first.path).read_bytes() == b"concurrent edit"
+    (repo / first.path).write_bytes(first.after)
+    with pytest.raises(ValueError, match="Concurrent"):
+        pins.recover(repo)
+    assert (repo / second.path).read_bytes() == b"concurrent edit"
+    (repo / second.path).write_bytes(second.after)
+    pins.recover(repo)
+    assert all(pins.content(repo / change.path) == change.before for change in plan.changes)
+
+
+@pytest.mark.parametrize("removal", [True, False])
+def test_recover_does_not_undo_a_matching_edit_to_an_unpublished_target(
+    history, monkeypatch, removal
+):
+    repo, _, new, _ = history
+    plan = pins.prepare(repo, new, new)
+    later = next(
+        change
+        for change in reversed(plan.changes)
+        if (change.after is None if removal else change.before is None)
+    )
+    path = repo / later.path
+    first = repo / plan.changes[0].path
+    replace = pins.os.replace
+
+    def intervene(source, target):
+        replace(source, target)
+        if target == first and pins.content(first) == plan.changes[0].after:
+            if removal:
+                path.unlink()
+            else:
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_bytes(later.after)
+
+    monkeypatch.setattr(pins.os, "replace", intervene)
+    with pytest.raises(ValueError, match="Concurrent"):
+        pins.apply(plan)
+    assert pins.content(path) == later.after
+    assert not (repo / pins.JOURNAL).exists()
+    assert pins.content(first) == plan.changes[0].before
