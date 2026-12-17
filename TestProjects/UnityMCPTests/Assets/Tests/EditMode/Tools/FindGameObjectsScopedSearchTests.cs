@@ -452,6 +452,46 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void IndependentSearchesShareOnlyAnIdenticalNativeOrder()
+        {
+            var roots = Enumerable.Range(0, 64).Select(i => Create("Shared" + i % 2, _firstScene)).ToArray();
+            var observer = SearchHelper.GetField("RootSortedForTests", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            object previous = observer.GetValue(null);
+            int sorts = 0;
+            try
+            {
+                observer.SetValue(null, new Action(() => sorts++));
+                var query = Query("active", "by_name", "Shared0");
+                query["page_size"] = 1;
+                for (int i = 0; i < 32; i++)
+                {
+                    string name = "Shared" + i % 2;
+                    query["search_term"] = name;
+                    var page = Search(query);
+                    Assert.AreEqual(1, page.Value<int>("rootEnumerationCalls"));
+                    Assert.AreEqual(roots.Length, page.Value<int>("rootPreparationCount"));
+                    Assert.AreEqual(roots.Where(root => root.name == name).Min(root => root.GetInstanceIDCompat()), (int)page["instanceIDs"][0]);
+                }
+                Assert.AreEqual(1, sorts);
+                var old = (JObject)query.DeepClone();
+                old["cursor"] = Search(query)["nextCursor"];
+                UnityEngine.Object.DestroyImmediate(roots[1]);
+                roots[1] = Create("Shared1", _firstScene);
+                // The retained order is only a hint for a fresh query, but a membership proof for a continuation.
+                var fresh = Search(query);
+                Assert.AreEqual(roots.Where(root => root.name == "Shared1").Min(root => root.GetInstanceIDCompat()), (int)fresh["instanceIDs"][0]);
+                Assert.AreEqual(2, sorts);
+                AssertStale(old);
+                Search(query);
+                Assert.AreEqual(2, sorts);
+            }
+            finally
+            {
+                observer.SetValue(null, previous);
+            }
+        }
+
+        [Test]
         public void SameCountRootReplacementInvalidatesUnvisitedMembershipImmediately()
         {
             GameObject[] roots = Enumerable.Range(0, 8).Select(_ => Create("Replace", _firstScene)).OrderBy(go => go.GetInstanceIDCompat()).ToArray();

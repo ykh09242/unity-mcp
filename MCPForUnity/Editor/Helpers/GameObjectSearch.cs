@@ -144,7 +144,8 @@ namespace MCPForUnity.Editor.Helpers
 
         private sealed class RootOrder
         {
-            // No Unity objects survive the page. All descendants and replays of this cursor share these arrays.
+            // Immutable native order and ranks only. Other searches may borrow them
+            // after revalidating every ID. No Unity objects survive the page.
             private readonly ulong[] nativeIds;
             private readonly int[] sortedIndices;
 
@@ -156,11 +157,13 @@ namespace MCPForUnity.Editor.Helpers
 
             internal Transform At(List<GameObject> roots, int rank) => roots[sortedIndices[rank]].transform;
 
-            internal static RootOrder Prepare(List<GameObject> roots, RootOrder previous, CancellationToken token)
+            internal static RootOrder Prepare(List<GameObject> roots, State state, CancellationToken token)
             {
+                RootOrder previous = state.Roots;
                 if (previous != null && previous.nativeIds.Length != roots.Count)
                     throw Stale();
-                ulong[] ids = previous == null ? new ulong[roots.Count] : null;
+                var baseline = previous ?? RecentOrder(state.Scenes[state.SceneIndex].Handle, roots.Count);
+                ulong[] ids = baseline == null ? new ulong[roots.Count] : null;
                 for (int i = 0; i < roots.Count; i++)
                 {
                     token.ThrowIfCancellationRequested();
@@ -172,16 +175,16 @@ namespace MCPForUnity.Editor.Helpers
 #else
                     ulong id = unchecked((uint)root.GetInstanceIDCompat());
 #endif
-                    if (ids == null && id != previous.nativeIds[i])
+                    if (ids == null && id != baseline.nativeIds[i])
                     {
                         ids = new ulong[roots.Count];
-                        Array.Copy(previous.nativeIds, ids, i);
+                        Array.Copy(baseline.nativeIds, ids, i);
                     }
                     if (ids != null)
                         ids[i] = id;
                 }
                 if (ids == null)
-                    return previous;
+                    return baseline;
 
                 var indices = new int[roots.Count];
                 if (previous == null)
@@ -215,6 +218,27 @@ namespace MCPForUnity.Editor.Helpers
                 }
                 token.ThrowIfCancellationRequested();
                 return new RootOrder(ids, indices);
+            }
+
+            // Consult only live cursors. A mismatch on a new query requires a
+            // fresh sort, whereas a continuation must prove old membership.
+            private static RootOrder RecentOrder(SearchSceneHandle handle, int count)
+            {
+                State latest = null;
+                double now = EditorApplication.timeSinceStartup;
+                foreach (State cached in States.Values)
+                {
+                    if (
+                        cached.Epoch == _epoch
+                        && cached.Expires > now
+                        && cached.Roots != null
+                        && cached.Roots.nativeIds.Length == count
+                        && cached.Scenes[cached.SceneIndex].Handle == handle
+                        && (latest == null || cached.Expires >= latest.Expires)
+                    )
+                        latest = cached;
+                }
+                return latest?.Roots;
             }
         }
 
@@ -268,7 +292,7 @@ namespace MCPForUnity.Editor.Helpers
                     enumerations++;
                     if (roots.Count != count || roots.Count > RootLimit)
                         throw Stale();
-                    state.Roots = RootOrder.Prepare(roots, state.Roots, token);
+                    state.Roots = RootOrder.Prepare(roots, state, token);
                     prepared = roots.Count;
                     if (state.RootIndex < roots.Count)
                     {
