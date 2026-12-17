@@ -15,6 +15,42 @@ namespace MCPForUnity.Runtime.Helpers
         {
             internal readonly HashSet<string> Verified = new HashSet<string>(StringComparer.Ordinal);
             internal int Inspections;
+
+            // A high-cardinality tree must not turn this per-pass accelerator
+            // into an unbounded directory inventory. Saturation only costs probes.
+            internal static int BudgetBytes = 1024 * 1024;
+            internal int RemainingBytes = BudgetBytes;
+            internal bool Saturated { get; private set; }
+
+            internal void Remember(string path)
+            {
+                long charge = 128L + 2L * path.Length;
+                if (charge > RemainingBytes)
+                    Saturated = true;
+                else if (Verified.Add(path))
+                    RemainingBytes -= (int)charge;
+            }
+
+            // Invalidation callbacks may arrive after a synchronous discovery.
+            // Before returning its rows, confirm that no reused directory
+            // disappeared or became a link while Unity was resolving GUIDs.
+            internal bool StillValid()
+            {
+                try
+                {
+                    foreach (string path in Verified)
+                    {
+                        var attributes = File.GetAttributes(path);
+                        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                            return false;
+                    }
+                    return true;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    return false;
+                }
+            }
         }
 
         internal static string ResolveForRead(string root, string path, SearchFolders folders)
@@ -64,7 +100,7 @@ namespace MCPForUnity.Runtime.Helpers
                 if ((attributes & FileAttributes.ReparsePoint) != 0)
                     throw new InvalidOperationException("Paths through symbolic links or junctions are not permitted.");
                 if (parent && (attributes & FileAttributes.Directory) != 0)
-                    folders.Verified.Add(path);
+                    folders.Remember(path);
             }
             catch (FileNotFoundException)
             {

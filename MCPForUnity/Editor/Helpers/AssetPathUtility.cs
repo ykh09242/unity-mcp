@@ -32,6 +32,27 @@ namespace MCPForUnity.Editor.Helpers
             return string.IsNullOrEmpty(path) ? path : UnityAssetPath.ResolveRead(path, true, false, folders, out physical);
         }
 
+        // An exhausted directory cache must not publish unchecked paths.
+        // Rewalk only the rows that will survive discovery, without retaining
+        // any additional directories or imposing a limit on the result set.
+        internal static bool SearchRowsStillValid(IEnumerable<string> paths)
+        {
+            try
+            {
+                foreach (string path in paths)
+                {
+                    UnityAssetPath.ResolveRead(path, true, false, null, out string physical);
+                    if (physical != null && !Directory.Exists(Path.GetDirectoryName(physical)))
+                        return false;
+                }
+                return true;
+            }
+            catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
         /// <summary>Returns the physical modification time, or null when no checked file/folder is available.</summary>
         internal static DateTime? GetLastWriteTimeUtc(string path)
         {

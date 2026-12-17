@@ -254,6 +254,64 @@ namespace MCPForUnityTests.EditMode.Tools
             return (clock.Elapsed.TotalMilliseconds, recorder.Count);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void DisappearingParentBeforePublicationInvalidatesColdInventory(bool saturated)
+        {
+            var hook = Field("PathInspectionsForTests");
+            object previous = hook.GetValue(null);
+            string moved = root + "_temporary";
+            int bytes = MCPForUnity.Runtime.Helpers.SafePathUtility.SearchFolders.BudgetBytes;
+            if (saturated)
+                MCPForUnity.Runtime.Helpers.SafePathUtility.SearchFolders.BudgetBytes = 0;
+            try
+            {
+                Assert.AreEqual(paths.Count, Data(List()).Value<int>("total"));
+                Invalidate();
+                hook.SetValue(null, new Action<int>(_ => Directory.Move(root, moved)));
+                Assert.AreEqual("stale_ui_inventory", (string)List()["error"]);
+            }
+            finally
+            {
+                MCPForUnity.Runtime.Helpers.SafePathUtility.SearchFolders.BudgetBytes = bytes;
+                hook.SetValue(null, previous);
+                if (Directory.Exists(moved))
+                    Directory.Move(moved, root);
+            }
+            Assert.AreEqual(paths.Count, Data(List()).Value<int>("total"));
+        }
+
+        [Test]
+        public void ColdListsShareOnlyParentChecksUntilTheNextDiscovery()
+        {
+            AddAssets(32, "FolderPass");
+            var hook = Field("PathInspectionsForTests");
+            object previous = hook.GetValue(null);
+            var counts = new List<int>();
+            try
+            {
+                hook.SetValue(null, new Action<int>(counts.Add));
+                for (int run = 0; run < 2; run++)
+                {
+                    Invalidate();
+                    int before = resolves;
+                    var data = Data(List(10, filter: "uxml"));
+                    int leaves = resolves - before;
+                    Assert.AreEqual(leaves, data.Value<int>("total"));
+                    Assert.AreEqual(run + 1, counts.Count);
+                    Assert.Greater(counts[run], leaves);
+                    Assert.Less(counts[run], leaves * 2);
+                    Data(List(10, page: 2, filter: "uxml"));
+                    Assert.AreEqual(run + 1, counts.Count);
+                }
+                Assert.AreEqual(counts[0], counts[1]);
+            }
+            finally
+            {
+                hook.SetValue(null, previous);
+            }
+        }
+
         [Test]
         public void RepeatedCompleteInventoryPagesMeasureActualDiscoveryAndAllocations()
         {

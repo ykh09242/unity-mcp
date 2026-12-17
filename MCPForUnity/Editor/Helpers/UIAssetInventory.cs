@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine.UIElements;
@@ -29,6 +30,7 @@ namespace MCPForUnity.Editor.Helpers
         // Private policy/clock seams; native fixtures restore both. These do not limit the requested workload.
         private static long CacheBudgetBytes = 64L * 1024 * 1024;
         private static Func<double> Clock = () => (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency;
+        private static Action<int> PathInspectionsForTests = null;
 
         static UIAssetInventory()
         {
@@ -93,6 +95,9 @@ namespace MCPForUnity.Editor.Helpers
             bool retain = bytes <= CacheBudgetBytes;
             int total = 0;
             string[] folders = { scope };
+            // Share only directory checks in this synchronous pass. No proof
+            // survives a page, asset load, invalidation or write.
+            var verified = new MCPForUnity.Runtime.Helpers.SafePathUtility.SearchFolders();
             for (int type = 0; type < Queries.Length; type++)
             {
                 if ((mask & (1 << type)) == 0)
@@ -108,7 +113,7 @@ namespace MCPForUnity.Editor.Helpers
                     try
                     {
                         AssetSearchSnapshots.Observe("ui_resolve_guid");
-                        path = AssetPathUtility.GetAssetPathFromGuid(guid, allowPackages: true);
+                        path = AssetPathUtility.ResolveSearchRow(guid, verified, out _);
                     }
                     catch (ArgumentException)
                     {
@@ -151,7 +156,15 @@ namespace MCPForUnity.Editor.Helpers
                         return new ErrorResponse("stale_ui_inventory");
                 }
             }
-            if (epoch != Epoch)
+            PathInspectionsForTests?.Invoke(verified.Inspections);
+            if (
+                epoch != Epoch
+                || !verified.StillValid()
+                || (
+                    verified.Saturated
+                    && !AssetPathUtility.SearchRowsStillValid(retain ? rows.Select(row => row.AssetPath) : selected.Select(row => (string)row["path"]))
+                )
+            )
                 return new ErrorResponse("stale_ui_inventory");
             string expiresAt = null;
             if (retain)
@@ -280,6 +293,8 @@ namespace MCPForUnity.Editor.Helpers
         {
             private readonly string path,
                 type;
+
+            internal string AssetPath => path;
 
             internal Row(string path, string type)
             {

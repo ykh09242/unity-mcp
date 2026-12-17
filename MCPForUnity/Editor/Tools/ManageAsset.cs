@@ -871,6 +871,8 @@ namespace MCPForUnity.Editor.Tools
                     totalFound++;
                 }
 
+                if (!folders.StillValid() || (folders.Saturated && !AssetPathUtility.SearchRowsStillValid(pagePaths)))
+                    return new ErrorResponse("stale_search_snapshot");
                 // Loading and preview generation can invoke arbitrary Editor callbacks.
                 // Finish discovery first, then revalidate each row before loading.
                 var results = new List<object>(pagePaths.Count);

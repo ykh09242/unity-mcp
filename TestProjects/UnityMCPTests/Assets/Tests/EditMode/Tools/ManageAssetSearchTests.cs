@@ -60,6 +60,20 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void FullFolderCacheStillValidatesEveryParentAndLeaf()
+        {
+            var folders = new MCPForUnity.Runtime.Helpers.SafePathUtility.SearchFolders { RemainingBytes = 0 };
+            string path = _folder + "/item0.txt";
+            string guid = AssetDatabase.AssetPathToGUID(path);
+            Assert.AreEqual(path, MCPForUnity.Editor.Helpers.AssetPathUtility.ResolveSearchRow(guid, folders, out _));
+            int first = folders.Inspections;
+            Assert.Greater(first, 1);
+            Assert.AreEqual(path, MCPForUnity.Editor.Helpers.AssetPathUtility.ResolveSearchRow(guid, folders, out _));
+            Assert.AreEqual(first * 2, folders.Inspections);
+            Assert.IsEmpty(folders.Verified);
+        }
+
+        [Test]
         public void Search_ReturnsRequestedPageWithTotalMatchingCount()
         {
             var expectedPaths = AssetDatabase.FindAssets("t:TextAsset", new[] { _folder }).Select(AssetDatabase.GUIDToAssetPath).Skip(2).Take(2).ToArray();
@@ -379,6 +393,43 @@ namespace MCPForUnityTests.Editor.Tools
             {
                 field.SetValue(null, previous);
             }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void DisappearingParentBeforePublicationInvalidatesMetadata(bool saturated)
+        {
+            var field = SnapshotType.GetField("OperationObserved", BindingFlags.NonPublic | BindingFlags.Static);
+            var previous = field.GetValue(null);
+            string moved = _folder + "_temporary";
+            int reads = 0;
+            int bytes = MCPForUnity.Runtime.Helpers.SafePathUtility.SearchFolders.BudgetBytes;
+            if (saturated)
+                MCPForUnity.Runtime.Helpers.SafePathUtility.SearchFolders.BudgetBytes = 0;
+            try
+            {
+                Assert.IsTrue(Metadata(2, 1).Value<bool>("success"));
+                InvalidateSnapshots();
+                field.SetValue(
+                    null,
+                    (Action<string>)(
+                        op =>
+                        {
+                            if (op == "read_write_time" && ++reads == 5)
+                                Directory.Move(_folder, moved);
+                        }
+                    )
+                );
+                Assert.AreEqual("stale_search_snapshot", Metadata(2, 1).Value<string>("code"));
+            }
+            finally
+            {
+                MCPForUnity.Runtime.Helpers.SafePathUtility.SearchFolders.BudgetBytes = bytes;
+                field.SetValue(null, previous);
+                if (Directory.Exists(moved))
+                    Directory.Move(moved, _folder);
+            }
+            Assert.IsTrue(Metadata(2, 1).Value<bool>("success"));
         }
 
         [Test]

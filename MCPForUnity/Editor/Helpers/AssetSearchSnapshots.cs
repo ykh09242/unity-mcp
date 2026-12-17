@@ -155,7 +155,12 @@ namespace MCPForUnity.Editor.Helpers
                 if (epoch != Epoch || Clock() >= started + LifetimeSeconds)
                     return new ErrorResponse("stale_search_snapshot");
             }
-            if (epoch != Epoch || Clock() >= started + LifetimeSeconds)
+            if (
+                epoch != Epoch
+                || !folders.StillValid()
+                || (folders.Saturated && !AssetPathUtility.SearchRowsStillValid(rows.Select(row => row.AssetPath)))
+                || Clock() >= started + LifetimeSeconds
+            )
                 return new ErrorResponse("stale_search_snapshot");
             RemoveExpired(Clock());
             while (Entries.Count >= MaximumSnapshots || RetainedBytes + bytes > MaximumPayloadBytes)
@@ -183,6 +188,7 @@ namespace MCPForUnity.Editor.Helpers
                 fileName,
                 written;
             private readonly bool folder;
+            internal string AssetPath => path;
 
             internal MetadataRow(string path, string guid, string type, string name, string fileName, bool folder, string written)
             {
