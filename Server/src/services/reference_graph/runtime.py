@@ -167,9 +167,17 @@ class RuntimeObservations:
             raise InvalidGraphRequest("Unknown runtime capture in this scope")
         return row
 
-    def begin(self):
+    def _check_admission(self, connection, expected):
+        current = self.workspace._delivery_fence(connection)
+        # Runtime evidence itself may advance the graph revision. Only the
+        # policy and the admission generation must survive the native await.
+        if expected is not None and (not current[2] or current[1:] != expected[1:]):
+            raise RevisionConflict("Graph admission changed during runtime collection")
+
+    def begin(self, *, expected=None):
         identity = uuid.uuid4().hex
         with self.store._connect(write=True) as connection:
+            self._check_admission(connection, expected)
             connection.execute(
                 "INSERT INTO graph_runtime_sessions(id,token,state,offset,metadata,created) VALUES (?,?,'starting',0,'{}',?)",
                 (identity, secrets.token_hex(32), time.time()),
@@ -216,7 +224,7 @@ class RuntimeObservations:
         admission = admission or self.workspace.admission()
         return runtime_admitted(row, admission, catalog)
 
-    def ingest(self, identity, after, page):
+    def ingest(self, identity, after, page, *, expected=None):
         events = page.get("events")
         if (
             not isinstance(events, list)
@@ -246,6 +254,7 @@ class RuntimeObservations:
             if key in page
         }
         with self.store._connect(write=True) as connection, self.workspace._key_cache_lock:
+            self._check_admission(connection, expected)
             session = self._session(connection, identity)
             previous = json.loads(session["metadata"])
             if previous and any(

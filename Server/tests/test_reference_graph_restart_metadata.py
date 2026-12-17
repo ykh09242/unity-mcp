@@ -402,7 +402,10 @@ def test_policy_header_follows_the_transaction_and_peer_writes(tmp_path, indexed
             assert workspace.admission_token(snapshot) == before
             workspace._require_worker(snapshot, "owner")
         assert workspace.policy_pending()
-        assert workspace.delivery_fence()[3] == 1
+        with pytest.raises(RevisionConflict, match="set_policy"):
+            workspace.delivery_fence()
+        with workspace.store._connect() as db:
+            assert workspace.admission_token(db)[0] == 1
         with pytest.raises(RevisionConflict, match="set_policy"):
             workspace.set_progress("owner", {"phase": "complete"})
         for version in (True, 2.0, "2", None, [], {}):
@@ -428,6 +431,9 @@ def test_policy_header_follows_the_transaction_and_peer_writes(tmp_path, indexed
         with peer:
             peer.execute("UPDATE graph_state SET value='02' WHERE key='policy_expected'")
         assert workspace.policy_pending()
+        with pytest.raises(RevisionConflict, match="Invalid stored policy revision"):
+            workspace.set_policy({"exclude": []}, expected_version=2)
+        assert workspace.policy_pending()
         with peer:
             workspace._set(peer, "policy_expected", 2)
             workspace._set(peer, "restart_policy_pending", True)
@@ -436,3 +442,46 @@ def test_policy_header_follows_the_transaction_and_peer_writes(tmp_path, indexed
             workspace._set(peer, "restart_policy_pending", False)
         assert workspace.renew("owner")
         assert not workspace.admitted("Assets/Private/file.asset")
+
+
+@pytest.mark.parametrize("malformed", ["prior_ack", "legacy_version"])
+def test_invalid_version_cannot_reissue_an_acknowledged_policy(tmp_path, malformed):
+    scope = GraphScope("alice", "legacy", "project")
+    workspace = open_workspace(tmp_path, scope)
+    with workspace.store._connect(write=True) as db:
+        workspace._set(
+            db, "policy", {"version": 1 if malformed == "prior_ack" else True, "exclude": []}
+        )
+        if malformed == "prior_ack":
+            workspace._set(db, "policy_expected", "2")
+    assert workspace.policy_pending()
+    assert not workspace.acquire("worker")
+    with pytest.raises(RevisionConflict):
+        workspace.set_policy({"exclude": ["Assets/Secret/**"]}, expected_version=1)
+    assert workspace.policy()["exclude"] == []
+    assert open_workspace(tmp_path, scope).policy_pending()
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"exclude": "Assets"},
+        {"exclude": [], "respect_gitignore": 0},
+        {"exclude": [{}]},
+        {"exclude": ["../secret"]},
+    ],
+)
+def test_malformed_legacy_rules_never_authorize_collection(tmp_path, fields):
+    scope = GraphScope("alice", "here", "project")
+    workspace = open_workspace(tmp_path, scope)
+    with workspace.store._connect(write=True) as db:
+        workspace._set(db, "policy", {"version": 1, **fields})
+    restored = open_workspace(tmp_path, scope)
+    with pytest.raises(RevisionConflict):
+        restored.admitted("Assets/Private/test.asset")
+    assert restored.set_policy({"exclude": []}, expected_version=1) == 2
+    reopened = open_workspace(tmp_path, scope)
+    assert reopened.admitted("Assets/Private/test.asset")
+    assert reopened.policy()["exclude"] == []
+    assert reopened.set_policy({"exclude": []}, expected_version=2) == 2

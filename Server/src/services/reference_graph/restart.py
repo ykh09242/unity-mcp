@@ -264,8 +264,9 @@ def _resume(workspace, db, *, writable=False):
     if not identified and not writable:
         return False
     pending = workspace._state(db, "restart_policy_pending", False)
-    # Backfill while the original policy still exists. Select only its
-    # version so even an oversized legacy policy remains replaceable.
+    # Validate an unmarked legacy policy once before acknowledging it. A bounded
+    # failure keeps the original available for an explicit CAS replacement.
+    invalid_legacy = False
     if not db.execute("SELECT 1 FROM graph_state WHERE key='policy_expected'").fetchone():
         version = db.execute(
             "SELECT json_extract(value,'$.version') FROM graph_state WHERE key='policy' "
@@ -274,8 +275,15 @@ def _resume(workspace, db, *, writable=False):
         if version or pending is True:
             if not writable:
                 return False
+            if version:
+                try:
+                    _prior_policy(db, workspace.store.scope.key)
+                except (ValueError, RecursionError):
+                    invalid_legacy = True
             workspace._set(db, "policy_expected", version[0] if version else 0)
-    if pending is not True and (pending is not False or workspace._policy_missing(db)):
+    if pending is not True and (
+        pending is not False or invalid_legacy or workspace._policy_missing(db)
+    ):
         # Repair the persisted gate under the writer lock. Service readers
         # and a replacement worker must observe the same decision as open().
         if not writable:

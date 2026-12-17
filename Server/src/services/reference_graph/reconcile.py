@@ -482,7 +482,7 @@ class Reconciler:
                     validated = True
                 finally:
                     if not validated:
-                        await drained_thread(self.workspace.invalidate_ignore)
+                        await drained_thread(self.workspace.invalidate_ignore, worker=self.worker)
             partial_status = await self.collect("status")
             partial_fence = await drained_thread(self.workspace.delivery_fence)
             if (
@@ -529,14 +529,14 @@ class Reconciler:
                 validated = True
             finally:
                 if not validated:
-                    await drained_thread(self.workspace.invalidate_ignore)
+                    await drained_thread(self.workspace.invalidate_ignore, worker=self.worker)
         status = await self.collect("status")
         if ignore_snapshot is not None and (
             status.get("ignore_state") != "available"
             or (status.get("epoch"), status.get("ignore_revision"))
             != (self.progress["ignore_epoch"], self.progress["ignore_revision"])
         ):
-            await drained_thread(self.workspace.block_admission)
+            await drained_thread(self.workspace.block_admission, worker=self.worker)
             raise RevisionConflict("Ignore rules changed before graph publication")
         await drained_thread(self.workspace.finish_admission, self.worker, self._import_fence)
         providers = await drained_thread(self.workspace.provider_status)
@@ -573,13 +573,13 @@ class Reconciler:
         if not (await drained_thread(self.workspace.policy))["respect_gitignore"]:
             return None
         if status.get("ignore_state") not in {"available", "unavailable"}:
-            await drained_thread(self.workspace.block_admission)
+            await drained_thread(self.workspace.block_admission, worker=self.worker)
             raise RevisionConflict(
                 "Project ignore rules are unavailable; graph admission is incomplete"
             )
         known = await drained_thread(self.workspace.ignore_status)
         if status.get("ignore_state") == "unavailable":
-            await drained_thread(self.workspace.block_admission)
+            await drained_thread(self.workspace.block_admission, worker=self.worker)
             known = {}
         identity = (
             text(status.get("epoch"), "epoch"),
@@ -589,7 +589,7 @@ class Reconciler:
             self.progress.update(ignore_epoch=identity[0], ignore_revision=identity[1])
             # Validation must still recheck missing/present candidates at the end.
             return known.get("snapshot")
-        await drained_thread(self.workspace.block_admission)
+        await drained_thread(self.workspace.block_admission, worker=self.worker)
         files, offset, snapshot, last = [], 0, None, b""
         while True:
             page = await self.collect(
@@ -789,7 +789,9 @@ class Reconciler:
                     for c in changes
                 )
                 token = await drained_thread(
-                    self.workspace.block_admission, provisional=only_ignored_imports
+                    self.workspace.block_admission,
+                    worker=self.worker,
+                    provisional=only_ignored_imports,
                 )
                 if token is not None or not only_ignored_imports:
                     self._import_fence = token
@@ -867,7 +869,9 @@ class Reconciler:
         ):
             return True
         if not admitted(path):
-            token = await drained_thread(self.workspace.block_admission, provisional=True)
+            token = await drained_thread(
+                self.workspace.block_admission, worker=self.worker, provisional=True
+            )
             if token is not None:
                 self._import_fence = token
         self._budget.admit_items(1)
@@ -909,7 +913,7 @@ class Reconciler:
                             self.workspace.remove_path, self.worker, path, exact=True
                         )
                     if change["revision"] > self.progress.get("catalog_through", -1):
-                        await drained_thread(self.workspace.block_admission)
+                        await drained_thread(self.workspace.block_admission, worker=self.worker)
                         catalog = True
         await flush_assets()
         return catalog

@@ -4,13 +4,13 @@ from services.reference_graph.reconcile import cancellable_thread, drained_threa
 from services.reference_graph.runtime import RuntimeObservations
 
 
-async def execute(service, entry, action, options):
+async def execute(service, entry, action, options, *, expected=None):
     runtime = await cancellable_thread(RuntimeObservations, entry.workspace)
     if action == "runtime_sessions":
         return await drained_thread(runtime.sessions, **options)
     identity = options.get("id")
     if action == "runtime_start" and identity is None:
-        identity = (await drained_thread(runtime.begin))["id"]
+        identity = (await drained_thread(runtime.begin, expected=expected))["id"]
     async with service._coordinate("runtime:" + entry.workspace.store.scope.key + ":" + identity):
         native = await drained_thread(
             runtime.native, identity, missing_ok=action == "runtime_release"
@@ -21,7 +21,9 @@ async def execute(service, entry, action, options):
             observed = await entry.collect("runtime_start", token=native["token"])
             await entry.check()
             observed.update(events=[], next_offset=native["offset"])
-            await drained_thread(runtime.ingest, identity, native["offset"], observed)
+            await drained_thread(
+                runtime.ingest, identity, native["offset"], observed, expected=expected
+            )
         elif action in {"runtime_poll", "runtime_stop"}:
             if action == "runtime_stop":
                 await entry.collect("runtime_stop", token=native["token"])
@@ -32,7 +34,9 @@ async def execute(service, entry, action, options):
                 page_size=options.get("limit", 128),
             )
             await entry.check()
-            await drained_thread(runtime.ingest, identity, native["offset"], observed)
+            await drained_thread(
+                runtime.ingest, identity, native["offset"], observed, expected=expected
+            )
             return {
                 "capture": await drained_thread(runtime.status, identity),
                 "has_more": observed.get("has_more", False),

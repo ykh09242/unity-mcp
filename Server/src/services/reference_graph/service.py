@@ -1461,6 +1461,7 @@ class ReferenceGraphService:
                 counts,
                 version_pending,
                 analysis_pending,
+                workspace.policy_pending() if action in {"status", "policy"} else False,
                 page_fence,
             )
 
@@ -1468,7 +1469,9 @@ class ReferenceGraphService:
             fence = workspace.delivery_fence()
             if policy_version is not None and policy_version != fence[3]:
                 return None
-            if pending and fence[2]:
+            # Ignore checks and the opening read can use different snapshots.
+            # Only an explicitly partial cached query can open a closed gate.
+            if bool(fence[2]) != (not pending):
                 raise RevisionConflict("Graph admission changed; retry the query")
             exclusions = not pending and workspace.has_exclusions(bounded=True)
             progress = workspace.progress(bounded=True) if exclusions else None
@@ -1688,7 +1691,7 @@ class ReferenceGraphService:
         elif action.startswith("runtime_"):
             from services.reference_graph.runtime_service import execute as execute_runtime
 
-            data = await execute_runtime(self, entry, action, options)
+            data = await execute_runtime(self, entry, action, options, expected=admission_fence)
             data["historical"] = True
         elif action in {
             "begin_mutation",
@@ -1890,8 +1893,10 @@ class ReferenceGraphService:
             counts,
             analysis_version_pending,
             analysis_pending,
+            result_needs_policy,
             page_fence,
         ) = page_state if page_state is not None else await drained_thread(result_snapshot)
+        policy_choice_required = policy_choice_required or result_needs_policy
         ignore_changed = not admission_current
         matches_editor = admission_current and _native_matches_progress(progress, editor)
         native_current = _native_current(

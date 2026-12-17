@@ -462,8 +462,9 @@ async def test_final_native_await_cannot_deliver_a_pre_policy_query(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("restore", [False, "row", "both", "before_poll", "before_start"])
 async def test_delivery_fence_accepts_own_mutation_and_runtime_ingestion_once(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, restore
 ):
     from core.config import config
     from tests.test_reference_graph_service import Context, Sender
@@ -480,6 +481,11 @@ async def test_delivery_fence_accepts_own_mutation_and_runtime_ingestion_once(
             result.update(events=[], next_offset=0, state="running")
         elif values["action"] == "runtime_read":
             reads += 1
+            if restore in ("row", "both"):
+                with workspace.store._connect(write=True) as db:
+                    workspace._set(db, "policy", {"version": 1, "exclude": []})
+                    if restore == "both":
+                        workspace._set(db, "policy_expected", 1)
             result.update(
                 events=[
                     {
@@ -501,6 +507,52 @@ async def test_delivery_fence_accepts_own_mutation_and_runtime_ingestion_once(
     try:
         # When each operation advances its own revision, then its result is accepted without replay.
         capture = (await service.execute(ctx, "runtime_start", {}))["data"]["capture"]["id"]
+        if restore:
+            entry, _ = await service.resolve(ctx, "status")
+            workspace = entry.workspace
+            if restore in ("before_poll", "before_start"):
+                from concurrent.futures import ThreadPoolExecutor
+
+                check = workspace.ignore_current
+
+                def close_after_check(*args, **kwargs):
+                    current = check(*args, **kwargs)
+                    if current:
+                        monkeypatch.setattr(workspace, "ignore_current", check)
+                        with ThreadPoolExecutor(max_workers=1) as peer:
+                            peer.submit(workspace.block_admission).result(timeout=10)
+                    return current
+
+                monkeypatch.setattr(workspace, "ignore_current", close_after_check)
+            else:
+                with workspace.store._connect(write=True) as db:
+                    workspace._record_policy(db, {"version": 2, "exclude": ["Assets/Caller.cs"]})
+
+            def saved():
+                with workspace.store._connect() as db:
+                    return [
+                        [
+                            tuple(row)
+                            for row in db.execute("SELECT * FROM " + table + " ORDER BY rowid")
+                        ]
+                        for table in (
+                            "graph_runtime_sessions",
+                            "graph_runtime_events",
+                            "graph_runtime_handles",
+                            "observations",
+                            "edges",
+                        )
+                    ]
+
+            before = saved()
+            with pytest.raises(RevisionConflict):
+                if restore == "before_start":
+                    await service.execute(ctx, "runtime_start", {})
+                else:
+                    await service.execute(ctx, "runtime_poll", {"id": capture})
+            assert reads == (0 if restore in ("before_poll", "before_start") else 1)
+            assert saved() == before
+            return
         polled = await service.execute(ctx, "runtime_poll", {"id": capture})
         assert polled["data"]["capture"]["events"] == 1 and reads == 1
         declared = await service.execute(
@@ -1071,3 +1123,96 @@ async def test_guid_only_capture_checks_deleted_private_targets_before_publishin
     for seq in (1, 2, 3, 6):
         assert store.query(f"runtime:{sid}:{seq}")["edges"]
     assert [h["balance"] for h in reopened.handles(sid)["handles"]] == [0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["partial", "final", "status"])
+async def test_late_ignore_failure_cannot_retire_a_replacement_worker(setup, phase):
+    store, workspace, editor, engine = setup
+    assert await engine.reconcile()
+    if phase == "partial":
+        workspace.block_admission()
+    replacement = GraphWorkspace(store)
+    expected = None
+    statuses = 0
+
+    async def change_owner(action, **kwargs):
+        nonlocal expected, statuses
+        statuses += action == "status"
+        response = await editor(action, **kwargs)
+        if expected is None and (
+            (action == "ignore_rules" and kwargs.get("snapshot") and phase != "status")
+            or (action == "status" and statuses == 2 and phase == "status")
+        ):
+            replacement.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
+            assert replacement.acquire("replacement")
+            replacement.set_ignore_rules(
+                "replacement", [], {"epoch": "new", "ignore_revision": 10, "snapshot": "new"}
+            )
+            replacement.finish_admission("replacement")
+            expected = (replacement.ignore_status(), replacement.delivery_fence())
+            response["ignore_state"] = "missing"
+        return response
+
+    from services.reference_graph.reconcile import Reconciler
+
+    late = Reconciler(workspace, change_owner, allowed)
+    with pytest.raises(RevisionConflict):
+        await late.reconcile()
+    assert expected is not None
+    assert replacement.renew("replacement")
+    assert (replacement.ignore_status(), replacement.delivery_fence()) == expected
+
+
+@pytest.mark.asyncio
+async def test_policy_lost_after_resolution_blocks_diagnostics(tmp_path, monkeypatch):
+    from tests.test_reference_graph_service import Context, Sender
+
+    service = ReferenceGraphService(tmp_path, send=Sender())
+    monkeypatch.setattr(service, "start", lambda *_args, **_kwargs: None)
+    ctx = Context(service)
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        assert await entry.engine.reconcile()
+        options = {"node": "asset:" + "1" * 32}
+        assert (await service.execute(ctx, "diagnostics", options))["success"]
+        resolve = service.resolve
+
+        async def interrupt(*args, **kwargs):
+            result = await resolve(*args, **kwargs)
+            with entry.workspace.store._connect(write=True) as db:
+                entry.workspace._set(db, "policy_expected", 2)
+            return result
+
+        monkeypatch.setattr(service, "resolve", interrupt)
+        with pytest.raises(RevisionConflict, match="set_policy"):
+            await service.execute(ctx, "diagnostics", options)
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_live_status_reports_policy_lost_during_request(tmp_path, monkeypatch):
+    from tests.test_reference_graph_service import Context, Sender
+
+    service = ReferenceGraphService(tmp_path, send=Sender())
+    monkeypatch.setattr(service, "start", lambda *_args, **_kwargs: None)
+    ctx = Context(service)
+    try:
+        entry, _ = await service.resolve(ctx, "status")
+        assert await entry.engine.reconcile()
+        workspace = entry.workspace
+        original = workspace.policy_pending
+
+        def lose():
+            result = original()
+            if not result:
+                with workspace.store._connect(write=True) as db:
+                    workspace._set(db, "policy_expected", 2)
+            return result
+
+        monkeypatch.setattr(workspace, "policy_pending", lose)
+        status = (await service.execute(ctx, "status", {}))["data"]["graph_status"]
+        assert status["policy_choice_required"] and not status["current"]
+    finally:
+        await service.aclose()

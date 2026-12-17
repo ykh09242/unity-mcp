@@ -279,7 +279,7 @@ class GraphWorkspace:
                 if previous_runtime in (2, 3) and self._has_runtime_evidence(connection):
                     gate.enter_context(self.requested_page_guard())
                     self._refresh_runtime_admission(
-                        connection, self._admission(connection), fence_legacy=True
+                        connection, self._compile_admission(connection), fence_legacy=True
                     )
                     self.store._bump(connection)
                 if previous_runtime < 2:
@@ -378,9 +378,15 @@ class GraphWorkspace:
     )
     # Compare the acknowledged version within this transaction, even after a peer
     # has replaced or removed the row. Old scopes may have no acknowledgement.
+    _VALID_VERSION = f"(typeof({_INTEGER_VERSION})='integer' AND ({_INTEGER_VERSION})>=0)"
+    _INVALID_VERSION = (
+        f"EXISTS(SELECT 1 FROM graph_state WHERE {_POLICY_ROW} AND NOT {_VALID_VERSION})"
+    )
     _POLICY_MISSING = (
-        "EXISTS(SELECT 1 FROM graph_state e WHERE e.key='policy_expected' AND NOT EXISTS("
-        f"SELECT 1 FROM graph_state WHERE {_POLICY_ROW} AND CAST(({_INTEGER_VERSION}) AS TEXT)=e.value))"
+        "COALESCE((SELECT NOT EXISTS("
+        f"SELECT 1 FROM graph_state WHERE {_POLICY_ROW} AND {_VALID_VERSION} "
+        f"AND CAST(({_INTEGER_VERSION}) AS TEXT)=e.value) "
+        f"FROM graph_state e WHERE e.key='policy_expected'),{_INVALID_VERSION})"
     )
     _PENDING = (
         "(EXISTS(SELECT 1 FROM graph_state WHERE key='restart_policy_pending' AND value<>'false') OR "
@@ -615,10 +621,26 @@ class GraphWorkspace:
     def _admission(
         self, connection, *, bounded: bool = False, exclusions_only: bool = False, with_token=False
     ):
+        # A native await can outlive the initial policy check. Validate in the
+        # same snapshot as the filtered rows or the write that consumes them.
+        if not with_token and self._policy_pending(connection):
+            raise RevisionConflict(self.RESTART_POLICY_HINT)
+        return self._compile_admission(
+            connection, bounded=bounded, exclusions_only=exclusions_only, with_token=with_token
+        )
+
+    def _compile_admission(
+        self, connection, *, bounded=False, exclusions_only=False, with_token=False
+    ):
         policy = {
             "respect_gitignore": True,
             **self._state(connection, "policy", {"version": 0, "exclude": []}, bounded=bounded),
         }
+        if (
+            not isinstance(policy.get("exclude"), list)
+            or type(policy["respect_gitignore"]) is not bool
+        ):
+            raise RevisionConflict(self.RESTART_POLICY_HINT)
         token = self.admission_token(connection) if with_token else None
         if token is not None and not token[-1]:
             raise RevisionConflict("Graph collection admission is pending")
@@ -653,16 +675,11 @@ class GraphWorkspace:
 
     def admitted(self, path: str) -> bool:
         with self.store._connect() as connection:
-            if self._policy_pending(connection):
-                raise RevisionConflict(self.RESTART_POLICY_HINT)
             return self._admission(connection)(path)
 
     def admission(self, *, with_token=False):
         """Capture one compiled policy for a bounded request or reconciliation batch."""
         with self.store._connect() as connection:
-            # The token carries the same gate in its existing snapshot query.
-            if not with_token and self._policy_pending(connection):
-                raise RevisionConflict(self.RESTART_POLICY_HINT)
             return self._admission(connection, with_token=with_token)
 
     @staticmethod
@@ -692,13 +709,19 @@ class GraphWorkspace:
     def delivery_fence(self) -> tuple:
         """Bind a produced result to its graph and effective-admission generation."""
         with self.store._connect() as connection:
-            return tuple(
-                connection.execute(
-                    f"SELECT m.revision,a.revision,a.ready AND NOT {GraphWorkspace._PENDING},"
-                    f"{self._POLICY_VERSION},"
-                    "(SELECT value FROM graph_state WHERE key='ignore_key') FROM graph_meta m CROSS JOIN graph_admission a WHERE a.id=1"
-                ).fetchone()
-            )
+            return self._delivery_fence(connection)
+
+    def _delivery_fence(self, connection) -> tuple:
+        row = connection.execute(
+            f"SELECT m.revision,a.revision,CASE WHEN {self._PENDING} THEN NULL ELSE a.ready END,"
+            f"{self._POLICY_VERSION},"
+            "(SELECT value FROM graph_state WHERE key='ignore_key') FROM graph_meta m CROSS JOIN graph_admission a WHERE a.id=1"
+        ).fetchone()
+        # A partially reconciled graph may have a useful proof with ready=0.
+        # A missing policy cannot authorize even a partial response.
+        if row[2] is None:
+            raise RevisionConflict(self.RESTART_POLICY_HINT)
+        return tuple(row)
 
     def ignore_current(self, editor: dict, *, bounded: bool = False) -> bool:
         with self.store._connect() as connection:
@@ -717,9 +740,11 @@ class GraphWorkspace:
                 )
             )
 
-    def block_admission(self, *, provisional=False) -> tuple | None:
+    def block_admission(self, *, provisional=False, worker: str | None = None) -> tuple | None:
         """Fence cached results while current ignore rules are unknown or unavailable."""
         with ExitStack() as gate, self.store._connect(write=True) as connection:
+            if worker is not None:
+                self._require_worker(connection, worker)
             if connection.execute("SELECT ready FROM graph_admission WHERE id=1").fetchone()[0]:
                 gate.enter_context(self.requested_page_guard())
                 connection.execute("UPDATE graph_admission SET ready=0 WHERE id=1")
@@ -735,10 +760,16 @@ class GraphWorkspace:
         ).fetchone()[0]
 
     def invalidate_ignore(
-        self, known: dict | None = None, policy_version: int | None = None
+        self,
+        known: dict | None = None,
+        policy_version: int | None = None,
+        *,
+        worker: str | None = None,
     ) -> None:
         """Retire an expired native token so a retry acquires a fresh rule snapshot."""
         with ExitStack() as gate, self.store._connect(write=True) as connection:
+            if worker is not None:
+                self._require_worker(connection, worker)
             if known is not None:
                 current = self._state(connection, "ignore_status", bounded=True)
                 version = connection.execute(f"SELECT {self._POLICY_VERSION}").fetchone()[0]
@@ -1064,9 +1095,19 @@ class GraphWorkspace:
             if recovering:
                 if _rebuild:
                     raise RevisionConflict(self.RESTART_POLICY_HINT)
-                previous = self._state(connection, "policy_expected", 0, bounded=True)
-                if type(previous) is int:
-                    replacement["version"] = max(current, previous) + 1
+                try:
+                    previous = self._state(connection, "policy_expected", 0, bounded=True)
+                except (ValueError, RecursionError):
+                    previous = None
+                if (
+                    type(previous) is not int
+                    or previous < 0
+                    or connection.execute(f"SELECT {self._INVALID_VERSION}").fetchone()[0]
+                ):
+                    raise RevisionConflict(
+                        "Invalid stored policy revision; preserve the database for recovery"
+                    )
+                replacement["version"] = max(current, previous) + 1
             # Apply the same raw JSON row admission as every bounded policy read
             # before changing authored state or retiring collection ownership.
             PageBudget().require(
@@ -1078,8 +1119,8 @@ class GraphWorkspace:
                 "SELECT EXISTS(SELECT 1 FROM graph_state WHERE key='policy' "
                 "AND json_type(value)='object' "
                 "AND json_remove(value,'$.version','$.exclude','$.respect_gitignore')='{}' "
-                "AND COALESCE(json_type(value,'$.exclude'),'array')='array' "
-                "AND COALESCE(json_extract(value,'$.exclude'),'[]')=json(?) "
+                "AND json_type(value,'$.exclude')='array' "
+                "AND json_extract(value,'$.exclude')=json(?) "
                 "AND COALESCE(json_type(value,'$.respect_gitignore'),'true')=?)",
                 (_json(patterns), "true" if replacement["respect_gitignore"] else "false"),
             ).fetchone()[0]
