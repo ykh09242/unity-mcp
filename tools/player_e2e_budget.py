@@ -289,6 +289,7 @@ def run_budget_checks(root: Path, session_id: str, deadline: float | None = None
                     _command(inputs, directory / "policy.json"),
                     directory,
                     timeout=_timeout(deadline),
+                    profile_deadline=deadline,
                     environment={
                         "PYTHONPATH": str(REPOSITORY / "Server/src"),
                         "PYTHONDONTWRITEBYTECODE": "1",

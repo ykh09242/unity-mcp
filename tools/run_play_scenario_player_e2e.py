@@ -122,7 +122,7 @@ def run_case(
     case: str,
     bundle: dict,
     builds: tuple[Path, Path],
-    remaining_seconds: float | None = None,
+    profile_deadline: float | None = None,
 ) -> None:
     """Write a case receipt only after real process exit and all body evidence assertions."""
     directory = args.output / "cases" / case
@@ -252,12 +252,11 @@ def run_case(
         environment["MCP_SCENARIO_FIXTURE_MODE"] = fixture_mode
         # The actual CLI creates its own attributed native request.
         (directory / "request.json").unlink()
-    if remaining_seconds is not None:
-        timeout = min(timeout, remaining_seconds)
     invocation = Invocation(
         command,
         directory,
         timeout=timeout,
+        profile_deadline=profile_deadline,
         cancel_on_progress=case == "cancel" or cancel_iteration is not None,
         cancel_iteration=cancel_iteration,
         deadline_after_progress=3 if case == "hang" else None,
@@ -295,7 +294,7 @@ def run_profile(
             failures.append({"case": case, "error": "Profile execution deadline expired"})
             break
         try:
-            run_case(args, case, bundle, builds, remaining)
+            run_case(args, case, bundle, builds, deadline)
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
             failures.append({"case": case, "error": str(exc)})
             print(f"Player case failed: {case}: {exc}", flush=True)

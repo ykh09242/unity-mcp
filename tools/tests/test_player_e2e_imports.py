@@ -170,12 +170,21 @@ def test_external_stop_reaps_the_actual_owned_process(tmp_path: Path) -> None:
     (tmp_path / "process.log").unlink()
 
 
+@pytest.mark.parametrize("expired", [False, True])
 def test_cli_failure_always_stops_the_reader(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, expired: bool
 ) -> None:
     released = Event()
     monkeypatch.setattr(ImportEditor, "validate", lambda self: None)
-    invocation = Invocation(["owned-cli"], tmp_path)
+    from types import SimpleNamespace
+
+    now = [5.0]
+    monkeypatch.setattr(
+        player_e2e_imports,
+        "time",
+        SimpleNamespace(monotonic=lambda: now[0], sleep=__import__("time").sleep),
+    )
+    invocation = Invocation(["owned-cli"], tmp_path, profile_deadline=6.0)
     published_before_complete = []
     original_dump = json.dump
 
@@ -188,11 +197,14 @@ def test_cli_failure_always_stops_the_reader(
 
     def fake_execute(current: Invocation) -> dict[str, int]:
         if current is invocation:
+            assert not expired, "CLI started after profile deadline"
             raise ImportE2EError("injected CLI failure")
         nonce = read_json(current.directory / "config.json")["nonce"]
         # Match the native publisher: existence signals a complete, closed payload.
         temporary = current.directory / "ready.json.tmp"
         write_json(temporary, {"nonce": nonce})
+        if expired:
+            now[0] = 7.0
         temporary.rename(current.directory / "ready.json")
         try:
             assert current.stop_requested.wait(5)
@@ -201,7 +213,17 @@ def test_cli_failure_always_stops_the_reader(
             released.set()
 
     monkeypatch.setattr(player_e2e_imports, "execute", fake_execute)
-    with pytest.raises(RuntimeError, match="injected CLI failure"):
+    with pytest.raises(RuntimeError, match="deadline" if expired else "injected CLI failure"):
         execute_with_imports(invocation, ImportEditor(Path(sys.executable), tmp_path))
     assert released.is_set()
     assert published_before_complete == [False], "Readiness exposed an unfinished JSON payload"
+
+
+def test_budget_is_checked_before_process_creation(tmp_path, monkeypatch):
+    import player_e2e_process as processes
+
+    monkeypatch.setattr(
+        processes.subprocess, "Popen", lambda *a, **kw: pytest.fail("expired command started")
+    )
+    with pytest.raises(RuntimeError, match="deadline"):
+        execute(Invocation(["expired"], tmp_path, profile_deadline=0))

@@ -64,6 +64,7 @@ def execute_with_imports(invocation: Invocation, editor: ImportEditor) -> None:
         command,
         directory,
         timeout=invocation.timeout + 300,
+        profile_deadline=invocation.profile_deadline,
         environment={"MCP_PLAYER_IMPORT_CASE_ROOT": str(invocation.directory.resolve())},
         stop_requested=stop,
     )
@@ -72,6 +73,8 @@ def execute_with_imports(invocation: Invocation, editor: ImportEditor) -> None:
         try:
             ready = directory / "ready.json"
             deadline = time.monotonic() + 240
+            if invocation.profile_deadline is not None:
+                deadline = min(deadline, invocation.profile_deadline)
             while not ready.exists():
                 if future.done():
                     future.result()
@@ -81,6 +84,8 @@ def execute_with_imports(invocation: Invocation, editor: ImportEditor) -> None:
                 time.sleep(0.1)
             if read_json(ready, 16384).get("nonce") != nonce:
                 raise ImportE2EError("Editor importer readiness belongs to another invocation")
+            if time.monotonic() >= deadline:
+                raise ImportE2EError("Editor importer readiness exceeded its deadline")
             execute(invocation)
             # Existence is the Editor's completion signal; publish only the full marker.
             temporary = directory / "finished.json.tmp"

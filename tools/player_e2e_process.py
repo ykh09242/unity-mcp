@@ -28,6 +28,7 @@ class Invocation:
     observe_cli: bool = False
     stop_requested: Event | None = None
     stop_at_boundary: Callable[[int], bool] | None = None
+    profile_deadline: float | None = None
 
 
 def stop_owned_tree(process: subprocess.Popen) -> None:
@@ -65,6 +66,12 @@ def execute(invocation: Invocation) -> dict:
     environment = os.environ.copy()
     if invocation.environment:
         environment.update(invocation.environment)
+    now = time.monotonic()
+    deadline = now + invocation.timeout
+    if invocation.profile_deadline is not None:
+        deadline = min(deadline, invocation.profile_deadline)
+        if deadline <= now:
+            raise RuntimeError("Profile execution deadline expired before launch")
     process = subprocess.Popen(
         invocation.command,
         stdout=subprocess.PIPE,
@@ -96,7 +103,6 @@ def execute(invocation: Invocation) -> dict:
     cancelled = False
     forced = False
     live_deadline_armed = False
-    deadline = time.monotonic() + invocation.timeout
     try:
         while process.poll() is None:
             if (invocation.stop_requested is not None and invocation.stop_requested.is_set()) or (

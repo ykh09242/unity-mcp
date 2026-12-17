@@ -214,3 +214,18 @@ def test_cli_evidence_outside_the_profile_window_is_rejected(
     # Then: freshly hashed files cannot make an out-of-window process count as profile evidence.
     with pytest.raises(BudgetEvidenceError, match="window"):
         check_budget_checks(completed, "a" * 32, window)
+
+
+def test_budget_cli_cannot_regain_time_during_preparation(completed, tmp_path, monkeypatch):
+    import player_e2e_budget as budget
+    import player_e2e_process as processes
+    from types import SimpleNamespace
+    from shutil import copytree, ignore_patterns
+
+    fresh = tmp_path / "copy"
+    copytree(completed, fresh, ignore=ignore_patterns("budget-checks"))
+    monkeypatch.setattr(budget, "time", SimpleNamespace(monotonic=lambda: 1))
+    monkeypatch.setattr(processes, "time", SimpleNamespace(monotonic=lambda: 4, time=lambda: 4))
+    monkeypatch.setattr(processes.subprocess, "Popen", lambda *a, **kw: pytest.fail("late command"))
+    with pytest.raises(RuntimeError, match="deadline"):
+        run_budget_checks(fresh, "a" * 32, deadline=3)
