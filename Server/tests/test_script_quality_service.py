@@ -79,9 +79,8 @@ async def test_impact_binds_both_live_observations_to_retained_analysis(
     identity = "e" * 32
     current = {"source_token": "a" * 64, "project_id": "p"}
     service.jobs[identity] = SimpleNamespace(owner=target.scope.key, retained=True)
-    monkeypatch.setattr(
-        service.results, "read", lambda key, *args, **kwargs: current if key == identity else None
-    )
+    service.results.reserve(identity, target.scope.key)
+    service.results.complete(identity, target.scope.key, current)
     inspect = AsyncMock(return_value={"complete": True})
     monkeypatch.setattr(module, "inspect_script_impact", inspect)
     observations = 0
@@ -818,3 +817,35 @@ async def test_full_history_expires_before_admission(quality):
     send.return_value = {"success": True, "data": {"state": "queued"}}
     assert (await service.execute(None, "analyze", {"paths": ["Assets/B.cs"]}))["success"]
     assert not service.results.records and len(service.jobs) == 512
+
+
+@pytest.mark.asyncio
+async def test_impact_reads_only_retained_metadata(quality, monkeypatch):
+    import services.script_quality.impact as module
+    from services.script_quality.results import ResultRecord
+
+    service, target, send = quality
+    current = {"source_token": "a" * 64, "project_id": "p"}
+    for identity in ("e" * 32, "d" * 32):
+        service.jobs[identity] = SimpleNamespace(owner=target.scope.key, retained=True)
+        service.results.reserve(identity, target.scope.key)
+        service.results.complete(
+            identity,
+            target.scope.key,
+            {**current, "context_diagnostics": [{"message": "never read"}]},
+            baseline=True,
+        )
+    monkeypatch.setattr(
+        ResultRecord, "read_row", lambda *_: pytest.fail("Re-decoded unrelated diagnostics")
+    )
+    inspect = AsyncMock(return_value={"complete": True})
+    monkeypatch.setattr(module, "inspect_script_impact", inspect)
+    send.return_value = {
+        "success": True,
+        "source_freshness": {**current, "coverage": {"complete": True}},
+    }
+    response = await service.execute(
+        None, "impact", {"analysis_id": "e" * 32, "baseline_id": "d" * 32}
+    )
+    assert response["success"]
+    assert inspect.await_args.args[1:3] == (current, current)

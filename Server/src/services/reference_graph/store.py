@@ -1144,14 +1144,20 @@ class GraphStore:
                 anchor = row
                 if not row["admitted"]:
                     continue
+                provenance = json.loads(row["provenance"] or "{}")
+                stale = row["state"] != "ready" and row["provider"] != "manual"
+                # The SQL page already accounts for the source path. Never join
+                # a stale edge to the owner's new location after a move.
                 edges.append(
                     {
                         **json.loads(row["payload"]),
                         "id": row["id"],
                         "owner": row["owner"],
                         "provider": row["provider"],
-                        "provenance": json.loads(row["provenance"] or "{}"),
-                        "stale": row["state"] != "ready" and row["provider"] != "manual",
+                        "provenance": provenance,
+                        "source_path": provenance.get("path")
+                        or ("" if stale else row["source_path"] or ""),
+                        "stale": stale,
                         "target_exists": None if row["present"] is None else bool(row["present"]),
                     }
                 )

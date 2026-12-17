@@ -314,3 +314,129 @@ async def test_duplicate_edges_retain_confirmed_evidence_and_mark_truncation():
     for item in page["findings"]:
         assert item["member_evidence"][0]["name"] == "late"
         assert item["certainty"] == "confirmed_reference"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("history", [False, True])
+async def test_real_incoming_edge_reaches_native_asset_and_reports_member(tmp_path, history):
+    from services.reference_graph.store import Edge, GraphScope, GraphStore
+
+    store = GraphStore.open(tmp_path, GraphScope("user", "editor", "project"))
+    owner = "asset:" + "d" * 32
+    node = "asset:" + "b" * 32
+    path = "Assets/C.prefab"
+    generation = store.observe(owner, "unity", "snapshot", path=path)
+    assert store.publish(owner, "unity", generation, [Edge(node, "unity_dependency")])
+    page = graph_page()
+    page["data"].update(store.query(node, direction="incoming"))
+    assert len(page["data"]["edges"]) == 1
+    if history:
+        edges = page["data"]["edges"]
+        edges.append(
+            dict(
+                edges[0],
+                provider="runtime:test",
+                provenance={"historical_runtime": True},
+                id="past",
+            )
+        )
+
+    async def observe(params):
+        assert params["assets"] == [path]
+        return {
+            "success": True,
+            "data": {
+                "assets": [
+                    {
+                        "path": path,
+                        "members": [{"name": "count", "certainty": "confirmed_reference"}],
+                    }
+                ]
+            },
+        }
+
+    response = await inspect_script_impact(
+        None,
+        result("newCount"),
+        result(),
+        options={"analysis_id": "e" * 32},
+        owner=("u", "p"),
+        secret=b"test",
+        graph=SimpleNamespace(execute=AsyncMock(return_value=page)),
+        native=observe,
+    )
+    if history:
+        assert response["findings"][1]["certainty"] == "potential_reference"
+        assert not response["findings"][1]["member_evidence"]
+        assert "reference_source_unavailable" in response["coverage_gaps"]
+    assert response["complete"] is (not history)
+    assert response["findings"][0]["asset_path"] == path
+    assert response["findings"][0]["certainty"] == "confirmed_reference"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "excluded_by_collection_policy",
+        "serialized_observation_unavailable",
+        "member_limit",
+        "impact_page_limit",
+        None,
+    ],
+)
+async def test_last_page_retains_earlier_coverage_gaps(reason):
+    before, after = result(), result("other")
+    initial = graph_page(cursor="second")
+    if reason in {"excluded_by_collection_policy", "member_limit"}:
+        initial["data"].update(
+            excluded=reason == "excluded_by_collection_policy", edges=[], next_cursor=None
+        )
+        for payload in (before, after):
+            payload["selected_files"].append(
+                dict(payload["selected_files"][0], path="Assets/D.cs", guid="f" * 32)
+            )
+    if reason == "member_limit":
+        before["declarations"] = [
+            dict(before["declarations"][0], name=f"old{i}") for i in range(129)
+        ]
+        after["declarations"] = []
+    members = (
+        [{"name": "x" * 300, "certainty": "potential_reference"}] * 1800
+        if reason == "impact_page_limit"
+        else []
+    )
+    observation = {
+        "success": reason != "serialized_observation_unavailable",
+        "data": {"assets": [{"path": "Assets/C.prefab", "members": members}]},
+    }
+    graph = SimpleNamespace(
+        execute=AsyncMock(side_effect=[initial, graph_page(), graph_page(), graph_page()])
+    )
+    native = AsyncMock(
+        side_effect=[
+            observation,
+            {"success": True, "data": {"assets": [{"path": "Assets/C.prefab", "members": []}]}},
+        ]
+    )
+    opts = {"analysis_id": "e" * 32}
+
+    async def read():
+        return await inspect_script_impact(
+            None,
+            after,
+            before,
+            options=opts,
+            owner=("u", "p"),
+            secret=b"test",
+            graph=graph,
+            native=native,
+        )
+
+    first = await read()
+    assert first["next_cursor"] and not first["complete"]
+    opts["cursor"] = first["next_cursor"]
+    terminal = await read()
+    assert terminal["next_cursor"] is None
+    assert terminal["complete"] is (reason is None)
+    assert terminal["coverage_gaps"] == ([reason] if reason else [])

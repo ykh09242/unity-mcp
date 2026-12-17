@@ -149,7 +149,9 @@ async def inspect_script_impact(ctx, current, baseline, *, options, owner, secre
     if type(state.get("file")) is not int or not 0 <= state["file"] < len(files):
         raise ValueError("invalid_impact_cursor")
     file = files[state["file"]]
-    gaps = [] if delta["complete"] else ["change_comparison_unavailable"]
+    gaps = list(state.get("gaps", []))
+    if not delta["complete"]:
+        gaps.append("change_comparison_unavailable")
     changes = [row for row in delta["changes"] if row["path"] == file["path"]]
     expected_missing = state["file"] < len(missing)
     identity = None
@@ -209,17 +211,25 @@ async def inspect_script_impact(ctx, current, baseline, *, options, owner, secre
             or graph_status.get("catalog_pending")
         ):
             gaps.append("graph_coverage_incomplete")
+        if page.get("excluded"):
+            gaps.append("excluded_by_collection_policy")
         edges = page["edges"]
         if len(edges) > 10:
             raise ValueError("impact_page_limit")
-        assets = sorted(
-            {
-                edge["source_path"]
-                for edge in edges
-                if isinstance(edge.get("source_path"), str)
-                and edge["source_path"].startswith(("Assets/", "Packages/"))
-            }
-        )
+
+        def usable(edge):
+            path = edge.get("source_path")
+            return (
+                not edge.get("stale")
+                and not str(edge.get("provider", "")).startswith("runtime:")
+                and not (edge.get("provenance") or {}).get("historical_runtime")
+                and isinstance(path, str)
+                and path.startswith(("Assets/", "Packages/"))
+            )
+
+        assets = sorted({edge["source_path"] for edge in edges if usable(edge)})
+        if not all(map(usable, edges)):
+            gaps.append("reference_source_unavailable")
         observation = await native(
             {
                 "action": "impact",
@@ -240,8 +250,10 @@ async def inspect_script_impact(ctx, current, baseline, *, options, owner, secre
             gaps.append("serialized_observation_unavailable")
         gaps.extend(data.get("coverage_gaps", []))
         observed = {row["path"]: row for row in data.get("assets", [])}
+        if set(assets) - observed.keys() and observation.get("success") is True:
+            gaps.append("serialized_observation_incomplete")
         for edge in edges:
-            evidence = observed.get(edge.get("source_path"), {})
+            evidence = observed.get(edge.get("source_path"), {}) if usable(edge) else {}
             members = evidence.get("members", [])
             findings.append(
                 {
@@ -277,7 +289,13 @@ async def inspect_script_impact(ctx, current, baseline, *, options, owner, secre
     state["cursor"] = continuation
     if continuation is None:
         state["file"] += 1
-    next_cursor = _token(state, secret) if state["file"] < len(files) else None
+
+    def continuation_token():
+        if state["file"] == len(files):
+            return None
+        return _token({**state, "gaps": sorted(set(gaps))}, secret)
+
+    next_cursor = continuation_token()
     result = {
         "schema": "script_impact@1",
         "analysis_id": options["analysis_id"],
@@ -301,7 +319,9 @@ async def inspect_script_impact(ctx, current, baseline, *, options, owner, secre
         # Multiple edges can repeat the same asset evidence. Keep representative
         # confirmed observations on each edge and expose the loss of detail.
         result["complete"] = False
-        result["coverage_gaps"] = sorted(set(gaps) | {"impact_page_limit"})
+        gaps.append("impact_page_limit")
+        result["coverage_gaps"] = sorted(set(gaps))
+        result["next_cursor"] = next_cursor = continuation_token()
         evidence = [row["member_evidence"] for row in findings]
         for row in findings:
             row["member_evidence"] = []

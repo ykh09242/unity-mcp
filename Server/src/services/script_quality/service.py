@@ -140,12 +140,14 @@ class ScriptQualityService:
             from services.script_quality.impact import inspect_script_impact
             from services.reference_graph.store import RevisionConflict
 
-            current = self.results.read(job_id, owner)
+            record = self.results.record(job_id, owner)
+            current = record.metadata() if record is not None else None
             if current is None:
                 return self.error(
                     "analysis_expired_or_evicted", "Completed analysis evidence is required."
                 )
-            baseline = self.results.read(parsed.get("baseline_id"), owner, baseline=True)
+            prior = self.results.record(parsed.get("baseline_id"), owner, baseline=True)
+            baseline = prior.metadata() if prior is not None else None
             deadline = monotonic() + 30
 
             async def native(parameters):
