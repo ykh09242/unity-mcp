@@ -263,7 +263,11 @@ namespace MCPForUnityTests.Editor.Tools
             try
             {
                 if (!Application.isBatchMode)
-                    SceneView.lastActiveSceneView?.Focus();
+                {
+                    var view = SceneView.lastActiveSceneView;
+                    if (view != null)
+                        view.Focus();
+                }
                 var before = EditorWindow.focusedWindow;
                 var result = JObject.FromObject(
                     ManageScene.HandleCommand(

@@ -121,7 +121,8 @@ public static class LiveWorld
                 return JObject.FromObject(new { light.range, light.intensity });
             case MeshRenderer renderer:
                 var material = renderer.sharedMaterial;
-                return JObject.FromObject(new { material = material?.name, shader = material?.shader?.name });
+                var shader = material != null ? material.shader : null;
+                return JObject.FromObject(new { material = material != null ? material.name : null, shader = shader != null ? shader.name : null });
             case AudioSource source:
                 return JObject.FromObject(new { source.volume, source.pitch });
             case ParticleSystem ps:

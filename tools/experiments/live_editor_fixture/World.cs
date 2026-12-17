@@ -225,7 +225,9 @@ public static class LiveWorld
         AssetDatabase.CreateFolder("Assets", "Audio");
         File.Copy(Path.Combine(control, "tone" + Path.GetExtension(name)), clip);
         AssetDatabase.ImportAsset(clip, ImportAssetOptions.ForceSynchronousImport);
-        var imp = AssetImporter.GetAtPath(clip) as AudioImporter ?? throw new IOException("No audio importer.");
+        var imp = AssetImporter.GetAtPath(clip) as AudioImporter;
+        if (imp == null)
+            throw new IOException("No audio importer.");
         var settings = imp.defaultSampleSettings;
         settings.quality = .45f;
         if (write || variant % 2 == 0)
@@ -282,7 +284,8 @@ public static class LiveWorld
         };
         File.WriteAllText(InputPath, JsonConvert.SerializeObject(doc, Formatting.Indented) + "\n", Utf8);
         AssetDatabase.ImportAsset(InputPath, ImportAssetOptions.ForceSynchronousImport);
-        if (AssetDatabase.LoadMainAssetAtPath(InputPath)?.GetType().Name != "InputActionAsset")
+        var imported = AssetDatabase.LoadMainAssetAtPath(InputPath);
+        if (imported == null || imported.GetType().Name != "InputActionAsset")
             throw new IOException("Input System importer unavailable.");
     }
 
@@ -309,6 +312,7 @@ public static class LiveWorld
 
     private static JObject Snapshot()
     {
+        var active = Selection.activeObject;
         var scenes = Enumerable.Range(0, SceneManager.sceneCount).Select(SceneManager.GetSceneAt).Where(s => s.isLoaded).ToArray();
         var state = new JObject
         {
@@ -324,7 +328,7 @@ public static class LiveWorld
             ),
             ["sceneCollateral"] = SceneDigest(scenes),
             ["assetCollateral"] = AssetDigest(),
-            ["selection"] = Selection.activeObject?.name ?? "",
+            ["selection"] = active != null ? active.name : "",
             ["frameDebuggerWindows"] = Resources.FindObjectsOfTypeAll<EditorWindow>().Count(w => w.GetType().Name == "FrameDebuggerWindow"),
             ["playMode"] = EditorApplication.isPlayingOrWillChangePlaymode,
             ["configDigest"] = ImmutableState(),
@@ -341,7 +345,8 @@ public static class LiveWorld
         {
             var agents = scenes.SelectMany(s => s.GetRootGameObjects()).SelectMany(o => o.GetComponentsInChildren<NavMeshAgent>(true)).ToArray();
             state["agentNames"] = new JArray(agents.Select(a => a.name).OrderBy(n => n, StringComparer.Ordinal));
-            var a = Selection.activeGameObject?.GetComponent<NavMeshAgent>();
+            var selected = Selection.activeGameObject;
+            var a = selected != null ? selected.GetComponent<NavMeshAgent>() : null;
             if (a != null)
                 state["selectedAgent"] = JObject.FromObject(
                     new
@@ -370,7 +375,8 @@ public static class LiveWorld
         }
         else if (task == "lookout_fov")
         {
-            var cam = GameObject.Find("Lookout")?.GetComponent<Camera>();
+            var lookout = GameObject.Find("Lookout");
+            var cam = lookout != null ? lookout.GetComponent<Camera>() : null;
             if (cam != null)
             {
                 state["cameraFov"] = cam.fieldOfView;
@@ -380,7 +386,8 @@ public static class LiveWorld
         else if (task == "gate_sensor_trigger")
         {
             state["gateObserverVersion"] = 2;
-            var box = GameObject.Find("GateSensor")?.GetComponent<BoxCollider>();
+            var sensor = GameObject.Find("GateSensor");
+            var box = sensor != null ? sensor.GetComponent<BoxCollider>() : null;
             if (box != null)
             {
                 var sharedMaterial = box.sharedMaterial;
@@ -479,13 +486,15 @@ public static class LiveWorld
     {
         var rows = new List<string>();
         var paths = Directory.GetFiles("Assets", "*", SearchOption.AllDirectories).Select(p => p.Replace('\\', '/')).OrderBy(p => p, StringComparer.Ordinal);
+        var sensor = task == "gate_sensor_trigger" ? GameObject.Find("GateSensor") : null;
+        string sensorScene = sensor != null ? sensor.scene.path : null;
         foreach (string path in paths)
         {
             if (
                 task == "restore_clip_inheritance" && path == clip + ".meta"
                 || task == "author_two_control_maps" && path == InputPath
                 || task == "fill_surface_gap" && path == TerrainPath
-                || task == "gate_sensor_trigger" && path == GameObject.Find("GateSensor")?.scene.path
+                || path == sensorScene
             )
                 continue;
             rows.Add(path + ":" + Hash(File.ReadAllBytes(path)));
@@ -495,7 +504,9 @@ public static class LiveWorld
 
     private static void AudioSnapshot(JObject state)
     {
-        var imp = AssetImporter.GetAtPath(clip) as AudioImporter ?? throw new IOException("Target audio asset missing.");
+        var imp = AssetImporter.GetAtPath(clip) as AudioImporter;
+        if (imp == null)
+            throw new IOException("Target audio asset missing.");
         state["audioPath"] = clip;
         state["audioPlatform"] = platform;
         state["audioOverride"] = imp.ContainsSampleSettingsOverride(platform);
