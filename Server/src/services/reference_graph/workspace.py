@@ -15,7 +15,7 @@ import weakref
 from services.reference_graph.analysis import Analysis, Catalog, CatalogLookups
 from services.reference_graph import serialized_documents, summary_clocks
 from services.reference_graph import catalog_delta, document_delta, external_changes, reclamation
-from services.reference_graph.external import _excluded, _pattern
+from services.reference_graph.external import _excluded, _pattern, _relative
 from services.reference_graph.ignore import GitIgnoreRules
 from services.reference_graph.response_budget import PageBudget, bounded_rows
 from services.reference_graph.storage_budget import file_lock
@@ -302,7 +302,7 @@ class GraphWorkspace:
         return receipts
 
     def require_restart_policy(self) -> None:
-        if self.restart_policy_pending and self.state("restart_policy_pending"):
+        if self.state("restart_policy_pending", False):
             raise RevisionConflict(self.RESTART_POLICY_HINT)
 
     def queries(self):
@@ -359,6 +359,25 @@ class GraphWorkspace:
             "INSERT INTO graph_state VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             (key, _json(value)),
         )
+
+    @staticmethod
+    def _policy_missing(connection) -> bool:
+        # A separate key distinguishes a lost restriction/choice from a
+        # never-configured or legacy scope. Both records commit together.
+        return bool(
+            connection.execute(
+                "SELECT EXISTS(SELECT 1 FROM graph_state WHERE key='policy_expected') "
+                "AND NOT EXISTS(SELECT 1 FROM graph_state WHERE key='policy')"
+            ).fetchone()[0]
+        )
+
+    @classmethod
+    def _record_policy(cls, connection, value):
+        cls._set(connection, "policy_expected", 0 if value is None else value["version"])
+        if value is None:
+            cls._set(connection, "restart_policy_pending", True)
+        else:
+            cls._set(connection, "policy", value)
 
     def state(self, key: str, fallback=None, *, bounded: bool = False):
         with self.store._connect() as connection:
@@ -597,11 +616,16 @@ class GraphWorkspace:
 
     def admitted(self, path: str) -> bool:
         with self.store._connect() as connection:
+            if self._state(connection, "restart_policy_pending", False):
+                raise RevisionConflict(self.RESTART_POLICY_HINT)
             return self._admission(connection)(path)
 
     def admission(self, *, with_token=False):
         """Capture one compiled policy for a bounded request or reconciliation batch."""
         with self.store._connect() as connection:
+            # The token carries the same gate in its existing snapshot query.
+            if not with_token and self._state(connection, "restart_policy_pending", False):
+                raise RevisionConflict(self.RESTART_POLICY_HINT)
             return self._admission(connection, with_token=with_token)
 
     @staticmethod
@@ -610,7 +634,8 @@ class GraphWorkspace:
             connection.execute(
                 "SELECT coalesce((SELECT json_extract(value,'$.version') FROM graph_state WHERE key='policy'),0),"
                 "(SELECT json_extract(value,'$') FROM graph_state WHERE key='ignore_key'),revision,"
-                "coalesce((SELECT CAST(value AS INTEGER) FROM graph_state WHERE key='probe_admission_generation'),0),ready "
+                "coalesce((SELECT CAST(value AS INTEGER) FROM graph_state WHERE key='probe_admission_generation'),0),"
+                "ready AND NOT EXISTS(SELECT 1 FROM graph_state WHERE key='restart_policy_pending' AND value='true') "
                 "FROM graph_admission WHERE id=1"
             ).fetchone()
         )
@@ -956,9 +981,10 @@ class GraphWorkspace:
                 raise RevisionConflict("Reference collection policy is in use; retry") from error
             yield
 
-    def _set_policy(
-        self, policy: dict, *, expected_version: int, _rebuild: bool = False
-    ) -> tuple[int, bool]:
+    @staticmethod
+    def _policy_patterns(policy: dict) -> list[str]:
+        if not isinstance(policy, dict):
+            raise InvalidGraphRequest("Expected a policy object")
         patterns = policy.get("exclude", [])
         if (
             set(policy) - {"exclude", "respect_gitignore"}
@@ -969,9 +995,18 @@ class GraphWorkspace:
             raise InvalidGraphRequest("Policy accepts an exclude pattern list")
         try:
             for pattern in patterns:
-                _pattern(pattern)
+                # Use the glob parser's grammar without allocating a token per
+                # character just to validate a submitted or inherited policy.
+                _relative(pattern, pattern=True)
+                pattern.encode("utf-8")
         except ValueError as error:
             raise InvalidGraphRequest(str(error)) from error
+        return patterns
+
+    def _set_policy(
+        self, policy: dict, *, expected_version: int, _rebuild: bool = False
+    ) -> tuple[int, bool]:
+        patterns = self._policy_patterns(policy)
         replacement = {
             "version": expected_version + 1,
             "exclude": patterns,
@@ -986,6 +1021,12 @@ class GraphWorkspace:
             ).fetchone()
             if current != expected_version:
                 raise RevisionConflict("Graph policy changed")
+            # Repair uses the public absent-row CAS (zero), but must never
+            # reuse a revision another Editor has already acknowledged.
+            if not authored:
+                previous = self._state(connection, "policy_expected", 0, bounded=True)
+                if type(previous) is int and previous > 0:
+                    replacement["version"] = previous + 1
             # Apply the same raw JSON row admission as every bounded policy read
             # before changing authored state or retiring collection ownership.
             PageBudget().require(
@@ -1005,12 +1046,19 @@ class GraphWorkspace:
             if not _rebuild:
                 connection.execute("DELETE FROM graph_state WHERE key='restart_policy_pending'")
                 if identical:
+                    if self._state(connection, "policy_expected", bounded=True) is None:
+                        self._set(connection, "policy_expected", current)
                     return current, False
-                if not authored and not patterns and replacement["respect_gitignore"]:
-                    self._set(connection, "policy", replacement)
+                if (
+                    not authored
+                    and not patterns
+                    and replacement["respect_gitignore"]
+                    and not self._policy_missing(connection)
+                ):
+                    self._record_policy(connection, replacement)
                     return expected_version + 1, False
             guard.enter_context(self.requested_page_guard())
-            self._set(connection, "policy", replacement)
+            self._record_policy(connection, replacement)
             if _rebuild:
                 connection.execute("DELETE FROM graph_state WHERE key='restart_from'")
             # Retire the old worker before clearing its inputs. It cannot renew
@@ -1022,7 +1070,7 @@ class GraphWorkspace:
             connection.execute(
                 "UPDATE graph_admission SET revision=(SELECT revision FROM graph_meta),ready=0 WHERE id=1"
             )
-            return expected_version + 1, True
+            return replacement["version"], True
 
     def rebuild(self) -> None:
         policy = self.policy()

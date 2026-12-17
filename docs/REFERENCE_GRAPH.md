@@ -277,6 +277,15 @@ and `set_policy` remain available. Explicit policy recovery does not mark graph
 admission complete. Prior files are preserved, and failures opening the current
 scope still propagate.
 
+A prior Editor can supersede an exclusion only for the exact policy revision
+it saw. Reopening an intact older database records its last policy version.
+If a recorded policy later disappears, open `status` or `policy` and check
+`policy_choice_required`. Restore the intended rules with `set_policy` and
+`expected_version=0` when the row is missing. Use the version returned by
+the server for later edits. Repair can advance past an earlier version that
+another Editor already acknowledged. The version record cannot reconstruct a
+policy lost before the first upgrade.
+
 `watch` with `enabled:false` stops the current server's watcher. The next graph
 operation can activate it again; this is not a project-wide disable switch.
 Server shutdown joins background work and closes owned handles. A crashed server

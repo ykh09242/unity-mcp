@@ -1,7 +1,9 @@
 """Reuse verified native inputs without transferring process-owned graph state."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
+from typing import NamedTuple
+import json
 import re
 import sqlite3
 
@@ -20,25 +22,153 @@ def _readonly(path: Path) -> str:
     return path.absolute().as_uri() + "?mode=ro"
 
 
+def _prior_identity(db, scope: GraphScope, key: str) -> GraphScope | None:
+    # Only legacy databases without editor_identity may use the status record.
+    # Never combine fields from two different sources to establish ownership.
+    rows = bounded_rows(
+        db,
+        "SELECT m.scope=? AS matches, i.key, "
+        "CASE WHEN i.key IS NULL THEN json_extract(p.value,'$.editor.instance_id') "
+        "ELSE json_extract(i.value,'$.instance_id') END AS instance, "
+        "CASE WHEN i.key IS NULL THEN json_extract(p.value,'$.editor.project_id') "
+        "ELSE json_extract(i.value,'$.project_id') END AS project "
+        "FROM graph_meta m LEFT JOIN graph_state i ON i.key='editor_identity' "
+        "LEFT JOIN graph_state p ON p.key='progress' LIMIT 2",
+        (key,),
+        encoded_strings=("instance", "project"),
+    ).fetchall()
+    if len(rows) != 1 or rows[0][0] != 1:
+        raise ValueError("Prior reference graph identity is unavailable")
+    _, authored, instance, project, _ = rows[0]
+    if authored is None and (not instance or not project):
+        return None
+    previous = GraphScope(scope.user_id, instance, project)
+    if previous.key != key:
+        raise ValueError("Reference graph identity does not match")
+    return previous
+
+
+class _Policy(NamedTuple):
+    key: str
+    raw: str | None
+    version: int
+    patterns: list[str]
+
+
+def _prior_policy(db, key: str, cached: _Policy | None = None) -> _Policy:
+    row = bounded_rows(db, "SELECT value AS payload FROM graph_state WHERE key='policy'").fetchone()
+    if row is None:
+        return _Policy(key, None, 0, [])
+    PageBudget().require(row)
+    raw = row[0]
+    # Consecutive Editors often carry the same large inherited policy.
+    # Reuse validation only for byte-for-byte identical stored JSON.
+    if cached is not None and raw == cached.raw:
+        return _Policy(key, raw, cached.version, cached.patterns)
+    policy = json.loads(raw)
+    if not isinstance(policy, dict) or "exclude" not in policy:
+        raise ValueError("Invalid prior reference graph policy")
+    version = policy.pop("version", None)
+    if type(version) is not int or version < 0:
+        raise ValueError("Invalid prior reference graph policy version")
+    return _Policy(key, raw, version, GraphWorkspace._policy_patterns(policy))
+
+
+def _prior_history(db, key: str) -> tuple[bool, dict[str, int], str | None]:
+    history = {}
+    for row in bounded_rows(
+        db,
+        "SELECT key,value AS payload FROM graph_state WHERE key IN "
+        "('restart_policy_pending','restart_policy_inputs','restart_from')",
+    ):
+        PageBudget().require(row)
+        history[row[0]] = json.loads(row[1])
+    pending = history.get("restart_policy_pending", False)
+    inputs = history.get("restart_policy_inputs", {})
+    earlier = history.get("restart_from")
+    if (
+        type(pending) is not bool
+        or not isinstance(inputs, dict)
+        or any(
+            not re.fullmatch("[a-f0-9]{64}", ancestor)
+            or ancestor == key
+            or type(seen) is not int
+            or seen < -1
+            for ancestor, seen in inputs.items()
+        )
+        or (earlier is not None and (not isinstance(earlier, str) or not earlier.strip()))
+    ):
+        raise ValueError("Invalid prior reference graph restart history")
+    if earlier:
+        earlier.encode("utf-8")
+    return pending, inputs, earlier
+
+
+@contextmanager
+def _prior_snapshot(path, scope, key):
+    path.lstat()
+    with closing(sqlite3.connect(_readonly(path), uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        if db.execute("PRAGMA application_id").fetchone()[0] != GraphStore.APPLICATION_ID:
+            raise ValueError("Prior reference graph ownership is unavailable")
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_state'"
+        ).fetchone():
+            raise ValueError("Prior reference graph policy metadata is unavailable")
+        yield db, _prior_identity(db, scope, key)
+
+
+def _merge_exclusions(store, active, versions, cached):
+    # Retain only one candidate list during discovery. Usually it is the
+    # latest and only active policy. Recheck other independent contributors
+    # under a fresh snapshot instead of retaining one owner set per pattern.
+    unique = set()
+    retained = 0
+    capacity = PageBudget().capacity
+    for key in sorted(active):
+        if cached and cached.key == key:
+            patterns = cached.patterns
+        else:
+            path = store.path.with_name(key + ".sqlite")
+            try:
+                with _prior_snapshot(path, store.scope, key) as (db, previous):
+                    policy = _prior_policy(db, key, cached)
+                    patterns = policy.patterns
+                    if (
+                        not previous
+                        or previous.project_id != store.scope.project_id
+                        or policy.version != versions[key]
+                    ):
+                        return None
+            except (OSError, ValueError, RecursionError, sqlite3.DatabaseError):
+                return None
+        for pattern in patterns:
+            if pattern not in unique:
+                retained += len(_json(pattern).encode("utf-8")) + 1
+                if retained > capacity:
+                    return None
+                unique.add(pattern)
+    return sorted(unique)
+
+
 def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, dict[str, int]]:
     scope = store.scope
     donor = None
-    # A ledger reconstructed from files need not reflect publication order.
-    # Keep each pattern only once, attributed to its contributing scopes.
-    exclusions: dict[str, set[str]] = {}
+    restricted: set[str] = set()
     unresolved: set[str] = set()
-    retained_bytes = 0
+    cached = None
     versions: dict[str, int] = {}
-    covered: dict[str, int] = {}
-    missing: set[str] = set()
-    acknowledged_missing: set[str] = set()
-    uncertain = False
+    # Keep the newest independent policy decisions, not the newest ledger
+    # row. Acknowledgements describe what each Editor actually observed.
+    histories: dict[str, dict[str, int]] = {}
+    observed: set[tuple[str, int]] = set()
     candidates, unclaimed = store._budget.previous_files(scope.project_id)
+    possible = {name[:-7] for name in candidates + unclaimed}
     # An unclaimed pre-ledger DB may hold restrictions. Treat its opaque identity
     # like a missing candidate until an explicit policy acknowledges it.
     for name in unclaimed:
         if re.fullmatch(r"[a-f0-9]{64}\.sqlite", name):
-            missing.add(name[:-7])
             versions[name[:-7]] = -1
     for name in candidates:
         if not re.fullmatch(r"[a-f0-9]{64}\.sqlite", name):
@@ -46,108 +176,74 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, dict[str
         path = store.path.with_name(name)
         key = name[:-7]
         try:
-            path.lstat()
-            # Before the new Editor owns an explicit policy, an unreadable
-            # candidate cannot safely be treated as a permissive or absent one.
-            with closing(sqlite3.connect(_readonly(path), uri=True)) as db:
-                db.row_factory = sqlite3.Row
-                db.execute("BEGIN")
-                if db.execute("PRAGMA application_id").fetchone()[0] != GraphStore.APPLICATION_ID:
-                    raise ValueError("Prior reference graph ownership is unavailable")
-                if not db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_state'"
-                ).fetchone():
-                    raise ValueError("Prior reference graph policy metadata is unavailable")
-                # Recover the legacy Editor ID from its native status and
-                # independently reproduce the authenticated filename and DB ID.
-                identity = db.execute(
-                    "SELECT m.scope,coalesce(json_extract(i.value,'$.instance_id'),"
-                    "json_extract(p.value,'$.editor.instance_id')),coalesce("
-                    "json_extract(i.value,'$.project_id'),json_extract(p.value,'$.editor.project_id')) "
-                    "FROM graph_meta m LEFT JOIN graph_state i ON i.key='editor_identity' "
-                    "LEFT JOIN graph_state p ON p.key='progress'"
-                ).fetchone()
-                if identity is None:
-                    raise ValueError("Prior reference graph identity is unavailable")
-                # "default" is the native fallback when the physical project path
-                # could not be identified. Two such values cannot establish a match.
-                identified = scope.project_id != "default" and identity[2] not in (
-                    None,
-                    "",
-                    "default",
-                )
-                if identified and identity[2] != scope.project_id:
+            with _prior_snapshot(path, scope, key) as (db, previous):
+                # A claimed foreign project can only be skipped after both
+                # the database and filename have authenticated that claim.
+                identified = previous and "default" not in (previous.project_id, scope.project_id)
+                if identified and previous.project_id != scope.project_id:
                     continue
-                version, restricted = db.execute(
-                    "SELECT coalesce(json_extract(value,'$.version'),0),json_array_length(value,'$.exclude')>0 "
-                    "FROM graph_state WHERE key='policy'"
-                ).fetchone() or (0, False)
-                if not identified or not identity[1]:
-                    if restricted:
+                policy = _prior_policy(db, key, cached)
+                version, patterns = policy.version, policy.patterns
+                lost = version == 0 and GraphWorkspace._policy_missing(db)
+                if lost and GraphWorkspace._state(db, "policy_expected", bounded=True) != 0:
+                    # A lost authored row is neither an unconfigured scope
+                    # nor a version-zero choice another Editor can supersede.
+                    raise ValueError("Prior reference graph policy is missing")
+                if not identified:
+                    if patterns:
                         versions[key] = version
                         unresolved.add(key)
                     continue
-                previous = GraphScope(scope.user_id, identity[1], scope.project_id)
-                if previous.key != identity[0] or previous.key != key:
-                    raise ValueError("Reference graph identity does not match")
+                # Read the entire candidate before letting it acknowledge any
+                # other scope. A damaged tail cannot supersede valid restrictions.
+                pending, inputs, earlier = _prior_history(db, key)
+                pending = pending or lost
+                candidate = previous.instance_id
+                if (
+                    donor is None
+                    and not pending
+                    and earlier
+                    and not db.execute(
+                        "SELECT 1 FROM graph_assets WHERE dirty=0 LIMIT 1"
+                    ).fetchone()
+                ):
+                    candidate = earlier
                 versions[key] = version
-                pending = GraphWorkspace._state(db, "restart_policy_pending", False)
-                if not pending:
-                    # Only versions explicitly incorporated by a newer resolved
-                    # scope can be superseded. Later edits in a still-live Editor
-                    # contribute their restrictions to the next Editor as well.
-                    for ancestor, seen in GraphWorkspace._state(
-                        db, "restart_policy_inputs", {}
-                    ).items():
-                        # Earlier records cannot acknowledge a later disappearance
-                        # or conceal a policy restored after an acknowledged absence.
-                        if seen == -1 and ancestor not in covered:
-                            acknowledged_missing.add(ancestor)
-                        elif seen >= 0 and ancestor not in acknowledged_missing:
-                            covered[ancestor] = max(covered.get(ancestor, -1), seen)
-                if covered.get(key, -1) < version:
-                    if pending:
-                        unresolved.add(key)
-                    if restricted and not uncertain:
-                        try:
-                            policy = GraphWorkspace._state(db, "policy", bounded=True)
-                        except GraphResponseTooLarge:
-                            unresolved.add(key)
-                        else:
-                            for pattern in policy["exclude"]:
-                                if pattern not in exclusions:
-                                    exclusions[pattern] = set()
-                                    retained_bytes += len(_json(pattern).encode("utf-8")) + 1
-                                    if retained_bytes > PageBudget().capacity:
-                                        uncertain = True
-                                        break
-                                exclusions[pattern].add(key)
+                # A scope with no policy row (version zero) has no independent
+                # authority to drop exclusions or resolve a missing candidate.
+                if not pending and version > 0:
+                    for ancestor, seen in inputs.items():
+                        if ancestor not in possible or seen < 0:
+                            continue
+                        observed.add((ancestor, seen))
+                        if versions.get(ancestor) == seen:
+                            histories.pop(ancestor, None)
+                    if (key, version) not in observed:
+                        histories[key] = {k: v for k, v in inputs.items() if k in possible}
+                if pending:
+                    unresolved.add(key)
+                if patterns:
+                    restricted.add(key)
+                    if cached is None:
+                        cached = policy
                 if donor is None and not pending:
-                    earlier = GraphWorkspace._state(db, "restart_from")
-                    if (
-                        earlier
-                        and not db.execute(
-                            "SELECT 1 FROM graph_assets WHERE dirty=0 LIMIT 1"
-                        ).fetchone()
-                    ):
-                        donor = earlier
-                    else:
-                        donor = previous.instance_id
-        except (OSError, ValueError, sqlite3.DatabaseError):
+                    donor = candidate
+        except (OSError, ValueError, RecursionError, sqlite3.DatabaseError):
             # Unknown prior policy must remain repairable without treating the
             # damaged candidate as permission to collect. Preserve its bytes.
             versions[key] = -1
-            missing.add(key)
-    active = {
-        key for key, version in versions.items() if version >= 0 and covered.get(key, -1) < version
-    }
+    # Independent current decisions must agree on the exact revision. An
+    # acknowledgement of absence (-1) cannot mask a restored or later edit.
+    covered: dict[str, int | None] = {}
+    for history in histories.values():
+        for ancestor, seen in history.items():
+            covered[ancestor] = seen if covered.get(ancestor, seen) == seen else None
+    active = {key for key, version in versions.items() if covered.get(key) != version}
     return (
         donor,
         None
-        if uncertain or unresolved & active or missing - acknowledged_missing
-        else sorted(
-            pattern for pattern, owners in exclusions.items() if not owners.isdisjoint(active)
-        ),
+        if unresolved & active or any(versions[key] == -1 for key in active)
+        else _merge_exclusions(store, active & restricted, versions, cached),
         versions,
     )
 
@@ -159,19 +255,48 @@ def _pristine(db):
     ).fetchone()
 
 
+def _resume(workspace, db, *, writable=False):
+    identified = workspace._state(db, "editor_identity") is not None
+    if not identified and not writable:
+        return False
+    pending = workspace._state(db, "restart_policy_pending", False)
+    # Backfill while the original policy still exists. Select only its
+    # version so even an oversized legacy policy remains replaceable.
+    if not db.execute("SELECT 1 FROM graph_state WHERE key='policy_expected'").fetchone():
+        version = db.execute(
+            "SELECT json_extract(value,'$.version') FROM graph_state WHERE key='policy' "
+            "AND json_type(value,'$.version')='integer'"
+        ).fetchone()
+        if version or pending is True:
+            if not writable:
+                return False
+            workspace._set(db, "policy_expected", version[0] if version else 0)
+    if pending is not True and (pending is not False or workspace._policy_missing(db)):
+        # Repair the persisted gate under the writer lock. Service readers
+        # and a replacement worker must observe the same decision as open().
+        if not writable:
+            return False
+        workspace._set(db, "restart_policy_pending", True)
+        db.execute("UPDATE graph_admission SET ready=0 WHERE id=1")
+        pending = True
+    workspace.restart_policy_pending = pending
+    if not identified:
+        # The first upgrade of a progress-only workspace must commit its
+        # existing policy marker and its Editor identity in one transaction.
+        return False
+    workspace.store._budget.identify_project(workspace.store.scope.project_id)
+    return True
+
+
 def open_workspace(root: Path, scope: GraphScope) -> GraphWorkspace:
     workspace = GraphWorkspace(GraphStore.open(root, scope))
     with workspace.store._connect() as db:
-        if workspace._state(db, "editor_identity") is not None:
-            workspace.restart_policy_pending = workspace._state(db, "restart_policy_pending", False)
-            workspace.store._budget.identify_project(scope.project_id)
+        if _resume(workspace, db):
             return workspace
         fresh = _pristine(db)
     previous = _previous(workspace.store) if fresh else None
     with workspace.store._connect(write=True) as db:
-        if workspace._state(db, "editor_identity") is not None:
-            workspace.restart_policy_pending = workspace._state(db, "restart_policy_pending", False)
-            workspace.store._budget.identify_project(scope.project_id)
+        if _resume(workspace, db, writable=True):
             return workspace
         # An existing Editor retains its own policy and its collection history.
         if previous and previous[2] and _pristine(db):
@@ -187,10 +312,10 @@ def open_workspace(root: Path, scope: GraphScope) -> GraphWorkspace:
                 except GraphResponseTooLarge:
                     exclusions = None
             if exclusions is None:
-                workspace._set(db, "restart_policy_pending", True)
+                workspace._record_policy(db, None)
                 workspace.restart_policy_pending = True
             elif exclusions:
-                workspace._set(db, "policy", policy)
+                workspace._record_policy(db, policy)
             db.execute("UPDATE graph_admission SET ready=0 WHERE id=1")
         workspace._set(
             db,

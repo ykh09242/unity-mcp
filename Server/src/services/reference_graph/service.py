@@ -437,7 +437,10 @@ class ReferenceGraphService:
     async def resolve(self, ctx, action: str, *, combined: bool = False) -> tuple[Entry, dict]:
         with self._resolving_request():
             entry, status = await self._resolve(ctx, action, combined=combined)
-            if entry.workspace.restart_policy_pending and action not in {
+            # Cached queries verify the persisted gate inside their existing
+            # SQLite snapshot. Avoid opening an additional graph connection.
+            deferred = combined and action == "query" and not entry.workspace.restart_policy_pending
+            if not deferred and action not in {
                 "status",
                 "policy",
                 "set_policy",
@@ -1389,6 +1392,8 @@ class ReferenceGraphService:
         undelivered: list,
     ) -> dict:
         workspace, store = entry.workspace, entry.workspace.store
+        # These actions bypass resolve's normal collection gate.
+        check_choice = action in {"status", "policy", "import_config"}
         if action == "import_config":
             from services.reference_graph.operations import import_action
 
@@ -1398,7 +1403,7 @@ class ReferenceGraphService:
         # bounded admission checks resume below after the write has succeeded.
         replacing_policy = action == "set_policy"
         policy_choice_required = (
-            workspace.restart_policy_pending
+            check_choice
             and not replacing_policy
             and await drained_thread(workspace.state, "restart_policy_pending", False)
         )
@@ -1479,6 +1484,8 @@ class ReferenceGraphService:
 
         def admission_snapshot():
             with store.read_snapshot():
+                if cached_query:
+                    workspace.require_restart_policy()
                 current = workspace.ignore_current(editor, bounded=True)
                 fallback, version, opening, known = False, None, None, None
                 # A cached page can join this read if no native proof is needed between them.

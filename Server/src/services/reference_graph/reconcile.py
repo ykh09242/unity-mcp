@@ -423,8 +423,8 @@ class Reconciler:
 
     async def _run_reconcile(self, *, force_external: bool, external_mode: str) -> bool:
         self._import_fence = None
-        if self.workspace.restart_policy_pending:
-            await drained_thread(self.workspace.require_restart_policy)
+        # Another server can recover a missing policy after this worker opened.
+        await drained_thread(self.workspace.require_restart_policy)
         status = await self.collect("status")
         previous = self.progress.copy()
         # Keep the published checkpoint while checking an unchanged Editor.

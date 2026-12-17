@@ -185,13 +185,19 @@ async def test_partial_cache_requires_positive_owner_and_policy_proofs(tmp_path,
     assert {e["target"] for e in new.store.query(stable)["edges"]} == {target}
 
 
-def test_policy_frontier_preserves_unincorporated_edits_and_later_explicit_repair(tmp_path):
+@pytest.mark.parametrize("future_version", [False, True])
+def test_policy_frontier_preserves_unincorporated_edits_and_later_explicit_repair(
+    tmp_path, future_version
+):
     def scope(instance):
         return open_workspace(tmp_path, GraphScope("alice", instance, "project"))
 
     a, b = scope("first"), scope("second")
     a.set_policy({"exclude": ["Assets/A/**"]}, expected_version=0)
     b.set_policy({"exclude": ["Assets/B/**"]}, expected_version=0)
+    if future_version:
+        with b.store._connect(write=True) as db:
+            b._set(db, "restart_policy_inputs", {a.store.scope.key: 2})
     c = scope("third")
     assert c.policy()["exclude"] == ["Assets/A/**", "Assets/B/**"]
     c.set_policy({"exclude": ["Assets/B/**"]}, expected_version=1)
@@ -278,8 +284,9 @@ def test_corrupt_foreign_project_isolated_without_losing_recovery(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["unreadable", "project_id", "policy"])
 async def test_corrupt_prior_policy_keeps_status_and_policy_recovery_available(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, damage
 ):
     from services.reference_graph.service import local_user, ReferenceGraphService
     from tests.test_reference_graph_service import Context, Sender
@@ -287,7 +294,18 @@ async def test_corrupt_prior_policy_keeps_status_and_policy_recovery_available(
     sender = Sender()
     native = await sender("one", {"action": "status"})
     old = open_workspace(tmp_path, GraphScope(local_user(), "old", native["project_id"]))
-    old.store.path.write_bytes(b"damaged prior fixture")
+    old.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
+    if damage == "unreadable":
+        old.store.path.write_bytes(b"damaged prior fixture")
+    else:
+        key, field = (
+            ("editor_identity", "project_id") if damage == "project_id" else ("policy", "exclude")
+        )
+        with closing(sqlite3.connect(old.store.path)) as db, db:
+            db.execute(
+                "UPDATE graph_state SET value=json_set(value, ?, 'invalid') WHERE key=?",
+                ("$." + field, key),
+            )
     service = ReferenceGraphService(tmp_path, send=sender)
     monkeypatch.setattr(service, "start", lambda *_args, **_kwargs: None)
     ctx = Context(service)
@@ -303,6 +321,11 @@ async def test_corrupt_prior_policy_keeps_status_and_policy_recovery_available(
         assert not result["data"]["graph_status"]["current"]
     finally:
         await service.aclose()
+    following = open_workspace(
+        tmp_path, GraphScope(local_user(), "following", native["project_id"])
+    )
+    following.require_restart_policy()
+    assert following.policy()["exclude"] == []
 
 
 @pytest.mark.asyncio
@@ -484,7 +507,10 @@ def test_unresolved_intermediate_session_does_not_block_a_proven_distinct_projec
     assert distinct.policy()["exclude"] == []
 
 
-def test_missing_policy_requires_explicit_repair_and_restored_policy_is_reconsidered(tmp_path):
+@pytest.mark.parametrize("reordered", [False, True])
+def test_missing_policy_requires_explicit_repair_and_restored_policy_is_reconsidered(
+    tmp_path, reordered
+):
     def scope(instance):
         return open_workspace(tmp_path, GraphScope("alice", instance, "project"))
 
@@ -510,6 +536,9 @@ def test_missing_policy_requires_explicit_repair_and_restored_policy_is_reconsid
     restored = scope("fifth")
     restored.require_restart_policy()
     assert restored.policy()["exclude"] == ["Assets/Restricted/**"]
+    if reordered:
+        with closing(sqlite3.connect(tmp_path / ".storage.sqlite")) as db, db:
+            db.execute("UPDATE scopes SET rowid=100 WHERE name=?", (unresolved.store.path.name,))
     old.store.path.rename(archive)
     with pytest.raises(RevisionConflict, match="set_policy"):
         scope("sixth").require_restart_policy()
