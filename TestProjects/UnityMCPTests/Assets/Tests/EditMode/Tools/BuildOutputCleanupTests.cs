@@ -140,6 +140,25 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void NestedPreviewAndDeletionUseTheSameInventoryAcrossSiblings()
+        {
+            string dir = Path.Combine(_root, "Builds", "Fixture");
+            foreach (string name in new[] { "a", "b", "c" })
+            {
+                var folder = Directory.CreateDirectory(Path.Combine(dir, name, "nested"));
+                File.WriteAllText(Path.Combine(folder.FullName, "payload"), "01234");
+            }
+            var preview = JObject.FromObject(BuildOutputCleaner.Clean(_root, "Builds/Fixture", true));
+            var removed = JObject.FromObject(BuildOutputCleaner.Clean(_root, "Builds/Fixture", false));
+            Assert.IsTrue((bool)preview["success"], preview.ToString());
+            Assert.IsTrue((bool)removed["success"], removed.ToString());
+            foreach (var field in new[] { "total_bytes", "file_count", "directory_count" })
+                Assert.AreEqual(preview["data"][field], removed["data"][field]);
+            Assert.AreEqual((int)preview["data"]["file_count"] + (int)preview["data"]["directory_count"], (int)removed["data"]["deleted_entries"]);
+            Assert.IsFalse(Directory.Exists(dir));
+        }
+
+        [Test]
         public void Preview_BoundsReturnedEntries()
         {
             // Given a moderate output with more entries than the response preview budget.

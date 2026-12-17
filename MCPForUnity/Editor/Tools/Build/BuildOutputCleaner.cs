@@ -109,7 +109,10 @@ namespace MCPForUnity.Editor.Tools.Build
                 // parent cannot make a lexically contained selection escape its real location.
                 SafePathUtility.ResolveWithinRoot(Path.GetPathRoot(root), target);
 
-                var files = new List<(string path, long length, DateTime modified, (ulong, ulong, long, long) identity)>();
+                // A preview only needs counters and the bounded sample. Never retain
+                // every filename or allocate a destructive inventory for it.
+                int fileCount = 0;
+                var files = dryRun ? null : new List<(string path, long length, DateTime modified, (ulong, ulong, long, long) identity)>();
                 string volume = Path.GetPathRoot(root);
                 var folders = new SafePathUtility.SearchFolders();
                 var slice = Stopwatch.StartNew();
@@ -133,15 +136,16 @@ namespace MCPForUnity.Editor.Tools.Build
                     if (timer.ElapsedMilliseconds > MaxScanMilliseconds)
                         throw new InvalidOperationException("Build-output scan exceeded the 120-second budget; select a smaller output subtree.");
                 }
-                void Observe(string path, int depth)
+                void Observe(string path, int depth, FileSystemInfo entry)
                 {
                     CheckTime();
                     if (depth > MaxDepth || ++entries > maxEntries)
                         throw new InvalidOperationException(
                             $"Build-output cleanup is limited to {maxEntries} entries and {MaxDepth} directory levels; select a smaller output subtree."
                         );
-                    SafePathUtility.ResolveForRead(volume, path, folders);
-                    var attributes = File.GetAttributes(path);
+                    // target was checked from the volume and each enumerated parent
+                    // is checked before traversal and again on every resumption.
+                    var attributes = entry.Attributes;
                     if ((attributes & FileAttributes.ReparsePoint) != 0)
                         throw new InvalidOperationException("Build outputs containing symbolic links or junctions cannot be cleaned.");
                     if (preview.Count < MaxPreviewEntries)
@@ -152,14 +156,17 @@ namespace MCPForUnity.Editor.Tools.Build
                     {
                         if (!dryRun && (attributes & FileAttributes.ReadOnly) != 0)
                             throw new InvalidOperationException("Build output contains read-only files; no files were deleted.");
-                        var info = new FileInfo(path);
-                        files.Add((path, info.Length, info.LastWriteTimeUtc, dryRun ? default : FileRevision.Require(path)));
-                        bytes += info.Length;
+                        fileCount++;
+                        var info = entry as FileInfo ?? new FileInfo(path);
+                        long length = info.Length;
+                        if (!dryRun)
+                            files.Add((path, length, info.LastWriteTimeUtc, FileRevision.Require(path)));
+                        bytes += length;
                     }
                 }
                 bool exists = File.Exists(target) || Directory.Exists(target);
                 if (exists)
-                    Observe(target, 0);
+                    Observe(target, 0, new FileInfo(target));
                 for (int i = 0; i < directories.Count; i++)
                 {
                     var current = directories[i];
@@ -172,9 +179,12 @@ namespace MCPForUnity.Editor.Tools.Build
                     }
                     CheckDirectory();
                     // Capture identity on discovery. Do not queue an unverified path across a yield.
-                    foreach (string child in Directory.EnumerateFileSystemEntries(current.path))
+                    foreach (var child in new DirectoryInfo(current.path).EnumerateFileSystemInfos())
                     {
-                        Observe(child, current.depth + 1);
+                        string childPath = child.FullName;
+                        if (!string.Equals(Path.GetDirectoryName(childPath), current.path, StringComparison.Ordinal))
+                            throw new IOException("Build output changed directory during enumeration.");
+                        Observe(childPath, current.depth + 1, child);
                         if (cooperative && slice.ElapsedMilliseconds >= SliceMilliseconds)
                         {
                             await NextUpdate();
@@ -198,6 +208,28 @@ namespace MCPForUnity.Editor.Tools.Build
                     // newly added entries fail an empty-directory delete instead of being swept up.
                     try
                     {
+                        // Cache only path strings. Recheck the entire ancestor chain
+                        // from the volume before each deletion, even within one slice.
+                        var ancestors = new Stack<string>();
+                        string previousParent = null;
+                        void VerifyParents(string path)
+                        {
+                            string parent = Path.GetDirectoryName(path);
+                            if (!string.Equals(parent, previousParent, StringComparison.Ordinal))
+                            {
+                                ancestors.Clear();
+                                for (var directory = parent; directory != null; directory = Path.GetDirectoryName(directory))
+                                    ancestors.Push(directory);
+                                if (ancestors.Count == 0 || !ancestors.Peek().Equals(volume, comparison))
+                                    throw new IOException("Unexpected build output volume.");
+                                previousParent = parent;
+                            }
+                            foreach (string directory in ancestors)
+                            {
+                                if ((File.GetAttributes(directory) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                                    throw new IOException("Build output parent changed or became a link.");
+                            }
+                        }
                         foreach (var file in files)
                         {
                             if (cooperative && slice.ElapsedMilliseconds >= SliceMilliseconds)
@@ -205,9 +237,15 @@ namespace MCPForUnity.Editor.Tools.Build
                                 await NextUpdate();
                                 Resume();
                             }
-                            SafePathUtility.ResolveWithinRoot(volume, file.path);
+                            VerifyParents(file.path);
                             var current = new FileInfo(file.path);
-                            if (current.Length != file.length || current.LastWriteTimeUtc != file.modified || FileRevision.Require(file.path) != file.identity)
+                            current.Refresh();
+                            if (
+                                (current.Attributes & (FileAttributes.Directory | FileAttributes.ReadOnly | FileAttributes.ReparsePoint)) != 0
+                                || current.Length != file.length
+                                || current.LastWriteTimeUtc != file.modified
+                                || FileRevision.Require(file.path) != file.identity
+                            )
                                 throw new InvalidOperationException("Build output changed after the scan.");
                             File.Delete(file.path);
                             deleted++;
@@ -220,7 +258,9 @@ namespace MCPForUnity.Editor.Tools.Build
                                 Resume();
                             }
                             var dir = directories[i];
-                            SafePathUtility.ResolveWithinRoot(volume, dir.path);
+                            VerifyParents(dir.path);
+                            if ((File.GetAttributes(dir.path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != FileAttributes.Directory)
+                                throw new IOException("Build output directory changed or became a link.");
                             // Removing children changes directory timestamps, never the directory ID.
                             if (!FileRevision.SameObject(FileRevision.Require(dir.path, true), dir.revision))
                                 throw new InvalidOperationException("Build output directory changed after the scan.");
@@ -249,8 +289,8 @@ namespace MCPForUnity.Editor.Tools.Build
                     {
                         output_path = Relative(root, target),
                         dry_run = dryRun,
+                        file_count = fileCount,
                         exists,
-                        file_count = files.Count,
                         directory_count = directories.Count,
                         total_bytes = bytes,
                         entries = preview,
