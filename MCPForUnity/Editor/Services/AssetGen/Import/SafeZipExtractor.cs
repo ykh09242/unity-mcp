@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Threading;
 using MCPForUnity.Editor.Services.AssetGen.Http;
 using MCPForUnity.Runtime.Helpers;
@@ -43,7 +44,8 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             Action<ZipArchive> inspectArchive,
             Action<string> ensureDirectory,
             string projectRoot,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken = default,
+            Func<long, LocalAssetCopy> privateOutputs = null
         ) =>
             ExtractTo(
                 zipPath,
@@ -56,7 +58,8 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                 MaxCompressionRatio,
                 ensureDirectory,
                 inspectArchive,
-                projectRoot
+                projectRoot,
+                privateOutputs
             );
 
         internal static void ExtractTo(
@@ -70,7 +73,8 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             int maxRatio,
             Action<string> ensureDirectory = null,
             Action<ZipArchive> inspectArchive = null,
-            string projectRoot = null
+            string projectRoot = null,
+            Func<long, LocalAssetCopy> privateOutputs = null
         )
         {
             if (string.IsNullOrEmpty(zipPath))
@@ -86,7 +90,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                 if (!Path.IsPathRooted(projectRoot))
                     throw new ArgumentException("An absolute project root is required for project extraction.", nameof(projectRoot));
                 budgetRoot = Path.GetFullPath(projectRoot);
-                SafePathUtility.ResolveWithinRoot(Path.Combine(budgetRoot, "Assets"), destFull);
+                SafePathUtility.ResolveWithinRoot(Path.Combine(budgetRoot, privateOutputs == null ? "Assets" : "Temp"), destFull);
             }
             string prefix = destFull.EndsWith(Path.DirectorySeparatorChar.ToString()) ? destFull : destFull + Path.DirectorySeparatorChar;
 
@@ -115,7 +119,21 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                 }
                 inspectArchive?.Invoke(archive); // Same bounded archive; selection can reject before any extracted file is written.
                 cancellationToken.ThrowIfCancellationRequested();
-                using var outputs = new LocalAssetCopy(budgetRoot, declaredWritable, cancellationToken);
+                using var direct = privateOutputs == null ? new LocalAssetCopy(budgetRoot, declaredWritable, cancellationToken) : null;
+                var outputs = direct ?? privateOutputs(declaredWritable);
+                if (direct == null && archive.Entries.Count > LocalAssetCopy.MaxPinnedOutputs)
+                    outputs.PrioritizePins(
+                        archive
+                            .Entries.Where(e =>
+                                !string.IsNullOrEmpty(e.Name)
+                                && (
+                                    allowedExtensions == null
+                                    || allowedExtensions.Count == 0
+                                    || allowedExtensions.Contains(Path.GetExtension(e.Name).ToLowerInvariant())
+                                )
+                            )
+                            .Select(e => e.Length)
+                    );
                 long totalWritten = 0;
                 byte[] buffer = null;
                 // Asset imports share their outer folder scope, including explicit directory entries.
@@ -157,9 +175,12 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                     if (!string.IsNullOrEmpty(parent))
                         prepareDirectory(parent);
 
+                    bool retain = direct == null && outputs.TryReserveWriter(entry.Length);
+                    using var digest = direct == null && !retain ? new ArtifactDigest() : null;
                     using (Stream src = entry.Open())
-                    using (FileStream dst = outputs.CreateOutput(target))
                     {
+                        var dst = outputs.CreateOutput(target, retain);
+                        using var release = retain ? null : dst;
                         buffer ??= new byte[81920];
                         long entryWritten = 0;
                         int count;
@@ -173,6 +194,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                             if (count > maxEntryBytes - entryWritten || count > maxTotalBytes - totalWritten || count > entry.Length - entryWritten)
                                 throw new IOException("Archive exceeds the actual uncompressed size limit.");
                             dst.Write(buffer, 0, count);
+                            digest?.Append(buffer, count);
                             outputs.RecordWritten(count);
                             entryWritten += count;
                             totalWritten += count;
@@ -180,9 +202,14 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                         if (entryWritten != entry.Length)
                             throw new IOException("Archive entry size does not match its metadata.");
                     }
+                    if (direct == null)
+                        outputs.SealOutput(target, entry.Length, digest?.Finish());
                 }
                 cancellationToken.ThrowIfCancellationRequested();
-                outputs.Complete(); // Extracted files now belong to the caller's project asset scope.
+                if (direct != null)
+                    direct.Complete();
+                else
+                    outputs.CompleteTransfer(); // Keep byte credit while awaiting Editor publication.
             }
         }
 

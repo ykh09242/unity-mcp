@@ -83,7 +83,31 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                 job.AssetPath = staged.MainAssetPath;
                 job.ModelImportStage = "saved";
                 AfterCommitForTests?.Invoke();
-                AssetGenJob result = ImportStaged(job, staged.MainAssetPath, staged.BundleRoot, cancellationToken, prepared);
+                using var archive =
+                    asynchronous && ext == ".zip"
+                        ? new ModelImportPipeline.PreparedArchive(
+                            Path.GetDirectoryName(assetsRoot),
+                            AssetGenPaths.ToAbsolute(staged.MainAssetPath),
+                            staged.MainAssetPath,
+                            job.ArchiveModelPath,
+                            cancellationToken
+                        )
+                        : null;
+                if (archive != null)
+                {
+                    AssetDatabase.DisallowAutoRefresh();
+                    try
+                    {
+                        await archive.PrepareAsync();
+                        job.ArchiveSelection = archive.Evidence;
+                    }
+                    finally
+                    {
+                        AssetDatabase.AllowAutoRefresh();
+                    }
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+                AssetGenJob result = ImportStaged(job, staged.MainAssetPath, staged.BundleRoot, cancellationToken, prepared, archive);
                 cancellationToken.ThrowIfCancellationRequested();
 
                 if (result == null || result.State == AssetGenJobState.Failed)
@@ -171,7 +195,8 @@ namespace MCPForUnity.Editor.Tools.AssetGen
             string mainPath,
             string bundleRoot,
             CancellationToken cancellationToken,
-            LocalModelPreparation prepared
+            LocalModelPreparation prepared,
+            ModelImportPipeline.PreparedArchive archive
         )
         {
             try
@@ -182,7 +207,7 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                         bundleRoot,
                         ImportAssetOptions.ImportRecursive | ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport
                     );
-                return ModelImportPipeline.ImportInto(job, mainPath, AssetGenPrefs.AutoNormalize, cancellationToken, prepared.Covers);
+                return ModelImportPipeline.ImportInto(job, mainPath, AssetGenPrefs.AutoNormalize, cancellationToken, prepared.Covers, archive);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

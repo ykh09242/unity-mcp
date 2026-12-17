@@ -32,13 +32,24 @@ def test_image_admission_runs_before_publication_and_native_import():
 
 def test_archive_inventory_is_admitted_before_extraction_and_recursive_import():
     model = source("Import/ModelImportPipeline.cs")
+    preparation = model[
+        model.index("internal sealed class PreparedArchive") : model.index(
+            "private static AssetGenJob ImportArchive("
+        )
+    ]
+    assert (
+        preparation.index("ArchiveAssetAdmission.Validate")
+        < preparation.index("Inspected = true")
+        < preparation.index("copy.MoveDirectory(")
+    )
+    assert "AssetDatabase." not in preparation and "Application.dataPath" not in preparation
     archive = model[model.index("private static AssetGenJob ImportArchive(") :]
-    assert archive.index("ArchiveAssetAdmission.Validate") < archive.index(
-        "selectionComplete = true"
-    )
-    assert archive.index("ArchiveAssetAdmission.Validate") < archive.index(
-        "AssetDatabase.ImportAsset"
-    )
+    assert archive.index("owner.Publish(") < archive.index("AssetDatabase.ImportAsset")
+    local = (ROOT / "MCPForUnity/Editor/Tools/AssetGen/ImportModelFile.cs").read_text()
+    assert local.index("await archive.PrepareAsync()") < local.index("ImportStaged(")
+    manager = source("AssetGenJobManager.cs")
+    assert "validation.PrepareArchive(" in manager and "validation.Archive" in manager
+    assert manager.index("Digest(content, length") < manager.index("Archive?.Prepare()")
     extractor = source("Import/SafeZipExtractor.cs")
     assert extractor.index("inspectArchive?.Invoke") < extractor.index("new LocalAssetCopy(")
     assert extractor.index("new LocalAssetCopy(") < extractor.index("outputs.CreateOutput(")

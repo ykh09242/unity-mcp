@@ -1722,8 +1722,13 @@ namespace MCPForUnity.Editor.Services.AssetGen
                             // model/archive pipeline its owning runner's cancellation token.
                             imported =
                                 r.ImportFn == (Func<AssetGenJob, string, AssetGenJob>)ModelImportPipeline.ImportInto
-                                    ? ModelImportPipeline.ImportInto(r.Job, r.LocalPath, AssetGenPrefs.AutoNormalize, r.Cts.Token, path =>
-                                        validation.CoversInspectedModel(path, r.InspectedModelHash)
+                                    ? ModelImportPipeline.ImportInto(
+                                        r.Job,
+                                        r.LocalPath,
+                                        AssetGenPrefs.AutoNormalize,
+                                        r.Cts.Token,
+                                        path => validation.CoversInspectedModel(path, r.InspectedModelHash),
+                                        validation.Archive
                                     )
                                     : r.ImportFn(r.Job, r.LocalPath);
                         }
@@ -2038,7 +2043,19 @@ namespace MCPForUnity.Editor.Services.AssetGen
             // Snapshot paths, identity, clock and cancellation on the Editor thread. Neither
             // the worker nor its continuations may touch a runner, checkpoint or Unity API.
             var validation = new SavedValidation(r.Checkpoint, Now(), ClockForTests, r.Cts.Token, ValidationChunkForTests);
-            if (r.Checkpoint.SavedLength + r.Checkpoint.MetadataLength > PreparedArtifact.BackgroundThreshold)
+            bool zip =
+                r.ImportFn == (Func<AssetGenJob, string, AssetGenJob>)ModelImportPipeline.ImportInto
+                && string.Equals(Path.GetExtension(r.Checkpoint.SavedPath), ".zip", StringComparison.OrdinalIgnoreCase);
+            if (zip)
+            {
+                validation.PrepareArchive(r.Job.ArchiveModelPath);
+                if (!r.AutoRefreshSuppressed)
+                {
+                    AssetDatabase.DisallowAutoRefresh();
+                    r.AutoRefreshSuppressed = true;
+                }
+            }
+            if (zip || r.Checkpoint.SavedLength + r.Checkpoint.MetadataLength > PreparedArtifact.BackgroundThreshold)
             {
                 r.ValidationTask = validation.RunAsync();
                 r.Phase = RunnerPhase.AwaitValidation;
@@ -2095,6 +2112,16 @@ namespace MCPForUnity.Editor.Services.AssetGen
             private DateTime metadataCreated;
             private (ulong, ulong, long, long)? unixIdentity;
             internal string Fingerprint { get; private set; }
+            internal ModelImportPipeline.PreparedArchive Archive { get; private set; }
+
+            internal void PrepareArchive(string selector) =>
+                Archive = new ModelImportPipeline.PreparedArchive(
+                    Path.GetDirectoryName(assetsRoot),
+                    path,
+                    relativePath,
+                    ModelArchiveSelection.NormalizeSelector(selector),
+                    token
+                );
 
             internal SavedValidation(AssetGenJobCheckpoint cp, double now, Func<double> clock, CancellationToken token, Action<long, CancellationToken> chunk)
             {
@@ -2147,6 +2174,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     if (Digest(content, length, out string fingerprint) != hash || metadataPresent && Digest(metadata, metadataLength, out _) != metadataHash)
                         throw new RecoveryAbort("saved_asset_identity_changed");
                     Fingerprint = fingerprint;
+                    Check();
+                    Archive?.Prepare();
                     Check();
                     return this;
                 }
@@ -2255,6 +2284,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
 
             public void Dispose()
             {
+                Archive?.Dispose();
                 ReleaseMetadata();
                 Interlocked.Exchange(ref content, null)?.Dispose();
             }

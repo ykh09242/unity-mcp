@@ -558,6 +558,32 @@ namespace MCPForUnity.Tests.EditMode.AssetGen
         }
 
         [UnityTest]
+        public IEnumerator SmallProviderZipAlsoUsesWorkerAndReleasesRefresh()
+        {
+            var zip = MCPForUnityTests.Editor.AssetGen.ModelArchiveSelectionTests.ArchiveBytes(
+                ("mesh.obj", System.Text.Encoding.UTF8.GetBytes("o m\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"))
+            );
+            int worker = 0;
+            var job = StartDownload(model: zip);
+            job.Format = "zip";
+            Set(runner, "Ext", "zip");
+            ModelImportPipeline.PreparedArchive.OnWorkerForTests = _ => worker = Thread.CurrentThread.ManagedThreadId;
+            try
+            {
+                yield return Until(() => Terminal(job), "Provider ZIP did not settle.");
+                Assert.AreNotEqual(0, worker, job.Error);
+                Assert.AreNotEqual(Thread.CurrentThread.ManagedThreadId, worker);
+                Assert.AreEqual("complete", (string)job.ArchiveSelection?["extraction"], job.Error);
+                Assert.AreEqual(false, Get(runner, "AutoRefreshSuppressed"));
+                Assert.IsTrue(File.Exists(AssetGenPaths.ToAbsolute(job.AssetPath)));
+            }
+            finally
+            {
+                ModelImportPipeline.PreparedArchive.OnWorkerForTests = null;
+            }
+        }
+
+        [UnityTest]
         public IEnumerator LargeProviderModelReusesWorkerInspectionOnlyDuringVerifiedPublication()
         {
             var body = System.Text.Encoding.UTF8.GetBytes("{\"asset\":{\"version\":\"2.0\"}}".PadRight(PreparedArtifact.BackgroundThreshold + 1));

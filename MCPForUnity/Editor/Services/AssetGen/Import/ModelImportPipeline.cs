@@ -2,9 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Security;
+using MCPForUnity.Editor.Services.AssetGen.Http;
 using MCPForUnity.Runtime.Helpers;
+using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 
@@ -59,7 +62,8 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             string localFilePath,
             bool autoNormalize,
             CancellationToken cancellationToken = default,
-            Func<string, bool> inspected = null
+            Func<string, bool> inspected = null,
+            PreparedArchive archive = null
         )
         {
             if (job == null)
@@ -89,7 +93,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                 if (job.ArchiveModelPath != null && ext != ".zip")
                     return Fail(job, "archive_model_path applies only to ZIP archives.", "archive_selector_requires_zip");
                 if (ext == ".zip")
-                    return ImportArchive(job, rel, autoNormalize, cancellationToken);
+                    return ImportArchive(job, rel, autoNormalize, cancellationToken, archive);
 
                 return ImportModelFile(job, rel, ext, autoNormalize, cancellationToken: cancellationToken, inspected: inspected);
             }
@@ -278,42 +282,131 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             return false;
         }
 
-        /// <summary>Inspect and select from the bounded archive before writing any extracted files.</summary>
-        private static AssetGenJob ImportArchive(AssetGenJob job, string zipRel, bool autoNormalize, CancellationToken cancellationToken)
+        // Selection, metadata reads and decompression share one archive. The
+        // worker never touches Unity objects or caller-owned mutable job state.
+        internal sealed class PreparedArchive : IDisposable
         {
-            job.ArchiveSelection = ModelArchiveSelection.Evidence(zipRel, job.ArchiveModelPath);
+            private static readonly ArtifactPreparationQueue Workers = new(1);
+            internal static Action<string> OnWorkerForTests;
+            internal readonly JObject Evidence;
+            private readonly string path,
+                relative,
+                project,
+                selector;
+            private readonly CancellationToken token;
+            private LocalAssetCopy copy;
+            private FileStream pin;
+            private (ulong, ulong, long, long)? revision;
+            private string root,
+                selected;
+            private Exception failure;
+            internal bool Inspected { get; private set; }
+
+            internal PreparedArchive(string project, string path, string relative, string selector, CancellationToken token)
+            {
+                this.path = path;
+                this.project = project;
+                this.relative = relative;
+                this.token = token;
+                this.selector = selector;
+                Evidence = ModelArchiveSelection.Evidence(relative, selector);
+            }
+
+            internal async Task PrepareAsync()
+            {
+                using (await Workers.AcquireAsync(long.MaxValue, token).ConfigureAwait(false))
+                    await Task.Run(Prepare, token).ConfigureAwait(false);
+            }
+
+            internal void Prepare()
+            {
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    SafePathUtility.ResolveWithinRoot(Path.Combine(project, "Assets"), path);
+                    pin = File.OpenRead(path);
+                    revision = FileRevision.Read(path) ?? throw new IOException("Cannot verify the saved archive identity.");
+                    root = SafePathUtility.ResolveWithinRoot(project, "Temp/MCPForUnity/ModelArchives/" + Guid.NewGuid().ToString("N"));
+                    OnWorkerForTests?.Invoke(path);
+                    SafeZipExtractor.ExtractToWithInspection(
+                        path,
+                        root,
+                        ArchiveAllowedExtensions,
+                        archive =>
+                        {
+                            selected = ModelArchiveSelection.Select(archive, ArchiveAllowedExtensions, selector, Evidence);
+                            ArchiveAssetAdmission.Validate(archive, ArchiveAllowedExtensions, token);
+                            Inspected = true;
+                        },
+                        directory => copy.EnsurePrivateDirectory(root, directory),
+                        project,
+                        token,
+                        bytes =>
+                        {
+                            copy = new LocalAssetCopy(project, bytes, token);
+                            copy.EnsurePrivateDirectory(root, root);
+                            return copy;
+                        }
+                    );
+                }
+                catch (Exception error)
+                {
+                    // Keep the structured error and inventory for the public saved-file response.
+                    failure = error;
+                    Dispose();
+                }
+            }
+
+            internal string Publish(string zipRel, string absolute, string requested, string destination)
+            {
+                token.ThrowIfCancellationRequested();
+                if (failure != null)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+                if (zipRel != relative || absolute != path || requested != selector || pin == null || revision != FileRevision.Read(path))
+                    throw new IOException("The saved archive changed before extraction was published.");
+                string selectedPath = SafePathUtility.ResolveWithinRoot(root, selected);
+                if (!File.Exists(selectedPath))
+                    throw new IOException("The selected archive model was not extracted.");
+                copy.MoveDirectory(root, destination);
+                token.ThrowIfCancellationRequested();
+                string published = SafePathUtility.ResolveWithinRoot(destination, selected);
+                if (!File.Exists(published))
+                    throw new IOException("The selected archive model was not published.");
+                copy.Complete();
+                return published;
+            }
+
+            public void Dispose()
+            {
+                Interlocked.Exchange(ref pin, null)?.Dispose();
+                Interlocked.Exchange(ref copy, null)?.Dispose();
+            }
+        }
+
+        private static AssetGenJob ImportArchive(
+            AssetGenJob job,
+            string zipRel,
+            bool autoNormalize,
+            CancellationToken cancellationToken,
+            PreparedArchive prepared
+        )
+        {
+            string zipAbs = AssetGenPaths.ToAbsolute(zipRel);
+            using var local =
+                prepared == null
+                    ? new PreparedArchive(Path.GetDirectoryName(Application.dataPath), zipAbs, zipRel, job.ArchiveModelPath, cancellationToken)
+                    : null;
+            var owner = prepared ?? local;
+            job.ArchiveSelection = owner.Evidence;
             var evidence = job.ArchiveSelection;
-            using var folders = new AssetFolderScope();
             string folderRel;
             string modelRel;
-            bool selectionComplete = false;
             try
             {
-                string zipAbs = AssetGenPaths.ToAbsolute(zipRel);
                 folderRel = FindArchiveOutput(zipRel);
                 string folderAbs = AssetGenPaths.ToAbsolute(folderRel);
-                folders.EnsureFolder(folderRel);
-                string selected = null;
-                // Only inert model/texture files are written. Selection inspects the same open,
-                // size-limited archive; the extractor retains streaming and owned-file rollback.
-                SafeZipExtractor.ExtractToWithInspection(
-                    zipAbs,
-                    folderAbs,
-                    ArchiveAllowedExtensions,
-                    archive =>
-                    {
-                        selected = ModelArchiveSelection.Select(archive, ArchiveAllowedExtensions, job.ArchiveModelPath, evidence);
-                        ArchiveAssetAdmission.Validate(archive, ArchiveAllowedExtensions, cancellationToken);
-                        selectionComplete = true;
-                    },
-                    directory => folders.EnsureFolder(AssetGenPaths.ToProjectRelative(directory)),
-                    Path.GetDirectoryName(Application.dataPath),
-                    cancellationToken
-                );
-                cancellationToken.ThrowIfCancellationRequested();
-                string selectedAbs = SafePathUtility.ResolveWithinRoot(folderAbs, selected);
-                if (!File.Exists(selectedAbs))
-                    throw new IOException("The selected archive model was not extracted.");
+                local?.Prepare();
+                string selectedAbs = owner.Publish(zipRel, zipAbs, job.ArchiveModelPath, folderAbs);
                 modelRel = AssetGenPaths.ToProjectRelative(selectedAbs);
                 evidence["selected_asset_path"] = modelRel;
                 evidence["extraction_root"] = folderRel;
@@ -321,7 +414,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                evidence["extraction"] = selectionComplete ? "canceled" : "not_started";
+                evidence["extraction"] = owner.Inspected ? "canceled" : "not_started";
                 job.State = AssetGenJobState.Canceled;
                 return job;
             }
@@ -333,7 +426,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             catch (Exception e)
             {
                 evidence["selection_error_code"] = "archive_extraction_failed";
-                evidence["extraction"] = selectionComplete ? "failed" : "not_started";
+                evidence["extraction"] = owner.Inspected ? "failed" : "not_started";
                 return Fail(job, SecretRedactor.Scrub(e.Message), "archive_extraction_failed");
             }
 
@@ -352,7 +445,6 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                 importAsset: false,
                 cancellationToken: cancellationToken
             );
-            folders.Complete();
             return job;
         }
 

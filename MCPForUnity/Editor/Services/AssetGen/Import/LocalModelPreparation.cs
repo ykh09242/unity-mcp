@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
@@ -85,6 +86,8 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             try
             {
                 owner.copying = new LocalAssetCopy(Path.GetDirectoryName(assetsRoot), plan.Bytes, token);
+                if (plan.Entries.Count > LocalAssetCopy.MaxPinnedOutputs)
+                    owner.copying.PrioritizePins(plan.Entries.Select(e => e.Length));
                 owner.copying.EnsurePrivateDirectory(owner.temporaryRoot, owner.temporaryRoot);
                 for (int ordinal = 0; ordinal < plan.Entries.Count; ordinal++)
                 {
@@ -101,13 +104,14 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                     owner.copying.Copy(input, destination, entry.Length, pin ? null : entry.MetadataHash);
                     if (inspectable)
                     {
+                        if (pin)
+                            owner.publicationPin = owner.copying.OpenForInspection(destination);
                         owner.inspectedRevision = FileRevision.Read(destination);
                         if (pin)
                         {
                             // Change time can remain unchanged across two writes in one
                             // clock tick. Hash the final copy under a read lease that permits
                             // the same-volume rename but prevents in-place changes.
-                            owner.publicationPin = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 81920);
                             byte[] actual = ModelDependencyBundle.HashBounded(plan, owner.publicationPin, entry);
                             if (!System.Linq.Enumerable.SequenceEqual(actual, entry.MetadataHash))
                                 throw new IOException("Local model metadata changed after dependency inspection.");
@@ -116,7 +120,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                     }
                 }
                 token.ThrowIfCancellationRequested();
-                // Publication retains byte credit and at most one read handle, but
+                // Publication retains byte credit and a bounded set of leases, but
                 // must not hold the copy slot while awaiting an Editor-thread continuation.
                 owner.copying.CompleteTransfer();
                 return owner;

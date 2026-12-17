@@ -87,6 +87,169 @@ namespace MCPForUnityTests.Editor.AssetGen
             };
 
         [Test]
+        public void FailedWriterCloseDoesNotKeepOtherHandlesOrBlockExtraction()
+        {
+            string one = Path.Combine(sourceRoot, "first");
+            string two = Path.Combine(sourceRoot, "second");
+            int closed = 0;
+            using var copy = new LocalAssetCopy(project, 2, default);
+            copy.CreateOutput(one, true).WriteByte(1);
+            copy.CreateOutput(two, true).WriteByte(1);
+            LocalAssetCopy.AfterPinDisposeForTests = () =>
+            {
+                if (++closed == 1)
+                    throw new IOException("Injected writer close failure.");
+            };
+            try
+            {
+                copy.Dispose();
+                Assert.AreEqual(2, closed);
+                Assert.IsFalse(File.Exists(one) || File.Exists(two));
+                Assert.Zero(AssetDiskBudget.ReservedBytesForTests(project));
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                using var next = new LocalAssetCopy(project, 1, timeout.Token);
+            }
+            finally
+            {
+                LocalAssetCopy.AfterPinDisposeForTests = null;
+            }
+        }
+
+        [Test]
+        public void LargeOutputNeverAcceptsAnEditBetweenWriteAndSeal()
+        {
+            const int length = 256 * 1024;
+            string name = "mesh.fbx";
+            string path = Path.Combine(sourceRoot, name);
+            File.WriteAllBytes(path, new byte[length]);
+            bool attempted = false,
+                edited = false;
+            LocalAssetCopy.BeforeSealForTests = file =>
+            {
+                attempted = true;
+                try
+                {
+                    using var write = File.Open(file, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                    write.WriteByte(1);
+                    edited = true;
+                }
+                catch (IOException) { /* A continuous write lease may prevent the edit. */ }
+            };
+            try
+            {
+                using var prepared = LocalModelPreparation.Prepare(path, assetsRoot, default);
+                try
+                {
+                    var published = prepared.Publish(outputRoot, "sealed");
+                    Assert.AreEqual(0, File.ReadAllBytes(Path.Combine(project, published.MainAssetPath))[0]);
+                }
+                catch (IOException)
+                {
+                    Assert.IsTrue(edited, "Without a competing write, normal publication should succeed.");
+                }
+                Assert.IsTrue(attempted);
+            }
+            finally
+            {
+                LocalAssetCopy.BeforeSealForTests = null;
+            }
+        }
+
+        [Test]
+        public void PublicationRejectsLateRootMetadataAndPreservesItOnRollback()
+        {
+            string source = Write("mesh.obj", "mtllib mesh.mtl\n");
+            Write("mesh.mtl", "newmtl first\n");
+            string directory = Path.Combine(project, outputRoot, "sealed");
+            string metadata = directory + ".meta";
+            LocalAssetCopy.AfterTreeMoveForTests = _ =>
+            {
+                if (!File.Exists(metadata))
+                    File.WriteAllText(metadata, "foreign");
+            };
+            try
+            {
+                using (var prepared = LocalModelPreparation.Prepare(source, assetsRoot, default))
+                {
+                    Assert.Throws<IOException>(() => prepared.Publish(outputRoot, "sealed"));
+                }
+                Assert.IsFalse(Directory.Exists(directory));
+                Assert.AreEqual("foreign", File.ReadAllText(metadata));
+            }
+            finally
+            {
+                LocalAssetCopy.AfterTreeMoveForTests = null;
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void PublicationChecksEarlierOutputsAndNewSiblingsBeforeCommit(bool add)
+        {
+            var source = Write("mesh.obj", "mtllib mesh.mtl\n");
+            Write("mesh.mtl", "newmtl first\n");
+            bool attempted = false,
+                edited = false;
+            string foreign = null;
+            LocalAssetCopy.AfterTreeMoveForTests = file =>
+            {
+                if (attempted)
+                    return;
+                attempted = true;
+                if (add)
+                {
+                    foreign = Path.Combine(Path.GetDirectoryName(file), "unplanned");
+                    File.WriteAllText(foreign, "foreign");
+                }
+                else
+                {
+                    try
+                    {
+                        File.WriteAllText(file, "newmtl other\n");
+                        edited = true;
+                    }
+                    catch (IOException) { /* An open read lease can block the edit. */ }
+                }
+            };
+            try
+            {
+                using var prepared = LocalModelPreparation.Prepare(source, assetsRoot, default);
+                try
+                {
+                    prepared.Publish(outputRoot, "sealed");
+                    Assert.IsFalse(add);
+                    Assert.AreEqual("newmtl first\n", File.ReadAllText(Path.Combine(project, outputRoot, "sealed", "mesh.mtl")));
+                }
+                catch (IOException)
+                {
+                    Assert.IsTrue(edited || add, "Without a competing write, normal publication should succeed.");
+                    if (add)
+                        Assert.AreEqual("foreign", File.ReadAllText(foreign));
+                }
+                Assert.IsTrue(attempted);
+            }
+            finally
+            {
+                LocalAssetCopy.AfterTreeMoveForTests = null;
+            }
+        }
+
+        [TestCase("obj")]
+        [TestCase("fbx")]
+        [TestCase("zip")]
+        public void SingleFileRejectsInPlaceMutationBeforeMove(string extension)
+        {
+            string name = "mesh." + extension;
+            string input = Write(name, "o original\n");
+            using var prepared = LocalModelPreparation.Prepare(input, assetsRoot, default);
+            string stage = Path.Combine(PrivateDirectories().Except(previousPrivateDirectories).Single(), name);
+            File.WriteAllText(stage, "o modified\n");
+            Assert.Throws<IOException>(() => prepared.Publish(outputRoot, "changed"));
+            Assert.AreEqual("o original\n", File.ReadAllText(input));
+            Assert.IsFalse(File.Exists(Path.Combine(project, outputRoot, "changed." + extension)));
+        }
+
+        [Test]
         public void FileAddedDuringBundleHandoffIsPreservedOutsideAssets()
         {
             string source = Write("model.gltf", "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"data/mesh.bin\",\"byteLength\":4}]}");

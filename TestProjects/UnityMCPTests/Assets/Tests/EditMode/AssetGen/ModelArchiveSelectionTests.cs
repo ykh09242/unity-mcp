@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using MCPForUnity.Editor.Services.AssetGen;
+using MCPForUnity.Editor.Services.AssetGen.Http;
 using MCPForUnity.Editor.Services.AssetGen.Import;
 using MCPForUnity.Editor.Tools.AssetGen;
 using Newtonsoft.Json.Linq;
@@ -77,6 +78,155 @@ namespace MCPForUnityTests.Editor.AssetGen
             if (selector != null)
                 parameters["archiveModelPath"] = selector;
             return JObject.FromObject(ImportModelFile.HandleCommand(parameters));
+        }
+
+        [Test]
+        public void ArchiveKeepsLargeLateMembersProtectedAndVerifiesOverflowByDigest()
+        {
+            var entries = new List<(string, byte[])> { ("mesh.obj", Text(Obj())) };
+            var page = new byte[256 * 1024];
+            var random = new System.Random(73);
+            random.NextBytes(page);
+            for (int i = 0; i < LocalAssetCopy.MaxPinnedOutputs; i++)
+                entries.Add((i + ".bin", page));
+            var large = new byte[page.Length * 2];
+            random.NextBytes(large);
+            entries.Add(("last.bin", large));
+            string source = Zip(entries.ToArray());
+            int locked = 0;
+            bool largeLocked = false;
+            bool edited = false;
+            LocalAssetCopy.BeforeTreeMoveForTests = rootPath =>
+            {
+                foreach (var file in Directory.EnumerateFiles(rootPath, "*.bin"))
+                {
+                    try
+                    {
+                        using var stream = File.Open(file, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                        if (!edited)
+                        {
+                            stream.WriteByte((byte)(page[0] ^ 255));
+                            edited = true;
+                        }
+                    }
+                    catch (IOException)
+                    {
+                        locked++;
+                        if (Path.GetFileName(file) == "last.bin")
+                            largeLocked = true;
+                    }
+                }
+            };
+            try
+            {
+                var result = Import(source);
+                Assert.IsTrue(edited);
+                if (Path.DirectorySeparatorChar == '\\')
+                {
+                    Assert.AreEqual(LocalAssetCopy.MaxPinnedOutputs, locked);
+                    Assert.IsTrue(largeLocked);
+                }
+                Assert.IsFalse((bool)result["success"], result.ToString());
+                Assert.AreEqual("archive_extraction_failed", (string)result["data"]["model_import_error_code"]);
+                Assert.IsFalse(Directory.Exists(output + "/chosen"));
+                Assert.Zero(AssetDiskBudget.ReservedBytesForTests(Path.GetDirectoryName(Application.dataPath)));
+            }
+            finally
+            {
+                LocalAssetCopy.BeforeTreeMoveForTests = null;
+            }
+        }
+
+        [Test]
+        public void ZipRejectsInPlaceEditOfInspectedFileBeforeNativeImport()
+        {
+            string source = Zip(("mesh.obj", Text(Obj(1))));
+            byte[] before = File.ReadAllBytes(source);
+            LocalAssetCopy.BeforeTreeMoveForTests = path =>
+            {
+                string file = Path.Combine(path, "mesh.obj");
+                File.WriteAllBytes(file, Text(Obj(9)));
+            };
+            try
+            {
+                var result = Import(source);
+                Assert.IsFalse((bool)result["success"], result.ToString());
+                Assert.AreEqual("archive_extraction_failed", (string)result["data"]["model_import_error_code"]);
+                Assert.IsFalse(Directory.Exists(output + "/chosen"));
+                CollectionAssert.AreEqual(before, File.ReadAllBytes(source));
+                Assert.Zero(AssetDiskBudget.ReservedBytesForTests(Path.GetDirectoryName(Application.dataPath)));
+            }
+            finally
+            {
+                LocalAssetCopy.BeforeTreeMoveForTests = null;
+            }
+        }
+
+        [UnityTest]
+        public System.Collections.IEnumerator TokenAwareZipUsesWorkerAndPublishesOnlySelectedInventory()
+        {
+            int worker = 0;
+            string input = Zip(("nested/mesh.obj", Text(Obj())), ("empty/", Array.Empty<byte>()), ("ignored.cs", Text("ignored")));
+            ModelImportPipeline.PreparedArchive.OnWorkerForTests = _ => worker = System.Threading.Thread.CurrentThread.ManagedThreadId;
+            try
+            {
+                var task = ImportModelFile.HandleCommand(
+                    new JObject
+                    {
+                        ["sourcePath"] = input,
+                        ["name"] = "offthread",
+                        ["outputFolder"] = output,
+                        ["targetSize"] = 0,
+                    },
+                    default
+                );
+                while (!task.IsCompleted)
+                    yield return null;
+                var result = JObject.FromObject(task.GetAwaiter().GetResult());
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                Assert.AreNotEqual(0, worker);
+                Assert.AreNotEqual(System.Threading.Thread.CurrentThread.ManagedThreadId, worker);
+                string path = output + "/offthread";
+                Assert.IsTrue(File.Exists(path + "/nested/mesh.obj"));
+                Assert.IsTrue(Directory.Exists(path + "/empty"));
+                Assert.IsFalse(File.Exists(path + "/ignored.cs"));
+                Assert.AreEqual("complete", (string)result["data"]["archive_selection"]["extraction"]);
+            }
+            finally
+            {
+                ModelImportPipeline.PreparedArchive.OnWorkerForTests = null;
+            }
+        }
+
+        [UnityTest]
+        public System.Collections.IEnumerator CancellationDuringZipPreparationPreservesSavedArchiveAndNoExtractedFiles()
+        {
+            string input = Zip(("mesh.obj", Text(Obj())));
+            using var cancellation = new System.Threading.CancellationTokenSource();
+            ModelImportPipeline.PreparedArchive.OnWorkerForTests = _ => cancellation.Cancel();
+            try
+            {
+                var task = ImportModelFile.HandleCommand(
+                    new JObject
+                    {
+                        ["sourcePath"] = input,
+                        ["name"] = "canceled",
+                        ["outputFolder"] = output,
+                    },
+                    cancellation.Token
+                );
+                while (!task.IsCompleted)
+                    yield return null;
+                var result = JObject.FromObject(task.GetAwaiter().GetResult());
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                Assert.IsTrue(File.Exists(output + "/canceled.zip"));
+                Assert.IsFalse(Directory.Exists(output + "/canceled"));
+                Assert.Zero(AssetDiskBudget.ReservedBytesForTests(Path.GetDirectoryName(Application.dataPath)));
+            }
+            finally
+            {
+                ModelImportPipeline.PreparedArchive.OnWorkerForTests = null;
+            }
         }
 
         private static string Obj(int width = 1, string material = null) =>
