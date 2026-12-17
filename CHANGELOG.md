@@ -4,15 +4,16 @@ Changes in the ykh09242 fork of Unity MCP. Open a version heading for its instal
 
 ## Unreleased
 
-Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.7.0) on the beta branch. This section includes local work that has not been published. The checkout builds server **2.7.1.dev0**. The package launcher still selects the archive at `2148dc91e`, whose server version is **2.7.0**. That revision is newer than the release tag. Server and CLI changes described here require a build containing those changes. See [source pin updates](docs/source-pin-updates.md) for the delivery check.
+Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.7.0) on the beta branch. This section includes local work that has not been published. The checkout and the server selected by the package launcher both use **2.7.1.dev0**. The launcher now selects `5c06bd061`. The GitHub archive will only be available once that commit is published. See [source pin updates](docs/source-pin-updates.md) for the delivery check.
 
 ### Before you update
 
+- **Existing servers.** Update and restart a separately installed server to pick up the server changes below. Updating the Unity package does not replace an existing Python installation. An older server can still send texture sizes or a material property that the caller omitted.
 - **Project-defined tools.** HTTP Local now leaves them off when the Editor preference is unset, matching stdio and the Tools panel. To register them, enable **Register project-defined tools** in the Tools panel and restart the connection. An explicit preference is preserved.
 - **HTTP client configuration.** If a client uses custom authentication headers and the HTTP scheme, host or port changes, update its endpoint and authentication manually. Automatic configuration stops before moving those headers to another origin.
 - **Interrupted writes.** Check the returned job ID, receipt or saved path before retrying a package operation, batch, import or build cleanup. A client disconnect can occur after the Editor has applied a change. A late cancellation can include the published asset, controller or prefab path.
-- **Large projects.** Use the returned continuation and snapshot identity to page through a search, catalog or graph. Start a fresh query after expiry or a change of owner. Build cleanup scans up to 250,000 entries, 64 directory levels and 120 seconds. Its preview and deletion run in short Editor updates. Check the deletion count if cleanup stops on a changed file or folder.
-- **Local models and archives.** Use a destination with stable file IDs so Unity can roll back local model copies and archive extraction. A missing high-resolution change time can cause an additional inspection. Archive inspection can reach its 512 MiB read ceiling before the 8 GiB extraction ceiling. The read budget includes decompressed image payloads crossed to reach further headers and repeated reads of shared buffers. A refusal during admission leaves extraction unstarted.
+- **Large projects.** Use the returned continuation and snapshot identity to page through a search, catalog or graph. Start a fresh query after expiry or a change of owner. Build cleanup scans up to 250,000 entries, 64 directory levels and 120 seconds. Preview retains counts and up to 100 sample paths. Deletion rechecks each path before removing it. Both yield between slices, but a slow filesystem operation can still block an update. Check the deletion count if cleanup stops on a changed file or folder.
+- **Local models and archives.** Use a destination with stable file IDs so Unity can roll back local model copies and archive extraction. A missing high-resolution change time can cause an additional inspection. Archive inspection can reach its 512 MiB read ceiling before the 8 GiB extraction ceiling. The read budget includes decompressed image payloads crossed to reach further headers and repeated reads of shared buffers. A refusal during admission leaves extraction unstarted. Keep the saved ZIP intact until import finishes. If a file or its metadata changes during publication, inspect the reported paths before retrying.
 
 ### Find tools and connect to the right project
 
@@ -23,6 +24,7 @@ Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh0924
 
 ### Edit, refresh and test
 
+- Repeated `execute_code` calls can reuse the last compiled snippet without rebuilding its source wrapper. A compiler change invalidates that match. Unique assemblies still count toward the domain limit.
 - Script searches and edits share line and range rules, including lone carriage returns and Unicode separators. Closing-brace edits respect conditional compilation. Shader and structural writes check the reviewed source and reject ambiguous or stale input.
 - Refresh tracks the requested compile cycle, saves stop and dirty state across a reload and checks nested source roots. Focus recovery records observed Editor switches. Forced test admission waits for fresh scan evidence when a scan needs multiple slices.
 - Test jobs retain their identity through interrupted submission and reload. Replayed results count once and preserve suite failures and decorated NUnit outcomes. An impact handoff now names missing, skipped and inconclusive mapped tests. A failed test that ran still supplies execution evidence.
@@ -39,12 +41,16 @@ Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh0924
 
 ### Inspect references and verify changes at scale
 
+- Servers sharing one graph directory can reclaim unused write allowances when every active owner confirms a scope is idle. Older peers without that evidence prevent reclamation. Database files and receipts remain available, and idle scopes still count toward the default limit of 128 per principal.
 - List saved snapshots, compare logical and same-asset references, trace paths between exact Unity objects and page declaration versions and mutation receipts. Passive graph status can be read without starting collection.
 - Graph reconciliation narrows scans and joins to relevant owners, reuses current SQLite schemas and allows a claimed receipt to be read beside an active writer. Storage diagnostics identify the linked SQLite runtime. Live graph allocations, open capture streams, archive recovery and retired receipts participate in the relevant budgets.
 - Mutation tracking renews admission after reload within the caller's wait budget. Verification shares overlapping dependency work, caches immutable script facts across merge trees and expands serialized references one asset at a time.
 
 ### Run scenarios and recover results
 
+- The resume journal reuses unchanged rows and streams its checksum. It keeps the v1 format and each durable phase transition.
+- Local and provider ZIP imports move inspection and extraction to a worker on the asynchronous path. Unity still imports assets on the Editor thread. Staging verifies the planned files and owner before publication. Cleanup skips replacements and avoids rescanning every deferred file on each download increment.
+- OBJ and MTL inspection and UXML stylesheet edits hash the original file bytes while decoding. Large geometry files avoid allocating a list of coordinates for each line.
 - Scenario and suite histories support compact pages. Failure reports and retained screenshots use the same accepted codes as execution. Target-ID failures carry the ID in diagnostics. Reloading a conflicting suite stops the pending action.
 - Player startup and progress have separate deadlines. Interrupted runners record terminal evidence. Soak checks reconcile final loader capture with retained iterations. Progress writes tolerate transient sharing conflicts, and invalid text from game code remains reportable.
 - Batches can preview and apply reviewed targets using signed receipts. Transport preserves observed responses through cancellation, returns bounded errors for malformed stdio requests and avoids an unnecessary metadata scan on large numeric requests.
@@ -55,12 +61,25 @@ Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh0924
 - Updated the server lock and SDK to FastMCP 4.2.9, refreshed diagnostics and website dependencies, and expanded validation of immutable server archives, wheels, package releases and exact-revision evidence.
 - Improved Windows hook compatibility, limited reference regeneration to relevant changes, and added cleanup of owned test processes after interruption. See the [improvement record](docs/improvements.md) for measured results, controls and remaining platform checks.
 
+### Local performance checks
+
+These Windows results use controlled inputs and Unity 6000.0.69f1. Times vary with the filesystem and importer. See the [improvement record](docs/improvements.md) for the input sizes, methods, outliers and remaining verification.
+
+| Measured operation | Earlier | Updated |
+| --- | ---: | ---: |
+| Repeated 500,000-character snippet, median cache hit | 27.37 ms | 0.014 ms |
+| Admit, start and complete one request after restoring 127 journal rows | 247 ms | 16 ms |
+| Preview 40,000 build outputs | 5.45 s | 0.54 s |
+| Inspect one million OBJ vertex rows, median | 5.21 s | 1.69 s |
+| Longest observed Editor update gap during a 336 MiB ZIP import | 1.50 s | 0.95 s |
+| New graph scopes admitted out of 50 with a second server and a 200 MiB budget | 2 | 48 |
+
 ### Detailed changes since 2.7.0
 
-The groups below cover all 1,051 commits from the 2.7.0 tag through `a9aabdae4`, in chronological order within each group. Read the overview for current behavior. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally.
+The groups below cover all 1,070 commits from the 2.7.0 tag through `c8671549b`, in chronological order within each group. Read the overview for current behavior. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
 
 <details>
-<summary>Tool discovery, permissions and resources (40)</summary>
+<summary>Tool discovery, permissions and resources (41)</summary>
 
 - `a2c151cf4` · Fix · discovery — preserve the selected editor in ranked tool calls
 - `25a275a2c` · Fix · discovery — honor listing middleware in catalog inventory
@@ -102,6 +121,7 @@ The groups below cover all 1,051 commits from the 2.7.0 tag through `a9aabdae4`,
 - `a73c13ab3` · Fix · catalog — return selection errors for all instance-scoped lists
 - `411e7f349` · Docs · tools — share joint and Cinemachine selection guidance across catalogs
 - `b1192a001` · Performance · discovery — track serialized diagnostic size incrementally
+- `05ef82faf` · Fix · tools — refresh native physics and camera capability descriptions
 
 </details>
 
@@ -152,7 +172,7 @@ The groups below cover all 1,051 commits from the 2.7.0 tag through `a9aabdae4`,
 </details>
 
 <details>
-<summary>Transport, batching and recovery (98)</summary>
+<summary>Transport, batching and recovery (99)</summary>
 
 - `6ccd96774` · Fix · transport — honor request deadlines during WebSocket result delivery
 - `57ebf201d` · Fix · transport — hand off cancelled stdio inventory refreshes
@@ -252,11 +272,12 @@ The groups below cover all 1,051 commits from the 2.7.0 tag through `a9aabdae4`,
 - `f73941776` · Fix · receipts — settle observed responses before propagating cancellation
 - `68e33b793` · Fix · transport — preserve bounded request errors and skip irrelevant metadata scans
 - `33b2cc0d4` · Fix · receipts — retain publication facts from oversized canceled import batches
+- `9444dd23c` · Performance · transport — stream resume digests and reuse authenticated rows
 
 </details>
 
 <details>
-<summary>Editor refresh, compilation and test execution (73)</summary>
+<summary>Editor refresh, compilation and test execution (74)</summary>
 
 - `de8b63784` · Fix · testing — preserve NUnit suite failures in job results
 - `8c3c1357e` · Fix · testing — recover uninvoked test jobs after admission write failures
@@ -331,11 +352,12 @@ The groups below cover all 1,051 commits from the 2.7.0 tag through `a9aabdae4`,
 - `b2a9ff737` · Docs · freshness — distinguish skipped discovery roots from explicit compiler inputs
 - `c0b57fb25` · Fix · scanner — require a verified post-request pass before test admission
 - `f690b77c3` · Fix · testing — reap owned stripping fixtures on interruption
+- `f3d76a535` · Fix · tests — respect Unity object lifetime in focus and fixture probes
 
 </details>
 
 <details>
-<summary>Project analysis and script edits (50)</summary>
+<summary>Project analysis and script edits (51)</summary>
 
 - `c3299bf3c` · Fix · diagnostics — capture connection state before opening editor panels
 - `a60135c2a` · Test · diagnostics — run preview interaction checks in headless editors
@@ -387,11 +409,12 @@ The groups below cover all 1,051 commits from the 2.7.0 tag through `a9aabdae4`,
 - `552c457ff` · Fix · scripts — keep closing anchors shared across conditional branches
 - `9178073f5` · Performance · scripts — inspect assets off the editor thread and retain bounded impact evidence
 - `e9ec6e31d` · Fix · scripts — honor C# directive whitespace across declaration and text edits
+- `2bb975974` · Performance · execute-code — reuse exact snippet hits before wrapping source
 
 </details>
 
 <details>
-<summary>Reference graph, snapshots and storage (151)</summary>
+<summary>Reference graph, snapshots and storage (152)</summary>
 
 - `18d420da7` · Feature · graph — page declaration versions within the response budget
 - `69c688ff5` · Feature · graph — list user snapshots within the selected project
@@ -544,6 +567,7 @@ The groups below cover all 1,051 commits from the 2.7.0 tag through `a9aabdae4`,
 - `2e66004f3` · Fix · graph — charge orphaned automatic receipts to the cleanup budget
 - `20be9a8f1` · Performance · graph — reopen current schemas and read claimed receipts beside writers
 - `59c9d41f6` · Fix · graph — renew admission before the first tracked mutation after reload
+- `5c06bd061` · Fix · graph — protect active scopes while reclaiming idle peer allowances
 
 </details>
 
@@ -808,7 +832,7 @@ The groups below cover all 1,051 commits from the 2.7.0 tag through `a9aabdae4`,
 </details>
 
 <details>
-<summary>UI, graphics and effects (62)</summary>
+<summary>UI, graphics and effects (63)</summary>
 
 - `4c7731f77` · Fix · material — preserve pending edits before saving material properties
 - `968dcb4d1` · Fix · material — isolate generated renderer colors on change
@@ -872,11 +896,12 @@ The groups below cover all 1,051 commits from the 2.7.0 tag through `a9aabdae4`,
 - `22a17548a` · Fix · camera — validate target scenes before creating or configuring cameras
 - `5c8ce866d` · Fix · vfx — select shipped templates deterministically and report the copied path
 - `81ae66c14` · Formatting · ui — align canvas profile checks with the pinned formatter
+- `772c7b4a5` · Test · vfx — verify ordered template selection at the active lookup
 
 </details>
 
 <details>
-<summary>Media generation, audio and Blender (19)</summary>
+<summary>Media generation, audio and Blender (23)</summary>
 
 - `dfdc0c1de` · Test · audio — verify the native importer rejection diagnostic
 - `493a91541` · Fix · audio — reject ambiguous playback targets
@@ -897,6 +922,10 @@ The groups below cover all 1,051 commits from the 2.7.0 tag through `a9aabdae4`,
 - `2716dcdf3` · Fix · asset-gen — preserve replaced outputs and reclaim partial rollback reservations
 - `c6b933b4c` · Performance · asset-gen — bind model admission to verified worker publications
 - `84a76ed0f` · Fix · asset-gen — retain confirmed removals across disk budget retries
+- `88e3cae74` · Fix · asset-gen — track staging ownership and bound deferred cleanup probes
+- `448e98065` · Refactor · asset-gen — publish only inventoried files through the production model path
+- `d3ad0ae02` · Performance · asset-gen — prepare model archives off-thread and verify publication ownership
+- `da17a5e22` · Performance · assets — hash model and UI text in blocks and skip geometry token arrays
 
 </details>
 
@@ -1053,7 +1082,7 @@ The groups below cover all 1,051 commits from the 2.7.0 tag through `a9aabdae4`,
 </details>
 
 <details>
-<summary>Builds, distribution, dependency updates and qualification (86)</summary>
+<summary>Builds, distribution, dependency updates and qualification (89)</summary>
 
 - `8b885bda3` · Test · build — keep temporary .NET tool directories off the user PATH
 - `1ad7653bd` · Automation · distribution — qualify both stable and beta server archives
@@ -1141,11 +1170,14 @@ The groups below cover all 1,051 commits from the 2.7.0 tag through `a9aabdae4`,
 - `39efa883c` · Fix · hooks — scope reference preflight to contract and example inputs
 - `bbca60dbd` · Fix · build — yield between cleanup slices and recheck output identities before deletion
 - `057bd59ea` · Maintenance · server — distinguish the local development build from the pinned 2.7.0 archive
+- `f9740aef3` · Maintenance · server — pin the integrated beta fixes for public clients
+- `5016023aa` · Performance · build — stream cleanup previews and recheck deletion paths
+- `722243cd6` · Maintenance · server — pin the verified graph admission changes for beta
 
 </details>
 
 <details>
-<summary>Diagnostics, documentation and maintenance (62)</summary>
+<summary>Diagnostics, documentation and maintenance (68)</summary>
 
 - `402e02b5e` · Docs · reference — regenerate scene, graph, and resource contracts
 - `f1cd086d7` · Test · bench — measure sealed resource reads across editor reconnects
@@ -1200,7 +1232,7 @@ The groups below cover all 1,051 commits from the 2.7.0 tag through `a9aabdae4`,
   - Docs · review — record december 7 fixes, verification limits, package refresh and follow-ups
   - Formatting — apply csharpier formatting to changed c# files
   - Docs · review — record the csharpier and gzip verification after installing the .net sdk
-  - Fix · vfx — choose vfx templates by exact name and ordinal path
+  - Fix · vfx — choose vfx templates by exact name and ordinal path instead of database order
   - Fix · inputs — refuse texture, capture, asset search and force inputs the editor would ignore
   - Fix · inputs — refuse ignored inputs in the editor handlers so batch and raw calls match the server adapters
   - Test · telemetry — register the `manage_script` action contract in the milestone test
@@ -1268,6 +1300,12 @@ The groups below cover all 1,051 commits from the 2.7.0 tag through `a9aabdae4`,
 - `c42eaafad` · Docs · reference — refresh tool parameters and physics CLI options
 - `f81968f3c` · Docs · changelog — note project tool defaults and interrupted cleanup behavior
 - `a9aabdae4` · Docs · improvements — record the December 16 re-review fixes and remaining verification
+- `d61051f4f` · Docs · changelog — cover all beta changes since 2.7.0 by workflow
+- `74edf20f7` · Test · changelog — verify beta history and nested review entries
+- `30fa36cb8` · Test · server — resolve child fixtures independently of the pytest launch directory
+- `947699b70` · Test · tools — make isolated harness imports independent of collection order
+- `c6dd82827` · Docs · improvements — record beta scaling results and hosted failure follow-up
+- `c8671549b` · Docs · improvements — record large text import performance and digest coverage
 
 </details>
 
