@@ -13,6 +13,7 @@
     <Compile Include="$(PackageRoot)/Editor/Models/Command.cs" />
     <Compile Include="$(PackageRoot)/Editor/Services/ToolOperationPolicy.generated.cs" />
     <Compile Include="$(Transport)/BoundedResponseJson.cs" />
+    <Compile Include="$(PackageRoot)/Editor/Services/AssetGen/ArtifactDigest.cs" Condition="Exists('$(PackageRoot)/Editor/Services/AssetGen/ArtifactDigest.cs')" />
     <Compile Include="$(Transport)/CommandResumeJournal.cs" />
     <Compile Include="$(Transport)/LargeResultWriter.cs" />
     <Compile Include="$(Transport)/NativeCommandArbitrator.cs" />

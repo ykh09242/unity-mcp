@@ -35,6 +35,7 @@ $sources = @(
     'MCPForUnity/Editor/Services/Transport/BoundedResponseJson.cs',
     'MCPForUnity/Editor/Services/Transport/CommandPhaseTiming.cs',
     'MCPForUnity/Editor/Services/Transport/CommandProgress.cs',
+    'MCPForUnity/Editor/Services/AssetGen/ArtifactDigest.cs',
     'MCPForUnity/Editor/Services/Transport/CommandResumeJournal.cs',
     'MCPForUnity/Editor/Services/Transport/ConnectionCommandWork.cs',
     'MCPForUnity/Editor/Services/Transport/NativeCommandArbitrator.cs',

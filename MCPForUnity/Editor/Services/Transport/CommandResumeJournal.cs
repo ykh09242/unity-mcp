@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using MCPForUnity.Editor.Services.AssetGen;
 using MCPForUnity.Editor.Tools;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -129,7 +130,7 @@ namespace MCPForUnity.Editor.Services.Transport
                     || rows.Count > MaxEntries
                 )
                     throw new JsonException("Invalid journal");
-                if ((string)snapshot["digest"] != Digest((string)snapshot["session"] + "\n" + rows.ToString(Formatting.None)))
+                if ((string)snapshot["digest"] != Digest((string)snapshot["session"], rows.ToString(Formatting.None)))
                     throw new JsonException("Checkpoint integrity changed");
                 SessionId = (string)snapshot["session"];
                 foreach (var row in rows)
@@ -145,6 +146,9 @@ namespace MCPForUnity.Editor.Services.Transport
                         || entries.ContainsKey(entry.id)
                     )
                         throw new JsonException("Invalid checkpoint");
+                    // The authenticated rows are already in the v1 representation.
+                    // Persist invalidates this cache before every phase change.
+                    entry.encoded = row.ToString(Formatting.None);
                     entries.Add(entry.id, entry);
                 }
                 snapshotTrusted = true;
@@ -177,7 +181,7 @@ namespace MCPForUnity.Editor.Services.Transport
                     encoded.Append(item.encoded);
                 }
                 string rows = encoded.Append(']').ToString();
-                string digest = Digest(SessionId + "\n" + rows);
+                string digest = Digest(SessionId, rows);
                 // SessionId and digest are fixed-length lowercase hex.
                 string text = "{\"version\":1,\"session\":\"" + SessionId + "\",\"entries\":" + rows + ",\"digest\":\"" + digest + "\"}";
                 int bytes = Encoding.UTF8.GetByteCount(text);
@@ -686,10 +690,25 @@ namespace MCPForUnity.Editor.Services.Transport
             public override void SetLength(long value) => throw new NotSupportedException();
         }
 
-        private static string Digest(string text)
+        // Keep the v1 UTF-8 preimage exactly, without a second full journal
+        // string and byte array at each queued, executing and terminal write.
+        private static string Digest(string session, string rows)
         {
-            using var hash = SHA256.Create();
-            return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "").ToLowerInvariant();
+            using var hash = new ArtifactDigest();
+            byte[] prefix = Encoding.UTF8.GetBytes(session + "\n");
+            hash.Append(prefix, prefix.Length);
+            const int chunk = 4096;
+            byte[] buffer = new byte[Encoding.UTF8.GetMaxByteCount(Math.Min(rows.Length, chunk))];
+            int start = 0;
+            while (start < rows.Length)
+            {
+                int length = Math.Min(rows.Length - start, chunk);
+                if (start + length < rows.Length && char.IsHighSurrogate(rows[start + length - 1]))
+                    length--;
+                hash.Append(buffer, Encoding.UTF8.GetBytes(rows, start, length, buffer, 0));
+                start += length;
+            }
+            return hash.FinishHex();
         }
 
         // These are scene selectors in the GameObject, Camera, Scene, Physics and

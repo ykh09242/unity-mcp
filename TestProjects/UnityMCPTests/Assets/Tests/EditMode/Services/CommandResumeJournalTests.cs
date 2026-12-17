@@ -269,6 +269,27 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void V1DigestIsStableAcrossUtf8BlockAndSurrogateBoundaries()
+        {
+            var admitted = journal.Admit(Request(), "test", new JObject());
+            Assert.IsTrue(journal.TryStart(admitted.Ticket));
+            journal.Complete(admitted.Ticket, new JValue("marker"));
+            var snapshot = JObject.Parse(stored);
+            var rows = (JArray)snapshot["entries"];
+            int prefix = rows.ToString(Formatting.None).IndexOf("marker", StringComparison.Ordinal);
+            string result = new string('x', 4095 - prefix) + "\U0001F409\uC548";
+            rows[0]["result"] = result;
+            using var sha = SHA256.Create();
+            snapshot["digest"] = BitConverter
+                .ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(journal.SessionId + "\n" + rows.ToString(Formatting.None))))
+                .Replace("-", "")
+                .ToLowerInvariant();
+            stored = snapshot.ToString(Formatting.None);
+            journal = Open();
+            Assert.AreEqual(result, (string)journal.Admit(Request("resume"), "test", new JObject()).Payload);
+        }
+
+        [Test]
         public void ExistingVersionOneSnapshotAtDepth65RestoresWithIntegrityCheck()
         {
             var admitted = journal.Admit(Request(), "test", new JObject());
