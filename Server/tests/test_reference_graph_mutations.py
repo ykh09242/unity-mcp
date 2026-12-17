@@ -1543,9 +1543,21 @@ def _exit_during_append(root, scope, identity, target, published):
     os._exit(83)
 
 
-@pytest.mark.parametrize("published", [False, True])
-def test_exit_on_either_side_of_append_publication_preserves_pinned_reader(graph, capfd, published):
+@pytest.fixture
+def mutation_spawn(monkeypatch):
+    """The child imports this module afresh, including the server's tests.timing."""
     import multiprocessing
+    from pathlib import Path
+
+    # Other suites may have placed tools/tests ahead of Server/tests since collection.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    return multiprocessing.get_context("spawn")
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_exit_on_either_side_of_append_publication_preserves_pinned_reader(
+    graph, capfd, published, mutation_spawn
+):
     from services.reference_graph.operations import cleanup
 
     workspace, receipts = graph
@@ -1556,7 +1568,7 @@ def test_exit_on_either_side_of_append_publication_preserves_pinned_reader(graph
         "prefix", "asset:" + GUID, Edge("outside", "declared"), expected_version=0
     )
     identity = begin(receipts)
-    child = multiprocessing.get_context("spawn").Process(
+    child = mutation_spawn.Process(
         target=_exit_during_append,
         args=(store.path.parent, store.scope, identity, target, published),
     )
@@ -1614,14 +1626,13 @@ def crash_during_capture(root, scope):
     begin(receipts)
 
 
-def test_cleanup_after_process_exit_does_not_require_another_mutation(graph, capfd):
-    import multiprocessing
+def test_cleanup_after_process_exit_does_not_require_another_mutation(graph, capfd, mutation_spawn):
     from services.reference_graph.operations import cleanup
 
     workspace, _ = graph
     store = workspace.store
     seed_incident(store, GUID, 512)
-    child = multiprocessing.get_context("spawn").Process(
+    child = mutation_spawn.Process(
         target=crash_during_capture, args=(store.path.parent, store.scope)
     )
     child.start()

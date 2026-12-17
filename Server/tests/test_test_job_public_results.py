@@ -213,6 +213,7 @@ def _run(tmp_path, program, *arguments):
     env.pop("PYTEST_CURRENT_TEST", None)
     result = subprocess.run(
         [sys.executable, "-B", "-c", program, *arguments],
+        cwd=Path(__file__).resolve().parents[1],
         env=env,
         capture_output=True,
         text=True,

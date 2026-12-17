@@ -1,6 +1,7 @@
 """Exercise script editing through the real SDK independently of legacy test stubs."""
 
 import os
+from pathlib import Path
 import subprocess
 import sys
 import textwrap
@@ -74,14 +75,11 @@ def test_ordered_sdk_public_options_digests_and_projection(mode, old_peer):
     """Real SDK negotiation/wrappers; the native boundary remains controlled."""
     code = f"MODE = {mode!r}\nOLD_PEER = {old_peer!r}\n" + textwrap.dedent(r"""
         import asyncio
-        import sys
-        from pathlib import Path
         from unittest.mock import AsyncMock
         from fastmcp import Client, FastMCP
         from core.logging_decorator import log_execution
         from core.telemetry_decorator import telemetry_tool
-        sys.path.insert(0, str(Path.cwd() / "tests"))
-        from test_script_preparation import OrderedWire, ordered_edits, tools
+        from tests.test_script_preparation import OrderedWire, ordered_edits, tools
         native = OrderedWire()
         native.bom = True
         if OLD_PEER:
@@ -121,6 +119,7 @@ def test_ordered_sdk_public_options_digests_and_projection(mode, old_peer):
     """)
     result = subprocess.run(
         [sys.executable, "-B", "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
         check=False,
         capture_output=True,
         text=True,
