@@ -251,7 +251,7 @@ def refresh_fixture(tmp_path, monkeypatch):
         (root / "Assets/Tests/test.cs").write_text("class Test {}")
         (root / "ProjectSettings/ProjectVersion.txt").write_text("version")
     (old / "tools").mkdir()
-    for name in ("unity_ci_packages.py", "unity-ci-packages.json"):
+    for name in ("unity_ci_packages.py", "unity-ci-packages.json", "unity-registry-pins.json"):
         (old / "tools" / name).write_text("resolver")
     incoming = tmp_path / "candidate"
     incoming.mkdir()
@@ -268,6 +268,41 @@ def refresh_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(qa, "snapshot_source", snapshot)
     args = SimpleNamespace(output=str(output), editor=editor, version=prep["unityVersion"])
     return args, incoming, output, prep, installed, tree_files
+
+
+@pytest.mark.parametrize(
+    "resolver", ["unity_ci_packages.py", "unity-ci-packages.json", "unity-registry-pins.json"]
+)
+def test_refresh_refuses_resolver_drift_before_replacing_source(tmp_path, monkeypatch, resolver):
+    args, incoming, output, _, installed, _ = refresh_fixture(tmp_path, monkeypatch)
+    before = {name: (output / name).read_bytes() for name in ("source.json", "preparation.json")}
+    (incoming / "tools" / resolver).write_text("changed")
+    with pytest.raises(ValueError, match="resolver"):
+        qa.refresh(args)
+    assert installed.read_text() == "class Tool {}"
+    assert all((output / name).read_bytes() == content for name, content in before.items())
+
+
+def test_refresh_stages_each_mapping_once(tmp_path, monkeypatch):
+    from tools import native_test_inputs
+
+    args, _, output, _, installed, _ = refresh_fixture(tmp_path, monkeypatch)
+    digest = native_test_inputs.digest
+    incoming = []
+
+    def count(path):
+        if (
+            path.name == "tool.cs"
+            and path.is_relative_to(output)
+            and not path.is_relative_to(output / "snapshot")
+        ):
+            incoming.append(path)
+        return digest(path)
+
+    monkeypatch.setattr(native_test_inputs, "digest", count)
+    qa.refresh(args)
+    assert len(incoming) == 1
+    assert installed.read_text() == "class Changed {}"
 
 
 def test_refresh_command_is_idempotent_and_preserves_cache(tmp_path, monkeypatch):
@@ -379,3 +414,103 @@ def test_graphics_requirement_combines_selected_groups_and_rejects_invalid_flag(
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="boolean"):
         qa.load_selection(path, ["panels"], "win32")
+
+
+@pytest.mark.parametrize("shape", ["directory", "parent"])
+def test_refresh_preflights_incompatible_target_shape(tmp_path, monkeypatch, shape):
+    args, incoming, output, prep, installed, _ = refresh_fixture(tmp_path, monkeypatch)
+    target = installed.parent / "z"
+    child = incoming / "MCPForUnity/Editor/z"
+    if shape == "parent":
+        target.write_text("local")
+        child.mkdir()
+        child = child / "z.cs"
+    else:
+        target.mkdir()
+    child.write_text("incoming")
+    prep["inputs"] = qa.capture_inputs(output, prep, args.editor)
+    (output / "preparation.json").write_text(json.dumps(prep))
+    with pytest.raises(ValueError, match="conflict"):
+        qa.refresh(args)
+    assert installed.read_text() == "class Tool {}"
+    assert json.loads((output / "preparation.json").read_text()) == prep
+
+
+def test_refresh_refuses_changed_package_name(tmp_path, monkeypatch):
+    args, incoming, _, _, installed, _ = refresh_fixture(tmp_path, monkeypatch)
+    package = incoming / "MCPForUnity/package.json"
+    package.write_text(json.dumps({**json.loads(package.read_text()), "name": "com.changed"}))
+    with pytest.raises(ValueError, match="name"):
+        qa.refresh(args)
+    assert installed.read_text() == "class Tool {}"
+
+
+@pytest.mark.parametrize("directory", ["library", "Library", "Temp", "Logs"])
+def test_refresh_tracks_authored_package_source(tmp_path, monkeypatch, directory):
+    args, incoming, output, _, installed, _ = refresh_fixture(tmp_path, monkeypatch)
+    source = incoming / f"MCPForUnity/Editor/{directory}/Helper.cs"
+    source.parent.mkdir()
+    source.write_text("class Helper {}")
+    qa.refresh(args)
+    path = installed.parent / f"{directory}/Helper.cs"
+    assert path.read_text() == source.read_text()
+    path.write_text("tampered")
+    prep = json.loads((output / "preparation.json").read_text())
+    with pytest.raises(ValueError, match="changed"):
+        qa.verify_inputs(output, prep, args.editor, prep["inputs"])
+
+
+@pytest.mark.parametrize("drift", ["editor", "candidate", "installed"])
+def test_refresh_cannot_bless_unplanned_changes(tmp_path, monkeypatch, drift):
+    args, _, output, prep, installed, _ = refresh_fixture(tmp_path, monkeypatch)
+    apply = qa.apply_refresh
+
+    def drift_during_publication(plan):
+        if drift == "candidate":
+            plan[0][0].write_text("other contents")
+        apply(plan)
+        if drift == "editor":
+            args.editor.write_text("replacement")
+        if drift == "installed":
+            installed.write_text("overwritten")
+
+    monkeypatch.setattr(qa, "apply_refresh", drift_during_publication)
+    with pytest.raises(ValueError, match="changed"):
+        qa.refresh(args)
+    assert json.loads((output / "preparation.json").read_text())["refreshPending"] is True
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_refresh_rechecks_planned_destination_before_replace_or_unlink(
+    tmp_path, monkeypatch, remove
+):
+    args, incoming, _, _, installed, _ = refresh_fixture(tmp_path, monkeypatch)
+    if remove:
+        (incoming / "MCPForUnity/Editor/tool.cs").unlink()
+    publish = qa.apply_refresh
+
+    def change_target(plan):
+        installed.write_text("local edit")
+        publish(plan)
+
+    monkeypatch.setattr(qa, "apply_refresh", change_target)
+    with pytest.raises(ValueError, match="conflict"):
+        qa.refresh(args)
+    assert installed.read_text() == "local edit"
+
+
+def test_refresh_rechecks_project_lock_after_staging(tmp_path, monkeypatch):
+    args, _, output, prep, installed, _ = refresh_fixture(tmp_path, monkeypatch)
+    snapshot = qa.snapshot_source
+
+    def open_during_snapshot(args, stage):
+        snapshot(args, stage)
+        lock = Path(prep["projectAbsolute"]) / "Temp/UnityLockfile"
+        lock.parent.mkdir()
+        lock.touch()
+
+    monkeypatch.setattr(qa, "snapshot_source", open_during_snapshot)
+    with pytest.raises(ValueError, match="open"):
+        qa.refresh(args)
+    assert installed.read_text() == "class Tool {}"
+    assert json.loads((output / "preparation.json").read_text()) == prep

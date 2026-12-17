@@ -32,6 +32,7 @@ try:
         refresh_plan,
         refresh_tree,
         tree_files,
+        verify_destination,
         verify_inputs,
     )
 except ImportError:  # Direct script invocation.
@@ -46,6 +47,7 @@ except ImportError:  # Direct script invocation.
         refresh_plan,
         refresh_tree,
         tree_files,
+        verify_destination,
         verify_inputs,
     )
 import xml.etree.ElementTree as ET
@@ -65,6 +67,13 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
 
 
+_PACKAGE_INPUTS = (
+    "tools/unity_ci_packages.py",
+    "tools/unity-ci-packages.json",
+    "tools/unity-registry-pins.json",
+)
+
+
 def snapshot_source(args, output):
     output.mkdir(parents=True, exist_ok=True)
     snapshot = output / "snapshot"
@@ -76,9 +85,7 @@ def snapshot_source(args, output):
         "TestProjects/UnityMCPTests/Assets/Tests",
         "TestProjects/UnityMCPTests/Assets/Scripts",
         "TestProjects/UnityMCPTests/ProjectSettings",
-        "tools/unity_ci_packages.py",
-        "tools/unity-ci-packages.json",
-        "tools/unity-registry-pins.json",
+        *_PACKAGE_INPUTS,
     ]
     snapshot.mkdir()
     source = {"ref": ref, "snapshotPaths": paths, "workingTree": args.working_tree}
@@ -88,7 +95,7 @@ def snapshot_source(args, output):
             result = {
                 name
                 for name in names
-                if name in {"Library", "Temp", "Logs", "obj", ".git", "__pycache__"}
+                if name in {"obj", ".git", "__pycache__"}
                 or (name == "bin" and Path(directory).name == "ScriptDiagnosticsHost~")
                 or name.startswith(".env")
                 or Path(name).suffix.lower() in {".key", ".pem", ".pfx", ".p12"}
@@ -349,11 +356,17 @@ def refresh(args):
             stage = owned_path(temporary)
             snapshot_source(args, stage)
             old, new = output / "snapshot", stage / "snapshot"
-            for rel in ("tools/unity_ci_packages.py", "tools/unity-ci-packages.json"):
-                if (old / rel).read_bytes() != (new / rel).read_bytes():
+            for rel in _PACKAGE_INPUTS:
+                if (
+                    not (old / rel).is_file()
+                    or not (new / rel).is_file()
+                    or (old / rel).read_bytes() != (new / rel).read_bytes()
+                ):
                     raise ValueError("Package resolver changes require new preparation")
             before = json.loads((old / "MCPForUnity/package.json").read_text(encoding="utf-8"))
             after = json.loads((new / "MCPForUnity/package.json").read_text(encoding="utf-8"))
+            if before.get("name") != after.get("name"):
+                raise ValueError("Package name changes require new preparation")
             if before.get("dependencies") != after.get("dependencies"):
                 raise ValueError("Package dependency changes require new preparation")
             if tree_files(old / "TestProjects/UnityMCPTests/ProjectSettings") != tree_files(
@@ -373,19 +386,42 @@ def refresh(args):
             ]
             plans = []
             for rel, target, exclude in mappings:
-                plans.extend(refresh_plan(old / rel, new / rel, target, exclude=exclude))
-                plans.extend(refresh_plan(old / rel, new / rel, old / rel))
+                plans.extend(
+                    refresh_plan(
+                        old / rel, new / rel, target, exclude=exclude, update_snapshot=True
+                    )
+                )
+            # Predict the exact post-refresh receipt from validated inputs and the
+            # private plan. Never certify unrelated changes observed during staging.
+            expected = dict(prep["inputs"])
+            expected["source"] = json.loads((stage / "source.json").read_text(encoding="utf-8"))
+            files = expected["files"] = dict(expected["files"])
+            for _, destination, checksum, _ in plans:
+                rel = destination.relative_to(old).as_posix()
+                if checksum is None:
+                    files.pop(rel, None)
+                else:
+                    files[rel] = checksum
+            if installed != after:
+                metadata = (json.dumps(after, indent=2) + "\n").encode("utf-8")
+                package_path = package / "package.json"
+                files[package_path.relative_to(old).as_posix()] = hashlib.sha256(
+                    metadata
+                ).hexdigest()
             # Validate every conflict first; a failed/interrupted publication cannot be launched.
+            if (project / "Temp/UnityLockfile").exists():
+                raise ValueError("Project is open")
             prep["refreshPending"] = True
             write_json(output / "preparation.json", prep)
             apply_refresh(plans)
             if installed != after:
-                write_json(package / "package.json", after)
-            write_json(
-                output / "source.json",
-                json.loads((stage / "source.json").read_text(encoding="utf-8")),
-            )
-            prep["inputs"] = capture_inputs(output, prep, args.editor)
+                verify_destination(
+                    package_path, prep["inputs"]["files"][package_path.relative_to(old).as_posix()]
+                )
+                package_path.write_bytes(metadata)
+            write_json(output / "source.json", expected["source"])
+            verify_inputs(output, prep, args.editor, expected)
+            prep["inputs"] = expected
             prep.pop("refreshPending")
             write_json(output / "preparation.json", prep)
             print(

@@ -274,9 +274,6 @@ def copy_source(source: Path, destination: Path) -> None:
             for name in names
             if name
             in {
-                "Library",
-                "Temp",
-                "Logs",
                 "obj",
                 ".git",
                 ".omo",

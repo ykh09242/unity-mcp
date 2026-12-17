@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import tempfile
 
-_EXCLUDED = {"library", "temp", "logs", "obj", ".git", "__pycache__"}
+_EXCLUDED = {"obj", ".git", "__pycache__"}
 
 
 def checked_path(path):
@@ -38,8 +38,8 @@ def tree_files(root, *, excluded_roots=()):
         names[:] = sorted(
             name
             for name in names
-            if name.lower() not in _EXCLUDED
-            and not (name.lower() == "bin" and Path(directory).name == "ScriptDiagnosticsHost~")
+            if name not in _EXCLUDED
+            and not (name == "bin" and Path(directory).name == "ScriptDiagnosticsHost~")
             and not name.startswith(".env")
             and (Path(directory) / name).relative_to(root).as_posix() not in excluded_roots
         )
@@ -166,8 +166,8 @@ def capture_inputs(output, prep, editor):
         "files": tree_files(
             output / "snapshot",
             excluded_roots={
-                project.relative_to(output / "snapshot").as_posix() + "/ProjectSettings",
-                project.relative_to(output / "snapshot").as_posix() + "/UserSettings",
+                (project / name).relative_to(output / "snapshot").as_posix()
+                for name in ("Library", "Temp", "Logs", "ProjectSettings", "UserSettings")
             },
         ),
     }
@@ -188,27 +188,61 @@ def verify_inputs(output, prep, editor, expected):
         )
 
 
-def refresh_plan(old, new, target, *, exclude=()):
+def refresh_plan(old, new, target, *, exclude=(), update_snapshot=False):
     old, new, target = (checked_path(p) for p in (old, new, target))
     previous, incoming = tree_files(old), tree_files(new)
     plan = []
-    for relative in sorted(previous.keys() | incoming.keys()):
-        if relative in exclude:
-            continue
-        destination = checked_path(target / relative)
-        if not destination.is_relative_to(target):
+
+    # A private stage supplies both destinations. Share inventories only within
+    # this preflight, never across the independent before and after receipts.
+    def check_destination(root, relative, changed):
+        destination = checked_path(root / relative)
+        if not destination.is_relative_to(root):
             raise ValueError("Refresh target escaped owned root")
-        current = digest(destination) if destination.is_file() else None
+        if not destination.is_file():
+            ancestor = destination.parent
+            while ancestor != root and not ancestor.exists():
+                ancestor = ancestor.parent
+            if destination.exists() or not ancestor.is_dir():
+                raise ValueError("Refresh conflicts with a file or directory: " + relative)
+            current = None
+        else:
+            current = digest(destination)
         if current != previous.get(relative):
             raise ValueError("Refresh conflicts with a changed or unowned file: " + relative)
-        if previous.get(relative) != incoming.get(relative):
-            plan.append((new / relative if relative in incoming else None, destination))
+        if changed:
+            plan.append(
+                (
+                    new / relative if relative in incoming else None,
+                    destination,
+                    incoming.get(relative),
+                    current,
+                )
+            )
+
+    for relative in sorted(previous.keys() | incoming.keys()):
+        changed = previous.get(relative) != incoming.get(relative)
+        if relative not in exclude:
+            check_destination(target, relative, changed)
+        if update_snapshot and changed:
+            check_destination(old, relative, True)
     return plan
 
 
+def verify_destination(destination, previous):
+    checked_path(destination)
+    if previous is None:
+        if not destination.exists():
+            return
+    elif destination.is_file() and digest(destination) == previous:
+        return
+    raise ValueError(f"Refresh conflict at publication: {destination.name}")
+
+
 def apply_refresh(plan):
-    for source, destination in plan:
+    for source, destination, checksum, previous in plan:
         if source is None:
+            verify_destination(destination, previous)
             destination.unlink()
             continue
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -225,6 +259,9 @@ def apply_refresh(plan):
                 temporary.unlink(missing_ok=True)
                 raise
         try:
+            if digest(temporary) != checksum:
+                raise ValueError("Staged source changed during refresh")
+            verify_destination(destination, previous)
             temporary.replace(destination)
         finally:
             temporary.unlink(missing_ok=True)
