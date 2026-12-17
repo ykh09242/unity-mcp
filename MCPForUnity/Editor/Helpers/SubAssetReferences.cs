@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using MCPForUnity.Runtime.Helpers;
 using UnityEditor;
 using UnityEngine;
@@ -14,6 +13,38 @@ namespace MCPForUnity.Editor.Helpers
     // subasset. A prefab that only uses a controller must not pin every old tree.
     internal static class SubAssetReferences
     {
+        internal static bool ArrayMayHoldReferences(SerializedProperty array)
+        {
+            // Inspect the serialized shape because type names are ambiguous. A user type
+            // can share a primitive's name. Managed elements can vary by index.
+            // Copying an iterator for every tiny array in a large serialized
+            // object can cost more than simply visiting those elements.
+            if (array.arraySize < 32)
+                return true;
+            using var element = array.GetArrayElementAtIndex(0);
+            return element == null
+                || element.propertyType
+                    is not (
+                        SerializedPropertyType.Integer
+                        or SerializedPropertyType.Boolean
+                        or SerializedPropertyType.Float
+                        or SerializedPropertyType.String
+                        or SerializedPropertyType.Character
+                        or SerializedPropertyType.Enum
+                        or SerializedPropertyType.Color
+                        or SerializedPropertyType.Vector2
+                        or SerializedPropertyType.Vector3
+                        or SerializedPropertyType.Vector4
+                        or SerializedPropertyType.Quaternion
+                        or SerializedPropertyType.Rect
+                        or SerializedPropertyType.Bounds
+                        or SerializedPropertyType.Vector2Int
+                        or SerializedPropertyType.Vector3Int
+                        or SerializedPropertyType.RectInt
+                        or SerializedPropertyType.BoundsInt
+                    );
+        }
+
         internal static bool Visit(Object item, Action<Object> keep)
         {
             if (item == null)
@@ -35,7 +66,7 @@ namespace MCPForUnity.Editor.Helpers
                 if (property.propertyType == SerializedPropertyType.ManagedReference)
                     descend = (managed ??= new HashSet<long>()).Add(property.managedReferenceId);
                 if (descend && property.isArray)
-                    descend = MaterialLifetimeStore.ArrayMayHoldReferences(property);
+                    descend = ArrayMayHoldReferences(property);
             }
             return true;
         }
@@ -73,10 +104,10 @@ namespace MCPForUnity.Editor.Helpers
                     KeepRemaining();
                     return;
                 }
-            foreach (var clip in UnityEngine.Resources.FindObjectsOfTypeAll<AnimationClip>())
-                if (clip != null && EditorUtility.IsDirty(clip))
-                    VisitClip(clip, Retain);
-            if (includeScripts)
+            if (pending.Count == 0)
+                return;
+            VisitUnsavedClips(Retain, () => pending.Count == 0);
+            if (includeScripts && pending.Count > 0)
             {
                 foreach (var item in DirtyScriptableObjects())
                 {
@@ -142,13 +173,33 @@ namespace MCPForUnity.Editor.Helpers
             }
         }
 
-        internal static void VisitClip(AnimationClip clip, Action<Object> keep)
+        internal static void VisitUnsavedClips(Action<Object> keep, Func<bool> complete)
+        {
+            // The dependency database only sees saved keyframes and events.
+            foreach (var clip in UnityEngine.Resources.FindObjectsOfTypeAll<AnimationClip>())
+            {
+                if (clip == null || (EditorUtility.IsPersistent(clip) && !EditorUtility.IsDirty(clip)))
+                    continue;
+                VisitClip(clip, keep, complete);
+                if (complete())
+                    return;
+            }
+        }
+
+        internal static void VisitClip(AnimationClip clip, Action<Object> keep, Func<bool> complete = null)
         {
             foreach (var entry in AnimationUtility.GetAnimationEvents(clip))
                 keep(entry.objectReferenceParameter);
+            // Each native query allocates the entire result array.
+            if (complete?.Invoke() == true)
+                return;
             foreach (var binding in AnimationUtility.GetObjectReferenceCurveBindings(clip))
-            foreach (var key in AnimationUtility.GetObjectReferenceCurve(clip, binding))
-                keep(key.value);
+            {
+                foreach (var key in AnimationUtility.GetObjectReferenceCurve(clip, binding))
+                    keep(key.value);
+                if (complete?.Invoke() == true)
+                    return;
+            }
         }
 
         // Scan each character once regardless of the number of old tree and

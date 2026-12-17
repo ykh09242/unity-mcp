@@ -173,50 +173,19 @@ namespace MCPForUnity.Editor.Helpers
             HashSet<long> managed = null;
             while (property.Next(descend))
             {
-                if (property.propertyType == SerializedPropertyType.ObjectReference)
+                var type = property.propertyType;
+                if (type is SerializedPropertyType.ObjectReference or SerializedPropertyType.ExposedReference)
                 {
                     if (visit(property))
                         return true;
                 }
-                descend = property.propertyType == SerializedPropertyType.Generic;
-                if (property.propertyType == SerializedPropertyType.ManagedReference)
+                descend = type == SerializedPropertyType.Generic;
+                if (type == SerializedPropertyType.ManagedReference)
                     descend = (managed ??= new HashSet<long>()).Add(property.managedReferenceId);
                 if (descend && property.isArray)
-                    descend = ArrayMayHoldReferences(property);
+                    descend = SubAssetReferences.ArrayMayHoldReferences(property);
             }
             return false;
-        }
-
-        internal static bool ArrayMayHoldReferences(SerializedProperty array)
-        {
-            // Inspect the serialized shape, not a type-name string. A user type
-            // can share a primitive's name. Managed elements can vary by index.
-            // Copying an iterator for every tiny array in a large serialized
-            // object can cost more than simply visiting those elements.
-            if (array.arraySize < 32)
-                return true;
-            using var element = array.GetArrayElementAtIndex(0);
-            return element == null
-                || element.propertyType
-                    is not (
-                        SerializedPropertyType.Integer
-                        or SerializedPropertyType.Boolean
-                        or SerializedPropertyType.Float
-                        or SerializedPropertyType.String
-                        or SerializedPropertyType.Character
-                        or SerializedPropertyType.Enum
-                        or SerializedPropertyType.Color
-                        or SerializedPropertyType.Vector2
-                        or SerializedPropertyType.Vector3
-                        or SerializedPropertyType.Vector4
-                        or SerializedPropertyType.Quaternion
-                        or SerializedPropertyType.Rect
-                        or SerializedPropertyType.Bounds
-                        or SerializedPropertyType.Vector2Int
-                        or SerializedPropertyType.Vector3Int
-                        or SerializedPropertyType.RectInt
-                        or SerializedPropertyType.BoundsInt
-                    );
         }
 
         internal static bool IsExclusive(Material material, Renderer owner = null, int slot = -1) =>
@@ -279,6 +248,14 @@ namespace MCPForUnity.Editor.Helpers
 #endif
             bool Check(SerializedProperty property)
             {
+                if (property.propertyType == SerializedPropertyType.ExposedReference)
+                {
+                    // There is no resolver on this SerializedObject. Check the
+                    // default here and the live table on its own component.
+                    if (property.exposedReferenceValue is Material held)
+                        remaining.Remove(held);
+                    return remaining.Count == 0;
+                }
 #if UNITY_6000_4_OR_NEWER
                 var id = property.objectReferenceEntityIdValue;
 #else
@@ -294,12 +271,22 @@ namespace MCPForUnity.Editor.Helpers
                 foreach (var component in UnityEngine.Resources.FindObjectsOfTypeAll(terrain))
                     if (VisitReferences(component, Check))
                         return remaining;
-            foreach (var component in UnityEngine.Resources.FindObjectsOfTypeAll<MonoBehaviour>())
-                if (VisitReferences(component, Check))
+            // Native exposed-value tables (including PlayableDirector) are
+            // Behaviours, but need no hard dependency on the director module.
+            foreach (var component in UnityEngine.Resources.FindObjectsOfTypeAll<Behaviour>())
+                if ((component is MonoBehaviour or IExposedPropertyTable) && VisitReferences(component, Check))
                     return remaining;
             foreach (var asset in UnityEngine.Resources.FindObjectsOfTypeAll<ScriptableObject>())
                 if (VisitReferences(asset, Check))
                     return remaining;
+            SubAssetReferences.VisitUnsavedClips(
+                value =>
+                {
+                    if (value is Material material)
+                        remaining.Remove(material);
+                },
+                () => remaining.Count == 0
+            );
             return remaining;
         }
     }

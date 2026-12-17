@@ -485,6 +485,10 @@ namespace MCPForUnityTests.Editor.Tools
         [TestCase("texture")]
         [TestCase("init")]
         [TestCase("terrain")]
+        [TestCase("event")]
+        [TestCase("curve")]
+        [TestCase("exposed")]
+        [TestCase("director")]
         [TestCase("subasset")]
         public void RollbackChecksWhetherAnotherOwnerAdoptedPublishedMaterial(string adopter)
         {
@@ -498,6 +502,8 @@ namespace MCPForUnityTests.Editor.Tools
             var other = Child(Root(), "Peer", Material(Color.blue));
             var later = Material(Color.white);
             CustomRenderTexture texture = null;
+            AnimationClip clip = null;
+            var key = new PropertyName("held-material");
             string path = null;
             MaterialPublicationHook.trigger = n =>
             {
@@ -530,6 +536,15 @@ namespace MCPForUnityTests.Editor.Tools
                 }
                 else if (adopter == "terrain")
                     other.gameObject.AddComponent<Terrain>().materialTemplate = slots[0];
+                else if (adopter is "event" or "curve")
+                {
+                    clip = new AnimationClip();
+                    MaterialClipReference.Assign(clip, adopter, slots[0]);
+                }
+                else if (adopter == "exposed")
+                    other.gameObject.AddComponent<PrefabAssignmentFixture>().exposed.defaultValue = slots[0];
+                else if (adopter == "director")
+                    other.gameObject.AddComponent<UnityEngine.Playables.PlayableDirector>().SetReferenceValue(key, slots[0]);
                 else if (adopter == "renderer")
                     other.sharedMaterial = slots[0];
                 slots[1] = later;
@@ -570,6 +585,15 @@ namespace MCPForUnityTests.Editor.Tools
                         Assert.AreSame(kept, adopter == "texture" ? texture.material : texture.initializationMaterial);
                     if (adopter == "terrain")
                         Assert.AreEqual(kept, other.GetComponent<Terrain>().materialTemplate);
+                    if (clip != null)
+                        Assert.AreEqual(kept, MaterialClipReference.Read(clip, adopter));
+                    if (adopter == "exposed")
+                        Assert.AreEqual(kept, other.GetComponent<PrefabAssignmentFixture>().exposed.defaultValue);
+                    if (adopter == "director")
+                    {
+                        Assert.AreEqual(kept, other.GetComponent<UnityEngine.Playables.PlayableDirector>().GetReferenceValue(key, out bool valid));
+                        Assert.IsTrue(valid);
+                    }
                     if (adopter == "asset")
                         Assert.AreEqual(kept, external.reference);
                     if (adopter == "subasset")
@@ -578,6 +602,8 @@ namespace MCPForUnityTests.Editor.Tools
             }
             finally
             {
+                if (clip != null)
+                    Object.DestroyImmediate(clip);
                 if (texture != null)
                     UnityEngine.Object.DestroyImmediate(texture);
                 MaterialPublicationHook.trigger = null;

@@ -220,7 +220,7 @@ namespace MCPForUnityTests.Editor.Tools
                     foreach (string name in new[] { "flags", "counts", "samples", "vertices", "slots", "nested", "managed" })
                     {
                         using var array = serialized.FindProperty(name);
-                        Assert.AreEqual(name is "slots" or "nested" or "managed", MaterialLifetimeStore.ArrayMayHoldReferences(array), name);
+                        Assert.AreEqual(name is "slots" or "nested" or "managed", SubAssetReferences.ArrayMayHoldReferences(array), name);
                     }
                 }
                 Command("set_render_state", new JObject { ["renderState"] = new JObject { ["render_queue"] = 2502 } });
@@ -233,7 +233,39 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase(true, 1)]
+        [TestCase(false, 2)]
+        public void ClipScanStopsBeforeReadingUnneededBindings(bool stopAfterEvent, int expectedVisits)
+        {
+            var clip = new AnimationClip();
+            try
+            {
+                MaterialClipReference.Assign(clip, "event", source);
+                MaterialClipReference.Assign(clip, "curve", source);
+                Assert.AreSame(source, MaterialClipReference.Read(clip, "curve"));
+                int visits = 0;
+                SubAssetReferences.VisitClip(
+                    clip,
+                    value =>
+                    {
+                        Assert.AreSame(source, value);
+                        visits++;
+                    },
+                    () => stopAfterEvent && visits == 1
+                );
+                Assert.AreEqual(expectedVisits, visits);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(clip);
+            }
+        }
+
         [TestCase("scriptable")]
+        [TestCase("event")]
+        [TestCase("curve")]
+        [TestCase("exposed")]
+        [TestCase("director")]
         [TestCase("projector")]
         [TestCase("image")]
         [TestCase("terrain")]
@@ -247,10 +279,28 @@ namespace MCPForUnityTests.Editor.Tools
             var other = new GameObject("Other", typeof(RectTransform), typeof(CanvasRenderer));
             var asset = ScriptableObject.CreateInstance<VerificationAsset>();
             CustomRenderTexture texture = null;
+            AnimationClip clip = null;
             if (mode == "scriptable")
                 asset.reference = clone;
             try
             {
+                var key = new PropertyName("held-material");
+                if (mode is "event" or "curve")
+                {
+                    clip = new AnimationClip();
+                    if (mode == "event")
+                        AssetDatabase.CreateAsset(clip, folder + "/Consumer.anim");
+                    MaterialClipReference.Assign(clip, mode, clone);
+                    if (mode == "curve")
+                        EditorUtility.ClearDirty(clip);
+                    Assert.AreEqual(mode == "event", EditorUtility.IsPersistent(clip));
+                    Assert.AreEqual(mode == "event", EditorUtility.IsDirty(clip));
+                    Assert.AreSame(clone, MaterialClipReference.Read(clip, mode));
+                }
+                if (mode == "exposed")
+                    other.AddComponent<PrefabAssignmentFixture>().exposed.defaultValue = clone;
+                if (mode == "director")
+                    other.AddComponent<UnityEngine.Playables.PlayableDirector>().SetReferenceValue(key, clone);
                 if (mode is "texture" or "init")
                 {
                     texture = new CustomRenderTexture(16, 16);
@@ -277,6 +327,15 @@ namespace MCPForUnityTests.Editor.Tools
                     Assert.AreEqual(0, other.GetComponent<CanvasRenderer>().materialCount);
                 }
                 Command("set_render_state", new JObject { ["renderState"] = new JObject { ["render_queue"] = 2502 } });
+                if (clip != null)
+                    Assert.AreSame(clone, MaterialClipReference.Read(clip, mode));
+                if (mode == "exposed")
+                    Assert.AreSame(clone, other.GetComponent<PrefabAssignmentFixture>().exposed.defaultValue);
+                if (mode == "director")
+                {
+                    Assert.AreSame(clone, other.GetComponent<UnityEngine.Playables.PlayableDirector>().GetReferenceValue(key, out bool valid));
+                    Assert.IsTrue(valid);
+                }
                 if (mode == "terrain")
                     Assert.AreSame(clone, other.GetComponent<Terrain>().materialTemplate);
 #pragma warning disable CS0618
@@ -288,6 +347,8 @@ namespace MCPForUnityTests.Editor.Tools
             }
             finally
             {
+                if (clip != null && !EditorUtility.IsPersistent(clip))
+                    UnityEngine.Object.DestroyImmediate(clip);
                 if (texture != null)
                     UnityEngine.Object.DestroyImmediate(texture);
                 UnityEngine.Object.DestroyImmediate(asset);
@@ -465,5 +526,37 @@ namespace MCPForUnityTests.Editor.Tools
                         generated.Add(material);
             }
         }
+    }
+
+    internal static class MaterialClipReference
+    {
+        private static EditorCurveBinding Slot => EditorCurveBinding.PPtrCurve("", typeof(MeshRenderer), "m_Materials.Array.data[0]");
+
+        internal static void Assign(AnimationClip clip, string source, Material value)
+        {
+            if (source == "event")
+                AnimationUtility.SetAnimationEvents(
+                    clip,
+                    new[]
+                    {
+                        new AnimationEvent { functionName = "Sample", objectReferenceParameter = value },
+                    }
+                );
+            else
+                AnimationUtility.SetObjectReferenceCurve(
+                    clip,
+                    Slot,
+                    new[]
+                    {
+                        new ObjectReferenceKeyframe { time = 0, value = value },
+                    }
+                );
+            EditorUtility.SetDirty(clip);
+        }
+
+        internal static UnityEngine.Object Read(AnimationClip clip, string source) =>
+            source == "event"
+                ? AnimationUtility.GetAnimationEvents(clip).Single().objectReferenceParameter
+                : AnimationUtility.GetObjectReferenceCurve(clip, Slot).Single().value;
     }
 }
