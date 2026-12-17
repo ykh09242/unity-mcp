@@ -4,7 +4,7 @@ Changes in the ykh09242 fork of Unity MCP. Open a version heading for its instal
 
 ## Unreleased
 
-Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.7.0) on the beta branch. This section includes local work that has not been published. The checkout and the server selected by the package launcher both use **2.7.1.dev0**. The launcher now selects `99567860a`. The GitHub archive will only be available once that commit is published. See [source pin updates](docs/source-pin-updates.md) for the delivery check.
+Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.7.0) on the beta branch. This section includes local work that has not been published. The checkout and the server selected by the package launcher both use **2.7.1.dev0**. The launcher now selects `70e67087b`. The GitHub archive will only be available once that commit is published. See [source pin updates](docs/source-pin-updates.md) for the delivery check.
 
 ### Before you update
 
@@ -24,6 +24,8 @@ Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh0924
 
 ### Edit, refresh and test
 
+- Test discovery keeps fewer temporary identity strings when a filter matches only a small part of the suite. Case IDs, duplicate detection and generated test names retain their existing meaning.
+- A warm QA project refresh checks the installed package, resolver inputs, file changes and Editor lock before updating its verification record. Prepare a fresh project if a conflict or interruption leaves the previous record out of date.
 - Repeated `execute_code` calls can reuse the last compiled snippet without rebuilding its source wrapper. A compiler change invalidates that match. Unique assemblies still count toward the domain limit.
 - Script searches and edits share line and range rules, including lone carriage returns and Unicode separators. Closing-brace edits respect conditional compilation. Shader and structural writes check the reviewed source and reject ambiguous or stale input.
 - Refresh tracks the requested compile cycle, saves stop and dirty state across a reload and checks nested source roots. Focus recovery records observed Editor switches. Forced test admission waits for fresh scan evidence when a scan needs multiple slices.
@@ -32,6 +34,11 @@ Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh0924
 
 ### Inspect, preview and save Unity content
 
+- For `find_gameobjects` with `conditions`, omit the top-level search when it is unused. An empty term or a nondefault method without a term now produces a validation error instead of silently widening the search.
+- Partial joint updates preserve omitted spring, motor and drive values. Nested curve and gradient key edits now reach line and trail renderers.
+- Changing or deleting an animation state removes unused nested blend trees in the same Undo operation. Sprite rebuilds also protect saved references when another controller has unsaved edits.
+- Model import and Blender staging release private files and disk reservations during Editor reload. A saved ZIP survives interrupted extraction. Provider shutdown also waits for cleanup scheduled by late ZIP validation.
+- Console reads reuse per-scan arguments. VFX property pages enforce both character and byte limits without re-encoding the whole page for every omitted value.
 - Independent scene searches can reuse an existing sort after checking every root ID. Replacing a root still invalidates the old cursor.
 - UI and asset searches share folder checks within one discovery pass. If a parent disappears before publication, start a fresh search. Filling the folder cache does not truncate the results.
 - Object selection checks the intended scene, stage and owning asset before a write. Prefab overrides can check reviewed field values. Preview tracks moved children across sibling reordering, and camera targeting checks cross-stage references.
@@ -72,6 +79,11 @@ These Windows results use controlled inputs and Unity 6000.0.69f1. Times vary wi
 
 | Measured operation | Earlier | Updated |
 | --- | ---: | ---: |
+| Scan 7,000 console rows with no matching errors or warnings, median | 28.76 ms | 17.35 ms |
+| Trim 200 synthetic VFX properties to 31,000 characters, median | 40.68 ms | 4.25 ms |
+| Refresh a prepared QA project with one changed file in 240, median | 1.87 s | 1.44 s |
+| Sampled managed heap growth during discovery of 30,000 tests, one late match | 2.17 MB | 0.73 MB |
+| Elapsed discovery time in the same measurement, median | 3.00 s | 3.06 s |
 | Repeated 500,000-character snippet, median cache hit | 27.37 ms | 0.014 ms |
 | Admit, start and complete one request after restoring 127 journal rows | 247 ms | 16 ms |
 | Preview 40,000 build outputs | 5.45 s | 0.54 s |
@@ -83,11 +95,13 @@ These Windows results use controlled inputs and Unity 6000.0.69f1. Times vary wi
 | Longest observed Editor update gap during a 336 MiB ZIP import | 1.50 s | 0.95 s |
 | New graph scopes admitted out of 50 with a second server and a 200 MiB budget | 2 | 48 |
 
+The VFX measurement covers response trimming only. The discovery measurement includes forced collections at the first and last test. It showed lower live memory and slightly longer elapsed time.
+
 The ZIP measurement covers the cancellation call. Cleanup finished after 332 ms in that run. In a separate SQLite test with 20 Editors' policies, extra validation increased the latest-first median from 67.65 to 77.28 ms. With a rebuilt ledger in oldest-first order, peak Python allocations fell from 20.22 to 1.89 MB.
 
 ### Detailed changes since 2.7.0
 
-The groups below cover all 1,081 commits from the 2.7.0 tag through `14cbbfa42`, in chronological order within each group. Read the overview for current behavior. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
+The groups below cover all 1,096 commits from the 2.7.0 tag through `d32cc30d8`, in chronological order within each group. Read the overview for current behavior. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
 
 <details>
 <summary>Tool discovery, permissions and resources (41)</summary>
@@ -288,7 +302,7 @@ The groups below cover all 1,081 commits from the 2.7.0 tag through `14cbbfa42`,
 </details>
 
 <details>
-<summary>Editor refresh, compilation and test execution (74)</summary>
+<summary>Editor refresh, compilation and test execution (75)</summary>
 
 - `de8b63784` · Fix · testing — preserve NUnit suite failures in job results
 - `8c3c1357e` · Fix · testing — recover uninvoked test jobs after admission write failures
@@ -364,6 +378,7 @@ The groups below cover all 1,081 commits from the 2.7.0 tag through `14cbbfa42`,
 - `c0b57fb25` · Fix · scanner — require a verified post-request pass before test admission
 - `f690b77c3` · Fix · testing — reap owned stripping fixtures on interruption
 - `f3d76a535` · Fix · tests — respect Unity object lifetime in focus and fixture probes
+- `f813f40e0` · Performance · tests — defer case identity strings until a discovery row is emitted
 
 </details>
 
@@ -586,7 +601,7 @@ The groups below cover all 1,081 commits from the 2.7.0 tag through `14cbbfa42`,
 </details>
 
 <details>
-<summary>Verification, selection and evidence (37)</summary>
+<summary>Verification, selection and evidence (38)</summary>
 
 - `5f61b4348` · Fix · verification — release slots after pre-dispatch hub capacity refusals
 - `baf08b858` · Fix · verification — keep dependency checkpoints consistent through export
@@ -625,6 +640,7 @@ The groups below cover all 1,081 commits from the 2.7.0 tag through `14cbbfa42`,
 - `dcca0654c` · Fix · verification — settle stopped editor processes without replay or false passes
 - `6b4893847` · Fix · verification — pin refresh and initial stdio admission to the authorized editor
 - `321a99f21` · Fix · evidence — require execution of each mapped NUnit case
+- `c699aaa33` · Fix · qa — verify warm project refreshes against pinned inputs and planned changes
 
 </details>
 
@@ -704,7 +720,7 @@ The groups below cover all 1,081 commits from the 2.7.0 tag through `14cbbfa42`,
 </details>
 
 <details>
-<summary>Scenes, components, prefabs and Editor state (79)</summary>
+<summary>Scenes, components, prefabs and Editor state (82)</summary>
 
 - `d6aa02f2c` · Fix · scene — validate lifecycle selectors during tool preparation
 - `1340b8e1f` · Docs · scene — align the creation example with the editor contract
@@ -785,11 +801,14 @@ The groups below cover all 1,081 commits from the 2.7.0 tag through `14cbbfa42`,
 - `f5136968d` · Test · editor — invoke the current package request coroutine on failure
 - `ae2023d70` · Test · editor — exercise placement expiry and named camera capture without focus changes
 - `6245124b1` · Performance · hierarchy — reuse verified root order across independent scene searches
+- `c05e8463e` · Fix · components — write detached curve and gradient changes back to native owners
+- `70e67087b` · Fix · hierarchy — reject incomplete filters in compound scene searches
+- `d3e3cf871` · Test · components — exercise native trail keys through game object edits
 
 </details>
 
 <details>
-<summary>Animation, sprites, Timeline and physics (53)</summary>
+<summary>Animation, sprites, Timeline and physics (55)</summary>
 
 - `cca9546d5` · Fix · sprite — reject ineligible clips before slicing
 - `9ab3957c8` · Fix · sprite — preflight clips against the resolved slice grid
@@ -844,11 +863,13 @@ The groups below cover all 1,081 commits from the 2.7.0 tag through `14cbbfa42`,
 - `7c0748b60` · Fix · animation — reject Euler curve writes shadowed by quaternion bindings
 - `ef7806648` · Fix · sprite — preserve dirty controllers and shared animation sub-assets on rebuild
 - `07117609c` · Test · animation — reload saved controllers after undoing blend tree creation
+- `ca43b3804` · Fix · physics — preserve joint settings across partial drive and property updates
+- `9041b6b1f` · Fix · animation — retire detached blend trees without breaking shared references
 
 </details>
 
 <details>
-<summary>UI, graphics and effects (63)</summary>
+<summary>UI, graphics and effects (64)</summary>
 
 - `4c7731f77` · Fix · material — preserve pending edits before saving material properties
 - `968dcb4d1` · Fix · material — isolate generated renderer colors on change
@@ -913,11 +934,12 @@ The groups below cover all 1,081 commits from the 2.7.0 tag through `14cbbfa42`,
 - `5c8ce866d` · Fix · vfx — select shipped templates deterministically and report the copied path
 - `81ae66c14` · Formatting · ui — align canvas profile checks with the pinned formatter
 - `772c7b4a5` · Test · vfx — verify ordered template selection at the active lookup
+- `a0ced1cb9` · Performance · vfx — account for exposed property page limits without repeated serialization
 
 </details>
 
 <details>
-<summary>Media generation, audio and Blender (25)</summary>
+<summary>Media generation, audio and Blender (28)</summary>
 
 - `dfdc0c1de` · Test · audio — verify the native importer rejection diagnostic
 - `493a91541` · Fix · audio — reject ambiguous playback targets
@@ -944,6 +966,9 @@ The groups below cover all 1,081 commits from the 2.7.0 tag through `14cbbfa42`,
 - `da17a5e22` · Performance · assets — hash model and UI text in blocks and skip geometry token arrays
 - `0a5313171` · Performance · assets — parse model geometry directly from a reusable character buffer
 - `6fd74c73d` · Fix · asset-gen — retire unpublished zip output off the editor thread
+- `37ee81859` · Fix · asset-gen — drain late zip validation results and their private rollbacks
+- `2d7d0e76a` · Fix · asset-gen — retire local model preparations across reload and shutdown
+- `4a1055571` · Fix · blender — drain private export staging after nested model readers on reload
 
 </details>
 
@@ -1100,7 +1125,7 @@ The groups below cover all 1,081 commits from the 2.7.0 tag through `14cbbfa42`,
 </details>
 
 <details>
-<summary>Builds, distribution, dependency updates and qualification (90)</summary>
+<summary>Builds, distribution, dependency updates and qualification (91)</summary>
 
 - `8b885bda3` · Test · build — keep temporary .NET tool directories off the user PATH
 - `1ad7653bd` · Automation · distribution — qualify both stable and beta server archives
@@ -1192,11 +1217,12 @@ The groups below cover all 1,081 commits from the 2.7.0 tag through `14cbbfa42`,
 - `5016023aa` · Performance · build — stream cleanup previews and recheck deletion paths
 - `722243cd6` · Maintenance · server — pin the verified graph admission changes for beta
 - `c8073d91f` · Maintenance · release — pin the server archive with graph recovery fixes
+- `9c2b705f5` · Maintenance · release — pin the server archive with scoped search validation
 
 </details>
 
 <details>
-<summary>Diagnostics, documentation and maintenance (71)</summary>
+<summary>Diagnostics, documentation and maintenance (74)</summary>
 
 - `402e02b5e` · Docs · reference — regenerate scene, graph, and resource contracts
 - `f1cd086d7` · Test · bench — measure sealed resource reads across editor reconnects
@@ -1328,6 +1354,9 @@ The groups below cover all 1,081 commits from the 2.7.0 tag through `14cbbfa42`,
 - `c40a343f2` · Docs · changelog — cover beta performance, compatibility and verification changes
 - `c1ae47760` · Docs · improvements — include the December 16 interim re-review on beta
 - `14cbbfa42` · Docs · improvements — record restart recovery, search reuse and archive retirement checks
+- `bc987c0cb` · Docs · changelog — cover graph recovery, search and model import changes on beta
+- `570f50c8c` · Performance · console — reuse entry arguments and severity filters during native reads
+- `d32cc30d8` · Docs · improvements — record native lifetime checks and large-project measurements
 
 </details>
 
