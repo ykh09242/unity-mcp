@@ -109,14 +109,20 @@ def score_phase(folder, prompt, baseline, mode, required_order=()):
             "inspect_editor_state",
             "search_unity_tools",
         }
-        lifetime = {"id": capture.stem, "opened": None, "closed": None}
+        lifetime = {"id": capture.stem, "opened": None, "client_eof": None, "closed": None}
+        lifetime["last_event"] = 0
         for line in capture.read_text(encoding="utf-8").splitlines():
             event = json.loads(line)
             kind = event["event"]
+            stamp = event.get("time_ns")
+            if type(stamp) is not int or stamp <= 0:
+                lifetime["last_event"] = None
+            elif lifetime["last_event"] is not None:
+                lifetime["last_event"] = max(lifetime["last_event"], stamp)
             if kind == "client_open":
                 lifetime["opened"] = event["time_ns"]
             elif kind == "client_eof":
-                lifetime["closed"] = event["time_ns"]
+                lifetime["client_eof"] = event["time_ns"]
             elif kind == "initialize":
                 handshake = event["protocol"]
                 if handshake:
@@ -159,8 +165,11 @@ def score_phase(folder, prompt, baseline, mode, required_order=()):
                     if instance:
                         observations.append((request["time_ns"], instance))
         missing += len(pending)
-        if lifetime["closed"] is None:
-            lifetime["closed"] = actor.get("observed_proxy_exits", {}).get(capture.stem)
+        # EOF can also mean a failed write while the proxy is still draining
+        # the child. Only the lock observation proves this capture has ended.
+        releases = actor.get("observed_proxy_exits")
+        if isinstance(releases, dict):
+            lifetime["closed"] = releases.get(capture.stem)
         connections.append(lifetime)
         protocols.update(used_protocols or {"unobserved"})
         if mode == "legacy" and not handshake:
@@ -184,8 +193,8 @@ def score_phase(folder, prompt, baseline, mode, required_order=()):
     return {
         "completed": bool(
             actor.get("status") == "completed"
-            and actor.get("turn_started")
-            and actor.get("turn_completed")
+            and actor.get("turn_started") is True
+            and actor.get("turn_completed") is True
             and not actor.get("other_integrations")
             and actor.get("prompt_sha256") == hashlib.sha256(prompt.encode()).hexdigest()
             and verified_protocol
@@ -245,14 +254,25 @@ def score(root):
             for i, p in enumerate(prompts)
         ]
         connected = all(
-            phase["connections"] and all(c["opened"] for c in phase["connections"])
+            phase["connections"]
+            and all(type(c["opened"]) is int and c["opened"] > 0 for c in phase["connections"])
             for phase in phases
         )
         if len(phases) == 2 and connected:
-            closed = [c["closed"] for c in phases[0]["connections"]]
-            opened = [c["opened"] for c in phases[1]["connections"]]
+            first = phases[0]["connections"]
+            next_open = min(c["opened"] for c in phases[1]["connections"])
             ids = [{c["id"] for c in p["connections"]} for p in phases]
-            connected = all(closed) and max(closed) <= min(opened) and ids[0].isdisjoint(ids[1])
+            connected = ids[0].isdisjoint(ids[1]) and all(
+                type(c["closed"]) is int
+                and c["last_event"] is not None
+                and c["opened"] <= c["last_event"] <= c["closed"] <= next_open
+                and (
+                    c["client_eof"] is None
+                    or type(c["client_eof"]) is int
+                    and c["opened"] <= c["client_eof"] <= c["closed"]
+                )
+                for c in first
+            )
         rows.append(
             {
                 "id": case,

@@ -1,6 +1,7 @@
 """Replay isolated host-turn receipts and actual JSON-RPC request/reply journal records."""
 
 import hashlib
+import time
 from functools import partial
 import json
 import os
@@ -41,6 +42,12 @@ def record(journal, msg, outbound):
         ("no_reply", 0, 6, 0, 3),
         ("rejected", 0, 6, 3, 0),
         ("no_close", 1, 6, 0, 0),
+        ("lock_only", 2, 6, 0, 0),
+        ("before_reply", 1, 6, 0, 0),
+        ("eof_only", 1, 6, 0, 0),
+        ("late_release", 1, 6, 0, 0),
+        ("before_open", 1, 6, 0, 0),
+        ("one_of_two", 1, 6, 0, 0),
         ("mutated", 0, 6, 0, 0),
         ("wrong_target", 0, 6, 0, 0),
     ],
@@ -155,8 +162,28 @@ def test_host_score_binds_turns_and_real_wire_methods(
                         else {"structuredContent": payload}
                     )
                     exchange({"id": index, "result": result}, False)
-                if variation != "no_close":
+                if variation not in ("no_close", "lock_only", "before_reply"):
                     journal.write(event="client_eof")
+            if variation not in ("no_close", "eof_only"):
+                actor_path = phase / "actor.json"
+                actor = json.loads(actor_path.read_bytes())
+                release = time.time_ns()
+                if variation == "late_release":
+                    release += 10**12
+                elif variation == "before_open":
+                    release = 1
+                elif variation == "before_reply":
+                    events = (phase / f"wire-{phase_number}.jsonl").read_text(encoding="utf-8")
+                    release = json.loads(events.splitlines()[0])["time_ns"]
+                actor["observed_proxy_exits"] = {f"wire-{phase_number}": release}
+                write(actor_path, actor)
+            if variation == "one_of_two" and phase_number == 0:
+                path = phase / "wire-extra.jsonl"
+                with path.open("w", encoding="utf-8") as stream:
+                    second = Journal(stream, cohort=True)
+                    second.write(event="client_open")
+                    second.write(event="initialize", protocol=MODERN_VERSION)
+                    second.write(event="client_eof")
     receipt = score(tmp_path)
     assert receipt["cases_completed"] == expected
     assert receipt["turns_started"] == receipt["turns_completed"] == 3
