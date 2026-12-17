@@ -525,9 +525,8 @@ def capture(
     # All concurrent-reader variants must describe one checkout. Recheck
     # the pair at publication so a mid-capture edit invalidates the run.
     readers = len(native) != len(rows)
-    if readers:
-        server = server_fingerprint()
-        harness = harness_fingerprint()
+    server = server_fingerprint() if readers else None
+    harness = harness_fingerprint() if readers else None
     for row in rows:
         if row.get("scenario") == "concurrent_readers" and (
             row.get("server_sha256") != server or row.get("harness_sha256") != harness
