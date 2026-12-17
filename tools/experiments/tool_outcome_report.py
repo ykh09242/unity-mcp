@@ -43,7 +43,7 @@ def classify(row, review):
         return "incomplete_native_preservation"
     if not review or review.get("fingerprint") != prior._review_key(row):
         return "awaiting_review"
-    if not review["answer_accurate"]:
+    if review.get("answer_accurate") is not True:
         return "incomplete_answer"
     evidence = review["evidence"]
     if not evidence:

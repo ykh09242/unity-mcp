@@ -231,4 +231,5 @@ def test_native_match_does_not_prove_actor_completion(bad, monkeypatch):
     monkeypatch.setattr(report.prior, "_eligible", lambda _: True)
     review = {"answer_accurate": True, "fingerprint": "fingerprint", "evidence": [0]}
     assert report.classify(row, review) == "completed"
+    assert report.classify(row, review | {"answer_accurate": "false"}) != "completed"
     assert report.classify(row | bad, review) != "completed"
