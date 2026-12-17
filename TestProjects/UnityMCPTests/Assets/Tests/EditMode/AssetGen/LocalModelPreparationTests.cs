@@ -86,6 +86,55 @@ namespace MCPForUnityTests.Editor.AssetGen
                 ["name"] = "prepared",
             };
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void BundleRejectsReplacedOrAdditionalFilesWithoutPublishingThem(bool added)
+        {
+            string source = Write("model.gltf", "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"mesh.bin\",\"byteLength\":4}]}");
+            Write("mesh.bin", "data");
+            using var prepared = LocalModelPreparation.Prepare(source, assetsRoot, default);
+            string rootPath = PrivateDirectories().Except(previousPrivateDirectories).Single();
+            string path = Path.Combine(rootPath, added ? "unplanned" : "mesh.bin");
+            string other = Write("foreign", "user");
+            if (!added)
+                File.Delete(path);
+            File.Move(other, path);
+            try
+            {
+                Assert.Throws<IOException>(() => prepared.Publish(outputRoot, "changed"));
+                Assert.IsFalse(Directory.Exists(Path.Combine(project, outputRoot, "changed")));
+                Assert.AreEqual("user", File.ReadAllText(path));
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+
+        [Test]
+        public void DirectorySwapStopsFurtherWritesAndPreservesReplacementOnCleanup()
+        {
+            string folder = Directory.CreateDirectory(Path.Combine(sourceRoot, "owner")).FullName;
+            string saved = folder + "-saved";
+            var copy = new LocalAssetCopy(project, 2, default);
+            using (copy.CreateOutput(Path.Combine(folder, "one"))) { }
+            Directory.Move(folder, saved);
+            Directory.CreateDirectory(folder);
+            try
+            {
+                Assert.Throws<IOException>(() => copy.CreateOutput(Path.Combine(folder, "two")));
+                Assert.IsFalse(File.Exists(Path.Combine(folder, "two")));
+                copy.Dispose();
+                Assert.AreEqual(2, AssetDiskBudget.ReservedBytesForTests(project));
+            }
+            finally
+            {
+                Directory.Delete(folder);
+                Directory.Move(saved, folder);
+                copy.Dispose();
+            }
+        }
+
         [UnityTest]
         public IEnumerator CancellationWhileReaderIsBlockedWaitsForWorkerAndNeverPublishes()
         {

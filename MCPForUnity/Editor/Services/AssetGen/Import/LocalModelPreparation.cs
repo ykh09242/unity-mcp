@@ -26,6 +26,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
         internal Action<string> AfterMoveForTests;
         private string published;
         private readonly List<string> directories = new();
+        private readonly List<(ulong, ulong, long, long)> directoryIds = new();
         private LocalAssetCopy copying;
         private AssetFolderScope folders;
         private bool committed;
@@ -141,10 +142,15 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
         private void EnsurePrivateDirectory(string path)
         {
             if (Directory.Exists(path))
+            {
+                if (!directories.Contains(path))
+                    throw new IOException("Unexpected directory in private model staging.");
                 return;
+            }
             if (path != temporaryRoot)
                 EnsurePrivateDirectory(Path.GetDirectoryName(path));
             Directory.CreateDirectory(path);
+            directoryIds.Add(AssetDiskBudget.Ownership.RequireDirectory(path));
             directories.Add(path);
         }
 
@@ -202,7 +208,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                 var relocated = new List<string>(directories.Count);
                 foreach (string directory in directories)
                     relocated.Add(absolute + directory.Substring(temporaryRoot.Length));
-                copying.MoveDirectory(temporaryRoot, absolute);
+                copying.MoveDirectory(temporaryRoot, absolute, directories, directoryIds);
                 directories.Clear();
                 directories.AddRange(relocated);
             }
@@ -301,10 +307,12 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                     continue;
                 try
                 {
-                    Directory.Delete(directories[i], false);
+                    if (AssetDiskBudget.Ownership.IsDirectory(directories[i], directoryIds[i]))
+                        Directory.Delete(directories[i], false);
                 }
                 catch (IOException) { /* Never remove unowned contents or release retained file credit. */ }
                 catch (UnauthorizedAccessException) { /* Preserve surviving bytes and their reservation. */ }
+                catch (InvalidOperationException) { /* Unverifiable directories remain untouched. */ }
             }
             folders?.Dispose();
         }

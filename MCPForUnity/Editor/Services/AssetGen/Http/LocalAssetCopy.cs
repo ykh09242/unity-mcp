@@ -14,9 +14,9 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
 
         // Keep the identity captured while CreateNew still holds the file. Paths
         // can change at publication or be reclaimed by another writer on failure.
-        private readonly List<(ulong, ulong, long, long)?> identities = new();
+        private readonly List<AssetDiskBudget.Ownership> identities = new();
+        private readonly Dictionary<string, (ulong, ulong, long, long)> parents = new(StringComparer.Ordinal);
         private bool pendingCleanup;
-        private string verifiedParent;
         internal static Func<string, bool> SupportsOwnershipForTests;
         private readonly CancellationToken token;
         private bool complete;
@@ -74,20 +74,21 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
         {
             token.ThrowIfCancellationRequested();
             string parent = Path.GetDirectoryName(Path.GetFullPath(destination));
-            if (verifiedParent != parent)
-            {
-                // A missing change timestamp only disables inspection reuse. If no
-                // object ID is available, refuse before writing uncollectable bytes.
-                if (!(SupportsOwnershipForTests?.Invoke(parent) ?? FileRevision.ReadObject(parent, true).HasValue))
-                    throw new IOException("This destination lacks file IDs for safe rollback. Use a filesystem with stable file identities.");
-                verifiedParent = parent;
-            }
+            if (SupportsOwnershipForTests?.Invoke(parent) == false)
+                throw new IOException("This destination lacks file IDs for safe rollback. Use a filesystem with stable file identities.");
+            var parentIdentity = AssetDiskBudget.Ownership.RequireDirectory(parent);
+            if (parents.TryGetValue(parent, out var previous) && !FileRevision.SameObject(previous, parentIdentity))
+                throw new IOException("Staging directory changed between outputs.");
+            parents[parent] = parentIdentity;
             var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             created.Add(destination);
-            identities.Add(null);
+            identities.Add(new AssetDiskBudget.Ownership(null, parentIdentity));
             try
             {
-                identities[identities.Count - 1] = FileRevision.ReadObject(destination) ?? throw new IOException("Cannot identify newly created output.");
+                identities[identities.Count - 1] = new AssetDiskBudget.Ownership(
+                    FileRevision.ReadObject(destination) ?? throw new IOException("Cannot identify newly created output."),
+                    parentIdentity
+                );
                 return output;
             }
             catch (Exception error)
@@ -111,18 +112,48 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
             if (index < 0)
                 throw new InvalidOperationException("Only an owned local copy can be published.");
             token.ThrowIfCancellationRequested();
+            if (!identities[index].Owns(source))
+                throw new IOException("Cannot verify the staged output.");
+            var next = AssetDiskBudget.Ownership.RequireDirectory(Path.GetDirectoryName(destination));
             File.Move(source, destination);
             created[index] = destination;
+            identities[index] = identities[index].MovedTo(next);
         }
 
-        internal void MoveDirectory(string source, string destination)
+        internal void MoveDirectory(
+            string source,
+            string destination,
+            IReadOnlyList<string> directories,
+            IReadOnlyList<(ulong, ulong, long, long)> directoryIds
+        )
         {
             string prefix = source.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
             var moved = new string[created.Count];
+            var expected = new HashSet<string>(created, StringComparer.Ordinal);
+            foreach (var path in directories)
+                if (path != source)
+                    expected.Add(path);
+            for (int i = 0; i < directories.Count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                string directory = directories[i];
+                if (!AssetDiskBudget.Ownership.IsDirectory(directory, directoryIds[i]))
+                    throw new IOException("The prepared bundle directory changed.");
+                foreach (string path in Directory.EnumerateFileSystemEntries(directory))
+                {
+                    if (!expected.Remove(path))
+                        throw new IOException("Unexpected content in the prepared bundle.");
+                }
+            }
+            if (expected.Count != 0)
+                throw new IOException("An entry is missing from the prepared bundle.");
             for (int i = 0; i < created.Count; i++)
             {
                 if (!created[i].StartsWith(prefix, StringComparison.Ordinal))
                     throw new InvalidOperationException("Publication must include only owned local copies.");
+                token.ThrowIfCancellationRequested();
+                if (!identities[i].Owns(created[i]))
+                    throw new IOException("The prepared bundle file was replaced.");
                 moved[i] = Path.Combine(destination, created[i].Substring(prefix.Length));
             }
             token.ThrowIfCancellationRequested();
@@ -131,14 +162,12 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
                 created[i] = moved[i];
         }
 
-        private static bool RollBack(string path, (ulong, ulong, long, long)? expected)
+        private static bool RollBack(string path, AssetDiskBudget.Ownership expected)
         {
             try
             {
-                if (expected.HasValue && FileRevision.ReadObject(path) is { } current)
+                if (expected.Owns(path))
                 {
-                    if (!FileRevision.SameObject(expected.Value, current))
-                        return true; // Neither deletion nor disk credit belongs to a replacement.
                     if (DeleteForTests == null)
                         File.Delete(path);
                     else
@@ -149,7 +178,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
             {
                 // Retain the reservation until absence is confirmed.
             }
-            return AssetDiskBudget.FileIsGone(path);
+            return expected.Removed(path);
         }
 
         public void Dispose()
@@ -173,7 +202,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
             bool release = complete || created.Count == 0;
             if (!release || pendingCleanup)
             {
-                lease.RetainUntilFilesRemoved(created);
+                lease.RetainUntilFilesRemoved(created, identities);
                 pendingCleanup = true;
             }
             if (release)

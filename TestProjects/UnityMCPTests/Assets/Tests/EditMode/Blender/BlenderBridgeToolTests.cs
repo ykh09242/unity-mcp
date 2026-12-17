@@ -389,6 +389,42 @@ namespace MCPForUnityTests.Editor.Blender
         }
 
         [Test]
+        public void StageExportForImport_DoesNotReclaimAReplacementDirectory()
+        {
+            string source = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".fbx");
+            File.WriteAllBytes(source, new byte[] { 1, 2, 3 });
+            try
+            {
+                var stage = BlenderBridgeTool
+                    .StageExportForImportAsync(source, Path.GetDirectoryName(UnityEngine.Application.dataPath), CancellationToken.None)
+                    .GetAwaiter()
+                    .GetResult();
+                string dir = stage.StagingDirectory,
+                    saved = dir + "-moved";
+                Directory.Move(dir, saved);
+                try
+                {
+                    Directory.CreateDirectory(dir);
+                    stage.Dispose();
+                    Assert.IsTrue(Directory.Exists(dir));
+                    Assert.IsTrue(File.Exists(Path.Combine(saved, Path.GetFileName(stage.Path))));
+                }
+                finally
+                {
+                    if (Directory.Exists(dir))
+                        Directory.Delete(dir);
+                    Directory.Move(saved, dir);
+                    stage.Dispose();
+                }
+                Assert.IsFalse(Directory.Exists(dir));
+            }
+            finally
+            {
+                File.Delete(source);
+            }
+        }
+
+        [Test]
         public void StageExportForImport_CopyFailureRemovesNewStagingRoot()
         {
             string root = MCPForUnity.Editor.Helpers.AssetGenPaths.ToAbsolute("Assets/.BlenderBridge");

@@ -258,6 +258,7 @@ namespace MCPForUnityTests.Editor.AssetGen
             File.WriteAllBytes(stage, new byte[12]);
             lease.RecordWritten(12);
             lease.CompleteTransfer();
+            lease.BindStage(stage);
             const BindingFlags instance = BindingFlags.NonPublic | BindingFlags.Instance;
             var prepared = (PreparedArtifact)Activator.CreateInstance(typeof(PreparedArtifact), instance, null, new object[] { project }, null);
             typeof(PreparedArtifact).GetField("path", instance).SetValue(prepared, stage);
@@ -415,6 +416,135 @@ namespace MCPForUnityTests.Editor.AssetGen
             {
                 using var unexpected = await AssetDiskBudget.ReserveDownloadAsync(project, 9, timeout.Token);
             });
+        }
+
+        [Test]
+        public void OwnerRetryAndAdmissionRememberTheUnionOfConfirmedRemovals()
+        {
+            string source = Path.Combine(project, "input");
+            File.WriteAllBytes(source, new byte[6]);
+            var dir = Directory.CreateDirectory(Path.Combine(project, "child")).FullName;
+            string first = Path.Combine(dir, "one"),
+                second = Path.Combine(project, "two");
+            var copy = new LocalAssetCopy(project, 12, default);
+            try
+            {
+                copy.Copy(source, first, 6);
+                copy.Copy(source, second, 6);
+                LocalAssetCopy.DeleteForTests = _ => { };
+                copy.Dispose();
+                LocalAssetCopy.DeleteForTests = p =>
+                {
+                    if (p == first)
+                        File.Delete(p);
+                };
+                copy.Dispose();
+                Directory.Delete(dir);
+                File.Delete(second);
+                using var next = AssetDiskBudget.ReserveExtraction(project, 9, default);
+                Assert.AreEqual(9, AssetDiskBudget.ReservedBytesForTests(project));
+            }
+            finally
+            {
+                LocalAssetCopy.DeleteForTests = null;
+                copy.Dispose();
+            }
+        }
+
+        [Test]
+        public void CleanupSamplingSkipsGrowthAndChecksEveryLeaseBeforeRefusal()
+        {
+            var paths = new System.Collections.Generic.List<string>();
+            int probes = 0;
+            try
+            {
+                for (int j = 0; j < 2; j++)
+                {
+                    var copy = new LocalAssetCopy(project, 8, default);
+                    for (int i = 0; i < 19; i++)
+                    {
+                        string path = Path.Combine(project, $"retained-{j}-{i}");
+                        paths.Add(path);
+                        using var file = copy.CreateOutput(path);
+                    }
+                    LocalAssetCopy.DeleteForTests = _ => { };
+                    copy.Dispose();
+                }
+                AssetDiskBudget.ProbeForTests = _ => System.Threading.Interlocked.Increment(ref probes);
+                using var next = AssetDiskBudget.ReserveExtraction(project, 1, default);
+                Assert.AreEqual(16, probes);
+                next.Increase(1);
+                Assert.AreEqual(16, probes);
+                foreach (string path in paths)
+                    File.Delete(path);
+                next.Increase(3);
+                Assert.AreEqual(54, probes);
+                Assert.AreEqual(5, AssetDiskBudget.ReservedBytesForTests(project));
+            }
+            finally
+            {
+                AssetDiskBudget.ProbeForTests = null;
+                LocalAssetCopy.DeleteForTests = null;
+                foreach (string path in paths)
+                    File.Delete(path);
+            }
+        }
+
+        [Test]
+        public void PreparedStageRejectsForeignPublicationAndCleanup()
+        {
+            var prepared = PreparedArtifact
+                .CreateAsync(new HttpResult { Body = new byte[12] }, project, "model", "meshy", "obj", "obj", CancellationToken.None)
+                .GetAwaiter()
+                .GetResult();
+            string path = (string)typeof(PreparedArtifact).GetField("path", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(prepared);
+            PreparedArtifact.DeleteStageOverrideForTests = _ => { };
+            prepared.Dispose();
+            PreparedArtifact.DeleteStageOverrideForTests = null;
+            string other = Path.Combine(project, "other");
+            File.WriteAllText(other, "foreign");
+            File.Delete(path);
+            File.Move(other, path);
+            Directory.CreateDirectory(Path.Combine(project, "Assets"));
+            Assert.Throws<IOException>(() => prepared.Publish(Path.Combine(project, "Assets", "output")));
+            prepared.Dispose();
+            Assert.AreEqual("foreign", File.ReadAllText(path));
+            Assert.Zero(AssetDiskBudget.ReservedBytesForTests(project));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReplacedOutputStopsChargingBeforeOrAfterFailedCleanup(bool replaceAfter)
+        {
+            string source = Path.Combine(project, "input");
+            string output = Path.Combine(project, "output");
+            string replacement = Path.Combine(project, "external");
+            File.WriteAllBytes(source, new byte[12]);
+            File.WriteAllText(replacement, "foreign");
+            var copy = new LocalAssetCopy(project, 12, default);
+            try
+            {
+                copy.Copy(source, output, 12);
+                LocalAssetCopy.DeleteForTests = _ => throw new IOException("injected cleanup failure");
+                if (replaceAfter)
+                {
+                    copy.Dispose();
+                    AssertAdmissionRemainsBlocked();
+                }
+                File.Delete(output);
+                File.Move(replacement, output);
+                if (!replaceAfter)
+                    copy.Dispose();
+                using var admitted = AssetDiskBudget.ReserveExtraction(project, 9, default);
+                Assert.AreEqual(9, AssetDiskBudget.ReservedBytesForTests(project));
+                Assert.AreEqual("foreign", File.ReadAllText(output));
+            }
+            finally
+            {
+                LocalAssetCopy.DeleteForTests = null;
+                File.Delete(output);
+                copy.Dispose();
+            }
         }
 
         [TestCase(false)]

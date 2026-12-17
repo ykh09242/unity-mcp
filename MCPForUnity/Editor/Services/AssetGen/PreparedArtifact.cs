@@ -93,8 +93,11 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     result.Extension = DetectExtension(source, kind, provider, extension, declaredExtension, token);
                 string directory = SafePathUtility.ResolveWithinRoot(root, "Temp/McpAssetPublication");
                 Directory.CreateDirectory(directory);
-                result.path = SafePathUtility.ResolveWithinRoot(root, Path.Combine(directory, Guid.NewGuid().ToString("N") + ".part"));
-                result.stream = new FileStream(result.path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 64 * 1024);
+                string stage = SafePathUtility.ResolveWithinRoot(root, Path.Combine(directory, Guid.NewGuid().ToString("N") + ".part"));
+                AssetDiskBudget.Ownership.RequireDirectory(directory);
+                result.stream = new FileStream(stage, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 64 * 1024);
+                result.path = stage;
+                reservation.BindStage(stage);
                 SafePathUtility.ResolveWithinRoot(root, result.path);
                 var buffer = new byte[64 * 1024];
                 // The download owns an exclusive handle and exposes only read access.
@@ -182,6 +185,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
             stream?.Dispose();
             stream = null;
             // The staging directory is on the project volume. Move never replaces a competing output.
+            if (!lease.OwnsStage(path))
+                throw new IOException("The prepared artifact was replaced before publication.");
             File.Move(path, destination);
             path = null; // Published output belongs to the checkpoint, including on later failure.
             lease?.Dispose();
@@ -197,7 +202,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
             finally
             {
                 stream = null;
-                if (path != null)
+                if (path != null && lease?.OwnsStage(path) == true)
                 {
                     try
                     {
@@ -211,7 +216,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     catch (UnauthorizedAccessException) { }
                     catch (InvalidOperationException) { }
                 }
-                if (AssetDiskBudget.FileIsGone(path))
+                if (path == null || lease?.StageRemoved(path) == true)
                 {
                     lease?.Dispose();
                     lease = null;

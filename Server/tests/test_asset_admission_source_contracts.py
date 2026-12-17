@@ -60,10 +60,12 @@ def test_local_single_and_bundle_copy_share_project_ledger_before_creating_files
     copy = source("Http/LocalAssetCopy.cs")
     assert "AssetDiskBudget.ReserveExtraction" in copy
     assert "FileMode.CreateNew" in copy
-    assert "FileRevision.SameObject" in copy
-    assert copy.index("FileRevision.SameObject") < copy.index("File.Delete(")
-    assert "AssetDiskBudget.FileIsGone(path)" in copy
-    assert "lease.RetainUntilFilesRemoved(created)" in copy
+    assert copy.index("if (expected.Owns(path))") < copy.index("File.Delete(")
+    assert "expected.Removed(path)" in copy
+    budget = source("Http/AssetDiskBudget.cs")
+    assert "FileRevision.SameObject(file.Value, current)" in budget
+    assert "file.Identity.Removed(file.Path)" in budget
+    assert "lease.RetainUntilFilesRemoved(created, identities)" in copy
     # Cleanup accounting is exercised by AssetDiskBudgetTests, including admission
     # after owner loss. Do not require the obsolete transfer-completion helper here.
 

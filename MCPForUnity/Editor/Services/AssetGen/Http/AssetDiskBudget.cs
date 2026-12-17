@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using MCPForUnity.Editor.Helpers;
 
 namespace MCPForUnity.Editor.Services.AssetGen.Http
 {
@@ -35,7 +36,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
             internal long Reserved;
             internal long Written;
             internal int ActiveLeases;
-            internal readonly Dictionary<Lease, List<string>> PendingCleanup = new();
+            internal readonly LinkedList<Lease> PendingCleanup = new();
         }
 
         private static string ProjectKey(string path)
@@ -142,6 +143,83 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetDiskFreeSpaceEx(string directoryName, out ulong available, IntPtr totalBytes, IntPtr totalFreeBytes);
 
+        private readonly struct PendingFile
+        {
+            internal readonly string Path;
+            internal readonly Ownership Identity;
+
+            internal PendingFile(string path, Ownership identity)
+            {
+                Path = path;
+                Identity = identity;
+            }
+        }
+
+        // A different regular file in the original directory ends ownership.
+        // An unknown ID, a link or a replaced parent is never permission to mutate.
+        internal readonly struct Ownership
+        {
+            private readonly (ulong, ulong, long, long)? file;
+            private readonly (ulong, ulong, long, long)? parent;
+
+            internal Ownership((ulong, ulong, long, long)? file, (ulong, ulong, long, long)? parent)
+            {
+                this.file = file;
+                this.parent = parent;
+            }
+
+            internal Ownership MovedTo((ulong, ulong, long, long) destination) => new Ownership(file, destination);
+
+            internal static (ulong, ulong, long, long) RequireDirectory(string directory)
+            {
+                if (!DirectoryChainIsRegular(directory))
+                    throw new IOException("Cannot stage through a linked directory.");
+                return FileRevision.ReadObject(directory, true) ?? throw new IOException("A stable directory identity is required for safe rollback.");
+            }
+
+            internal static bool IsDirectory(string directory, (ulong, ulong, long, long)? expected)
+            {
+                return expected.HasValue
+                    && DirectoryChainIsRegular(directory)
+                    && FileRevision.ReadObject(directory, true) is { } id
+                    && FileRevision.SameObject(expected.Value, id);
+            }
+
+            private bool? Matches(string path, out bool removed)
+            {
+                removed = false;
+                try
+                {
+                    if (parent.HasValue && !IsDirectory(Path.GetDirectoryName(path), parent))
+                        return null;
+                    if (FileIsGone(path))
+                    {
+                        removed = true;
+                        return false;
+                    }
+                    if (!file.HasValue || !parent.HasValue || (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                        return null;
+                    if (FileRevision.ReadObject(path) is { } current)
+                    {
+                        removed = !FileRevision.SameObject(file.Value, current);
+                        return !removed;
+                    }
+                }
+                catch (Exception e) when (e is IOException or InvalidOperationException or UnauthorizedAccessException) { }
+                return null;
+            }
+
+            internal bool Owns(string path) => Matches(path, out _) == true;
+
+            internal bool Removed(string path)
+            {
+                Matches(path, out bool removed);
+                return removed;
+            }
+        }
+
+        internal static Action<string> ProbeForTests;
+
         internal static bool FileIsGone(string path)
         {
             if (path == null)
@@ -244,6 +322,31 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
             private long reserved;
             private long written;
             private bool registered;
+            private LinkedListNode<Lease> pendingNode;
+            private Queue<PendingFile> pending;
+            private Ownership stage;
+
+            internal void BindStage(string path, bool deleteOnClose = false)
+            {
+                var parent = Ownership.RequireDirectory(Path.GetDirectoryName(path));
+                stage = new Ownership(null, parent);
+                try
+                {
+                    var file = FileRevision.ReadObject(path);
+                    if (!file.HasValue && !deleteOnClose)
+                        throw new IOException("Cannot identify newly created output.");
+                    stage = new Ownership(file, parent);
+                }
+                catch (Exception e) when (deleteOnClose && (e is IOException or InvalidOperationException or UnauthorizedAccessException))
+                {
+                    // DeleteOnClose retains the handle. Only confirmed absence can release it.
+                }
+            }
+
+            internal bool OwnsStage(string path) => stage.Owns(path);
+
+            internal bool StageRemoved(string path) => path == null || stage.Removed(path);
+
             private bool disposed;
 
             internal Lease(string project, SemaphoreSlim slot)
@@ -256,29 +359,45 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
             {
                 if (bytes < 0)
                     throw new ArgumentOutOfRangeException(nameof(bytes));
-                lock (Sync)
+                // Review a small rotating sample on admission. Growing an already
+                // admitted transfer by another MiB normally needs no filesystem walk.
+                if (!registered)
+                    ReconcileCleanup(project, false);
+                for (int attempt = 0; ; attempt++)
                 {
-                    if (disposed)
-                        throw new ObjectDisposedException(nameof(Lease));
-                    ReconcileCleanup(project);
-                    bool existing = Projects.TryGetValue(project, out Totals totals);
-                    totals ??= new Totals();
-                    long aggregate = AggregateBytesForTests ?? Setting(AggregateSetting, DefaultAggregateBytes);
-                    long headroom = HeadroomBytesForTests ?? Setting(HeadroomSetting, DefaultHeadroomBytes);
-                    long free = FreeBytes(project);
-                    if (bytes > aggregate - totals.Reserved || bytes > free - headroom - (totals.Reserved - totals.Written))
-                        throw new IOException(
-                            $"Insufficient transient asset disk capacity (reserved {totals.Reserved} of {aggregate} bytes; available {free} bytes; headroom {headroom} bytes). Free project disk space or adjust the Editor's asset-generation budget, then retry."
-                        );
-                    if (!existing)
-                        Projects.Add(project, totals);
-                    if (!registered)
+                    lock (Sync)
                     {
-                        totals.ActiveLeases++;
-                        registered = true;
+                        if (disposed)
+                            throw new ObjectDisposedException(nameof(Lease));
+                        bool existing = Projects.TryGetValue(project, out Totals totals);
+                        totals ??= new Totals();
+                        long aggregate = AggregateBytesForTests ?? Setting(AggregateSetting, DefaultAggregateBytes);
+                        long headroom = HeadroomBytesForTests ?? Setting(HeadroomSetting, DefaultHeadroomBytes);
+                        long free = FreeBytes(project);
+                        if (bytes > aggregate - totals.Reserved || bytes > free - headroom - (totals.Reserved - totals.Written))
+                        {
+                            if (attempt != 0 || totals.PendingCleanup.Count == 0)
+                                throw new IOException(
+                                    $"Insufficient transient asset disk capacity (reserved {totals.Reserved} of {aggregate} bytes; available {free} bytes; headroom {headroom} bytes). Free project disk space or adjust the Editor's asset-generation budget, then retry."
+                                );
+                        }
+                        else
+                        {
+                            if (!existing)
+                                Projects.Add(project, totals);
+                            if (!registered)
+                            {
+                                totals.ActiveLeases++;
+                                registered = true;
+                            }
+                            totals.Reserved += bytes;
+                            reserved += bytes;
+                            return;
+                        }
                     }
-                    totals.Reserved += bytes;
-                    reserved += bytes;
+                    // Reclaim before refusing a request. Do not hold the accounting
+                    // lock across filesystem probes for this or any other project.
+                    ReconcileCleanup(project, true);
                 }
             }
 
@@ -315,65 +434,137 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
 
             // Keep ownership in the ledger if a terminal caller cannot remove its stage.
             // Admission only verifies absence; it never deletes a path on another owner's behalf.
-            internal void RetainUntilFileRemoved(string path) => RetainUntilFilesRemoved(new[] { path });
+            internal void RetainUntilFileRemoved(string path) => RetainUntilFilesRemoved(new[] { path }, new[] { stage });
 
-            internal void RetainUntilFilesRemoved(IEnumerable<string> paths)
+            internal void RetainUntilFilesRemoved(IEnumerable<string> paths, IReadOnlyList<Ownership> identities)
             {
-                var owned = new List<string>();
+                var owned = new Queue<PendingFile>();
                 foreach (string path in paths)
                 {
                     if (string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path))
                         throw new ArgumentException("Absolute owned stage paths are required.", nameof(paths));
-                    owned.Add(Path.GetFullPath(path));
+                    owned.Enqueue(new PendingFile(Path.GetFullPath(path), identities[owned.Count]));
                 }
+                Queue<PendingFile> existing;
                 lock (Sync)
                 {
                     if (disposed)
                         return;
-                    Projects[project].PendingCleanup[this] = owned;
+                    existing = pending;
+                    if (pendingNode == null)
+                    {
+                        pending = owned;
+                        pendingNode = Projects[project].PendingCleanup.AddLast(this);
+                    }
+                }
+                if (existing != null)
+                {
+                    // Owner retries and admission may each have proved removals. Intersect
+                    // under the retired lease lock, without holding the project lock.
+                    var remaining = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var f in owned)
+                        remaining.Add(f.Path);
+                    lock (existing)
+                    {
+                        int count = existing.Count;
+                        while (count-- > 0)
+                        {
+                            var f = existing.Dequeue();
+                            if (remaining.Contains(f.Path))
+                                existing.Enqueue(f);
+                        }
+                    }
+                    Sweep(0);
                 }
                 CompleteTransfer();
             }
 
-            public void Dispose()
+            public void Dispose() => Sweep(int.MaxValue);
+
+            internal int Sweep(int budget)
             {
+                Queue<PendingFile> queue;
                 lock (Sync)
                 {
                     if (disposed)
-                        return;
-                    if (registered && Projects[project].PendingCleanup.TryGetValue(this, out List<string> paths))
+                        return 0;
+                    queue = pending;
+                    if (queue == null)
                     {
-                        // A later admission may see an already removed parent. Keep
-                        // the proof of each removal while that parent is still visible.
-                        paths.RemoveAll(FileIsGone);
-                        if (paths.Count > 0)
+                        Release();
+                        return 0;
+                    }
+                }
+
+                // Serialize only observers of this retired lease. There is no
+                // path from a held project lock into this per-lease lock.
+                lock (queue)
+                {
+                    int count = Math.Min(budget, queue.Count);
+                    for (int i = 0; i < count; i++)
+                    {
+                        PendingFile file = queue.Peek();
+                        ProbeForTests?.Invoke(file.Path);
+                        bool removed = file.Identity.Removed(file.Path);
+                        queue.Dequeue();
+                        if (!removed)
+                            queue.Enqueue(file);
+                    }
+                    if (queue.Count == 0)
+                    {
+                        lock (Sync)
                         {
-                            CompleteTransfer();
-                            return;
+                            if (!disposed)
+                                Release();
                         }
                     }
-                    disposed = true;
-                    if (registered)
-                    {
-                        Totals totals = Projects[project];
-                        totals.PendingCleanup.Remove(this);
-                        totals.Reserved -= reserved;
-                        totals.Written -= written;
-                        totals.ActiveLeases--;
-                        if (totals.ActiveLeases == 0)
-                            Projects.Remove(project);
-                    }
+                    return count;
+                }
+            }
+
+            private void Release()
+            {
+                disposed = true;
+                if (registered)
+                {
+                    var totals = Projects[project];
+                    if (pendingNode != null)
+                        totals.PendingCleanup.Remove(pendingNode);
+                    pendingNode = null;
+                    pending = null;
+                    totals.Reserved -= reserved;
+                    totals.Written -= written;
+                    totals.ActiveLeases--;
+                    if (totals.ActiveLeases == 0)
+                        Projects.Remove(project);
                 }
                 CompleteTransfer();
             }
         }
 
-        private static void ReconcileCleanup(string project)
+        private static void ReconcileCleanup(string project, bool pressure)
         {
-            if (!Projects.TryGetValue(project, out Totals totals) || totals.PendingCleanup.Count == 0)
-                return;
-            foreach (var lease in new List<Lease>(totals.PendingCleanup.Keys))
-                lease.Dispose();
+            Lease[] snapshot;
+            lock (Sync)
+            {
+                if (!Projects.TryGetValue(project, out var totals) || totals.PendingCleanup.Count == 0)
+                    return;
+                var leases = totals.PendingCleanup;
+                if (pressure)
+                {
+                    snapshot = new Lease[leases.Count];
+                    leases.CopyTo(snapshot, 0);
+                }
+                else
+                {
+                    var node = leases.First;
+                    leases.RemoveFirst();
+                    leases.AddLast(node);
+                    snapshot = new[] { node.Value };
+                }
+            }
+            foreach (var lease in snapshot)
+                lease.Sweep(pressure ? int.MaxValue : 16);
         }
     }
 }

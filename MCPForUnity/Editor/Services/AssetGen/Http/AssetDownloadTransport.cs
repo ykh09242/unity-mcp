@@ -273,7 +273,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
             {
                 // DeleteOnClose normally removes the staging file. If deletion fails, its
                 // reservation remains held rather than making remaining bytes invisible.
-                if (AssetDiskBudget.FileIsGone(Path))
+                if (lease?.StageRemoved(Path) == true)
                     Interlocked.Exchange(ref lease, null)?.Dispose();
                 else
                     lease?.RetainUntilFileRemoved(Path);
@@ -310,6 +310,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
                     64 * 1024,
                     FileOptions.Asynchronous | FileOptions.DeleteOnClose
                 );
+                lease.BindStage(path, deleteOnClose: true);
                 SafePathUtility.ResolveWithinRoot(projectRoot, path);
                 using var sha = new ArtifactDigest();
                 var buffer = new byte[64 * 1024];
@@ -359,7 +360,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
                     if (lease != null)
                     {
                         lease.CompleteTransfer();
-                        if (AssetDiskBudget.FileIsGone(path))
+                        if (output == null || lease.StageRemoved(path))
                             lease.Dispose();
                         else
                             lease.RetainUntilFileRemoved(path);

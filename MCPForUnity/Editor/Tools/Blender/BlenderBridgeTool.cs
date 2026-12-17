@@ -1549,17 +1549,18 @@ print(json.dumps(result))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     Directory.CreateDirectory(result.StagingRoot);
-                    result.OwnsRoot = true;
+                    result.RootIdentity = AssetDiskBudget.Ownership.RequireDirectory(result.StagingRoot);
                 }
                 if (Directory.Exists(result.StagingDirectory) || File.Exists(result.StagingDirectory))
                     throw new IOException("The Blender staging directory already exists.");
                 cancellationToken.ThrowIfCancellationRequested();
                 Directory.CreateDirectory(result.StagingDirectory);
-                result.OwnsDirectory = true;
+                result.DirectoryIdentity = AssetDiskBudget.Ownership.RequireDirectory(result.StagingDirectory);
                 staged = SafePathUtility.ResolveWithinRoot(projectRoot, staged);
                 using (var output = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     result.OwnsFile = true;
+                    lease.BindStage(staged);
                     var buffer = new byte[81920];
                     long copied = 0;
                     int count;
@@ -1595,8 +1596,8 @@ print(json.dumps(result))
             internal string Path { get; }
             internal string StagingDirectory { get; }
             internal string StagingRoot { get; }
-            internal bool OwnsRoot;
-            internal bool OwnsDirectory;
+            internal (ulong, ulong, long, long)? RootIdentity,
+                DirectoryIdentity;
             internal bool OwnsFile;
 
             internal StagedBlenderExport(string root, string path, AssetDiskBudget.Lease lease)
@@ -1614,13 +1615,13 @@ print(json.dumps(result))
                     return;
                 try
                 {
-                    if (OwnsFile)
+                    if (OwnsFile && lease.OwnsStage(Path))
                         File.Delete(SafePathUtility.ResolveWithinRoot(root, Path));
                 }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
                 catch (InvalidOperationException) { }
-                if (!OwnsFile || AssetDiskBudget.FileIsGone(Path))
+                if (!OwnsFile || lease.StageRemoved(Path))
                 {
                     lease.Dispose();
                     lease = null;
@@ -1630,15 +1631,15 @@ print(json.dumps(result))
                     lease.RetainUntilFileRemoved(Path);
                 try
                 {
-                    if (OwnsDirectory)
+                    if (AssetDiskBudget.Ownership.IsDirectory(StagingDirectory, DirectoryIdentity))
                     {
                         Directory.Delete(SafePathUtility.ResolveWithinRoot(root, StagingDirectory));
-                        OwnsDirectory = false;
+                        DirectoryIdentity = null;
                     }
-                    if (OwnsRoot)
+                    if (AssetDiskBudget.Ownership.IsDirectory(StagingRoot, RootIdentity))
                     {
                         Directory.Delete(SafePathUtility.ResolveWithinRoot(root, StagingRoot));
-                        OwnsRoot = false;
+                        RootIdentity = null;
                     }
                 }
                 catch (IOException) { /* Only empty owned directories may be removed. */ }
