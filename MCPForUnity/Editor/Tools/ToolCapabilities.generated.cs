@@ -92,7 +92,7 @@ namespace MCPForUnity.Editor.Tools.Capabilities
     }
 
     [McpForUnityTool("manage_physics_joints", AutoRegister = false, Group = "physics",
-        DisplayName = "Physics Joints", Description = "Add, configure or remove 2D/3D joints.")]
+        DisplayName = "Physics Joints", Description = "Add, configure or remove 2D/3D joints. Use motor, limits, spring and drive only with configure_joint.")]
     public static class ManagePhysicsJoints
     {
         private static readonly string[] Actions = { "add_joint", "configure_joint", "remove_joint" };
@@ -245,7 +245,7 @@ namespace MCPForUnity.Editor.Tools.Capabilities
     }
 
     [McpForUnityTool("manage_cinemachine", AutoRegister = false, Group = "camera",
-        DisplayName = "Cinemachine", Description = "Configure Cinemachine brains, tracking, extensions and camera blends.")]
+        DisplayName = "Cinemachine", Description = "Configure Cinemachine brains, tracking, extensions and camera blends. For force_camera, set_blend and get_brain_status, use properties.brain (camera name, path or ID) when several Brains are active.")]
     public static class ManageCinemachine
     {
         private static readonly string[] Actions = { "ping", "ensure_brain", "get_brain_status", "set_body", "set_aim", "set_noise", "add_extension", "remove_extension", "set_blend", "force_camera", "release_override" };
