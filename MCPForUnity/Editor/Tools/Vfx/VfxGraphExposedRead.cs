@@ -32,6 +32,41 @@ namespace MCPForUnity.Editor.Tools.Vfx
 #endif
         }
 
+        internal static bool TrimPage(JObject data, int maxCharacters)
+        {
+            const int maxBytes = 262144;
+            string json = data.ToString(Formatting.None);
+            int characters = json.Length;
+            int bytes = Encoding.UTF8.GetByteCount(json);
+            bool Fits() => characters <= maxCharacters && bytes <= maxBytes;
+            if (Fits())
+                return true;
+
+            // Account for the exact compact JSON tokens replaced below. A small scalar
+            // can actually grow the row when its status becomes "character_limit".
+            var rows = (JArray)data["properties"];
+            for (int i = rows.Count - 1; i >= 0 && !Fits(); --i)
+            {
+                var row = (JObject)rows[i];
+                if (row["value"].Type == JTokenType.Null)
+                    continue;
+                Replace(row, "value", JValue.CreateNull());
+                Replace(row, "value_status", new JValue("character_limit"));
+                if (!(bool)data["truncated"])
+                    Replace(data, "truncated", new JValue(true));
+            }
+            return Fits();
+
+            void Replace(JObject owner, string name, JToken value)
+            {
+                string original = owner[name].ToString(Formatting.None);
+                string replacement = value.ToString(Formatting.None);
+                characters += replacement.Length - original.Length;
+                bytes += Encoding.UTF8.GetByteCount(replacement) - Encoding.UTF8.GetByteCount(original);
+                owner[name] = value;
+            }
+        }
+
 #if UNITY_VFX_GRAPH
         internal static JObject ObserveExact(VisualEffect effect, string parameter, Type type)
         {
@@ -195,26 +230,9 @@ namespace MCPForUnity.Editor.Tools.Vfx
             };
             // Keep every page's schema row. Drop whole values, never return an incomplete curve
             // or gradient as complete and never skip rows behind a fixed page continuation.
-            foreach (JObject row in rows.Reverse().OfType<JObject>())
-            {
-                if (Fits(data, maxCharacters))
-                    break;
-                if (row["value"]?.Type != JTokenType.Null)
-                {
-                    row["value"] = null;
-                    row["value_status"] = "character_limit";
-                    data["truncated"] = true;
-                }
-            }
-            if (!Fits(data, maxCharacters))
+            if (!TrimPage(data, maxCharacters))
                 return new ErrorResponse("Serialization budget is too small for page metadata; reduce page_size or increase max_characters.");
             return new SuccessResponse("Exposed VFX schema and current values observed; override state is unavailable.", data);
-        }
-
-        private static bool Fits(JObject data, int maxCharacters)
-        {
-            string json = data.ToString(Formatting.None);
-            return json.Length <= maxCharacters && Encoding.UTF8.GetByteCount(json) <= 262144;
         }
 
         private static JObject Describe(VisualEffect effect, VFXExposedProperty property, Budget budget, bool duplicate)

@@ -14,6 +14,55 @@ using Object = UnityEngine.Object;
 
 namespace MCPForUnityTests.Editor.Tools
 {
+    public class VfxPageSizeTests
+    {
+        [TestCase(1024)]
+        [TestCase(18000)]
+        [TestCase(48000)]
+        [TestCase(131072)]
+        public void PageTrimmingMatchesFullSerializationAfterEachRemoval(int limit)
+        {
+            var rows = new JArray();
+            for (int i = 0; i < 200; ++i)
+            {
+                JToken value =
+                    i % 7 == 0 ? JValue.CreateNull()
+                    : i % 3 == 0 ? new JValue(i)
+                    : new JArray(new string('界', 900), "a\\b\"\n", 3.14);
+                rows.Add(
+                    new JObject
+                    {
+                        ["name"] = "Row " + i,
+                        ["value"] = value,
+                        ["value_status"] = i % 7 == 0 ? "unsupported_type" : "available",
+                    }
+                );
+            }
+            var expected = new JObject
+            {
+                ["properties"] = rows,
+                ["truncated"] = false,
+                ["has_more"] = true,
+            };
+            var actual = (JObject)expected.DeepClone();
+            bool Fits()
+            {
+                string json = expected.ToString(Newtonsoft.Json.Formatting.None);
+                return json.Length <= limit && System.Text.Encoding.UTF8.GetByteCount(json) <= 262144;
+            }
+            for (int i = rows.Count - 1; i >= 0 && !Fits(); --i)
+            {
+                if (rows[i]["value"].Type == JTokenType.Null)
+                    continue;
+                rows[i]["value"] = null;
+                rows[i]["value_status"] = "character_limit";
+                expected["truncated"] = true;
+            }
+            Assert.AreEqual(Fits(), VfxGraphExposedRead.TrimPage(actual, limit));
+            Assert.IsTrue(JToken.DeepEquals(expected, actual));
+        }
+    }
+
     public class VfxExposedPropertiesTests
     {
         private readonly PrefabTestSceneFixture scene = new PrefabTestSceneFixture();
