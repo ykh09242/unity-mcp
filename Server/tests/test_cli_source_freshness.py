@@ -279,7 +279,9 @@ async def test_ordinary_compile_read_preserves_native_pending(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("guarded", [False, True])
-@pytest.mark.parametrize("failure", ["read", "write", "encoding", "body"])
+@pytest.mark.parametrize(
+    "failure", ["read", "write", "encoding", "body", "nesting", "digits", "nested_error", "array"]
+)
 async def test_explicit_source_token_survives_lost_http_response(monkeypatch, guarded, failure):
     sent = []
 
@@ -299,6 +301,14 @@ async def test_explicit_source_token_survives_lost_http_response(monkeypatch, gu
         mode = payload["params"]["mode"]
         assert mode["job_session"] == "owned"
         sent.append(mode["job_id"])
+        if failure == "array":
+            return httpx.Response(200, json=[])
+        if failure in ("nesting", "nested_error"):
+            return httpx.Response(
+                200 if failure == "nesting" else 503, content=b"[" * 1800 + b"]" * 1800
+            )
+        if failure == "digits":
+            return httpx.Response(200, content=b"9" * 5000)
         if failure == "encoding":
             return httpx.Response(200, content=b"\xff")
         if failure == "body":

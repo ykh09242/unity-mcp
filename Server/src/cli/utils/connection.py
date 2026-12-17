@@ -222,7 +222,7 @@ def _raise_structured_target_refusal(response: httpx.Response) -> None:
         return
     try:
         failure = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         return
     if isinstance(failure, dict) and failure.get("success") is False:
         raise UnityCommandError(failure)
@@ -234,7 +234,7 @@ def _raise_known_no_editor(response: httpx.Response) -> None:
         return
     try:
         failure = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         return
     from models.connection_diagnosis import no_unity_instances_response
 
@@ -452,7 +452,19 @@ async def send_command(
                     err=True,
                 )
             response.raise_for_status()
-            raw_result = response.json()
+            try:
+                raw_result = response.json()
+            except (ValueError, RecursionError) as error:
+                if starting_compile:
+                    raise compile_transport_failure() from None
+                if starting_tests:
+                    raise uncertain_test_start(type(error).__name__) from error
+                raise
+            if not isinstance(raw_result, dict):
+                if starting_tests:
+                    raise uncertain_test_start("invalid_start_response")
+                if starting_compile:
+                    raise compile_transport_failure()
             if _test_source_admission and native_command == "get_compile_job":
                 from services.test_selectors import normalize_capability_probe
 
@@ -523,7 +535,7 @@ async def send_command(
         if (starting_tests or starting_compile) and e.response.status_code in {500, 502, 503, 504}:
             try:
                 rejected = e.response.json()
-            except ValueError:
+            except (ValueError, RecursionError):
                 rejected = None
             if starting_compile:
                 raise compile_transport_failure(
@@ -556,9 +568,7 @@ async def send_command(
                 httpx.ReadError,
                 httpx.WriteError,
                 httpx.DecodingError,
-                UnicodeDecodeError,
                 httpx.RemoteProtocolError,
-                json.JSONDecodeError,
             ),
         ):
             if starting_compile:
