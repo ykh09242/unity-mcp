@@ -16,6 +16,7 @@ import importlib.util
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -109,6 +110,10 @@ def build_fixture(root: Path, case: Case, source: Path) -> Path:
             db.execute("INSERT INTO evidence_context VALUES ('n000001','code',1,'{}','{')")
             db.execute("UPDATE edges SET owner='n000001' WHERE id='e000000002'")
     return store.path
+
+
+def expected_route_edges(case: Case) -> int:
+    return {"wide-miss": 0, "wide-late": 1, "chain": case.nodes - 1, "routes": 2}[case.shape]
 
 
 def arguments_for(case: Case) -> tuple[str, str]:
@@ -257,13 +262,7 @@ def run_query(
         if case.shape.startswith("corrupt"):
             assert failure is not None, case
         else:
-            expected_edges = {
-                "wide-miss": 0,
-                "wide-late": 1,
-                "chain": case.nodes - 1,
-                "routes": 2,
-            }[case.shape]
-            assert failure is None and route_edges == expected_edges, (case, result)
+            assert failure is None and route_edges == expected_route_edges(case), (case, result)
         result["page_digest"] = page_digest.hexdigest()
     if mode == "cpu":
         ordered = sorted(samples)
@@ -415,16 +414,42 @@ def main() -> int:
             with tempfile.TemporaryDirectory(prefix="path-cost-", dir=args.scratch) as temporary:
                 root = Path(temporary)
                 fixture = build_fixture(root / "fixture", case, args.baseline_source)
-                reuse = next(
-                    (
-                        row
-                        for row in verified
-                        if row.get("mode") == "verify"
-                        and row.get("case") == asdict(case)
-                        and row.get("source_sha256") == hashes
-                    ),
-                    None,
-                )
+                with fixture.open("rb") as stream:
+                    fixture_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+                identity = {
+                    "case_index": index,
+                    "case": asdict(case),
+                    "source_sha256": hashes,
+                    "fixture_sha256": fixture_hash,
+                    "fixture_bytes": fixture.stat().st_size,
+                    "benchmark_sha256": benchmark_hash,
+                    "python": sys.version,
+                    "sqlite": sqlite3.sqlite_version,
+                }
+                reuse = None
+                for row in verified:
+                    if (
+                        not isinstance(row, dict)
+                        or row.get("mode") != "verify"
+                        or any(row.get(k) != v for k, v in identity.items())
+                    ):
+                        continue
+                    digest = row.get("page_digest")
+                    if (
+                        not isinstance(digest, str)
+                        or len(digest) != 64
+                        or any(c not in "0123456789abcdef" for c in digest)
+                        or type(row.get("pages")) is not int
+                        or row["pages"] < 1
+                        or type(row.get("route_edges")) is not int
+                        or "failure" not in row
+                        or case.shape.startswith("corrupt")
+                        or row["route_edges"] != expected_route_edges(case)
+                        or row["failure"] is not None
+                    ):
+                        continue
+                    reuse = {k: row[k] for k in ("pages", "route_edges", "failure", "page_digest")}
+                    break
                 transcripts, results = [], []
                 for variant, source in [] if reuse else sources.items():
                     database = root / f"verify-{variant}.sqlite"
@@ -444,16 +469,7 @@ def main() -> int:
                             zip(before, after, strict=True)
                         ):
                             assert left == right, (case, page_number)
-                record = {
-                    "case_index": index,
-                    "case": asdict(case),
-                    "source_sha256": hashes,
-                    "mode": "verify",
-                    "fixture_bytes": fixture.stat().st_size,
-                    "benchmark_sha256": benchmark_hash,
-                    "python": sys.version,
-                    **results[0],
-                }
+                record = {**identity, "mode": "verify", **results[0]}
                 output.write(json.dumps(record) + "\n")
                 output.flush()
                 print(json.dumps(record), flush=True)
@@ -500,9 +516,7 @@ def main() -> int:
                                 command, check=True, text=True, capture_output=True
                             )
                             record = {
-                                "case_index": index,
-                                "case": asdict(case),
-                                "source_sha256": hashes,
+                                **identity,
                                 "mode": mode,
                                 "repeat": repeat,
                                 "variant": variant,
@@ -513,8 +527,6 @@ def main() -> int:
                                 "measured_source_sha256": hashlib.sha256(
                                     mode_sources[variant].read_bytes()
                                 ).hexdigest(),
-                                "benchmark_sha256": benchmark_hash,
-                                "python": sys.version,
                                 **json.loads(completed.stdout),
                             }
                             output.write(json.dumps(record) + "\n")
