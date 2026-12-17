@@ -11,6 +11,7 @@
     <Compile Include="../../../../MCPForUnity/Editor/Services/AssetGen/AssetGenJobCheckpoint.cs" />
     <Compile Include="../../../../MCPForUnity/Editor/Helpers/ExclusiveFileLease.cs" />
     <Compile Include="../../../../MCPForUnity/Editor/Helpers/AtomicAssetFile.cs" />
+    <Compile Include="../../../../MCPForUnity/Editor/Services/AssetGen/ArtifactDigest.cs" />
     <Compile Include="../../../../MCPForUnity/Editor/Helpers/AtomicFilePublication.cs" />
     <Compile Include="../../../../MCPForUnity/Runtime/Helpers/SafePathUtility.cs" />
     <!-- Reuse the SDK's existing JSON assembly; no extra package installation. -->

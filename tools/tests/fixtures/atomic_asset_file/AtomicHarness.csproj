@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="AtomicHarness.cs" />
     <Compile Include="../../../../MCPForUnity/Editor/Helpers/AtomicAssetFile.cs" />
+    <Compile Include="../../../../MCPForUnity/Editor/Services/AssetGen/ArtifactDigest.cs" />
     <Compile Include="../../../../MCPForUnity/Editor/Helpers/AtomicFilePublication.cs" Condition="Exists('../../../../MCPForUnity/Editor/Helpers/AtomicFilePublication.cs')" />
     <Compile Include="../../../../MCPForUnity/Runtime/Helpers/SafePathUtility.cs" />
   </ItemGroup>

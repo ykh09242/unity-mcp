@@ -123,3 +123,39 @@ def test_every_native_asset_copy_has_a_pending_edit_guard():
                 in source[: call.start()].split("AssetDatabase.CopyAsset")[-1][-2400:]
             ), file
     assert found == expected
+
+
+def test_hashed_text_readers_track_raw_bytes_in_blocks():
+    """Inventory readers only. Localization and Timeline hash outgoing values."""
+    import re
+
+    editor = ROOT / "MCPForUnity/Editor"
+    tracked = set()
+    for file in editor.rglob("*.cs"):
+        text = file.read_text(encoding="utf-8-sig")
+        if "StreamReader" not in text:
+            continue
+        if "SHA256" in text:
+            assert not re.search(r"\bCryptoStreamMode\s*\.\s*Read\b", text), file
+        if re.search(r"\.\s*TrackReads\s*\(", text):
+            tracked.add(file.relative_to(editor).as_posix())
+    assert tracked == {
+        "Helpers/AtomicAssetFile.cs",
+        "Services/AssetGen/Import/ModelDependencyBundle.cs",
+    }
+
+
+def test_standalone_atomic_builds_include_the_digest_reader():
+    fixtures = ROOT / "tools/tests/fixtures"
+    consumers = set()
+    for pattern in ("*.csproj", "*.py"):
+        for file in fixtures.rglob(pattern):
+            text = file.read_text(encoding="utf-8-sig")
+            if "AtomicAssetFile.cs" in text:
+                consumers.add(file.relative_to(fixtures).as_posix())
+                assert "ArtifactDigest.cs" in text, file
+    assert consumers == {
+        "atomic_asset_file/AtomicHarness.csproj",
+        "generation_journal/JournalHarness.csproj",
+        "prepared_script_commit/run.py",
+    }

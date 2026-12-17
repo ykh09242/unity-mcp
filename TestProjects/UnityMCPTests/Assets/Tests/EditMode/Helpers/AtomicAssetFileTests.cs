@@ -37,6 +37,39 @@ namespace MCPForUnityTests.Editor.Helpers
             }
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TextSnapshotHashesRawBytesOnceIncludingThePreamble(bool bom)
+        {
+            var encoding = new UTF8Encoding(bom);
+            string text = new string('x', 16382 - encoding.GetPreamble().Length) + "경로\r\nend";
+            File.WriteAllText(target, text, encoding);
+            string snapshot = MCPForUnity.Editor.Helpers.AtomicAssetFile.ReadTextSnapshot(target, out var digest);
+            Assert.AreEqual(text, snapshot);
+            Assert.AreEqual(Digest(File.ReadAllBytes(target)), digest);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TrackedReadsHashOnlyReturnedBytesAndLeaveTheSourceOpen(bool portable)
+        {
+            byte[] data = Encoding.UTF8.GetBytes("file🙂\n漢字");
+            using var input = new MemoryStream(data);
+            using var hash = new MCPForUnity.Editor.Services.AssetGen.ArtifactDigest(portable);
+            using (var stream = hash.TrackReads(input))
+            {
+                var buffer = new byte[16];
+                buffer[0] = 97;
+                Assert.AreEqual(2, stream.Read(buffer, 1, 2));
+                Assert.AreEqual(97, buffer[0]);
+                Assert.AreEqual(0, stream.Read(buffer, 3, 0));
+                Assert.AreEqual(data.Length - 2, stream.Read(buffer, 2, 14));
+                Assert.AreEqual(0, stream.Read(buffer, 1, 2));
+            }
+            Assert.IsTrue(input.CanRead);
+            Assert.AreEqual(Digest(data), hash.FinishHex());
+        }
+
         private static string Digest(byte[] value)
         {
             using var sha = SHA256.Create();

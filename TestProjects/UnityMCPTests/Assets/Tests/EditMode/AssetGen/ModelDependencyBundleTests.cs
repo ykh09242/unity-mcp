@@ -41,6 +41,47 @@ namespace MCPForUnityTests.Editor.AssetGen
                 File.Delete(absolute + ".meta");
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ObjAndMtlDigestMatchesRawFileAcrossDecoderAndLineBoundaries(bool bom)
+        {
+            var utf8 = new UTF8Encoding(bom);
+            byte[] Bytes(string value) => utf8.GetPreamble().Concat(utf8.GetBytes(value)).ToArray();
+            // Split a three-byte character at a decoder boundary, then a CRLF and a final statement with no terminator.
+            byte[] geometry = Bytes("#" + new string('a', 65533 - utf8.GetPreamble().Length) + "경로\r\nv\t1 2 3 # vertex\r\nmtllib\tmodel.mtl");
+            byte[] material = Bytes("newmtl sample\n#" + new string('b', 81920) + "\r\nKd 1 0 0");
+            string source = Write("row.obj", geometry);
+            Write("model.mtl", material);
+            var plan = ModelDependencyBundle.Plan(source);
+            Assert.AreEqual(2, plan.Entries.Count);
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            CollectionAssert.AreEqual(sha.ComputeHash(geometry), plan.Entries[0].MetadataHash);
+            CollectionAssert.AreEqual(sha.ComputeHash(material), plan.Entries[1].MetadataHash);
+        }
+
+        [TestCase("v 1 2 3#fragment")]
+        [TestCase("vn 0 1 2\\")]
+        [TestCase("vt 1 2\0")]
+        [TestCase("vertex 1 2 3")]
+        [TestCase("usemtl \"quoted\"")]
+        public void UnreferencedGeometryCannotBypassStatementChecks(string statement)
+        {
+            string path = Write("m.obj", statement + "\n");
+            Assert.Throws<BundleImportException>(() => ModelDependencyBundle.Plan(path));
+        }
+
+        [Test]
+        public void SplitObjLineKeepsByteLimitAfterDecoderBoundary()
+        {
+            string line = "#" + new string('x', 65534) + "경";
+            string path = Write("m.obj", line);
+            var limits = new BundleLimits { MaxLineBytes = Encoding.UTF8.GetByteCount(line) };
+            Assert.DoesNotThrow(() => ModelDependencyBundle.Plan(path, limits));
+            limits.MaxLineBytes--;
+            var error = Assert.Throws<BundleImportException>(() => ModelDependencyBundle.Plan(path, limits));
+            Assert.AreEqual("dependency_limit_exceeded", (string)error.Evidence["error_code"]);
+        }
+
         [Test]
         public void SubstantialGltfBundleIncludesEveryDependencyAndRepeatedReference()
         {

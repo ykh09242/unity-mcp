@@ -5,6 +5,7 @@ on:
     branches: [main, beta]
     paths:
       - MCPForUnity/Editor/Helpers/Atomic*.cs
+      - MCPForUnity/Editor/Services/AssetGen/ArtifactDigest.cs
       - MCPForUnity/Editor/Tools/ScriptChangeSet.cs
       - MCPForUnity/Runtime/Helpers/SafePathUtility.cs
       - tools/tests/fixtures/atomic_asset_file/**
@@ -14,6 +15,7 @@ on:
     branches: [beta]
     paths:
       - MCPForUnity/Editor/Helpers/Atomic*.cs
+      - MCPForUnity/Editor/Services/AssetGen/ArtifactDigest.cs
       - MCPForUnity/Editor/Tools/ScriptChangeSet.cs
       - MCPForUnity/Runtime/Helpers/SafePathUtility.cs
       - tools/tests/fixtures/atomic_asset_file/**

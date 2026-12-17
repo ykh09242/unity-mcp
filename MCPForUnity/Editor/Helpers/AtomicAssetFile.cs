@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using MCPForUnity.Editor.Services.AssetGen;
 using MCPForUnity.Runtime.Helpers;
 using UnityEngine;
 
@@ -21,11 +22,10 @@ namespace MCPForUnity.Editor.Helpers
         internal static string ReadTextSnapshot(string path, out string digest)
         {
             using var source = OpenRead(path);
-            using var sha = SHA256.Create();
-            using var hashed = new CryptoStream(source, sha, CryptoStreamMode.Read);
-            using var reader = new StreamReader(hashed, Encoding.UTF8, true);
+            using var sha = new ArtifactDigest();
+            using var reader = new StreamReader(sha.TrackReads(source), Encoding.UTF8, true, 16384);
             string text = reader.ReadToEnd();
-            digest = Hex(sha.Hash);
+            digest = sha.FinishHex();
             return text;
         }
 

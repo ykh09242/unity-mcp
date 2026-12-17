@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using MCPForUnity.Editor.Helpers;
@@ -502,9 +501,8 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                 ChargeMetadata(plan, (int)entry.Length);
             }
             using var input = new FileStream(ResolveSource(plan, entry.RelativePath), FileMode.Open, FileAccess.Read, FileShare.Read);
-            using var hash = SHA256.Create();
-            using var hashing = new CryptoStream(input, hash, CryptoStreamMode.Read);
-            using var reader = new StreamReader(hashing, Utf8, true, 4096);
+            using var hash = new ArtifactDigest();
+            using var reader = new StreamReader(hash.TrackReads(input), Utf8, true, 16384);
             var line = new StringBuilder();
             char[] buffer = new char[4096];
             int number = 1;
@@ -518,33 +516,33 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                     break;
                 if (input.Position > entry.Length)
                     throw Error(plan, "dependency_source_changed", "Model/material grew beyond its inspected byte budget.", entry.RelativePath);
-                for (int i = 0; i < count; i++)
+                int start = 0;
+                while (start < count)
                 {
-                    if (buffer[i] == '\n')
-                    {
-                        Statement(plan, entry, line.ToString().TrimEnd('\r'), mtl, number++);
-                        line.Clear();
-                    }
-                    else
-                    {
-                        if (line.Length >= plan.Limits.MaxLineBytes)
-                            throw Error(plan, "dependency_limit_exceeded", "Model/material line exceeds the bounded line length.", entry.RelativePath);
-                        line.Append(buffer[i]);
-                    }
+                    int delimiter = Array.IndexOf(buffer, '\n', start, count - start);
+                    int length = (delimiter < 0 ? count : delimiter) - start;
+                    if (length > plan.Limits.MaxLineBytes - line.Length)
+                        throw Error(plan, "dependency_limit_exceeded", "Model/material line exceeds the bounded line length.", entry.RelativePath);
+                    line.Append(buffer, start, length);
+                    if (delimiter < 0)
+                        break;
+                    Statement(plan, entry, line.ToString().TrimEnd('\r'), mtl, number++);
+                    line.Clear();
+                    start = delimiter + 1;
                 }
             }
             if (input.Position != entry.Length)
                 throw Error(plan, "dependency_source_changed", "Model/material changed while being inspected.", entry.RelativePath);
             if (line.Length != 0)
                 Statement(plan, entry, line.ToString().TrimEnd('\r'), mtl, number);
-            entry.MetadataHash = hash.Hash;
+            entry.MetadataHash = hash.Finish();
         }
 
         private static void Statement(BundlePlan plan, BundleEntry entry, string line, bool mtl, int number)
         {
             if (Utf8.GetByteCount(line) > plan.Limits.MaxLineBytes)
                 throw Error(plan, "dependency_limit_exceeded", "Model/material line exceeds the byte limit.", entry.RelativePath);
-            string location = entry.RelativePath + ":" + number;
+            string Location() => entry.RelativePath + ":" + number;
             line = line.Trim();
             if (line.Length == 0 || line.StartsWith("#", StringComparison.Ordinal))
                 return;
@@ -553,46 +551,54 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                     plan,
                     "unsupported_dependency_form",
                     "Quoted/escaped filenames and line continuations are outside the local dependency subset.",
-                    location
+                    Location()
                 );
             int comment = line.IndexOf('#');
             if (comment >= 0)
             {
                 if (!char.IsWhiteSpace(line[comment - 1]))
-                    throw Error(plan, "unsafe_dependency_path", "Fragments are not supported in local dependency paths.", location);
+                    throw Error(plan, "unsafe_dependency_path", "Fragments are not supported in local dependency paths.", Location());
                 line = line.Substring(0, comment).TrimEnd();
             }
+            // Geometry and object declarations cannot name external files.
+            // Keep all line and character checks above, but avoid an array of
+            // coordinates and a diagnostic location for every vertex or face.
+            int end = 0;
+            while (end < line.Length && !char.IsWhiteSpace(line[end]))
+                end++;
+            string keyword = line.Substring(0, end);
+            if (!mtl && ObjStatements.Contains(keyword))
+                return;
             string[] words = line.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
-            string keyword = words[0];
             if (!mtl && keyword == "mtllib")
             {
                 if (words.Length < 2)
-                    throw Error(plan, "unsupported_dependency_form", "mtllib requires at least one same-directory material library.", location);
+                    throw Error(plan, "unsupported_dependency_form", "mtllib requires at least one same-directory material library.", Location());
                 for (int i = 1; i < words.Length; i++)
                 {
                     Reference(plan);
                     if (words[i].IndexOf('/') >= 0 || !Path.GetExtension(words[i]).Equals(".mtl", StringComparison.OrdinalIgnoreCase))
-                        throw Error(plan, "unsupported_dependency_form", "Only same-directory .mtl references are supported.", location);
+                        throw Error(plan, "unsupported_dependency_form", "Only same-directory .mtl references are supported.", Location());
                     AddFile(plan, words[i]);
                 }
             }
             else if (mtl && MtlMaps.Contains(keyword))
             {
                 if (words.Length != 2 || words[1].StartsWith("-", StringComparison.Ordinal))
-                    throw Error(plan, "unsupported_dependency_form", "Texture map options and ambiguous filenames are unsupported.", location);
+                    throw Error(plan, "unsupported_dependency_form", "Texture map options and ambiguous filenames are unsupported.", Location());
                 Reference(plan);
                 ValidatePath(plan, words[1]);
                 if (!IsImage(Path.GetExtension(words[1]).ToLowerInvariant()))
-                    throw Error(plan, "unsupported_dependency_form", "MTL textures must be PNG or JPEG files.", location);
+                    throw Error(plan, "unsupported_dependency_form", "MTL textures must be PNG or JPEG files.", Location());
                 AddFile(plan, words[1]);
             }
             else if (mtl && MtlValues.Contains(keyword))
             {
                 if (words.Length > 1 && words[1] == "spectral")
-                    throw Error(plan, "unsupported_dependency_form", "External spectral material files are unsupported.", location);
+                    throw Error(plan, "unsupported_dependency_form", "External spectral material files are unsupported.", Location());
             }
-            else if (mtl || !ObjStatements.Contains(keyword))
-                throw Error(plan, "unsupported_dependency_form", "Unsupported model/material statement: " + keyword, location);
+            else
+                throw Error(plan, "unsupported_dependency_form", "Unsupported model/material statement: " + keyword, Location());
         }
 
         internal static byte[] HashBounded(BundlePlan plan, Stream stream, BundleEntry entry)

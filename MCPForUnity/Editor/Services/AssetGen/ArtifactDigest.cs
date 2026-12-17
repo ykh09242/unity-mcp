@@ -34,6 +34,60 @@ namespace MCPForUnity.Editor.Services.AssetGen
             managed = SHA256.Create();
         }
 
+        // Hash raw bytes below the decoder, including a BOM. The caller owns
+        // the digest and the source stream, and finishes after reading to EOF.
+        internal Stream TrackReads(Stream source) => new TrackedReader(source, this);
+
+        private sealed class TrackedReader : Stream
+        {
+            private readonly Stream source;
+            private readonly ArtifactDigest digest;
+            private byte[] scratch;
+
+            internal TrackedReader(Stream source, ArtifactDigest digest)
+            {
+                this.source = source;
+                this.digest = digest;
+            }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                int read = source.Read(buffer, offset, count);
+                if (read == 0)
+                    return 0;
+                if (offset == 0)
+                    digest.Append(buffer, read);
+                else
+                {
+                    // Some decoders retain an incomplete prefix in the input buffer.
+                    // CNG takes bytes at index zero. Never include those retained bytes twice.
+                    if (scratch == null || scratch.Length < read)
+                        scratch = new byte[read];
+                    Buffer.BlockCopy(buffer, offset, scratch, 0, read);
+                    digest.Append(scratch, read);
+                }
+                return read;
+            }
+
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => false;
+            public override long Length => throw new NotSupportedException();
+            public override long Position
+            {
+                get => throw new NotSupportedException();
+                set => throw new NotSupportedException();
+            }
+
+            public override void Flush() { }
+
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+            public override void SetLength(long value) => throw new NotSupportedException();
+
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        }
+
         internal bool UsesNative => native != null;
 
         internal void Append(byte[] bytes, int count)
