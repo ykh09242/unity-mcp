@@ -238,6 +238,39 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(!before, path == "main.loop" ? particles.main.loop : particles.emission.enabled);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ModifyGameObject_UpdatesNativeKeysOnExistingOrAddedTrail(bool add)
+        {
+            testGo.name = "TrailKeys_" + Guid.NewGuid().ToString("N");
+            if (!add)
+            {
+                var existing = testGo.AddComponent<TrailRenderer>();
+                existing.widthCurve = AnimationCurve.Linear(0, 1, 1, 2);
+                existing.colorGradient = new Gradient();
+            }
+
+            var request = new JObject
+            {
+                ["action"] = "modify",
+                ["target"] = testGo.name,
+                ["search_method"] = "by_name",
+                ["componentProperties"] = new JObject
+                {
+                    [nameof(TrailRenderer)] = new JObject { ["widthCurve.keys[0].value"] = 0.25f, ["colorGradient.alphaKeys[0].alpha"] = 0.75f },
+                },
+            };
+            if (add)
+                request["componentsToAdd"] = new JArray(nameof(TrailRenderer));
+            var result = JObject.FromObject(ManageGameObject.HandleCommand(request));
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            var trail = testGo.GetComponent<TrailRenderer>();
+            Assert.AreEqual(0.25f, trail.widthCurve.keys[0].value);
+            Assert.AreEqual(0.75f, trail.colorGradient.alphaKeys[0].alpha);
+            if (!add)
+                Assert.AreEqual(2, trail.widthCurve.keys[1].value);
+        }
+
         [TestCase("widthCurve.keys[0].value")]
         [TestCase("colorGradient.alphaKeys[0].alpha")]
         public void SetNestedProperty_RendererWrapperWritesThroughOwner(string path)
