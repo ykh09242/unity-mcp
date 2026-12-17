@@ -557,8 +557,9 @@ namespace MCPForUnity.Tests.EditMode.AssetGen
             Assert.Throws<ObjectDisposedException>(() => interrupted.Finish());
         }
 
-        [Test]
-        public void CancelAsZipValidationFinishesTracksRollbackUntilReload()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CancelAsZipValidationFinishesTracksRollbackUntilReload(bool reloadBeforeResult)
         {
             var zip = MCPForUnityTests.Editor.AssetGen.ModelArchiveSelectionTests.ArchiveBytes(
                 ("mesh.obj", System.Text.Encoding.UTF8.GetBytes("o m\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"))
@@ -610,14 +611,30 @@ namespace MCPForUnity.Tests.EditMode.AssetGen
                 Assert.IsTrue(entered.IsSet, job.Error);
                 validationTask = (Task)Get(runner, "ValidationTask");
                 Assert.IsTrue(AssetGenJobManager.Cancel(job.JobId));
-                release.Set();
-                Assert.IsTrue(deleting.Wait(10000));
+                if (reloadBeforeResult)
+                {
+                    var resume = Task.Run(() =>
+                    {
+                        Thread.Sleep(150);
+                        release.Set();
+                        finish.Set();
+                    });
+                    AssetGenJobManager.ResetTransientForTests();
+                    int beforeReturn = Volatile.Read(ref deleted);
+                    resume.GetAwaiter().GetResult();
+                    Assert.AreEqual(1, beforeReturn, "Reload must drain the abandoned validation and its rollback.");
+                }
+                else
+                {
+                    release.Set();
+                    Assert.IsTrue(deleting.Wait(10000));
+                    var pending = (System.Collections.Generic.HashSet<Task>)typeof(AssetGenJobManager).GetField("ArchiveRetirements", Static).GetValue(null);
+                    lock (pending)
+                        Assert.IsNotEmpty(pending);
+                    finish.Set();
+                    AssetGenJobManager.ResetTransientForTests();
+                }
                 Assert.AreNotEqual(editor, deletingThread);
-                var pending = (System.Collections.Generic.HashSet<Task>)typeof(AssetGenJobManager).GetField("ArchiveRetirements", Static).GetValue(null);
-                lock (pending)
-                    Assert.IsNotEmpty(pending);
-                finish.Set();
-                AssetGenJobManager.ResetTransientForTests();
                 Assert.AreEqual(1, Volatile.Read(ref deleted));
                 Assert.AreEqual(0, imports);
                 Assert.AreEqual(TaskStatus.RanToCompletion, validationTask.Status);

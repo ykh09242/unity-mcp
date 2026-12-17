@@ -385,23 +385,36 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 Observe(runner.PollTask);
                 ObserveDownload(runner.DownloadTask);
                 ObservePreparation(runner.PreparationTask);
-                ObserveValidation(runner.ValidationTask);
+                ObserveValidation(runner);
                 runner.Validation?.Dispose();
                 ReleaseImportOwnership(runner);
                 DisposeCancellationAfterTasks(runner);
             }
-            // Only wait for already detached, filesystem-only rollbacks.
-            // Validation itself can still be running and observes cancellation.
-            Task[] retiring;
-            lock (ArchiveRetirements)
-                retiring = ArchiveRetirements.ToArray();
-            foreach (Task task in retiring)
+            // A canceled ZIP validation can finish after its runner was removed.
+            // Its observer may schedule a second, private filesystem rollback.
+            // Neither step waits for the Editor. Drain both before unloading the domain.
+            while (true)
             {
-                try
+                Task[] retiring;
+                lock (ArchiveRetirements)
                 {
-                    task.GetAwaiter().GetResult();
+                    if (ArchiveRetirements.Count == 0)
+                        break;
+                    retiring = ArchiveRetirements.ToArray();
                 }
-                catch (Exception) { /* The retirement observer consumes faults. */ }
+                foreach (Task task in retiring)
+                {
+                    try
+                    {
+                        task.GetAwaiter().GetResult();
+                    }
+                    catch (Exception) { /* The retirement observer consumes faults. */ }
+                    finally
+                    {
+                        lock (ArchiveRetirements)
+                            ArchiveRetirements.Remove(task);
+                    }
+                }
             }
             Runners.Clear();
             _journal?.Dispose();
@@ -443,35 +456,40 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 );
         }
 
-        private static void ObserveValidation(Task<SavedValidation> task)
+        private static void ObserveValidation(Runner runner)
         {
-            if (task != null)
-                _ = task.ContinueWith(
-                    t =>
-                    {
-                        if (t.Status == TaskStatus.RanToCompletion)
-                            t.Result?.Dispose();
-                        else if (t.IsFaulted)
-                            _ = t.Exception;
-                    },
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default
-                );
+            var task = runner.ValidationTask;
+            if (task == null)
+                return;
+            var retired = task.ContinueWith(
+                t =>
+                {
+                    if (t.Status == TaskStatus.RanToCompletion)
+                        t.Result?.Dispose();
+                    else if (t.IsFaulted)
+                        _ = t.Exception;
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            );
+            if (runner.ValidatesArchive)
+                TrackArchiveRetirement(retired);
         }
 
         private static void RetireUnpublishedArchive(ModelImportPipeline.PreparedArchive archive)
         {
             if (archive == null)
                 return;
-            Task cleanup;
+            TrackArchiveRetirement(archive.DiscardUnpublishedAsync());
+        }
+
+        private static void TrackArchiveRetirement(Task cleanup)
+        {
+            if (cleanup.Status == TaskStatus.RanToCompletion)
+                return;
             lock (ArchiveRetirements)
-            {
-                cleanup = archive.DiscardUnpublishedAsync();
-                if (cleanup.Status == TaskStatus.RanToCompletion)
-                    return;
                 ArchiveRetirements.Add(cleanup);
-            }
             _ = cleanup.ContinueWith(
                 task =>
                 {
@@ -939,6 +957,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
             public Task<ProviderPollResult> PollTask;
             public Task<HttpResult> DownloadTask;
             public Task<PreparedArtifact> PreparationTask;
+            public bool ValidatesArchive;
             public Task<SavedValidation> ValidationTask;
             public SavedValidation Validation;
 
@@ -2097,6 +2116,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
             }
             if (zip || r.Checkpoint.SavedLength + r.Checkpoint.MetadataLength > PreparedArtifact.BackgroundThreshold)
             {
+                r.ValidatesArchive = zip;
                 r.ValidationTask = validation.RunAsync();
                 r.Phase = RunnerPhase.AwaitValidation;
             }
@@ -2399,7 +2419,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
             Observe(r.PollTask);
             ObserveDownload(r.DownloadTask);
             ObservePreparation(r.PreparationTask);
-            ObserveValidation(r.ValidationTask);
+            ObserveValidation(r);
             r.Validation?.Dispose();
             r.Validation = null;
             ReleaseImportOwnership(r);
