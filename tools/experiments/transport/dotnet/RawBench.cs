@@ -163,6 +163,31 @@ internal static class RawBench
         }
     }
 
+    // Close, observe EOF and settle the outstanding read against one clock.
+    internal static async Task<double> Disconnect(Stream control, Task monitor, Task data, CancellationToken token, TimeSpan budget)
+    {
+        if (token.IsCancellationRequested || monitor.IsCompleted || data.IsCompleted)
+            throw new InvalidDataException("Session ended before control disconnect");
+        long start = Stopwatch.GetTimestamp();
+        TimeSpan Remaining()
+        {
+            var left = budget - Stopwatch.GetElapsedTime(start);
+            return left > TimeSpan.Zero ? left : throw new TimeoutException("Control disconnect exceeded the cleanup bound");
+        }
+
+        await control.DisposeAsync().AsTask().WaitAsync(Remaining());
+        await monitor.WaitAsync(Remaining());
+        try
+        {
+            await data.WaitAsync(Remaining());
+            throw new InvalidDataException("Data read completed without cancellation");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested && data.IsCanceled)
+        {
+            return (budget - Remaining()).TotalMilliseconds;
+        }
+    }
+
     private static async Task<object> VerifyBinding()
     {
         using var session = new SessionBinding();
@@ -179,20 +204,8 @@ internal static class RawBench
         bool controlAccepted = await session.Authenticate(control, session.Greeting("control"), "control");
         var pendingData = Frames.Read(data.Server, session.Token);
         var monitor = session.MonitorControl(control.Server);
-        long start = Stopwatch.GetTimestamp();
-        await control.Client.DisposeAsync();
-        await monitor.WaitAsync(TimeSpan.FromSeconds(2));
-        bool cancelled;
-        try
-        {
-            await pendingData;
-            cancelled = false;
-        }
-        catch (OperationCanceledException)
-        {
-            cancelled = true;
-        }
-        double cleanupMs = Milliseconds(start);
+        const int cleanupBoundMs = 2000;
+        double cleanupMs = await Disconnect(control.Client, monitor, pendingData, session.Token, TimeSpan.FromMilliseconds(cleanupBoundMs));
         if (
             !(
                 wrongSessionRejected
@@ -203,7 +216,6 @@ internal static class RawBench
                 && duplicateRoleRejected
                 && dataAccepted
                 && controlAccepted
-                && cancelled
             )
         )
             throw new InvalidDataException("Binding invariant failed");
@@ -217,9 +229,9 @@ internal static class RawBench
             duplicateRoleRejected,
             dataAccepted,
             controlAccepted,
-            pending_data_cancelled_on_control_disconnect = cancelled,
+            pending_data_cancelled_on_control_disconnect = true,
             cleanup_ms = cleanupMs,
-            cleanup_bound_ms = 2000,
+            cleanup_bound_ms = cleanupBoundMs,
             per_session_lifetime_bound_ms = 15000,
         };
     }

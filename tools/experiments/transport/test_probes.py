@@ -8,10 +8,13 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Final
+
+import pytest
 
 ROOT: Final = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
@@ -49,3 +52,50 @@ def test_owned_process_cleanup_when_child_waits() -> None:
             assert result.returncode == 0
         finally:
             stop_child(process)
+
+
+def test_control_disconnect_includes_data_cancellation(tmp_path: Path) -> None:
+    """Run the BCL-only stream probe without the optional MCP benchmark dependencies."""
+    dotnet = shutil.which("dotnet")
+    if not dotnet:
+        pytest.skip("Requires a .NET 10 or newer SDK")
+    sdk = subprocess.run([dotnet, "--version"], capture_output=True, text=True, check=False)
+    major = sdk.stdout.strip().partition(".")[0]
+    if sdk.returncode or not major.isdecimal() or int(major) < 10:
+        pytest.skip("Requires a .NET 10 or newer SDK")
+    project = tmp_path / "Probe.csproj"
+    _ = project.write_text(
+        f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net{major}.0</TargetFramework>'
+        "<OutputType>Exe</OutputType><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>"
+        "<NuGetAudit>false</NuGetAudit></PropertyGroup></Project>",
+        encoding="utf-8",
+    )
+    for name in ("RawBench.cs", "Streams.cs", "SessionBinding.cs"):
+        _ = shutil.copyfile(Path(__file__).with_name("dotnet") / name, tmp_path / name)
+    _ = (tmp_path / "Program.cs").write_text(
+        """
+using var session = new CancellationTokenSource();
+var eof = new TaskCompletionSource();
+var pending = new TaskCompletionSource();
+await using var control = new Control(() => { session.Cancel(); eof.SetResult(); });
+try
+{
+    await RawBench.Disconnect(control, eof.Task, pending.Task, session.Token, TimeSpan.FromMilliseconds(100));
+    throw new Exception("The data read never settled");
+}
+catch (TimeoutException) when (session.IsCancellationRequested && eof.Task.IsCompletedSuccessfully && !pending.Task.IsCompleted) { }
+finally { pending.TrySetCanceled(); }
+sealed class Control(Action close) : MemoryStream
+{
+    private bool closed;
+    public override ValueTask DisposeAsync()
+    {
+        if (!closed) close();
+        closed = true;
+        return base.DisposeAsync();
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    _ = subprocess.run([dotnet, "run", "--project", str(project)], timeout=90, check=True)
