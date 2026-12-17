@@ -499,3 +499,38 @@ def test_manifest_switch_keeps_file_permissions(repo, manifest):
 
     assert result.returncode == 0, result.stderr
     assert manifest.stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.parametrize("action", ["edit", "remove", "testables"])
+def test_switch_never_replaces_an_invalid_or_changed_manifest(
+    manifest, tmp_path, monkeypatch, action
+):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["switch", "--repo", str(tmp_path), "--manifest", str(manifest), "--choice", "4"],
+    )
+    monkeypatch.setattr(mcp_source, "detect_revision", lambda _: ("topic", False))
+    monkeypatch.setattr(mcp_source, "detect_origin", lambda _: "local")
+    other = json.loads(manifest.read_bytes())
+    other["testables"] = "com.example.other" if action == "testables" else ["com.example.new"]
+    expected = json.dumps(other).encode()
+    if action == "testables":
+        manifest.write_bytes(expected)
+
+    def selected(*_):
+        if action == "remove":
+            manifest.unlink()
+        elif action == "edit":
+            manifest.write_bytes(expected)
+        return mcp_source.PKG_NAME
+
+    monkeypatch.setattr(mcp_source, "selected_package_name", selected)
+    with pytest.raises(SystemExit) as stopped:
+        mcp_source.main()
+    assert stopped.value.code == 1
+    if action == "remove":
+        assert not manifest.exists()
+    else:
+        assert manifest.read_bytes() == expected
+    assert not list(tmp_path.glob(".manifest-*.json"))

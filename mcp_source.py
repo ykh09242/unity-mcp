@@ -89,24 +89,21 @@ def find_manifest(explicit: str | None) -> pathlib.Path:
     )
 
 
-def read_json(path: pathlib.Path) -> dict:
-    # Unity and Windows editors may save the manifest with a UTF-8 BOM.
-    with path.open("r", encoding="utf-8-sig") as f:
-        return json.load(f)
-
-
-def write_json(path: pathlib.Path, data: dict) -> None:
+def write_json(path: pathlib.Path, data: dict, original: bytes) -> None:
     # Replace the manifest in one step so an interrupted write never leaves partial JSON.
     fd, temporary = tempfile.mkstemp(prefix=".manifest-", suffix=".json", dir=path.parent)
     try:
         # Keep the manifest's UTF-8 byte order mark, or its absence.
-        bom = path.exists() and path.read_bytes().startswith(b"\xef\xbb\xbf")
+        bom = original.startswith(b"\xef\xbb\xbf")
         with os.fdopen(fd, "w", encoding="utf-8-sig" if bom else "utf-8", newline="\n") as f:
             json.dump(data, f, indent=2)
             f.write("\n")
-        if path.exists():
-            # mkstemp creates 0600; keep the manifest's existing permissions.
-            os.chmod(temporary, path.stat().st_mode & 0o7777)
+        # Preserve the mode, but never restore or overwrite a manifest edited during lookup.
+        os.chmod(temporary, path.stat().st_mode & 0o7777)
+        if path.read_bytes() != original:
+            raise ValueError(
+                "The manifest changed during package selection. Retry with the current file."
+            )
         os.replace(temporary, path)
     finally:
         pathlib.Path(temporary).unlink(missing_ok=True)
@@ -309,8 +306,18 @@ def main() -> None:
         )
         sys.exit(1)
 
-    data = read_json(manifest_path)
-    deps = data.get("dependencies", {})
+    try:
+        original = manifest_path.read_bytes()
+        data = json.loads(original.decode("utf-8-sig"))
+        if not isinstance(data, dict) or not isinstance(data.get("dependencies"), dict):
+            raise ValueError("Expected an object with a dependencies object.")
+        testables = data.get("testables", [])
+        if not isinstance(testables, list) or not all(isinstance(name, str) for name in testables):
+            raise ValueError("Expected testables to be an array of package names.")
+    except (OSError, ValueError) as error:
+        print(f"Invalid manifest: {error}", file=sys.stderr)
+        sys.exit(1)
+    deps = data["dependencies"]
     package_names = {PKG_NAME, UPSTREAM_PKG_NAME}
     if not package_names.intersection(deps):
         print(f"Error: '{PKG_NAME}' not found in manifest dependencies.", file=sys.stderr)
@@ -335,7 +342,11 @@ def main() -> None:
                 selected_name if name in package_names else name for name in data["testables"]
             )
         )
-    write_json(manifest_path, data)
+    try:
+        write_json(manifest_path, data, original)
+    except (OSError, ValueError) as error:
+        print(f"Error: cannot update manifest: {error}", file=sys.stderr)
+        sys.exit(1)
     print(f"Done. Wrote to: {manifest_path}")
     print("Tip: In Unity, open Package Manager and Refresh to re-resolve packages.")
 
