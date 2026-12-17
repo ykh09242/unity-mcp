@@ -681,6 +681,83 @@ namespace MCPForUnityTests.Editor.AssetGen
                 Assert.AreEqual(1, AssetDiskBudget.ReservedBytesForTests(project));
         }
 
+        [UnityTest]
+        public IEnumerator SingleFileValidationFailureBeforeRenameRetiresPrivateCopyOffEditor()
+        {
+            string source = Write("single.fbx", "original");
+            int editor = Thread.CurrentThread.ManagedThreadId;
+            int deleting = 0;
+            bool changed = false;
+            LocalAssetCopy.BeforeSealForTests = path =>
+            {
+                File.WriteAllText(path, "modified");
+                changed = true;
+            };
+            LocalAssetCopy.DeleteForTests = path =>
+            {
+                deleting = Thread.CurrentThread.ManagedThreadId;
+                File.Delete(path);
+            };
+            try
+            {
+                var task = ImportModelFile.HandleCommand(new JObject { ["sourcePath"] = source, ["outputFolder"] = outputRoot }, default);
+                while (!task.IsCompleted)
+                    yield return null;
+                var result = JObject.FromObject(task.GetAwaiter().GetResult());
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                Assert.IsTrue(changed);
+                Assert.AreNotEqual(0, deleting);
+                Assert.AreNotEqual(editor, deleting);
+                Assert.AreEqual("original", File.ReadAllText(source));
+                Assert.IsFalse(File.Exists(outputRoot + "/single.fbx"));
+            }
+            finally
+            {
+                LocalAssetCopy.BeforeSealForTests = null;
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator UnpublishedBundleConflictRetiresPrivateFilesOffEditor()
+        {
+            string source = Write("model.gltf", "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"data/mesh.bin\",\"byteLength\":4}]}");
+            Write("data/mesh.bin", "data");
+            int editor = Thread.CurrentThread.ManagedThreadId;
+            int removed = 0,
+                onEditor = 0;
+            LocalAssetCopy.DeleteForTests = path =>
+            {
+                if (Thread.CurrentThread.ManagedThreadId == editor)
+                    Interlocked.Increment(ref onEditor);
+                File.Delete(path);
+                Interlocked.Increment(ref removed);
+            };
+            LocalAssetCopy.BeforeTreeMoveForTests = _ => Directory.CreateDirectory(outputRoot + "/retained");
+            try
+            {
+                var task = ImportModelFile.HandleCommand(
+                    new JObject
+                    {
+                        ["sourcePath"] = source,
+                        ["name"] = "retained",
+                        ["outputFolder"] = outputRoot,
+                    },
+                    default
+                );
+                while (!task.IsCompleted)
+                    yield return null;
+                var response = JObject.FromObject(task.GetAwaiter().GetResult());
+                Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+                Assert.IsTrue(Directory.Exists(outputRoot + "/retained"));
+                Assert.AreEqual(2, removed);
+                Assert.Zero(onEditor);
+            }
+            finally
+            {
+                LocalAssetCopy.BeforeTreeMoveForTests = null;
+            }
+        }
+
         [Test]
         public void FailedCancellationCleanupRetainsCreditUntilTheOwnedFileIsRemoved()
         {

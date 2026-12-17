@@ -283,6 +283,18 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             return true;
         }
 
+        internal Task DiscardUnpublishedAsync()
+        {
+            // Only private staging is transferable. Even if publication failed,
+            // an already moved file or directory still needs synchronous rollback.
+            if (copying == null || committed || copying.OwnsOutputDirectory || copying.MovedFile)
+                return Task.CompletedTask;
+            Interlocked.Exchange(ref publicationPin, null)?.Dispose();
+            var owned = copying;
+            copying = null;
+            return Task.Run(owned.Dispose);
+        }
+
         public void Dispose()
         {
             if (disposed)

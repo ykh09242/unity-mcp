@@ -27,6 +27,83 @@ namespace MCPForUnity.Editor.Tools.AssetGen
         private static readonly string[] SupportedExt = { ".fbx", ".obj", ".glb", ".gltf", ".zip" };
         internal static Action AfterCommitForTests;
 
+        // A domain reload can abandon the Editor continuation of a completed task.
+        // Keep the actual filesystem workers and their results reachable until the
+        // command has consumed them, including the gap between the two preparations.
+        private sealed class PreparationLifetime : IDisposable
+        {
+            private readonly CancellationTokenSource stop;
+            internal CancellationToken Token => stop.Token;
+            internal Task<LocalModelPreparation> Copy;
+            internal ModelImportPipeline.PreparedArchive Archive;
+            internal Task Pending;
+
+            internal PreparationLifetime(CancellationToken caller)
+            {
+                stop = CancellationTokenSource.CreateLinkedTokenSource(caller);
+                AssemblyReloadEvents.beforeAssemblyReload += Drain;
+                EditorApplication.quitting += Drain;
+            }
+
+            private void Drain()
+            {
+                try
+                {
+                    stop.Cancel();
+                }
+                finally
+                {
+                    // None of these tasks captures Unity's synchronization context.
+                    // Never wait for Handle itself: its continuation needs this thread.
+                    Task worker = Pending ?? Copy;
+                    try
+                    {
+                        worker?.GetAwaiter().GetResult();
+                    }
+                    catch (Exception) { /* The command observes worker failures if it resumes. */ }
+                    finally
+                    {
+                        try
+                        {
+                            if (Archive != null)
+                            {
+                                try
+                                {
+                                    Archive.DiscardUnpublishedAsync().GetAwaiter().GetResult();
+                                }
+                                finally
+                                {
+                                    Archive.Dispose();
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            if (Copy?.Status == TaskStatus.RanToCompletion)
+                            {
+                                var prepared = Copy.Result;
+                                try
+                                {
+                                    prepared.DiscardUnpublishedAsync().GetAwaiter().GetResult();
+                                }
+                                finally
+                                {
+                                    prepared.Dispose();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            public void Dispose()
+            {
+                AssemblyReloadEvents.beforeAssemblyReload -= Drain;
+                EditorApplication.quitting -= Drain;
+                stop.Dispose();
+            }
+        }
+
         public static object HandleCommand(JObject @params) => Handle(@params, CancellationToken.None, false).GetAwaiter().GetResult();
 
         public static Task<object> HandleCommand(JObject @params, CancellationToken cancellationToken) => Handle(@params, cancellationToken, true);
@@ -72,13 +149,27 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                 // Await the actual worker, never a cancellation race: it owns files and disk
                 // credit until all reads/writes have stopped. Unity's captured context returns
                 // this continuation to the Editor thread for publication and native import.
-                using LocalModelPreparation prepared = asynchronous
-                    ? await LocalModelPreparation.PrepareAsync(srcAbs, assetsRoot, cancellationToken)
-                    : LocalModelPreparation.Prepare(srcAbs, assetsRoot, cancellationToken);
-                cancellationToken.ThrowIfCancellationRequested();
-                BundleStageResult staged = prepared.Publish(outputFolder, baseName);
+                using var lifetime = asynchronous ? new PreparationLifetime(cancellationToken) : null;
+                if (lifetime != null)
+                {
+                    cancellationToken = lifetime.Token;
+                    lifetime.Copy = LocalModelPreparation.PrepareAsync(srcAbs, assetsRoot, cancellationToken);
+                }
+                using LocalModelPreparation prepared =
+                    lifetime != null ? await lifetime.Copy : LocalModelPreparation.Prepare(srcAbs, assetsRoot, cancellationToken);
+                BundleStageResult staged;
+                try
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    staged = prepared.Publish(outputFolder, baseName);
+                    prepared.Commit();
+                }
+                finally
+                {
+                    if (lifetime != null)
+                        await (lifetime.Pending = prepared.DiscardUnpublishedAsync());
+                }
                 JObject dependencyEvidence = staged.Evidence;
-                prepared.Commit();
                 committed = staged;
                 job.AssetPath = staged.MainAssetPath;
                 job.ModelImportStage = "saved";
@@ -101,7 +192,8 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                         // The ZIP is already committed. Only private Temp files
                         // change during extraction. Registration of the saved ZIP
                         // may proceed and is observed again at importer admission.
-                        await archive.PrepareAsync();
+                        lifetime.Archive = archive;
+                        await (lifetime.Pending = archive.PrepareAsync());
                         job.ArchiveSelection = archive.Evidence;
                     }
                     cancellationToken.ThrowIfCancellationRequested();
@@ -110,7 +202,7 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                 finally
                 {
                     if (archive != null)
-                        await archive.DiscardUnpublishedAsync();
+                        await (lifetime.Pending = archive.DiscardUnpublishedAsync());
                 }
                 cancellationToken.ThrowIfCancellationRequested();
 

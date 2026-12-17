@@ -60,6 +60,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
 
         // A failed destination check has no published output to roll back.
         internal bool OwnsOutputDirectory => outputDirectories.Count != 0;
+        internal bool MovedFile { get; private set; }
 
         internal static Action<string> BeforeTreeMoveForTests;
         internal static Action<string> BeforeSealForTests,
@@ -310,6 +311,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
             if (!identities[index].Owns(source))
                 throw new IOException("Cannot verify the staged output.");
             File.Move(source, destination);
+            MovedFile = true;
             created[index] = destination;
             identities[index] = identities[index].MovedTo(next);
         }

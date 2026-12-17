@@ -18,6 +18,122 @@ using UnityEngine.TestTools;
 
 namespace MCPForUnityTests.Editor.AssetGen
 {
+    // Opt-in only: this test changes the actual scripting domain of a disposable project.
+    public class LocalModelReloadTests
+    {
+        private const string Prefix = "MCPForUnity.LocalModelReload.";
+        private static readonly string Domain = Guid.NewGuid().ToString("N");
+        private static System.Threading.ManualResetEventSlim release;
+        private static string privatePath;
+        private static int removedBy;
+        private static int editor;
+        private static string Root => "Assets/__model_reload_" + SessionState.GetString(Prefix + "id", "");
+        private static string Saved => Root + "/out/held.zip";
+
+        [UnityTest, Explicit("Run only in a dedicated native QA project.")]
+        public System.Collections.IEnumerator PublishedZipSurvivesActualReloadWithPrivateCopyInFlight()
+        {
+            string project = Path.GetDirectoryName(Application.dataPath);
+            if (
+                !string.Equals(
+                    Environment.GetEnvironmentVariable("UNITY_MCP_NATIVE_QA_PROJECT")?.Replace('\\', '/'),
+                    project.Replace('\\', '/'),
+                    StringComparison.Ordinal
+                )
+            )
+                Assert.Ignore("Requires a disposable QA project.");
+            try
+            {
+                SessionState.SetString(Prefix + "domain", Domain);
+                SessionState.SetString(Prefix + "id", Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(Root);
+                string input = Root + "/source.zip";
+                File.WriteAllBytes(
+                    input,
+                    ModelArchiveSelectionTests.ArchiveBytes(("mesh.obj", Encoding.UTF8.GetBytes("o mesh\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")))
+                );
+                var ready = new System.Threading.ManualResetEventSlim();
+                release = new System.Threading.ManualResetEventSlim();
+                editor = System.Threading.Thread.CurrentThread.ManagedThreadId;
+                removedBy = 0;
+                LocalAssetCopy.DeleteForTests = path =>
+                {
+                    if (path == privatePath)
+                        removedBy = System.Threading.Thread.CurrentThread.ManagedThreadId;
+                    File.Delete(path);
+                };
+                AssemblyReloadEvents.beforeAssemblyReload += ResumeWorker;
+                LocalAssetCopy.BeforeSealForTests = path =>
+                {
+                    if (path.EndsWith(".obj", StringComparison.Ordinal))
+                        privatePath = path;
+                };
+                ModelImportPipeline.PreparedArchive.AfterPreparationForTests = () =>
+                {
+                    ready.Set();
+                    if (!release.Wait(60000))
+                        throw new TimeoutException();
+                };
+                var task = ImportModelFile.HandleCommand(
+                    new JObject
+                    {
+                        ["sourcePath"] = input,
+                        ["name"] = "held",
+                        ["outputFolder"] = Root + "/out",
+                    },
+                    default
+                );
+                while (!ready.IsSet && !task.IsCompleted)
+                    yield return null;
+                Assert.IsTrue(ready.IsSet);
+                Assert.IsTrue(File.Exists(privatePath), privatePath);
+                SessionState.SetString(Prefix + "private", privatePath);
+                AssetDatabase.ImportAsset(Saved, ImportAssetOptions.ForceSynchronousImport);
+                SessionState.SetString(Prefix + "guid", AssetDatabase.AssetPathToGUID(Saved));
+                SessionState.SetBool(Prefix + "released", false);
+                AssemblyReloadEvents.beforeAssemblyReload += ObserveRelease;
+                EditorUtility.RequestScriptReload();
+                yield return new WaitForDomainReload();
+
+                Assert.AreNotEqual(SessionState.GetString(Prefix + "domain", ""), Domain);
+                Assert.IsTrue(SessionState.GetBool(Prefix + "released", false), "Private files and credit must retire in the old domain.");
+                Assert.IsFalse(File.Exists(SessionState.GetString(Prefix + "private", "")));
+                Assert.IsFalse(Directory.Exists(Root + "/out/held"));
+                CollectionAssert.AreEqual(File.ReadAllBytes(Root + "/source.zip"), File.ReadAllBytes(Saved));
+                Assert.IsNotEmpty(AssetDatabase.AssetPathToGUID(Saved));
+                Assert.AreEqual(SessionState.GetString(Prefix + "guid", ""), AssetDatabase.AssetPathToGUID(Saved));
+            }
+            finally
+            {
+                ResumeWorker();
+                LocalAssetCopy.DeleteForTests = null;
+                AssemblyReloadEvents.beforeAssemblyReload -= ResumeWorker;
+                AssemblyReloadEvents.beforeAssemblyReload -= ObserveRelease;
+                LocalAssetCopy.BeforeSealForTests = null;
+                ModelImportPipeline.PreparedArchive.AfterPreparationForTests = null;
+                if (Guid.TryParseExact(SessionState.GetString(Prefix + "id", ""), "N", out _))
+                    AssetDatabase.DeleteAsset(Root);
+                foreach (var key in new[] { "id", "private", "guid", "domain" })
+                    SessionState.EraseString(Prefix + key);
+                SessionState.EraseBool(Prefix + "released");
+            }
+        }
+
+        private static void ResumeWorker() => release?.Set();
+
+        private static void ObserveRelease()
+        {
+            using var stream = File.Open(Saved, FileMode.Open, FileAccess.Read, FileShare.None);
+            SessionState.SetBool(
+                Prefix + "released",
+                removedBy != 0
+                    && removedBy != editor
+                    && !File.Exists(privatePath)
+                    && AssetDiskBudget.ReservedBytesForTests(Path.GetDirectoryName(Application.dataPath)) == 0
+            );
+        }
+    }
+
     public class ModelArchiveSelectionTests
     {
         private string root;
