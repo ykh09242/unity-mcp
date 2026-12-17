@@ -305,7 +305,17 @@ def run_case(row, lane, receipts, codex, server, instance, *, workspace_proof=No
         if prior:
             return prior
         raise RuntimeError(f"Already submitted {row['id']}; the host outcome is unavailable")
-    if prior and (prior.get("delivered") or len(attempts) >= 2):
+    # A partial event stream can lose both the final answer and the first
+    # tool call. Retry only cases with evidence of a pre-dispatch failure.
+    if prior and (
+        prior.get("turn_started")
+        or prior.get("delivered")
+        or (
+            prior.get("status") in {"timeout", "model_error", "host_error"}
+            and not prior.get("commissioning_failed")
+        )
+        or len(attempts) >= 2
+    ):
         return prior
     run_dir = folder / f"attempt-{len(attempts) + 1}"
     run_dir.mkdir()

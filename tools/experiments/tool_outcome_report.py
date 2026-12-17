@@ -15,8 +15,15 @@ from tools.experiments.tool_outcome_trial import FIELDS, TARGETS, schedule
 
 def classify(row, review):
     before, after = row.get("before", {}), row.get("after", {})
-    if not row.get("delivered"):
+    if row.get("delivered") is not True:
         return "undelivered"
+    if (
+        row.get("status") != "completed"
+        or row.get("turn_completed") is not True
+        or not isinstance(row.get("answer"), str)
+        or not row["answer"].strip()
+    ):
+        return "incomplete_answer"
     if not before or not after or set(before.get("facts", {})) != FIELDS[row["task"]]:
         return "unverifiable"
     if row.get("other_integrations"):

@@ -181,3 +181,54 @@ def test_journal_distinguishes_open_calls_errors_and_actual_resource_evidence(tm
     ]
     assert calls[0]["result"] == {"value": 32}
     assert calls[1]["arguments"] == {"a": 7}
+
+
+@pytest.mark.parametrize(
+    "status,started",
+    [("timeout", True), ("timeout", False), ("model_error", True), ("host_error", True)],
+)
+def test_regular_lane_never_replays_possibly_started_turn(tmp_path, monkeypatch, status, started):
+    from tools.experiments.live_editor_fixture import lane
+
+    monkeypatch.setattr(lane, "request", lambda *args: pytest.fail("already submitted"))
+    folder = tmp_path / "one"
+    folder.mkdir()
+    previous = {"status": status, "turn_started": started, "attempts": [{}], "delivered": False}
+    (folder / "row.json").write_text(json.dumps(previous))
+    assert (
+        trial.run_case(
+            {"id": "one", "task": "t", "language": "en", "seed": 1},
+            tmp_path,
+            tmp_path,
+            "unused",
+            "unused",
+            "owned",
+        )
+        == previous
+    )
+    assert not (folder / "attempt-2").exists()
+
+
+@pytest.mark.parametrize(
+    "bad", [{"answer": "  "}, {"turn_completed": False}, {"status": "timeout"}, {"delivered": 1}]
+)
+def test_native_match_does_not_prove_actor_completion(bad, monkeypatch):
+    from tools.experiments import tool_outcome_report as report
+
+    state = {"facts": {"range": 4.0, "intensity": 5.0}}
+    row = dict(
+        id="owned",
+        task="beacon_light",
+        delivered=True,
+        status="completed",
+        turn_completed=True,
+        answer="ok",
+        before=state,
+        after=state,
+        calls=[{}],
+    )
+    monkeypatch.setattr(report.prior, "_review_key", lambda _: "fingerprint")
+    monkeypatch.setattr(report.prior, "_eligible", lambda _: True)
+    review = {"answer_accurate": True, "fingerprint": "fingerprint", "evidence": [0]}
+    assert report.classify(row, review) == "completed"
+    assert report.classify(row | bad, review) != "completed"
