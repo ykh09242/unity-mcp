@@ -557,6 +557,140 @@ namespace MCPForUnity.Tests.EditMode.AssetGen
             Assert.Throws<ObjectDisposedException>(() => interrupted.Finish());
         }
 
+        [Test]
+        public void CancelAsZipValidationFinishesTracksRollbackUntilReload()
+        {
+            var zip = MCPForUnityTests.Editor.AssetGen.ModelArchiveSelectionTests.ArchiveBytes(
+                ("mesh.obj", System.Text.Encoding.UTF8.GetBytes("o m\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"))
+            );
+            using var deleting = new ManualResetEventSlim();
+            using var finish = new ManualResetEventSlim();
+            var original = LocalAssetCopy.DeleteForTests;
+            var clock = AssetGenJobManager.ClockForTests;
+            int editor = Thread.CurrentThread.ManagedThreadId;
+            int deleted = 0;
+            int deletingThread = 0;
+            int worker = 0;
+            ModelImportPipeline.PreparedArchive.OnWorkerForTests = _ => worker = Thread.CurrentThread.ManagedThreadId;
+            // Hold the worker after its last token check, immediately before it returns success.
+            AssetGenJobManager.ClockForTests = () =>
+            {
+                if (Thread.CurrentThread.ManagedThreadId == worker)
+                {
+                    entered.Set();
+                    if (!release.Wait(15000))
+                        throw new TimeoutException();
+                }
+                return Volatile.Read(ref now);
+            };
+            LocalAssetCopy.DeleteForTests = path =>
+            {
+                deletingThread = Thread.CurrentThread.ManagedThreadId;
+                deleting.Set();
+                if (!finish.Wait(15000))
+                    throw new TimeoutException();
+                File.Delete(path);
+                Interlocked.Increment(ref deleted);
+            };
+            try
+            {
+                var job = StartDownload(model: zip);
+                job.Format = "zip";
+                Set(runner, "Ext", "zip");
+                Assert.IsTrue(
+                    SpinWait.SpinUntil(
+                        () =>
+                        {
+                            AssetGenJobManager.TryAdvanceForTests(job.JobId);
+                            return entered.IsSet || Terminal(job);
+                        },
+                        10000
+                    )
+                );
+                Assert.IsTrue(entered.IsSet, job.Error);
+                validationTask = (Task)Get(runner, "ValidationTask");
+                Assert.IsTrue(AssetGenJobManager.Cancel(job.JobId));
+                release.Set();
+                Assert.IsTrue(deleting.Wait(10000));
+                Assert.AreNotEqual(editor, deletingThread);
+                var pending = (System.Collections.Generic.HashSet<Task>)typeof(AssetGenJobManager).GetField("ArchiveRetirements", Static).GetValue(null);
+                lock (pending)
+                    Assert.IsNotEmpty(pending);
+                finish.Set();
+                AssetGenJobManager.ResetTransientForTests();
+                Assert.AreEqual(1, Volatile.Read(ref deleted));
+                Assert.AreEqual(0, imports);
+                Assert.AreEqual(TaskStatus.RanToCompletion, validationTask.Status);
+            }
+            finally
+            {
+                release.Set();
+                finish.Set();
+                AssetGenJobManager.ClockForTests = clock;
+                ModelImportPipeline.PreparedArchive.OnWorkerForTests = null;
+                LocalAssetCopy.DeleteForTests = original;
+            }
+        }
+
+        [Test]
+        public void CancelAfterZipValidationReleasesHandlesAndRetiresPrivateFilesOffThread()
+        {
+            const int entries = 192;
+            var files = new (string path, byte[] bytes)[entries + 1];
+            files[0] = ("mesh.obj", System.Text.Encoding.UTF8.GetBytes("o m\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"));
+            for (int i = 1; i < files.Length; i++)
+                files[i] = ("extra/" + i + ".bin", new byte[] { 1, 2, 3 });
+            var job = StartDownload(model: MCPForUnityTests.Editor.AssetGen.ModelArchiveSelectionTests.ArchiveBytes(files));
+            job.Format = "zip";
+            Set(runner, "Ext", "zip");
+            Assert.IsTrue(
+                SpinWait.SpinUntil(
+                    () =>
+                    {
+                        AssetGenJobManager.TryAdvanceForTests(job.JobId);
+                        validationTask = Get(runner, "ValidationTask") as Task;
+                        return validationTask != null || Terminal(job);
+                    },
+                    10000
+                )
+            );
+            Assert.IsNotNull(validationTask, job.Error);
+            Assert.IsTrue(SpinWait.SpinUntil(() => validationTask.IsCompleted, 15000));
+            Assert.AreEqual(TaskStatus.RanToCompletion, validationTask.Status);
+            var project = Path.GetDirectoryName(UnityEngine.Application.dataPath);
+            string path = AssetGenPaths.ToAbsolute(job.AssetPath);
+            int editor = Thread.CurrentThread.ManagedThreadId;
+            int deleted = 0;
+            int onEditor = 0;
+            var old = LocalAssetCopy.DeleteForTests;
+            try
+            {
+                LocalAssetCopy.DeleteForTests = file =>
+                {
+                    if (Thread.CurrentThread.ManagedThreadId == editor)
+                        Interlocked.Increment(ref onEditor);
+                    File.Delete(file);
+                    Interlocked.Increment(ref deleted);
+                };
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                Assert.IsTrue(AssetGenJobManager.Cancel(job.JobId));
+                double cancelMs = clock.Elapsed.TotalMilliseconds;
+                Assert.AreEqual(false, Get(runner, "AutoRefreshSuppressed"));
+                using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+                Assert.IsTrue(
+                    SpinWait.SpinUntil(() => Volatile.Read(ref deleted) == files.Length && AssetDiskBudget.ReservedBytesForTests(project) == 0, 15000),
+                    job.Error
+                );
+                UnityEngine.Debug.Log($"d17Bench cancelZip files={deleted} main={onEditor} ms={cancelMs:F3} drain={clock.Elapsed.TotalMilliseconds:F3}");
+                Assert.Zero(onEditor);
+                Assert.AreEqual(0, imports);
+            }
+            finally
+            {
+                LocalAssetCopy.DeleteForTests = old;
+            }
+        }
+
         [UnityTest]
         public IEnumerator SmallProviderZipAlsoUsesWorkerAndReleasesRefresh()
         {

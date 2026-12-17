@@ -288,6 +288,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
         {
             private static readonly ArtifactPreparationQueue Workers = new(1);
             internal static Action<string> OnWorkerForTests;
+            internal static Action AfterPreparationForTests;
             internal readonly JObject Evidence;
             private readonly string path,
                 relative,
@@ -316,6 +317,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             {
                 using (await Workers.AcquireAsync(long.MaxValue, token).ConfigureAwait(false))
                     await Task.Run(Prepare, token).ConfigureAwait(false);
+                AfterPreparationForTests?.Invoke();
             }
 
             internal void Prepare()
@@ -374,6 +376,19 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                     throw new IOException("The selected archive model was not published.");
                 copy.Complete();
                 return published;
+            }
+
+            // Only after the worker has stopped. An early failure (including
+            // destination exhaustion) owns nothing outside private staging.
+            internal Task DiscardUnpublishedAsync()
+            {
+                // A destination can be occupied inside MoveDirectory. Only an
+                // owned output directory makes rollback an Editor operation.
+                if (copy?.OwnsOutputDirectory == true)
+                    return Task.CompletedTask;
+                Interlocked.Exchange(ref pin, null)?.Dispose();
+                LocalAssetCopy owned = Interlocked.Exchange(ref copy, null);
+                return owned == null ? Task.CompletedTask : Task.Run(owned.Dispose);
             }
 
             public void Dispose()

@@ -93,21 +93,25 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                             cancellationToken
                         )
                         : null;
-                if (archive != null)
+                AssetGenJob result;
+                try
                 {
-                    AssetDatabase.DisallowAutoRefresh();
-                    try
+                    if (archive != null)
                     {
+                        // The ZIP is already committed. Only private Temp files
+                        // change during extraction. Registration of the saved ZIP
+                        // may proceed and is observed again at importer admission.
                         await archive.PrepareAsync();
                         job.ArchiveSelection = archive.Evidence;
                     }
-                    finally
-                    {
-                        AssetDatabase.AllowAutoRefresh();
-                    }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    result = ImportStaged(job, staged.MainAssetPath, staged.BundleRoot, cancellationToken, prepared, archive);
                 }
-                cancellationToken.ThrowIfCancellationRequested();
-                AssetGenJob result = ImportStaged(job, staged.MainAssetPath, staged.BundleRoot, cancellationToken, prepared, archive);
+                finally
+                {
+                    if (archive != null)
+                        await archive.DiscardUnpublishedAsync();
+                }
                 cancellationToken.ThrowIfCancellationRequested();
 
                 if (result == null || result.State == AssetGenJobState.Failed)

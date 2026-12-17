@@ -57,6 +57,10 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
 
         private readonly List<string> privateDirectories = new();
         private readonly List<string> outputDirectories = new();
+
+        // A failed destination check has no published output to roll back.
+        internal bool OwnsOutputDirectory => outputDirectories.Count != 0;
+
         internal static Action<string> BeforeTreeMoveForTests;
         internal static Action<string> BeforeSealForTests,
             AfterTreeMoveForTests;

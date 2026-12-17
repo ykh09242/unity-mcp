@@ -156,6 +156,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
         private static readonly HashSet<string> TerminalJobIds = new();
         private static bool _jobIndexDirty;
         private static readonly List<string> _tickIds = new();
+        private static readonly HashSet<Task> ArchiveRetirements = new();
         private static bool _ticking;
 
         static AssetGenJobManager()
@@ -389,6 +390,19 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 ReleaseImportOwnership(runner);
                 DisposeCancellationAfterTasks(runner);
             }
+            // Only wait for already detached, filesystem-only rollbacks.
+            // Validation itself can still be running and observes cancellation.
+            Task[] retiring;
+            lock (ArchiveRetirements)
+                retiring = ArchiveRetirements.ToArray();
+            foreach (Task task in retiring)
+            {
+                try
+                {
+                    task.GetAwaiter().GetResult();
+                }
+                catch (Exception) { /* The retirement observer consumes faults. */ }
+            }
             Runners.Clear();
             _journal?.Dispose();
             _journal = null;
@@ -444,6 +458,32 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     TaskContinuationOptions.ExecuteSynchronously,
                     TaskScheduler.Default
                 );
+        }
+
+        private static void RetireUnpublishedArchive(ModelImportPipeline.PreparedArchive archive)
+        {
+            if (archive == null)
+                return;
+            Task cleanup;
+            lock (ArchiveRetirements)
+            {
+                cleanup = archive.DiscardUnpublishedAsync();
+                if (cleanup.Status == TaskStatus.RanToCompletion)
+                    return;
+                ArchiveRetirements.Add(cleanup);
+            }
+            _ = cleanup.ContinueWith(
+                task =>
+                {
+                    if (task.IsFaulted)
+                        _ = task.Exception;
+                    lock (ArchiveRetirements)
+                        ArchiveRetirements.Remove(task);
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            );
         }
 
         private static void DisposeCancellationAfterTasks(Runner runner)
@@ -2284,6 +2324,9 @@ namespace MCPForUnity.Editor.Services.AssetGen
 
             public void Dispose()
             {
+                // An abandoned result may finish before, during or after
+                // continuation registration. All three paths retire here.
+                RetireUnpublishedArchive(Archive);
                 Archive?.Dispose();
                 ReleaseMetadata();
                 Interlocked.Exchange(ref content, null)?.Dispose();

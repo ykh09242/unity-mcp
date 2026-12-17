@@ -199,6 +199,118 @@ namespace MCPForUnityTests.Editor.AssetGen
         }
 
         [UnityTest]
+        public System.Collections.IEnumerator CancelAfterLocalZipPreparationWaitsForPrivateRollback() => CheckUnpublishedRollback(true);
+
+        [UnityTest]
+        public System.Collections.IEnumerator ExhaustedZipOutputWaitsForPrivateRollback() => CheckUnpublishedRollback(false);
+
+        [UnityTest]
+        public System.Collections.IEnumerator LostZipDestinationBeforeMoveStillRetiresPrivateFiles() => CheckUnpublishedRollback(false, true);
+
+        private System.Collections.IEnumerator CheckUnpublishedRollback(bool cancel, bool lateConflict = false)
+        {
+            string input = Zip(("mesh.obj", Text(Obj())), ("extra.bin", new byte[] { 1 }));
+            using var cancellation = new System.Threading.CancellationTokenSource();
+            int editor = System.Threading.Thread.CurrentThread.ManagedThreadId;
+            int removed = 0;
+            int onEditor = 0;
+            var previous = LocalAssetCopy.DeleteForTests;
+            LocalAssetCopy.DeleteForTests = path =>
+            {
+                if (System.Threading.Thread.CurrentThread.ManagedThreadId == editor)
+                    System.Threading.Interlocked.Increment(ref onEditor);
+                File.Delete(path);
+                System.Threading.Interlocked.Increment(ref removed);
+            };
+            if (cancel)
+                ModelImportPipeline.PreparedArchive.AfterPreparationForTests = cancellation.Cancel;
+            else if (lateConflict)
+                LocalAssetCopy.BeforeTreeMoveForTests = _ => Directory.CreateDirectory(output + "/retained");
+            else
+                ImportModelFile.AfterCommitForTests = () =>
+                {
+                    for (int i = 0; i < 1000; i++)
+                        Directory.CreateDirectory(output + "/retained" + (i == 0 ? "" : "_" + i));
+                };
+            try
+            {
+                var task = ImportModelFile.HandleCommand(
+                    new JObject
+                    {
+                        ["sourcePath"] = input,
+                        ["name"] = "retained",
+                        ["outputFolder"] = output,
+                    },
+                    cancellation.Token
+                );
+                while (!task.IsCompleted)
+                    yield return null;
+                var result = JObject.FromObject(task.GetAwaiter().GetResult());
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                Assert.IsTrue(File.Exists(output + "/retained.zip"));
+                Assert.AreEqual(!cancel, Directory.Exists(output + "/retained"));
+                if (!cancel)
+                    Assert.AreEqual(lateConflict ? "archive_extraction_failed" : "archive_output_conflict", (string)result["data"]["model_import_error_code"]);
+                Assert.AreEqual(2, removed);
+                Assert.Zero(onEditor);
+                Assert.Zero(AssetDiskBudget.ReservedBytesForTests(Path.GetDirectoryName(Application.dataPath)));
+            }
+            finally
+            {
+                LocalAssetCopy.BeforeTreeMoveForTests = null;
+                ImportModelFile.AfterCommitForTests = null;
+                ModelImportPipeline.PreparedArchive.AfterPreparationForTests = null;
+                LocalAssetCopy.DeleteForTests = previous;
+            }
+        }
+
+        [UnityTest]
+        public System.Collections.IEnumerator SavedZipMayRegisterWhilePrivatePreparationIsWaiting()
+        {
+            string input = Zip(("mesh.obj", Text(Obj())));
+            using var entered = new System.Threading.ManualResetEventSlim();
+            using var release = new System.Threading.ManualResetEventSlim();
+            ModelImportPipeline.PreparedArchive.OnWorkerForTests = _ =>
+            {
+                entered.Set();
+                if (!release.Wait(15000))
+                    throw new TimeoutException();
+            };
+            try
+            {
+                var task = ImportModelFile.HandleCommand(
+                    new JObject
+                    {
+                        ["sourcePath"] = input,
+                        ["name"] = "registered",
+                        ["outputFolder"] = output,
+                        ["targetSize"] = 0,
+                    },
+                    default
+                );
+                while (!entered.IsSet && !task.IsCompleted)
+                    yield return null;
+                Assert.IsTrue(entered.IsSet);
+                string path = output + "/registered.zip";
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                string guid = AssetDatabase.AssetPathToGUID(path);
+                release.Set();
+                while (!task.IsCompleted)
+                    yield return null;
+                var result = JObject.FromObject(task.GetAwaiter().GetResult());
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                Assert.IsNotEmpty(guid);
+                Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(path));
+                Assert.IsTrue(File.Exists(output + "/registered/mesh.obj"));
+            }
+            finally
+            {
+                release.Set();
+                ModelImportPipeline.PreparedArchive.OnWorkerForTests = null;
+            }
+        }
+
+        [UnityTest]
         public System.Collections.IEnumerator CancellationDuringZipPreparationPreservesSavedArchiveAndNoExtractedFiles()
         {
             string input = Zip(("mesh.obj", Text(Obj())));
