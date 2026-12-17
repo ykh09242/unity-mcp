@@ -94,15 +94,15 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
                 }
                 catch (JsonException)
                 {
-                    return null;
+                    // A malformed nested object cannot cancel an outer guard.
+                    props = null;
                 }
             }
-            props = props ?? request;
-            if (props.Property("mesh_revision") == null)
-                return null;
             try
             {
-                string revision = ReadRevision(props["mesh_revision"]);
+                string revision = RequestedRevision(request, props);
+                if (revision == null)
+                    return null;
                 if (!GuardedActions.Contains(action))
                     Refuse("unsupported_mesh_revision", "This action does not support a mesh revision guard.");
                 var snapshot = Capture(ManageProBuilder.RequireProBuilderMesh(request));
@@ -122,7 +122,13 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
             {
                 JObject props = ReadProperties(request);
                 foreach (var property in props.Properties())
-                    if (property.Name != "kind" && property.Name != "page_size" && property.Name != "cursor" && property.Name != "mesh_revision")
+                    if (
+                        property.Name != "kind"
+                        && property.Name != "page_size"
+                        && property.Name != "cursor"
+                        && property.Name != "mesh_revision"
+                        && property.Name != "meshRevision"
+                    )
                         Refuse("invalid_topology_request", "Unknown topology property: " + property.Name);
                 string kind = "faces";
                 if (props.Property("kind") != null)
@@ -139,7 +145,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
                     if (props["page_size"].Type != JTokenType.Integer || !int.TryParse(props["page_size"].ToString(), out size) || size < 1 || size > 100)
                         Refuse("invalid_topology_request", "page_size must be an integer from 1 through 100.");
                 }
-                string revision = props.Property("mesh_revision") == null ? null : ReadRevision(props["mesh_revision"]);
+                string revision = RequestedRevision(request, props);
                 string cursor = null;
                 if (props.Property("cursor") != null)
                 {
@@ -222,6 +228,21 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
             }
             Refuse("invalid_topology_request", "Topology properties must be an object.");
             return null;
+        }
+
+        private static string RequestedRevision(JObject request, JObject properties)
+        {
+            string revision = null;
+            foreach (var token in new[] { request["mesh_revision"], request["meshRevision"], properties?["mesh_revision"], properties?["meshRevision"] })
+            {
+                if (token == null)
+                    continue;
+                string value = ReadRevision(token);
+                if (revision != null && !string.Equals(value, revision, StringComparison.Ordinal))
+                    Refuse("invalid_mesh_revision", "Conflicting mesh revision guards.");
+                revision = value;
+            }
+            return revision;
         }
 
         private static string ReadRevision(JToken token)

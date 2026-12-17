@@ -380,6 +380,28 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(300, Faces().Count, "Refused requests must preserve topology.");
         }
 
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(false, false)]
+        public void FlatAndNestedRevisionAliasesGuardNativeIndices(bool batch, bool nested)
+        {
+            Vector3[] before = Positions().ToArray();
+            var props = new JObject { ["vertex_indices"] = new JArray(200), ["offset"] = new JArray(0, 2, 0) };
+            var request = nested ? new JObject { ["properties"] = props } : props;
+            request["target"] = mesh.gameObject.GetInstanceIDCompat().ToString();
+            request["searchMethod"] = "by_id";
+            request["action"] = "move_vertices";
+            request[batch ? "mesh_revision" : "meshRevision"] = "pb1:" + new string('0', 64);
+            if (nested)
+                props["mesh_revision"] = Page("faces")["mesh_revision"];
+            if (batch)
+                request = MCPForUnity.Editor.Tools.BatchExecute.NormalizeParameterKeys(request, "manage_probuilder");
+            var reply = JObject.FromObject(ManageProBuilder.HandleCommand(request));
+            Assert.IsFalse(reply.Value<bool>("success"), reply.ToString());
+            Assert.AreEqual(nested ? "invalid_mesh_revision" : "stale_mesh_revision", reply.Value<string>("code"), reply.ToString());
+            CollectionAssert.AreEqual(before, Positions());
+        }
+
         [Test]
         public void TargetRebindingAndVertexBudgetRefuseWithoutMutations()
         {
