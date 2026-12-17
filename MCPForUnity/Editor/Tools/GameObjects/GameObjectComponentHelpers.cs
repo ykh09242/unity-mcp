@@ -842,10 +842,12 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                         return false;
                     }
 
-                    // Reflection boxes structs, and native array getters return detached arrays.
-                    // Retain each required assignment, but validate all of them before the leaf changes.
-                    bool nativeArray = isArray && IsDetachedNativeArrayMember(propInfo);
-                    if ((currentObject.GetType().IsValueType && !IsParticleSystemModuleAccessor(member)) || nativeArray)
+                    // A native owner can return a copy of a curve or gradient as well as
+                    // a detached array. Write inner keys first, then restore the wrapper.
+                    bool nativeCopy =
+                        (isArray && IsDetachedNativeArrayMember(propInfo))
+                        || (propInfo != null && (currentObject is AnimationCurve || currentObject is Gradient) && IsNativeOwner(propInfo));
+                    if ((currentObject.GetType().IsValueType && !IsParticleSystemModuleAccessor(member)) || nativeCopy)
                     {
                         if (!CanWriteNestedMember(member))
                         {
@@ -1016,6 +1018,11 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                 || (property.DeclaringType == typeof(Gradient) && (property.Name == nameof(Gradient.colorKeys) || property.Name == nameof(Gradient.alphaKeys)))
             )
                 return true;
+            return IsNativeOwner(property);
+        }
+
+        private static bool IsNativeOwner(PropertyInfo property)
+        {
             string assembly = property.DeclaringType.Assembly.GetName().Name;
             return typeof(UnityEngine.Object).IsAssignableFrom(property.DeclaringType)
                 && (assembly == "UnityEngine" || assembly.StartsWith("UnityEngine.", StringComparison.Ordinal));

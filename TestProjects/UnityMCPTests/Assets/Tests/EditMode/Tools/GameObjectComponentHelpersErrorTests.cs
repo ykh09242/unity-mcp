@@ -238,6 +238,27 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(!before, path == "main.loop" ? particles.main.loop : particles.emission.enabled);
         }
 
+        [TestCase("widthCurve.keys[0].value")]
+        [TestCase("colorGradient.alphaKeys[0].alpha")]
+        public void SetNestedProperty_RendererWrapperWritesThroughOwner(string path)
+        {
+            var line = testGo.AddComponent<LineRenderer>();
+            line.widthCurve = AnimationCurve.Linear(0, 1, 1, 2);
+            line.colorGradient = new Gradient();
+            float Value() => path.StartsWith("widthCurve", StringComparison.Ordinal) ? line.widthCurve.keys[0].value : line.colorGradient.alphaKeys[0].alpha;
+            float before = Value();
+            Undo.IncrementCurrentGroup();
+            int group = Undo.GetCurrentGroup();
+            Assert.IsNull(GameObjectComponentHelpers.SetComponentPropertiesInternal(testGo, nameof(LineRenderer), new JObject { [path] = 0.25f }, line));
+            Assert.AreEqual(0.25f, Value(), path);
+            Undo.FlushUndoRecordObjects();
+            Undo.CollapseUndoOperations(group);
+            Undo.PerformUndo();
+            Assert.AreEqual(before, Value());
+            Undo.PerformRedo();
+            Assert.AreEqual(0.25f, Value());
+        }
+
         [Test]
         public void SetNestedProperty_AnimationCurveKeys_WritesCopyBackAndSupportsComponentUndoRedo()
         {
