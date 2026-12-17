@@ -23,7 +23,7 @@
         "--python",
         ">=3.11",
         "--from",
-        "https://github.com/ykh09242/unity-mcp/archive/5c06bd0614c093da12fc027202622e03ac8204d2.zip#subdirectory=Server",
+        "https://github.com/ykh09242/unity-mcp/archive/99567860a299fb48907069cc5db451bb4e8f0005.zip#subdirectory=Server",
         "mcp-for-unity"
       ],
       "env": {}
