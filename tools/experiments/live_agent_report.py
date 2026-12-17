@@ -37,6 +37,48 @@ def digest(value):
     ).hexdigest()
 
 
+def actor_catalog(row, receipts, *, final, preflight=False):
+    """Bind the delivered actor's first listing to its own lane and profile."""
+    if row.get("delivered") is not True:
+        return {"state": "undelivered"}
+    lane = row.get("lane")
+    state = "missing_lane"
+    proof = {}
+    if isinstance(lane, str) and re.fullmatch(r"lane-[0-9]+", lane):
+        source = receipts / f"{lane}-inventories.json"
+        expected = json.loads(source.read_bytes()) if source.is_file() else {}
+        tools = expected.get(row["profile"], {}).get("tools")
+        if preflight:
+            path = receipts.parent / f"preflight-{lane[5:]}.json"
+            native = json.loads(path.read_bytes()) if path.is_file() else {}
+            if native.get("inventories") != expected:
+                tools = None
+                state = "preflight_mismatch"
+        if tools:
+            events = [e for e in row.get("inventory", []) if e.get("surface") == "tools/list"]
+            state = "unobserved"
+            if events and all(type(e.get("time_ns")) is int for e in events):
+                first = min(events, key=lambda e: e["time_ns"])
+                names = first.get("names")
+                # Pages lack a shared request identity. A later refresh cannot
+                # establish which initial set the actor saw.
+                state = "incomplete"
+                if (
+                    first.get("more") is False
+                    and isinstance(names, list)
+                    and all(isinstance(n, str) and n for n in names)
+                ):
+                    proof = {"count": len(names), "sha256": digest(sorted(names))}
+                    state = (
+                        "matched"
+                        if sorted(names) == sorted(tools) and len(set(names)) == len(names)
+                        else "mismatch"
+                    )
+    if final and state != "matched":
+        raise ValueError(f"Unverified actor catalog for {row['id']} ({state})")
+    return {"state": state, **proof}
+
+
 def bind(call):
     args = call.get("arguments") or {}
     action = args.get("action")
@@ -265,6 +307,7 @@ def build(root, *, final, gate_root=None, registry_root=None):
                 raise ValueError(f"Scheduled case is missing: {spec['id']}")
             continue
         row = json.loads(path.read_bytes())
+        catalog = actor_catalog(row, path.parent.parent, final=final)
         observer = "first"
         if spec["task"] in corrections:
             correction_root, label, originals = corrections[spec["task"]]
@@ -282,6 +325,7 @@ def build(root, *, final, gate_root=None, registry_root=None):
                     "answer_sha256",
                 )
             }
+            historical["actor_catalog"] = catalog
             if spec["task"] == "installed_package":
                 package = (row.get("before") or {}).get("targetPackage") or {}
                 historical["installed"] = {k: package.get(k) for k in ("name", "version", "source")}
@@ -289,6 +333,7 @@ def build(root, *, final, gate_root=None, registry_root=None):
             replacement = correction_root / "receipts-reviewed" / spec["id"] / "row.json"
             if replacement.exists():
                 row = json.loads(replacement.read_bytes())
+                catalog = actor_catalog(row, replacement.parent.parent, final=final)
                 observer = label
             elif final:
                 raise ValueError(f"Missing corrected {label} outcome: {spec['id']}")
@@ -296,7 +341,7 @@ def build(root, *, final, gate_root=None, registry_root=None):
             row = read_ledger(root, row, observer)
         if any(row[k] != v for k, v in spec.items()):
             raise ValueError(f"Receipt differs from the frozen manifest: {spec['id']}")
-        result.append(public_case(row) | {"observer": observer})
+        result.append(public_case(row) | {"observer": observer, "actor_catalog": catalog})
     report = {
         "version": 1,
         "product_tree": "3973b243680eede8639343694edcb075c060b3e5",
@@ -338,8 +383,30 @@ def verify_cohort(report):
         raise ValueError("Per-case coverage differs from the 142 scheduled cases")
     if report["summary"] != counts(rows) or report["new_originals_sha256"] != trial.NEW_SHA:
         raise ValueError("Summary or original seal differs")
+    has_catalogs = any("actor_catalog" in row for row in rows)
+    initial_names = {}
     for row in rows:
         spec = planned[row["id"]]
+        # Historical frozen reports predate actor evidence. Once a report
+        # carries it, every delivered case needs a complete matching listing.
+        if has_catalogs:
+            proof = row.get("actor_catalog")
+            if (
+                not isinstance(proof, dict)
+                or (
+                    row["delivered"]
+                    and (
+                        proof.get("state") != "matched"
+                        or type(proof.get("count")) is not int
+                        or proof["count"] != report["catalogs"][spec["profile"]]["tools"]
+                        or not re.fullmatch(r"[0-9a-f]{64}", str(proof.get("sha256", "")))
+                        or initial_names.setdefault(spec["profile"], proof["sha256"])
+                        != proof["sha256"]
+                    )
+                )
+                or (not row["delivered"] and proof.get("state") != "undelivered")
+            ):
+                raise ValueError(f"Unverified actor catalog for {row['id']}")
         for field in ("profile", "task", "panel", "language", "query"):
             if row[field] != spec[field]:
                 raise ValueError(f"Case identity mismatch: {row['id']}")

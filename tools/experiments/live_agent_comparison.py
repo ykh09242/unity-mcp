@@ -222,7 +222,13 @@ def build(root, registry_root, native_run, *, final):
             )
             rows.append(
                 report.public_case(row, extra_facts=extras)
-                | {"seed": row["seed"], "fixture": observer}
+                | {
+                    "seed": row["seed"],
+                    "fixture": observer,
+                    "actor_catalog": report.actor_catalog(
+                        row, case_file.parent.parent, final=final
+                    ),
+                }
             )
     result = {
         "version": 1,

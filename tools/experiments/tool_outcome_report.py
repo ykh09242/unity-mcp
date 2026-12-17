@@ -10,6 +10,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tools.experiments import live_agent_outcomes as prior
+from tools.experiments.live_agent_report import actor_catalog
 from tools.experiments.tool_outcome_trial import FIELDS, TARGETS, schedule
 
 
@@ -74,6 +75,9 @@ def summarize(root, reviews):
                 original
                 | {
                     "outcome": classify(row, review),
+                    "actor_catalog": actor_catalog(
+                        row, root / "receipts", final=False, preflight=True
+                    ),
                     "answer": row.get("answer"),
                     "status": row["status"],
                     "expected": row.get("before", {}).get("facts"),

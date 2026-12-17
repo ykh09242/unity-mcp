@@ -51,6 +51,11 @@ def test_published_repeat_requires_the_matched_seed_and_native_controls():
     result = json.loads(comparison.OUT.read_bytes())
     baseline = comparison.load_baseline()
     comparison.verify(result, baseline)
+    delivered = next(r for r in result["cases"] if r["delivered"])
+    delivered["actor_catalog"] = {"state": "mismatch"}
+    with pytest.raises(ValueError, match="actor catalog"):
+        comparison.verify(result, baseline)
+    del delivered["actor_catalog"]
     row = result["cases"][0]
     row["seed"] += 1
     with pytest.raises(ValueError, match="Different native seed"):

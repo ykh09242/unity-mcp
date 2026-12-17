@@ -14,7 +14,7 @@ if not __package__:
 
 from tools.experiments import live_agent_outcomes as grading
 from tools.experiments import live_agent_trial as trial
-from tools.experiments.live_agent_report import public_text
+from tools.experiments.live_agent_report import actor_catalog, public_text
 from tools.experiments.tool_outcome_report import classify
 from tools.experiments.tool_outcome_trial import ORIGINAL_SHA, TARGETS, schedule
 
@@ -75,6 +75,7 @@ def observed(root, frozen, reviews, *, redact_component_ids=False):
         and row.get("prompt_sha256") != hashlib.sha256(frozen["query"].encode("utf-8")).hexdigest()
     ):
         raise ValueError("Delivered prompt bytes differ from the sealed original")
+    catalog = actor_catalog(row, root / "receipts", final=True, preflight=True)
     review = reviews.get(row["id"])
     outcome = classify(row, review)
     if outcome == "awaiting_review":
@@ -104,6 +105,7 @@ def observed(root, frozen, reviews, *, redact_component_ids=False):
             )
     return {
         "outcome": outcome,
+        "actor_catalog": catalog,
         "host_status": row["status"],
         "answer": public_text(row["answer"]),
         "before": before.get("facts"),

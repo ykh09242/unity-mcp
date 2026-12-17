@@ -89,6 +89,17 @@ def test_lane_preserves_failed_commissioning_and_stops_before_the_next_original(
     assert (tmp_path / "first/attempt-1/row.json").is_file()
     assert not (tmp_path / "second").exists()
 
+    evidence = tmp_path / f"{tmp_path.name}-inventories.json"
+    first_catalog = evidence.read_bytes()
+
+    async def changed(server, path, instance, profile):
+        return {"tools": ["one"] if profile == "core" else ["one", "replacement"]}
+
+    monkeypatch.setattr(trial, "preflight", changed)
+    with pytest.raises(RuntimeError, match="Inventory changed"):
+        trial.run_lane(tmp_path, [], tmp_path, "client", "server")
+    assert evidence.read_bytes() == first_catalog
+
 
 def test_profile_pairs_have_identical_originals_and_counterbalanced_order():
     pairs = trial.pairs()

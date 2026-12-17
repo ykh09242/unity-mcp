@@ -412,7 +412,12 @@ def run_lane(lane, assigned, receipts, codex, server, *, project_workspace=False
     }
     if not set(inventories["core"]["tools"]) < set(inventories["full"]["tools"]):
         raise RuntimeError("Core and full did not expose distinct expected inventories")
-    write(receipts / (lane.name + "-inventories.json"), inventories)
+    evidence = receipts / (lane.name + "-inventories.json")
+    if evidence.exists():
+        if json.loads(evidence.read_bytes()) != inventories:
+            raise RuntimeError(f"Inventory changed before resuming {lane.name}")
+    else:
+        write(evidence, inventories)
     for row in assigned:
         result = run_case(row, lane, receipts, codex, server, instance, workspace_proof=proof_name)
         print(
