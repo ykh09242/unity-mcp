@@ -146,8 +146,13 @@ def check_case(root: Path, case: str, bundle: dict, receipt: dict) -> None:
             )
         case "missing-final":
             require(
-                process["actual_exit_code"] != 0 and not (directory / "run.json").exists(),
-                "Crash was misreported as finalized success",
+                process.get("forced_termination") is False
+                and type(process.get("actual_exit_code")) is int
+                and process["actual_exit_code"] != 0
+                and not (directory / "run.json").exists()
+                and "PLAYER_FIXTURE_AFTER_LIVE_UPDATES:crash"
+                in (directory / "process.log").read_text(encoding="utf-8", errors="replace"),
+                "Crash requires a live fixture marker and an unforced abnormal exit",
             )
             check_progress(
                 process["progress_observations"],
@@ -178,9 +183,19 @@ def check_case(root: Path, case: str, bundle: dict, receipt: dict) -> None:
             ):
                 require(witness.get(key) is True, "Ordinary body assertion missing: " + key)
         case "admission-rejected":
+            rejection = read_json(directory / "process.log", 65536)
             require(
-                process["actual_exit_code"] != 0 and not process["forced_termination"],
-                "Tampered bundle was admitted",
+                type(process.get("actual_exit_code")) is int
+                and process["actual_exit_code"] == 1
+                and process.get("forced_termination") is False
+                and rejection.get("success") is False
+                and type(rejection.get("launcher_exit_code")) is int
+                and rejection["launcher_exit_code"] == 1
+                and rejection.get("client_error") == "Player payload size mismatch"
+                and "data" in rejection
+                and rejection["data"] is None
+                and rejection.get("output_directory") is None,
+                "Tampered payload admission was not rejected for the expected size mismatch",
             )
             require(
                 not list(directory.glob("cli-output/*/request.json")),

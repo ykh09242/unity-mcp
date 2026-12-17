@@ -400,6 +400,26 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
         assert compare(first, second, "f" * 64)["status"] == "unavailable"
         # Two passing receipts must still agree on every main-step outcome.
         candidate = again["runs"]["candidate"]
+        for filename, field, value in [
+            ("process.json", "process_ended", False),
+            ("process.json", "forced_termination", True),
+            ("process.json", "actual_exit_code", 42),
+            ("diagnostics.json", "process_id", 124),
+            ("diagnostics.json", "cleanup_state", "still_running"),
+            ("diagnostics.json", "deadline_reached", True),
+            ("diagnostics.json", "interrupted", True),
+            ("diagnostics.json", "progress_error", "player_progress_invalid"),
+            ("diagnostics.json", "heartbeat_observed", False),
+            ("run.json", "runner_resources_released", False),
+        ]:
+            path = second / candidate["artifacts"] / filename
+            original = json.loads(path.read_bytes())
+            candidate["files"][filename] = write(path, {**original, field: value})
+            write(second / "reproduction.json", again)
+            assert compare(first, second, pin)["status"] == "unavailable", field
+            candidate["files"][filename] = write(path, original)
+        write(second / "reproduction.json", again)
+        assert compare(first, second, pin)["status"] == "consistent"
         native_file = second / candidate["artifacts"] / "run.json"
         native = json.loads(native_file.read_bytes())
         extra_step = {

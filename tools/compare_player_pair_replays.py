@@ -9,7 +9,7 @@ import re
 from cli.utils.play_scenario_analysis_io import read_bytes, write_new
 from cli.utils.play_scenario_player import PROCESS_LOG_LIMIT, REPORT_LIMIT
 from models.play_scenarios import PlayScenario, normalize_native_definition
-from services.verification.reproduction_verdict import checkpoint_result
+from services.verification.reproduction_verdict import checkpoint_result, native_finalized
 from cli.utils.play_scenario_iterations import validate_single_run_steps
 from unity_mcp_evidence.play_scenario_report_json import parse_report
 from services.verification.player_candidate import StateCheck
@@ -55,6 +55,7 @@ def _receipt(directory, pin):
             raise ValueError("replay_lacks_matching_native_observation: " + name)
         jobs.append(job)
         native_dir = directory / name / job
+        records = {}
         for file, limit in (
             ("run.json", REPORT_LIMIT),
             ("process.json", 65536),
@@ -66,6 +67,7 @@ def _receipt(directory, pin):
                 raise ValueError("retained_replay_evidence_changed: " + name + "/" + file)
             if file.endswith(".json"):
                 record = parse_report(content)
+                records[file] = record
                 if record["job_id"] != job:
                     raise ValueError("retained_replay_job_mismatch")
                 if file == "run.json":
@@ -109,6 +111,10 @@ def _receipt(directory, pin):
                         raise ValueError("retained_replay_step_or_identity_mismatch")
                 if file == "process.json" and record["launch_environment"] != row["launcher_host"]:
                     raise ValueError("retained_replay_host_mismatch")
+        if not native_finalized(
+            records["run.json"], records["process.json"], records["diagnostics.json"]
+        ):
+            raise ValueError("retained_replay_finalization_mismatch")
         verdict, observed = _state_result(
             native_dir, StateCheck(log_marker=row["log_marker"], expected=row["state"]["expected"])
         )

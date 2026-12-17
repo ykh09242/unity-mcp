@@ -704,8 +704,10 @@ def test_evicted_shared_row_cannot_falsify_identity_or_process(
 
 
 @pytest.mark.parametrize("witness", [False, True])
-def test_hang_requires_actual_fixture_live_update_witness(tmp_path, witness):
-    directory = tmp_path / "cases" / "hang"
+@pytest.mark.parametrize("mode", ["hang", "crash", "forced_crash"])
+def test_hang_requires_actual_fixture_live_update_witness(tmp_path, witness, mode):
+    case = "crash" if "crash" in mode else "hang"
+    directory = tmp_path / "cases" / case
     directory.mkdir(parents=True)
     request = {
         "job_id": "a" * 32,
@@ -730,24 +732,24 @@ def test_hang_requires_actual_fixture_live_update_witness(tmp_path, witness):
             "process_ended": True,
             "process_id": 123,
             "finished_unix_ms": 2000,
-            "forced_termination": True,
+            "forced_termination": mode != "crash",
             "live_deadline_armed": True,
             "actual_exit_code": 1,
             "progress_observations": [progress],
         },
     )
     (directory / "process.log").write_text(
-        "PLAYER_FIXTURE_AFTER_LIVE_UPDATES:hang" if witness else "Player startup"
+        "PLAYER_FIXTURE_AFTER_LIVE_UPDATES:" + case if witness else "Player startup"
     )
     receipt = {
         "completed_unix_ms": 2100,
         "artifact_hashes": {entry["path"]: entry["sha256"] for entry in inventory(directory)},
     }
-    if witness:
-        checker.check_case(tmp_path, "hang", {}, receipt)
+    if witness and mode != "forced_crash":
+        checker.check_case(tmp_path, case, {}, receipt)
     else:
-        with pytest.raises(ValueError, match="actual main-loop hang"):
-            checker.check_case(tmp_path, "hang", {}, receipt)
+        with pytest.raises(ValueError, match="actual main-loop hang|Crash"):
+            checker.check_case(tmp_path, case, {}, receipt)
 
 
 @pytest.mark.parametrize("outcome", ["normal", "timeout", "interrupt"])
@@ -789,3 +791,35 @@ def test_non_finite_artifact_cannot_prove_native_execution(tmp_path, raw):
     path.write_text('{"extra":' + raw + "}")
     with pytest.raises(ValueError):
         read_json(path)
+
+
+@pytest.mark.parametrize("reason", ["Player payload size mismatch", "CLI load failure"])
+def test_payload_rejection_requires_the_actual_admission_failure(tmp_path, reason):
+    directory = tmp_path / "cases/tampered-payload"
+    directory.mkdir(parents=True)
+    write_json(
+        directory / "launch.json",
+        dict(
+            process_ended=True, forced_termination=False, actual_exit_code=1, finished_unix_ms=400
+        ),
+    )
+    write_json(
+        directory / "process.log",
+        dict(
+            success=False,
+            data=None,
+            launcher_exit_code=1,
+            client_error=reason,
+            error=reason,
+            output_directory=None,
+        ),
+    )
+    receipt = {
+        "completed_unix_ms": 500,
+        "artifact_hashes": {entry["path"]: entry["sha256"] for entry in inventory(directory)},
+    }
+    if reason == "CLI load failure":
+        with pytest.raises(ValueError, match="admission"):
+            checker.check_case(tmp_path, "tampered-payload", {}, receipt)
+    else:
+        checker.check_case(tmp_path, "tampered-payload", {}, receipt)

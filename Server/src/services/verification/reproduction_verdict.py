@@ -41,6 +41,35 @@ def checkpoint_result(raw, rows, *, checkpoint, action, status):
     return checkpoint_reached, checkpoint_status, checkpoint_matched
 
 
+def native_finalized(raw, process, diagnostics):
+    """Verify the same retained lifecycle evidence during admission and offline replay."""
+    return (
+        raw.get("execution_environment") == "player"
+        and raw.get("finalization_state") == "completed"
+        and raw.get("runner_resources_released") is True
+        and not raw.get("report_error")
+        and not raw.get("progress_error")
+        and diagnostics.get("cleanup_state") == "native_finalized"
+        and diagnostics.get("payload_verification") == "launcher_admission"
+        and diagnostics.get("deadline_reached") is False
+        and diagnostics.get("interrupted", False) is False
+        and not diagnostics.get("progress_error")
+        and (
+            raw.get("status") != "succeeded" or diagnostics.get("heartbeat_observed", True) is True
+        )
+        and type(process.get("process_id")) is int
+        and process["process_id"] > 0
+        and type(diagnostics.get("process_id")) is int
+        and diagnostics["process_id"] == process["process_id"]
+        and process.get("process_ended") is True
+        and process.get("forced_termination") is False
+        and type(raw.get("exit_code")) is int
+        and type(process.get("actual_exit_code")) is int
+        and type(diagnostics.get("process_exit_code")) is int
+        and process["actual_exit_code"] == diagnostics["process_exit_code"] == raw["exit_code"]
+    )
+
+
 def evaluate_native(outcome, output, pair, side, job, *, expectation, save_upgrade):
     native = outcome.directory
     if native != output / job:
@@ -68,19 +97,7 @@ def evaluate_native(outcome, output, pair, side, job, *, expectation, save_upgra
         raw != outcome.report
         or diagnostics != outcome.diagnostics
         or any(row.get("job_id") != job for row in (raw, process, diagnostics))
-        or raw.get("execution_environment") != "player"
-        or raw.get("finalization_state") != "completed"
-        or raw.get("runner_resources_released") is not True
-        or raw.get("report_error")
-        or raw.get("progress_error")
-        or diagnostics.get("cleanup_state") != "native_finalized"
-        or diagnostics.get("payload_verification") != "launcher_admission"
-        or diagnostics.get("deadline_reached") is not False
-        or diagnostics.get("process_id") != process.get("process_id")
-        or process.get("process_ended") is not True
-        or process.get("forced_termination") is not False
-        or process.get("actual_exit_code") != raw.get("exit_code")
-        or diagnostics.get("process_exit_code") != raw.get("exit_code")
+        or not native_finalized(raw, process, diagnostics)
         or outcome.client_error
         or outcome.exit_code != raw.get("exit_code")
         or evidence.get("definition_hash") != pair.definition_hash
