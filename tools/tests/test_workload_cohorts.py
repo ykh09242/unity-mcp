@@ -521,3 +521,41 @@ def test_complete_recorder_cannot_hide_empty_or_missing_coverage(fault):
     value["allocation_observation"] = item
     with pytest.raises(ValueError):
         validate_raw(value, load_manifest())
+
+
+def reader_cases():
+    cases = []
+    for variant, count in load_manifest()["scenarios"]["concurrent_readers"]["variants"].items():
+        case = python_observed()
+        case.update(
+            variant=variant, expected_units=count, server_sha256="a" * 64, harness_sha256="b" * 64
+        )
+        for sample in case["samples"]:
+            sample["completed_units"] = count
+        cases.append(case)
+    return cases
+
+
+@pytest.mark.parametrize("changed", [None, "server", "harness", "last"])
+def test_capture_pins_all_reader_cases_to_one_checked_pair(tmp_path, monkeypatch, changed):
+    from tools import workload_cohorts as cohorts
+    from unittest.mock import Mock
+
+    cases = reader_cases()
+    if changed == "last":
+        cases[-1]["server_sha256"] = "x" * 64
+    path = tmp_path / "all.json"
+    path.write_text(json.dumps(cases))
+    fingerprints = []
+    for kind, value in [("server", "a" * 64), ("harness", "b" * 64)]:
+        mock = Mock(side_effect=[value, "c" * 64 if kind == changed else value] + [value] * 20)
+        monkeypatch.setattr(cohorts, kind + "_fingerprint", mock)
+        fingerprints.append(mock)
+    monkeypatch.setattr(cohorts.subprocess, "check_output", lambda *args: b"baseline")
+    if changed:
+        with pytest.raises(ValueError, match="source changed"):
+            cohorts.capture([path], allow_partial=True)
+    else:
+        result = cohorts.capture([path], allow_partial=True)
+        assert result["cases"] == cases
+        assert [m.call_count for m in fingerprints] == [2, 2]

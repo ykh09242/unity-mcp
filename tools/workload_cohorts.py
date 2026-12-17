@@ -522,10 +522,15 @@ def capture(
             process_observation = read_owned_process_run(
                 process_run, inputs_sha256=input_hash, nunit_sha256=digest(nunit)
             )
+    # All concurrent-reader variants must describe one checkout. Recheck
+    # the pair at publication so a mid-capture edit invalidates the run.
+    readers = len(native) != len(rows)
+    if readers:
+        server = server_fingerprint()
+        harness = harness_fingerprint()
     for row in rows:
         if row.get("scenario") == "concurrent_readers" and (
-            row.get("server_sha256") != server_fingerprint()
-            or row.get("harness_sha256") != harness_fingerprint()
+            row.get("server_sha256") != server or row.get("harness_sha256") != harness
         ):
             raise ValueError("Python probe source changed after measurement")
         validate_raw(row, manifest)
@@ -617,7 +622,11 @@ def capture(
             git("diff", "--no-ext-diff", "--no-textconv", "HEAD", "--binary")
         ).hexdigest(),
     }
-    harness = harness_fingerprint()
+    if readers:
+        if server_fingerprint() != server or harness_fingerprint() != harness:
+            raise ValueError("Python probe source changed during capture")
+    else:
+        harness = harness_fingerprint()
     return {
         "schema": "unity-mcp-workload-capture-v1",
         "source": source,
