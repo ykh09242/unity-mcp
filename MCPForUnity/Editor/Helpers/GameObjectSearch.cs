@@ -615,6 +615,8 @@ namespace MCPForUnity.Editor.Helpers
             JToken method = Alias(parameters, "search_method", "searchMethod");
             if (term != null && term.Type != JTokenType.Null && !(term.Type == JTokenType.String && string.IsNullOrEmpty(term.Value<string>())))
                 Add(query, method ?? new JValue("by_name"), term);
+            else if (term?.Type == JTokenType.String || method != null && !JToken.DeepEquals(method, new JValue("by_name")))
+                throw Invalid("Supply a nonempty search_term for the selected search_method.");
             JToken conditions = parameters["conditions"];
             if (conditions != null && conditions.Type != JTokenType.Null)
             {
@@ -631,8 +633,6 @@ namespace MCPForUnity.Editor.Helpers
                     Add(query, item["search_method"], item["search_term"]);
                 }
             }
-            if (query.Predicates.Count == 0 && (term?.Type == JTokenType.String || method != null && !JToken.DeepEquals(method, new JValue("by_name"))))
-                throw Invalid("Supply a nonempty search_term for the selected search_method.");
             if (query.Predicates.Count > 8)
                 throw Invalid("Scoped searches allow at most eight predicates including the top-level search.");
             var types = new Dictionary<string, Type>(StringComparer.Ordinal);

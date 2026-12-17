@@ -55,9 +55,9 @@ def _scoped_options(search_term, search_method, conditions, page_size, cursor, m
     predicates = []
     if search_term:
         predicates.append({"search_method": search_method, "search_term": search_term})
-    predicates.extend(conditions or [])
-    if not predicates and (search_term is not None or search_method != "by_name"):
+    elif search_term is not None or search_method != "by_name":
         raise ValueError("Supply a nonempty search_term for the selected search_method.")
+    predicates.extend(conditions or [])
     if len(predicates) > 8:
         raise ValueError(
             "Scoped searches allow at most eight predicates including the top-level search."

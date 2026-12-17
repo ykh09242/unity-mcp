@@ -239,6 +239,26 @@ namespace MCPForUnityTests.Editor.Tools
             CollectionAssert.AreEqual(new[] { first.GetInstanceIDCompat() }, actual);
         }
 
+        [TestCase("search_method", "by_tag")]
+        [TestCase("searchMethod", "by_tag")]
+        [TestCase("search_term", "")]
+        [TestCase("searchTerm", "")]
+        public void OtherConditionsCannotHideAnIncompleteTopLevelPredicate(string field, string value)
+        {
+            string name = "Compound_" + Guid.NewGuid().ToString("N");
+            var match = Create(name, _firstScene);
+            var query = new JObject
+            {
+                ["scene_scope"] = "active",
+                ["conditions"] = new JArray(new JObject { ["search_method"] = "by_name", ["search_term"] = name }),
+            };
+            CollectionAssert.AreEqual(new[] { match.GetInstanceIDCompat() }, ReadAll((JObject)query.DeepClone()));
+            query[field] = value;
+            var response = JObject.FromObject(FindGameObjects.HandleCommand(query));
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual("invalid_parameters", response.Value<string>("code"));
+        }
+
         [Test]
         public void CompoundSearchRequiresEveryPredicate()
         {
