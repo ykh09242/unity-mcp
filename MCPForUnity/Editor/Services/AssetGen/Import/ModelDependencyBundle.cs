@@ -6,11 +6,9 @@ using System.Text;
 using System.Threading;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Security;
-using MCPForUnity.Editor.Services.AssetGen.Http;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using UnityEditor;
 using UnityEngine;
 
 namespace MCPForUnity.Editor.Services.AssetGen.Import
@@ -595,149 +593,6 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             }
             else if (mtl || !ObjStatements.Contains(keyword))
                 throw Error(plan, "unsupported_dependency_form", "Unsupported model/material statement: " + keyword, location);
-        }
-
-        internal static BundleStageResult Stage(
-            BundlePlan plan,
-            string outputFolder,
-            string requestedName,
-            Action<int, string> beforeCopy = null,
-            CancellationToken cancellationToken = default
-        )
-        {
-            var result = new BundleStageResult { Evidence = (JObject)plan.Evidence.DeepClone() };
-            LocalAssetCopy copying = null;
-            // Observe file cleanup before removing its parent directories: a missing
-            // ancestor intentionally makes FileIsGone inconclusive.
-            using var folders = new AssetFolderScope();
-            try
-            {
-                string root = AssetGenPaths.ResolveOutputFolder(outputFolder, "Imported").TrimEnd('/');
-                string name = string.IsNullOrWhiteSpace(requestedName) ? Path.GetFileNameWithoutExtension(plan.Entries[0].RelativePath) : requestedName;
-                foreach (char c in Path.GetInvalidFileNameChars())
-                    name = name.Replace(c, '_');
-                name = name.Trim();
-                ValidatePath(plan, name);
-                bool bundle = plan.Entries.Count > 1;
-                string selected = null;
-                for (int i = 0; i < plan.Limits.MaxNameAttempts; i++)
-                {
-                    string candidate = root + "/" + name + (i == 0 ? "" : "_" + i) + (bundle ? "" : Path.GetExtension(plan.Entries[0].RelativePath));
-                    string absolute = AssetGenPaths.ToAbsolute(candidate);
-                    string meta = AssetGenPaths.ToAbsolute(candidate + ".meta");
-                    if (
-                        !File.Exists(absolute)
-                        && !Directory.Exists(absolute)
-                        && !File.Exists(meta)
-                        && !Directory.Exists(meta)
-                        && string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(candidate, AssetPathToGUIDOptions.OnlyExistingAssets))
-                    )
-                    {
-                        selected = candidate;
-                        break;
-                    }
-                }
-                if (selected == null)
-                    throw new BundleImportException(
-                        "dependency_limit_exceeded",
-                        "Could not allocate a fresh destination within the collision limit.",
-                        result.Evidence
-                    );
-                // Validate all destination paths before creating even the output folder.
-                foreach (BundleEntry entry in plan.Entries)
-                    AssetGenPaths.ToAbsolute(bundle ? selected + "/" + entry.RelativePath : selected);
-                using var copyScope = new LocalAssetCopy(Path.GetDirectoryName(Application.dataPath), plan.Bytes, cancellationToken);
-                copying = copyScope;
-                folders.EnsureFolder(root);
-                if (bundle)
-                {
-                    folders.EnsureFolder(selected);
-                    result.BundleRoot = selected;
-                    result.Evidence["root_path"] = selected;
-                }
-                for (int ordinal = 0; ordinal < plan.Entries.Count; ordinal++)
-                {
-                    int index = (ordinal + 1) % plan.Entries.Count; // main last
-                    BundleEntry entry = plan.Entries[index];
-                    string destination = bundle ? selected + "/" + entry.RelativePath : selected;
-                    beforeCopy?.Invoke(ordinal, destination);
-                    string source = ResolveSource(plan, entry.RelativePath);
-                    if (new FileInfo(source).Length != entry.Length)
-                        throw new BundleImportException(
-                            "dependency_source_changed",
-                            "Source changed between dependency inspection and staging.",
-                            result.Evidence,
-                            entry.RelativePath
-                        );
-                    folders.EnsureParentDirectory(destination);
-                    string absolute = AssetGenPaths.ToAbsolute(destination);
-                    string metadata = AssetGenPaths.ToAbsolute(destination + ".meta");
-                    if (
-                        File.Exists(metadata)
-                        || Directory.Exists(metadata)
-                        || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(destination, AssetPathToGUIDOptions.OnlyExistingAssets))
-                    )
-                        throw new BundleImportException(
-                            "dependency_stage_failed",
-                            "Destination metadata or a registered asset appeared before copying; existing identity is preserved.",
-                            result.Evidence,
-                            entry.RelativePath
-                        );
-                    result.Evidence["stage"] = "partial";
-                    if (index == 0)
-                    {
-                        result.MainAssetPath = destination;
-                        result.Evidence["main_asset_path"] = destination;
-                    }
-                    try
-                    {
-                        copying.Copy(source, absolute, entry.Length, entry.MetadataHash, count =>
-                            result.Evidence["staged_bytes"] = (long)result.Evidence["staged_bytes"] + count
-                        );
-                    }
-                    catch (IOException e)
-                    {
-                        throw new BundleImportException(
-                            e.Message.StartsWith("Local asset", StringComparison.Ordinal) || e.Message.StartsWith("Local model", StringComparison.Ordinal)
-                                ? "dependency_source_changed"
-                                : "dependency_stage_failed",
-                            e.Message,
-                            result.Evidence,
-                            entry.RelativePath
-                        );
-                    }
-                    result.Evidence["staged_file_count"] = (int)result.Evidence["staged_file_count"] + 1;
-                }
-                result.Evidence["stage"] = "staged";
-                folders.Complete();
-                copying.Complete();
-                return result;
-            }
-            catch (Exception e)
-            {
-                long actualBytes = 0;
-                bool cleaned = true;
-                if (copying != null)
-                    foreach (string path in copying.CreatedFiles)
-                    {
-                        cleaned &= AssetDiskBudget.FileIsGone(path);
-                        try
-                        {
-                            actualBytes += new FileInfo(path).Length;
-                        }
-                        catch { /* preserve the original failure */ }
-                    }
-                result.Evidence["staged_bytes"] = actualBytes;
-                if (cleaned && (string)result.Evidence["stage"] == "partial")
-                {
-                    result.Evidence["stage"] = "rolled_back";
-                    result.Evidence["staged_file_count"] = 0;
-                    result.Evidence.Remove("main_asset_path");
-                }
-                string code = e is BundleImportException failure ? (string)failure.Evidence["error_code"] : "dependency_stage_failed";
-                string reference = e is BundleImportException known ? (string)known.Evidence["reference"] : null;
-                throw new BundleImportException(code, "Dependency staging failed: " + e.Message, result.Evidence, reference);
-            }
         }
 
         internal static byte[] HashBounded(BundlePlan plan, Stream stream, BundleEntry entry)

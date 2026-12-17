@@ -513,6 +513,21 @@ namespace MCPForUnityTests.Editor.AssetGen
             AssertPreflightFailure(Write("invalid.gltf", document), "unsupported_dependency_form");
         }
 
+        private static BundleStageResult PublishPlan(BundlePlan plan, string outputFolder, string name, Action<int, string> beforeCopy = null)
+        {
+            using var prepared = LocalModelPreparation.PreparePlan(plan, Application.dataPath, default, beforeCopy);
+            var result = prepared.Publish(outputFolder, name);
+            prepared.Commit();
+            return result;
+        }
+
+        private static void RemoveTestEntry(string path)
+        {
+            File.Delete(path);
+            var dir = Path.GetDirectoryName(path);
+            Directory.Delete(dir);
+        }
+
         [Test]
         public void RepeatedReferences_AreDeduplicatedWithoutRewritingBytes()
         {
@@ -522,7 +537,7 @@ namespace MCPForUnityTests.Editor.AssetGen
             BundlePlan plan = ModelDependencyBundle.Plan(source);
             Assert.AreEqual(3, plan.Entries.Count);
             Assert.AreEqual(4, plan.References);
-            BundleStageResult staged = ModelDependencyBundle.Stage(plan, outputRoot, "copy");
+            BundleStageResult staged = PublishPlan(plan, outputRoot, "copy");
             foreach (BundleEntry entry in plan.Entries)
                 CollectionAssert.AreEqual(File.ReadAllBytes(entry.AbsolutePath), File.ReadAllBytes(staged.BundleRoot + "/" + entry.RelativePath));
         }
@@ -534,7 +549,7 @@ namespace MCPForUnityTests.Editor.AssetGen
             string image = "\uD14D\uC2A4\uCC98.png";
             Write(image, Png(Color.red));
             string source = Write("unicode.gltf", TriangleDocument("geometry.bin", Uri.EscapeDataString(image)).ToString(Formatting.None));
-            BundleStageResult staged = ModelDependencyBundle.Stage(ModelDependencyBundle.Plan(source), outputRoot, "copy");
+            BundleStageResult staged = PublishPlan(ModelDependencyBundle.Plan(source), outputRoot, "copy");
             CollectionAssert.AreEqual(File.ReadAllBytes(source), File.ReadAllBytes(staged.MainAssetPath));
             CollectionAssert.AreEqual(File.ReadAllBytes(sourceRoot + "/" + image), File.ReadAllBytes(staged.BundleRoot + "/" + image));
         }
@@ -582,7 +597,7 @@ namespace MCPForUnityTests.Editor.AssetGen
                 existing += ".meta";
             string content = kind == "meta" ? "fileFormatVersion: 2\nguid: " + Guid.NewGuid().ToString("N") + "\n" : "owned existing content";
             File.WriteAllText(existing, content);
-            BundleStageResult staged = ModelDependencyBundle.Stage(ModelDependencyBundle.Plan(source), outputRoot, "copy");
+            BundleStageResult staged = PublishPlan(ModelDependencyBundle.Plan(source), outputRoot, "copy");
             Assert.AreEqual(outputRoot + "/copy_1/model.obj", staged.MainAssetPath);
             Assert.AreEqual(content, File.ReadAllText(existing));
         }
@@ -595,7 +610,7 @@ namespace MCPForUnityTests.Editor.AssetGen
             File.WriteAllText(outputRoot + "/copy", "first");
             File.WriteAllText(outputRoot + "/copy_1", "second");
             var plan = ModelDependencyBundle.Plan(source, new BundleLimits { MaxNameAttempts = 2 });
-            BundleImportException error = Assert.Throws<BundleImportException>(() => ModelDependencyBundle.Stage(plan, outputRoot, "copy"));
+            BundleImportException error = Assert.Throws<BundleImportException>(() => PublishPlan(plan, outputRoot, "copy"));
             Assert.AreEqual("dependency_limit_exceeded", (string)error.Evidence["error_code"]);
             Assert.AreEqual("not_staged", (string)error.Evidence["stage"]);
             Assert.AreEqual("first", File.ReadAllText(outputRoot + "/copy"));
@@ -608,7 +623,7 @@ namespace MCPForUnityTests.Editor.AssetGen
         {
             BundlePlan plan = ModelDependencyBundle.Plan(PlannerBundle());
             string first = null;
-            var error = Assert.Throws<BundleImportException>(() => ModelDependencyBundle.Stage(plan, outputRoot, "copy", (ordinal, path) =>
+            var error = Assert.Throws<BundleImportException>(() => PublishPlan(plan, outputRoot, "copy", (ordinal, path) =>
                 {
                     if (ordinal == 0)
                         first = path;
@@ -620,6 +635,7 @@ namespace MCPForUnityTests.Editor.AssetGen
                 }));
             Assert.IsTrue(File.Exists(first), "A replacement is not owned by the failed copy.");
             Assert.AreEqual("external", File.ReadAllText(first));
+            RemoveTestEntry(first);
             Assert.AreEqual(0, (long)error.Evidence["staged_bytes"]);
         }
 
@@ -629,13 +645,13 @@ namespace MCPForUnityTests.Editor.AssetGen
             string source = PlannerBundle();
             BundlePlan plan = ModelDependencyBundle.Plan(source);
             byte[][] original = plan.Entries.Select(e => File.ReadAllBytes(e.AbsolutePath)).ToArray();
-            BundleImportException error = Assert.Throws<BundleImportException>(() => ModelDependencyBundle.Stage(plan, outputRoot, "copy", (ordinal, path) =>
+            BundleImportException error = Assert.Throws<BundleImportException>(() => PublishPlan(plan, outputRoot, "copy", (ordinal, path) =>
                 {
                     if (ordinal == 1)
                         throw new IOException("owned injected copy failure");
                 }));
             Assert.AreEqual("dependency_stage_failed", (string)error.Evidence["error_code"]);
-            Assert.AreEqual("rolled_back", (string)error.Evidence["stage"]);
+            Assert.AreEqual("not_staged", (string)error.Evidence["stage"]);
             Assert.AreEqual(0, (int)error.Evidence["staged_file_count"]);
             Assert.AreEqual(0, (long)error.Evidence["staged_bytes"]);
             Assert.IsFalse(File.Exists(outputRoot + "/copy/model.mtl"));
@@ -653,9 +669,9 @@ namespace MCPForUnityTests.Editor.AssetGen
             string library = sourceRoot + "/model.mtl";
             string changed = File.ReadAllText(library).Replace("Kd 1 1 1", "Kd 0 0 0");
             File.WriteAllText(library, changed, new UTF8Encoding(false));
-            BundleImportException error = Assert.Throws<BundleImportException>(() => ModelDependencyBundle.Stage(plan, outputRoot, "copy"));
+            BundleImportException error = Assert.Throws<BundleImportException>(() => PublishPlan(plan, outputRoot, "copy"));
             Assert.AreEqual("dependency_source_changed", (string)error.Evidence["error_code"]);
-            Assert.AreEqual("rolled_back", (string)error.Evidence["stage"]);
+            Assert.AreEqual("not_staged", (string)error.Evidence["stage"]);
             Assert.AreEqual(0, (int)error.Evidence["staged_file_count"]);
             Assert.AreEqual(changed, File.ReadAllText(library), "a rejected operation must not roll back the caller's source change");
             Assert.IsFalse(File.Exists(outputRoot + "/copy/model.obj"));
@@ -666,7 +682,7 @@ namespace MCPForUnityTests.Editor.AssetGen
         {
             BundlePlan plan = ModelDependencyBundle.Plan(PlannerBundle());
             string collision = null;
-            BundleImportException error = Assert.Throws<BundleImportException>(() => ModelDependencyBundle.Stage(plan, outputRoot, "copy", (ordinal, path) =>
+            BundleImportException error = Assert.Throws<BundleImportException>(() => PublishPlan(plan, outputRoot, "copy", (ordinal, path) =>
                 {
                     if (ordinal == 0)
                     {
@@ -678,6 +694,7 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.AreEqual(0, (int)error.Evidence["staged_file_count"]);
             Assert.AreEqual(0, (long)error.Evidence["staged_bytes"]);
             Assert.AreEqual("intervening owned file", File.ReadAllText(collision));
+            RemoveTestEntry(collision);
         }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -742,7 +759,7 @@ namespace MCPForUnityTests.Editor.AssetGen
             BundlePlan plan = ModelDependencyBundle.Plan(PlannerBundle());
             string metadata = null;
             string existing = "fileFormatVersion: 2\nguid: " + Guid.NewGuid().ToString("N") + "\n";
-            BundleImportException error = Assert.Throws<BundleImportException>(() => ModelDependencyBundle.Stage(plan, outputRoot, "copy", (ordinal, path) =>
+            BundleImportException error = Assert.Throws<BundleImportException>(() => PublishPlan(plan, outputRoot, "copy", (ordinal, path) =>
                 {
                     if (ordinal == 0)
                     {
@@ -755,6 +772,7 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.AreEqual(0, (long)error.Evidence["staged_bytes"]);
             Assert.AreEqual(existing, File.ReadAllText(metadata));
             Assert.IsFalse(File.Exists(metadata.Substring(0, metadata.Length - 5)), "do not attach copied bytes to an intervening GUID");
+            RemoveTestEntry(metadata);
         }
 
         private void AssertPreflightFailure(string source, string code)

@@ -86,6 +86,62 @@ namespace MCPForUnityTests.Editor.AssetGen
                 ["name"] = "prepared",
             };
 
+        [Test]
+        public void FileAddedDuringBundleHandoffIsPreservedOutsideAssets()
+        {
+            string source = Write("model.gltf", "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"data/mesh.bin\",\"byteLength\":4}]}");
+            Write("data/mesh.bin", "data");
+            using var prepared = LocalModelPreparation.Prepare(source, assetsRoot, default);
+            string extra = null;
+            try
+            {
+                LocalAssetCopy.BeforeTreeMoveForTests = path =>
+                {
+                    extra = Path.Combine(path, "data", "unplanned");
+                    File.WriteAllText(extra, "someone else");
+                };
+                Assert.Throws<IOException>(() => prepared.Publish(outputRoot, "late"));
+                Assert.AreEqual("someone else", File.ReadAllText(extra));
+                Assert.IsFalse(File.Exists(Path.Combine(project, outputRoot, "late", "data", "unplanned")));
+            }
+            finally
+            {
+                LocalAssetCopy.BeforeTreeMoveForTests = null;
+                if (extra != null)
+                    File.Delete(extra);
+            }
+        }
+
+        [Test]
+        public void ReplacedPrivateParentIsRejectedBeforeTheFirstOutput()
+        {
+            string source = Write("model.gltf", "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"mesh.bin\",\"byteLength\":4}]}");
+            Write("mesh.bin", "data");
+            var plan = ModelDependencyBundle.Plan(source, assetsRoot: assetsRoot);
+            string folder = null;
+            try
+            {
+                Assert.Throws<BundleImportException>(() => LocalModelPreparation.PreparePlan(plan, assetsRoot, default, (index, path) =>
+                    {
+                        if (index != 0)
+                            return;
+                        folder = Path.GetDirectoryName(path);
+                        Directory.Move(folder, folder + "-moved");
+                        Directory.CreateDirectory(folder);
+                    }));
+                Assert.IsTrue(Directory.Exists(folder));
+                Assert.IsFalse(Directory.EnumerateFileSystemEntries(folder).Any());
+            }
+            finally
+            {
+                if (folder != null)
+                {
+                    Directory.Delete(folder);
+                    Directory.Delete(folder + "-moved");
+                }
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void BundleRejectsReplacedOrAdditionalFilesWithoutPublishingThem(bool added)

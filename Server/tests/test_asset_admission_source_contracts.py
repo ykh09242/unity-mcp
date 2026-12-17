@@ -53,10 +53,12 @@ def test_local_single_and_bundle_copy_share_project_ledger_before_creating_files
     single = source("Import/LocalModelPreparation.cs")
     bundle = source("Import/ModelDependencyBundle.cs")
     assert "new LocalAssetCopy(Path.GetDirectoryName(assetsRoot)" in single
-    assert "new LocalAssetCopy(Path.GetDirectoryName(Application.dataPath)" in bundle
-    for text in (single, bundle):
-        assert "File.Copy(" not in text
-        assert text.index("new LocalAssetCopy(") < text.index("copying.Copy(")
+    assert "BundleStageResult Stage(" not in bundle
+    assert "File.Copy(" not in single and "File.Copy(" not in bundle
+    assert "new LocalAssetCopy(" not in bundle
+    assert single.index("new LocalAssetCopy(") < single.index("copying.Copy(")
+    assert "return PreparePlan(plan, assetsRoot, token)" in single
+    assert "copying.MoveDirectory(" in single and "copying.MoveFile(" in single
     copy = source("Http/LocalAssetCopy.cs")
     assert "AssetDiskBudget.ReserveExtraction" in copy
     assert "FileMode.CreateNew" in copy

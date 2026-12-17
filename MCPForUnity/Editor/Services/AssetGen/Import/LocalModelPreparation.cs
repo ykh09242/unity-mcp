@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -25,8 +24,6 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
         private FileStream publicationPin;
         internal Action<string> AfterMoveForTests;
         private string published;
-        private readonly List<string> directories = new();
-        private readonly List<(ulong, ulong, long, long)> directoryIds = new();
         private LocalAssetCopy copying;
         private AssetFolderScope folders;
         private bool committed;
@@ -78,18 +75,27 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                 plan.Evidence["planned_file_count"] = 1;
             }
 
+            return PreparePlan(plan, assetsRoot, token);
+        }
+
+        internal static LocalModelPreparation PreparePlan(BundlePlan plan, string assetsRoot, CancellationToken token, Action<int, string> beforeCopy = null)
+        {
+            string extension = Path.GetExtension(plan.Entries[0].RelativePath).ToLowerInvariant();
             var owner = new LocalModelPreparation(plan, Path.GetDirectoryName(assetsRoot), token);
             try
             {
                 owner.copying = new LocalAssetCopy(Path.GetDirectoryName(assetsRoot), plan.Bytes, token);
-                owner.EnsurePrivateDirectory(owner.temporaryRoot);
+                owner.copying.EnsurePrivateDirectory(owner.temporaryRoot, owner.temporaryRoot);
                 for (int ordinal = 0; ordinal < plan.Entries.Count; ordinal++)
                 {
                     token.ThrowIfCancellationRequested();
                     BundleEntry entry = plan.Entries[(ordinal + 1) % plan.Entries.Count]; // main last
                     string input = ModelDependencyBundle.ResolveSource(plan, entry.RelativePath);
                     string destination = SafePathUtility.ResolveWithinRoot(owner.temporaryRoot, entry.RelativePath);
-                    owner.EnsurePrivateDirectory(Path.GetDirectoryName(destination));
+                    owner.copying.EnsurePrivateDirectory(owner.temporaryRoot, Path.GetDirectoryName(destination));
+                    beforeCopy?.Invoke(ordinal, destination);
+                    if (File.Exists(destination + ".meta") || Directory.Exists(destination + ".meta"))
+                        throw new IOException("Unowned asset metadata appeared during preparation.");
                     bool inspectable = plan.Entries.Count == 1 && entry.MetadataHash != null && extension is ".glb" or ".gltf";
                     bool pin = inspectable && Path.DirectorySeparatorChar == '\\';
                     owner.copying.Copy(input, destination, entry.Length, pin ? null : entry.MetadataHash);
@@ -136,22 +142,6 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                     e is BundleImportException failure ? (string)failure.Evidence["reference"] : null
                 );
             }
-        }
-
-        // The unique private root is ours. Shared Temp ancestors are never claimed or removed.
-        private void EnsurePrivateDirectory(string path)
-        {
-            if (Directory.Exists(path))
-            {
-                if (!directories.Contains(path))
-                    throw new IOException("Unexpected directory in private model staging.");
-                return;
-            }
-            if (path != temporaryRoot)
-                EnsurePrivateDirectory(Path.GetDirectoryName(path));
-            Directory.CreateDirectory(path);
-            directoryIds.Add(AssetDiskBudget.Ownership.RequireDirectory(path));
-            directories.Add(path);
         }
 
         // Must run on the Editor thread. No byte copying or metadata parsing occurs here.
@@ -205,12 +195,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             string absolute = AssetGenPaths.ToAbsolute(selected);
             if (bundle)
             {
-                var relocated = new List<string>(directories.Count);
-                foreach (string directory in directories)
-                    relocated.Add(absolute + directory.Substring(temporaryRoot.Length));
-                copying.MoveDirectory(temporaryRoot, absolute, directories, directoryIds);
-                directories.Clear();
-                directories.AddRange(relocated);
+                copying.MoveDirectory(temporaryRoot, absolute);
             }
             else
             {
@@ -301,19 +286,6 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             disposed = true;
             publicationPin?.Dispose();
             copying?.Dispose();
-            for (int i = directories.Count - 1; i >= 0; i--)
-            {
-                if (committed && !directories[i].StartsWith(temporaryRoot, StringComparison.Ordinal))
-                    continue;
-                try
-                {
-                    if (AssetDiskBudget.Ownership.IsDirectory(directories[i], directoryIds[i]))
-                        Directory.Delete(directories[i], false);
-                }
-                catch (IOException) { /* Never remove unowned contents or release retained file credit. */ }
-                catch (UnauthorizedAccessException) { /* Preserve surviving bytes and their reservation. */ }
-                catch (InvalidOperationException) { /* Unverifiable directories remain untouched. */ }
-            }
             folders?.Dispose();
         }
     }

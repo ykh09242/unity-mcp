@@ -16,13 +16,59 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
         // can change at publication or be reclaimed by another writer on failure.
         private readonly List<AssetDiskBudget.Ownership> identities = new();
         private readonly Dictionary<string, (ulong, ulong, long, long)> parents = new(StringComparer.Ordinal);
+        private readonly List<string> privateDirectories = new();
+        private readonly List<string> outputDirectories = new();
+        internal static Action<string> BeforeTreeMoveForTests;
+
+        internal void EnsurePrivateDirectory(string root, string path)
+        {
+            if (!path.Equals(root, StringComparison.Ordinal) && !path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new IOException("Outside the private staging directory.");
+            // Iterative so a deeply nested archive cannot exhaust the stack.
+            var missing = new Stack<string>();
+            while (!parents.ContainsKey(path))
+            {
+                if (File.Exists(path) || Directory.Exists(path))
+                    throw new IOException("Unexpected directory in private model staging.");
+                missing.Push(path);
+                if (path == root)
+                    break;
+                path = Path.GetDirectoryName(path);
+            }
+            if (parents.ContainsKey(path))
+                RegisterDirectory(path);
+            while (missing.Count > 0)
+            {
+                token.ThrowIfCancellationRequested();
+                var directory = missing.Pop();
+                Directory.CreateDirectory(directory);
+                RegisterDirectory(directory);
+                privateDirectories.Add(directory);
+            }
+        }
+
+        private void RemoveDirectories(List<string> directories)
+        {
+            for (int i = directories.Count - 1; i >= 0; i--)
+            {
+                var path = directories[i];
+                try
+                {
+                    if (AssetDiskBudget.Ownership.IsDirectory(path, parents[path]))
+                        Directory.Delete(path, false);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+                { /* Retain unowned or nonempty folders. */
+                }
+            }
+        }
+
         private bool pendingCleanup;
         internal static Func<string, bool> SupportsOwnershipForTests;
         private readonly CancellationToken token;
         private bool complete;
         internal static Action<string> DeleteForTests = null;
         internal static Func<string, Stream> OpenReadForTests = null;
-        internal IReadOnlyList<string> CreatedFiles => created;
 
         internal LocalAssetCopy(string project, long bytes, CancellationToken token)
         {
@@ -70,16 +116,22 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
             }
         }
 
+        internal (ulong, ulong, long, long) RegisterDirectory(string parent)
+        {
+            var id = AssetDiskBudget.Ownership.RequireDirectory(parent);
+            if (parents.TryGetValue(parent, out var previous) && !FileRevision.SameObject(previous, id))
+                throw new IOException("Staging directory changed between outputs.");
+            parents[parent] = id;
+            return id;
+        }
+
         internal FileStream CreateOutput(string destination)
         {
             token.ThrowIfCancellationRequested();
             string parent = Path.GetDirectoryName(Path.GetFullPath(destination));
             if (SupportsOwnershipForTests?.Invoke(parent) == false)
                 throw new IOException("This destination lacks file IDs for safe rollback. Use a filesystem with stable file identities.");
-            var parentIdentity = AssetDiskBudget.Ownership.RequireDirectory(parent);
-            if (parents.TryGetValue(parent, out var previous) && !FileRevision.SameObject(previous, parentIdentity))
-                throw new IOException("Staging directory changed between outputs.");
-            parents[parent] = parentIdentity;
+            var parentIdentity = RegisterDirectory(parent);
             var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             created.Add(destination);
             identities.Add(new AssetDiskBudget.Ownership(null, parentIdentity));
@@ -111,55 +163,77 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
             int index = created.IndexOf(source);
             if (index < 0)
                 throw new InvalidOperationException("Only an owned local copy can be published.");
+            MoveOwnedFile(index, destination);
+        }
+
+        private void MoveOwnedFile(int index, string destination)
+        {
+            string source = created[index];
             token.ThrowIfCancellationRequested();
             if (!identities[index].Owns(source))
                 throw new IOException("Cannot verify the staged output.");
-            var next = AssetDiskBudget.Ownership.RequireDirectory(Path.GetDirectoryName(destination));
+            var next = RegisterDirectory(Path.GetDirectoryName(destination));
+            if (File.Exists(destination + ".meta") || Directory.Exists(destination + ".meta"))
+                throw new IOException("Unexpected asset metadata before publication.");
             File.Move(source, destination);
             created[index] = destination;
             identities[index] = identities[index].MovedTo(next);
         }
 
-        internal void MoveDirectory(
-            string source,
-            string destination,
-            IReadOnlyList<string> directories,
-            IReadOnlyList<(ulong, ulong, long, long)> directoryIds
-        )
+        // Never promote an entire private directory. Only the files in this
+        // inventory may cross into Assets, even if a late sibling appears.
+        internal void MoveDirectory(string source, string destination)
         {
-            string prefix = source.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            var moved = new string[created.Count];
+            string prefix = source + Path.DirectorySeparatorChar;
             var expected = new HashSet<string>(created, StringComparer.Ordinal);
-            foreach (var path in directories)
-                if (path != source)
-                    expected.Add(path);
-            for (int i = 0; i < directories.Count; i++)
+            void VerifyInventory(bool moved)
+            {
+                foreach (var dir in privateDirectories)
+                    if (dir != source)
+                        expected.Add(dir);
+                foreach (var directory in privateDirectories)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!AssetDiskBudget.Ownership.IsDirectory(directory, parents[directory]))
+                        throw new IOException("The prepared bundle directory changed.");
+                    foreach (var child in Directory.EnumerateFileSystemEntries(directory))
+                    {
+                        if (!expected.Remove(child))
+                            throw new IOException("Unexpected content in the prepared bundle.");
+                    }
+                }
+                if (expected.Count != 0)
+                    throw new IOException(moved ? "A prepared directory disappeared." : "An entry is missing from the prepared bundle.");
+            }
+            // Refuse a known replacement before creating a destination. The
+            // indexed move repeats this check immediately before each rename.
+            for (int i = 0; i < created.Count; i++)
             {
                 token.ThrowIfCancellationRequested();
-                string directory = directories[i];
-                if (!AssetDiskBudget.Ownership.IsDirectory(directory, directoryIds[i]))
-                    throw new IOException("The prepared bundle directory changed.");
-                foreach (string path in Directory.EnumerateFileSystemEntries(directory))
-                {
-                    if (!expected.Remove(path))
-                        throw new IOException("Unexpected content in the prepared bundle.");
-                }
+                if (!identities[i].Owns(created[i]))
+                    throw new IOException("The prepared bundle file was replaced.");
             }
-            if (expected.Count != 0)
-                throw new IOException("An entry is missing from the prepared bundle.");
+            VerifyInventory(false);
+            BeforeTreeMoveForTests?.Invoke(source);
+            foreach (var path in privateDirectories)
+            {
+                token.ThrowIfCancellationRequested();
+                string target = destination + path.Substring(source.Length);
+                if (Directory.Exists(target) || File.Exists(target) || File.Exists(target + ".meta") || Directory.Exists(target + ".meta"))
+                    throw new IOException("Unexpected content at the publication destination.");
+                if (path != source)
+                    RegisterDirectory(Path.GetDirectoryName(target));
+                Directory.CreateDirectory(target);
+                RegisterDirectory(target);
+                outputDirectories.Add(target);
+            }
             for (int i = 0; i < created.Count; i++)
             {
                 if (!created[i].StartsWith(prefix, StringComparison.Ordinal))
                     throw new InvalidOperationException("Publication must include only owned local copies.");
-                token.ThrowIfCancellationRequested();
-                if (!identities[i].Owns(created[i]))
-                    throw new IOException("The prepared bundle file was replaced.");
-                moved[i] = Path.Combine(destination, created[i].Substring(prefix.Length));
+                MoveOwnedFile(i, Path.Combine(destination, created[i].Substring(prefix.Length)));
             }
-            token.ThrowIfCancellationRequested();
-            Directory.Move(source, destination);
-            for (int i = 0; i < moved.Length; i++)
-                created[i] = moved[i];
+            VerifyInventory(true);
         }
 
         private static bool RollBack(string path, AssetDiskBudget.Ownership expected)
@@ -207,6 +281,9 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
             }
             if (release)
                 lease.Dispose();
+            RemoveDirectories(privateDirectories);
+            if (!complete)
+                RemoveDirectories(outputDirectories);
         }
     }
 }
