@@ -97,15 +97,19 @@ namespace MCPForUnity.Editor.Tools
                     return new ErrorResponse("'code' parameter is required");
                 }
 
-                // Ensure unique assembly name
-                if (LoadedAssemblies.ContainsKey(assemblyName))
-                {
-                    assemblyName = $"{assemblyName}_{DateTime.Now.Ticks}";
-                }
+                if (
+                    string.IsNullOrWhiteSpace(assemblyName)
+                    || assemblyName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+                    || assemblyName.Contains("/")
+                    || assemblyName.Contains("\\")
+                )
+                    return new ErrorResponse("assembly_name must be a single file name.");
 
-                // Create output directory
                 Directory.CreateDirectory(DynamicAssembliesPath);
-                string dllPath = Path.Combine(DynamicAssembliesPath, $"{assemblyName}.dll");
+                // An unloaded DLL is still an artifact returned to a caller.
+                if (LoadedAssemblies.ContainsKey(assemblyName) || File.Exists(Path.Combine(DynamicAssembliesPath, assemblyName + ".dll")))
+                    assemblyName = $"{assemblyName}_{Guid.NewGuid():N}";
+                string dllPath = Path.Combine(DynamicAssembliesPath, assemblyName + ".dll");
 
                 // Parse code
                 var syntaxTree = CSharpSyntaxTree.ParseText(code);
@@ -123,11 +127,23 @@ namespace MCPForUnity.Editor.Tools
                         .WithPlatform(Platform.AnyCpu)
                 );
 
-                // Emit to file
+                string staging = Path.Combine(DynamicAssembliesPath, Guid.NewGuid().ToString("N") + ".tmp");
                 EmitResult emitResult;
-                using (var stream = new FileStream(dllPath, FileMode.Create))
+                var stream = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                try
                 {
-                    emitResult = compilation.Emit(stream);
+                    using (stream)
+                        emitResult = compilation.Emit(stream);
+                    if (emitResult.Success)
+                    {
+                        File.Move(staging, dllPath);
+                        staging = null;
+                    }
+                }
+                finally
+                {
+                    if (staging != null)
+                        File.Delete(staging);
                 }
 
                 // Check for compilation errors

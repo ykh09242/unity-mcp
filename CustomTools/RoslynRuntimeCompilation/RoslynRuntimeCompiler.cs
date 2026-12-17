@@ -602,6 +602,20 @@ public class RoslynRuntimeCompiler : MonoBehaviour
         }
     }
 
+    // A second export of the same entry can share its timestamp.
+    private static string WriteHistory(string directory, string filename, string content)
+    {
+        if (filename.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || filename.Contains("/") || filename.Contains("\\"))
+            throw new ArgumentException("Invalid history file name.");
+        string path = Path.Combine(directory, filename);
+        if (File.Exists(path))
+            path = Path.Combine(directory, Path.GetFileNameWithoutExtension(filename) + "_" + Guid.NewGuid().ToString("N") + Path.GetExtension(filename));
+        using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        using (var writer = new StreamWriter(stream))
+            writer.Write(content);
+        return path;
+    }
+
     /// <summary>
     /// Saves the compilation history to a JSON file outside Assets
     /// </summary>
@@ -612,7 +626,7 @@ public class RoslynRuntimeCompiler : MonoBehaviour
 
         try
         {
-            string projectRoot = Application.dataPath.Replace("/Assets", "").Replace("\\Assets", "");
+            string projectRoot = Directory.GetParent(Application.dataPath).FullName;
             string historyDir = System.IO.Path.Combine(projectRoot, "RoslynHistory");
 
             if (!System.IO.Directory.Exists(historyDir))
@@ -622,10 +636,9 @@ public class RoslynRuntimeCompiler : MonoBehaviour
 
             string timestamp = System.DateTime.Now.ToString("yyyyMMdd_HHmmss");
             string filename = $"RoslynHistory_{timestamp}.json";
-            savedPath = System.IO.Path.Combine(historyDir, filename);
 
             string json = JsonUtility.ToJson(new HistoryWrapper { entries = _sharedHistory }, true);
-            System.IO.File.WriteAllText(savedPath, json);
+            savedPath = WriteHistory(historyDir, filename, json);
 
             Debug.Log($"[RuntimeRoslynDemo] Saved {_sharedHistory.Count} history entries to: {savedPath}");
             return true;
@@ -655,7 +668,7 @@ public class RoslynRuntimeCompiler : MonoBehaviour
         try
         {
             var entry = _sharedHistory[index];
-            string projectRoot = Application.dataPath.Replace("/Assets", "").Replace("\\Assets", "");
+            string projectRoot = Directory.GetParent(Application.dataPath).FullName;
             string scriptsDir = System.IO.Path.Combine(projectRoot, "RoslynHistory", "Scripts");
 
             if (!System.IO.Directory.Exists(scriptsDir))
@@ -665,13 +678,12 @@ public class RoslynRuntimeCompiler : MonoBehaviour
 
             string timestamp = System.DateTime.Parse(entry.timestamp).ToString("yyyyMMdd_HHmmss");
             string filename = $"{entry.typeName}_{timestamp}.cs";
-            savedPath = System.IO.Path.Combine(scriptsDir, filename);
 
             // Add header comment
             string header =
                 $"// Roslyn Runtime Compiled Script\n// Original Timestamp: {entry.timestamp}\n// Type: {entry.typeName}\n// Method: {entry.methodName}\n// Success: {entry.success}\n// Target: {entry.executionTarget}\n\n";
 
-            System.IO.File.WriteAllText(savedPath, header + entry.sourceCode);
+            savedPath = WriteHistory(scriptsDir, filename, header + entry.sourceCode);
 
             Debug.Log($"[RuntimeRoslynDemo] Saved script to: {savedPath}");
             return true;

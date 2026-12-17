@@ -74,7 +74,32 @@ internal static class PathRegressionHarness
             Require(Find("Root/MissingChild/ExistingChild") == null, "Resolved global suffix after missing child")
         );
         Check("interior empty segment is not skipped", () => Require(Find("Root//InactiveChild") == null, "Interior empty path segment was normalized"));
-        Console.WriteLine("RESULT: " + (23 - failures) + "/23 passed; failures=" + failures);
+        Check("unloaded assemblies survive rejected and repeated compilation", () =>
+        {
+            var request = new JObject
+            {
+                ["action"] = "compile_and_load",
+                ["assembly_name"] = "Retained",
+                ["load_immediately"] = false,
+                ["code"] = "public class Good {}",
+            };
+            var first = ManageRuntimeCompilation.HandleCommand(request);
+            Require(first is SuccessResponse, Describe(first));
+            string path = JObject.FromObject(((SuccessResponse)first).Data).Value<string>("dll_path");
+            byte[] saved = File.ReadAllBytes(path);
+            Require(saved.Length > 0, "empty assembly");
+            request["code"] = "public class Incomplete {";
+            Require(ManageRuntimeCompilation.HandleCommand(request) is ErrorResponse, "invalid source accepted");
+            Require(saved.SequenceEqual(File.ReadAllBytes(path)), "failed compilation replaced prior DLL");
+            Require(Directory.GetFiles(Path.GetDirectoryName(path), "*.tmp").Length == 0, "staging residue");
+            request["code"] = "public class Replacement {}";
+            var next = ManageRuntimeCompilation.HandleCommand(request);
+            Require(next is SuccessResponse, Describe(next));
+            var info = JObject.FromObject(((SuccessResponse)next).Data);
+            Require(info.Value<string>("dll_path") != path && saved.SequenceEqual(File.ReadAllBytes(path)), "old DLL was reused");
+            Require(AssemblyName.GetAssemblyName(info.Value<string>("dll_path")).Name == info.Value<string>("assembly_name"), "assembly identity changed");
+        });
+        Console.WriteLine("RESULT: " + (24 - failures) + "/24 passed; failures=" + failures);
         return failures == 0 ? 0 : 1;
     }
 
@@ -193,7 +218,29 @@ internal static class CompanionRegressionHarness
                 "Sibling not-found contract changed"
             );
         });
-        Console.WriteLine("RESULT: " + (6 - failures) + "/6 passed; failures=" + failures);
+        Check("history export never replaces another artifact", () =>
+        {
+            string root = Path.Combine(args[0], "AssetsExample");
+            Application.dataPath = Path.Combine(root, "Assets");
+            Compiler.CompilationHistory.Add(
+                new RoslynRuntimeCompiler.CompilationHistoryEntry
+                {
+                    typeName = "Saved",
+                    timestamp = "2026-12-17 12:00:00",
+                    sourceCode = "class Saved {}",
+                }
+            );
+            Require(Compiler.SaveHistoryEntryAsScript(0, out string path, out string error), error);
+            Require(Path.GetDirectoryName(path) == Path.Combine(root, "RoslynHistory", "Scripts"), "history escaped its owner");
+            string original = File.ReadAllText(path);
+            Compiler.CompilationHistory[0].sourceCode = "class New {}";
+            Require(Compiler.SaveHistoryEntryAsScript(0, out string copy, out error), error);
+            Require(copy != path && File.ReadAllText(path) == original && File.ReadAllText(copy).Contains("class New"), "script history overwritten");
+            Require(Compiler.SaveHistoryToFile(out string first, out error), error);
+            Require(Compiler.SaveHistoryToFile(out string second, out error), error);
+            Require(first != second && File.Exists(first) && File.Exists(second), "JSON history overwritten");
+        });
+        Console.WriteLine("RESULT: " + (7 - failures) + "/7 passed; failures=" + failures);
         return failures == 0 ? 0 : 1;
     }
 
