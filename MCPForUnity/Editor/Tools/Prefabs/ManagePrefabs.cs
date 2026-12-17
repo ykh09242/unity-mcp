@@ -1000,6 +1000,8 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             if (stringError != null)
                 return new ErrorResponse(stringError);
             JToken target = @params["target"];
+            if (target?.Type == JTokenType.String && string.IsNullOrWhiteSpace(target.Value<string>()))
+                return new ErrorResponse("Omit target to modify the prefab root. A blank target is ambiguous.");
             var selector = target as JObject;
             int[] selectedIndices = null;
             string expectedRevision = null;

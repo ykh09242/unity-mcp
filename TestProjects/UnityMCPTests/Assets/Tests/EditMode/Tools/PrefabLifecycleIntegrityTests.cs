@@ -127,6 +127,28 @@ namespace MCPForUnityTests.Editor.Tools
             return go;
         }
 
+        [TestCase("")]
+        [TestCase("   ")]
+        public void EmptyModificationTargetCannotEditRoot(string target)
+        {
+            var root = Source();
+            string path = PathFor("EmptyTarget");
+            Assert.IsNotNull(PrefabUtility.SaveAsPrefabAsset(root, path));
+            byte[] bytes = File.ReadAllBytes(path);
+            Failure(
+                Send(
+                    "modify_contents",
+                    new JObject
+                    {
+                        ["prefabPath"] = path,
+                        ["target"] = target,
+                        ["position"] = new JArray(9, 8, 7),
+                    }
+                )
+            );
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
+        }
+
         [TestCase(false, "Transform")]
         [TestCase(true, "Transform")]
         [TestCase(false, "BoxCollider")]

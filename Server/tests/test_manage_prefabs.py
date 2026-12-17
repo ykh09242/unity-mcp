@@ -540,3 +540,17 @@ class TestManagePrefabsStageActions:
         assert result["success"] is True
         assert mock_unity["params"]["action"] == "close_prefab_stage"
         assert mock_unity["tool_name"] == "manage_prefabs"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["", "  "])
+async def test_explicit_blank_is_not_a_root_modification(mock_unity, target):
+    result = await manage_prefabs(
+        SimpleNamespace(),
+        action="modify_contents",
+        prefab_path="Assets/A.prefab",
+        target=target,
+        position=[1, 2, 3],
+    )
+    assert result["success"] is False
+    assert "params" not in mock_unity

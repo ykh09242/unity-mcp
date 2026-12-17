@@ -8,6 +8,9 @@ namespace MCPForUnity.Editor.Tools.Physics
     [McpForUnityTool("manage_physics", AutoRegister = false, Group = "legacy")]
     public static class ManagePhysics
     {
+        private static bool Conflicting(JObject request, string key, string alias) =>
+            request[key] != null && request[alias] != null && !JToken.DeepEquals(request[key], request[alias]);
+
         public static object HandleCommand(JObject @params)
         {
 #if !MCP_FOR_UNITY_PHYSICS || !MCP_FOR_UNITY_PHYSICS2D
@@ -19,6 +22,23 @@ namespace MCPForUnity.Editor.Tools.Physics
             var p = new ToolParams(@params);
             string action = p.Get("action")?.ToLowerInvariant();
 
+            if (Conflicting(@params, "search_method", "searchMethod"))
+                return new ErrorResponse("Conflicting target search methods.");
+            if (action == "add_joint" || action == "remove_joint" || action == "configure_joint" || action == "assign_physics_material")
+            {
+                bool material = action == "assign_physics_material";
+                string key = material ? "collider_type" : "joint_type";
+                string alias = material ? "colliderType" : "jointType";
+                if (Conflicting(@params, key, alias) || Conflicting(@params, "component_index", "componentIndex"))
+                    return new ErrorResponse("Conflicting component selectors.");
+                var selector = @params[key] ?? @params[alias];
+                if (
+                    selector != null
+                    && selector.Type != JTokenType.Null
+                    && (selector.Type != JTokenType.String || string.IsNullOrWhiteSpace(selector.Value<string>()))
+                )
+                    return new ErrorResponse($"'{key}' must be a nonblank string when supplied.");
+            }
             if (@params["dimension"] != null && (action == "remove_joint" || action == "configure_joint" || action == "assign_physics_material"))
                 return new ErrorResponse($"{action} cannot select by dimension. Verify the target and omit dimension.");
             if (string.IsNullOrEmpty(action))

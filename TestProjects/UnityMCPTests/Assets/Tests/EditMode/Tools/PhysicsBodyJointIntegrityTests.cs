@@ -443,6 +443,75 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase("remove_joint")]
+        [TestCase("configure_joint")]
+        [TestCase("add_joint")]
+        [TestCase("assign_physics_material")]
+        public void ConflictingSearchSelectorsCannotChooseNumericNameOrId(string action)
+        {
+            var go = Body();
+            string id = go.GetInstanceIDCompat().ToString();
+            if (GameObjectLookup.GetAllSceneObjects(true).Any(other => other.name == id))
+                Assert.Ignore("An unowned object already has this numeric name.");
+            var other = Body();
+            other.name = id;
+            var first = go.AddComponent<FixedJoint>();
+            var second = other.AddComponent<FixedJoint>();
+            var request = new JObject
+            {
+                ["action"] = action,
+                ["target"] = id,
+                ["search_method"] = "by_name",
+                ["searchMethod"] = "by_id",
+                ["joint_type"] = "fixed",
+                ["properties"] = new JObject { ["breakForce"] = 2 },
+            };
+            var reply = JObject.FromObject(ManagePhysics.HandleCommand(request));
+            Assert.IsFalse(reply.Value<bool>("success"));
+            StringAssert.Contains("Conflicting target", reply.ToString());
+            CollectionAssert.AreEqual(new[] { first }, go.GetComponents<FixedJoint>());
+            CollectionAssert.AreEqual(new[] { second }, other.GetComponents<FixedJoint>());
+            Assert.IsTrue(float.IsInfinity(first.breakForce));
+            Assert.IsTrue(float.IsInfinity(second.breakForce));
+            if (action == "remove_joint")
+            {
+                request["search_method"] = "by_id";
+                Assert.IsTrue(JObject.FromObject(ManagePhysics.HandleCommand(request)).Value<bool>("success"));
+                Assert.AreEqual(0, go.GetComponents<FixedJoint>().Length);
+                Assert.AreSame(second, other.GetComponent<FixedJoint>());
+            }
+        }
+
+        [TestCase("remove_joint")]
+        [TestCase("configure_joint")]
+        public void InvalidJointSelectorsCannotExpandSelection(string action)
+        {
+            foreach (
+                JObject selector in new[]
+                {
+                    new JObject { ["joint_type"] = "" },
+                    new JObject { ["jointType"] = "fixed", ["joint_type"] = "hinge" },
+                    new JObject
+                    {
+                        ["joint_type"] = "fixed",
+                        ["componentIndex"] = 0,
+                        ["component_index"] = 1,
+                    },
+                }
+            )
+            {
+                var go = Body();
+                var first = go.AddComponent<FixedJoint>();
+                var second = go.AddComponent<FixedJoint>();
+                selector["properties"] = new JObject { ["breakForce"] = 2 };
+                var response = Send(go, action, selector);
+                Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+                CollectionAssert.AreEqual(new[] { first, second }, go.GetComponents<FixedJoint>());
+                Assert.IsTrue(float.IsInfinity(first.breakForce));
+                Assert.IsTrue(float.IsInfinity(second.breakForce));
+            }
+        }
+
         [TestCase("configure_joint", true)]
         [TestCase("configure_joint", false)]
         [TestCase("remove_joint", true)]

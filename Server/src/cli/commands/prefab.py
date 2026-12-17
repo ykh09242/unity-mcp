@@ -515,7 +515,9 @@ def modify(
     if preview_scope is not None:
         params["previewScope"] = preview_scope
 
-    if target:
+    if target is not None:
+        if not target.strip():
+            raise click.BadParameter("Cannot be blank.", param_hint="--target")
         params["target"] = target
     if position:
         params["position"] = _parse_vector3(position)

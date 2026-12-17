@@ -342,10 +342,6 @@ namespace MCPForUnityTests.Editor.Tools
         public void CreatePhysicsMaterial_InvalidFloat_DoesNotPrepareOutputFolders(string dimension, string property)
         {
             string folder = TempRoot + "/Invalid/Nested";
-            UnityEngine.TestTools.LogAssert.Expect(
-                LogType.Error,
-                new System.Text.RegularExpressions.Regex("\\[ManagePhysics\\] Action 'create_physics_material' failed:")
-            );
             var result = ToJObject(
                 ManagePhysics.HandleCommand(
                     new JObject
@@ -360,6 +356,8 @@ namespace MCPForUnityTests.Editor.Tools
             );
 
             Assert.IsFalse(result.Value<bool>("success"));
+            Assert.AreEqual($"'{property}' must be a finite float.", result.Value<string>("error"), result.ToString());
+            UnityEngine.TestTools.LogAssert.NoUnexpectedReceived();
             Assert.IsFalse(AssetDatabase.IsValidFolder(TempRoot + "/Invalid"));
             Assert.IsFalse(
                 System.IO.Directory.Exists(System.IO.Path.Combine(System.IO.Directory.GetParent(Application.dataPath).FullName, TempRoot + "/Invalid"))

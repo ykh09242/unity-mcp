@@ -264,3 +264,13 @@ def test_none_params_not_forwarded(mock_unity):
     # Only 'action' should be in params, no None values
     assert "dimension" not in mock_unity["params"]
     assert "target" not in mock_unity["params"]
+
+
+@pytest.mark.parametrize("action", ["remove_joint", "configure_joint", "assign_physics_material"])
+def test_blank_selector_cannot_broaden_mutation(mock_unity, action):
+    field = "collider_type" if action == "assign_physics_material" else "joint_type"
+    result = asyncio.run(
+        manage_physics(SimpleNamespace(), action=action, target="A", **{field: "  "})
+    )
+    assert result["success"] is False
+    assert "params" not in mock_unity

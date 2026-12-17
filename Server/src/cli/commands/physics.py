@@ -307,7 +307,9 @@ def assign_material(target, material_path, collider_type, component_index):
         "target": target,
         "material_path": material_path,
     }
-    if collider_type:
+    if collider_type is not None:
+        if not collider_type.strip():
+            raise click.BadParameter("Cannot be blank.", param_hint="--collider-type")
         params["collider_type"] = collider_type
     if component_index is not None:
         params["componentIndex"] = component_index
@@ -350,7 +352,9 @@ def configure_joint(target, joint_type, component_index, properties):
     config = get_config()
     props = _parse_properties(properties)
     params = {"action": "configure_joint", "target": target, "properties": props}
-    if joint_type:
+    if joint_type is not None:
+        if not joint_type.strip():
+            raise click.BadParameter("Cannot be blank.", param_hint="--joint-type")
         params["joint_type"] = joint_type
     if component_index is not None:
         params["componentIndex"] = component_index
@@ -373,7 +377,9 @@ def remove_joint(target, joint_type, component_index):
     """Remove joint(s) from a GameObject."""
     config = get_config()
     params = {"action": "remove_joint", "target": target}
-    if joint_type:
+    if joint_type is not None:
+        if not joint_type.strip():
+            raise click.BadParameter("Cannot be blank.", param_hint="--joint-type")
         params["joint_type"] = joint_type
     if component_index is not None:
         params["componentIndex"] = component_index

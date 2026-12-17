@@ -611,3 +611,28 @@ def test_json_output_through_actual_cli_in_fresh_process():
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "fresh actual CLI/HTTP12 JSON scenarios passed" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["prefab", "modify", PREFAB, "--position", "1,2,3", "--target"],
+        ["physics", "remove-joint", "--target", "A", "--joint-type"],
+        ["physics", "configure-joint", "--target", "A", "--joint-type"],
+        [
+            "physics",
+            "assign-material",
+            "--target",
+            "A",
+            "--material-path",
+            "Assets/A.physicMaterial",
+            "--collider-type",
+        ],
+    ],
+)
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_blank_mutation_selector_never_disappears(domain_transport, args, blank):
+    _, requests = domain_transport
+    result = CliRunner().invoke(cli, [*args, blank])
+    assert result.exit_code != 0 and "blank" in result.output, result.output
+    assert requests == []

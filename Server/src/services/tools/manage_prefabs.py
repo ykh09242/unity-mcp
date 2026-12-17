@@ -400,6 +400,12 @@ async def manage_prefabs(
     if action == "create_from_gameobject" and target is None and name is not None:
         target = name
 
+    if action == "modify_contents" and isinstance(target, str) and not target.strip():
+        return {
+            "success": False,
+            "message": "Omit target for the prefab root. A blank target is ambiguous.",
+        }
+
     # Validate required parameters
     required = REQUIRED_PARAMS.get(action, [])
     for param_name in required:

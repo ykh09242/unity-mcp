@@ -214,6 +214,10 @@ async def manage_physics(
             "success": False,
             "message": f"{action_lower} infers the component dimension. Omit dimension and verify the target first.",
         }
+    if action_lower in {"remove_joint", "configure_joint", "assign_physics_material"}:
+        selector = collider_type if action_lower == "assign_physics_material" else joint_type
+        if selector is not None and (not isinstance(selector, str) or not selector.strip()):
+            return {"success": False, "message": "Component type cannot be blank."}
     if action_lower in {"overlap", "raycast_all"} and max_results is not None:
         if type(max_results) is not int or not 1 <= max_results <= 1000:
             return {"success": False, "message": "max_results must be an integer from 1 to 1000."}
