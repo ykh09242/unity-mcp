@@ -435,18 +435,30 @@ namespace MCPForUnityTests.EditMode.Windows
             CollectionAssert.AreEqual(failRelease ? new[] { "owned", "owned" } : new[] { "owned" }, released);
         }
 
-        [TestCase("impact", false)]
-        [TestCase("path", true)]
-        public async Task DetachedFirstPageReleasesLateHandleOnlyInOriginalConnection(string action, bool changeOwner)
+        [TestCase("impact", false, false)]
+        [TestCase("path", true, false)]
+        [TestCase("impact", true, true)]
+        [TestCase("path", false, true)]
+        public async Task DetachedFirstPageReleasesLateHandleOnlyInOriginalConnection(string action, bool changeOwner, bool buffered)
         {
             string original = Guid.NewGuid().ToString("N"),
                 owner = original;
             var completion = new TaskCompletionSource<JObject>();
             var released = new List<string>();
+            async Task<JObject> ReceiveBuffered()
+            {
+                JObject value = await completion.Task;
+                using var reply = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent(new JObject { ["success"] = true, ["data"] = value }.ToString()),
+                };
+                return await McpReferenceGraphClient.ReadResponse(reply, original, () => owner, new System.Threading.CancellationToken(!changeOwner));
+            }
+
             Task<JObject> Send(string operation, JObject options, System.Threading.CancellationToken _)
             {
                 if (operation == action)
-                    return completion.Task;
+                    return buffered ? ReceiveBuffered() : completion.Task;
                 if (operation == "release_query")
                     released.Add(owner + "/" + options.Value<string>("id"));
                 return Task.FromResult(Status());

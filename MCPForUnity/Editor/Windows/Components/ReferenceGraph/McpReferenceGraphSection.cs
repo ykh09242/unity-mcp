@@ -834,8 +834,10 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
                 if (action == "overview")
                     _ = RetryRelease(before, viewScope);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException error)
             {
+                if (createsQuery && error is McpReferenceGraphClient.DetachedReply late && late.Owner == before)
+                    RetireQuery(before, late.Scope ?? scope, late.QueryId);
                 if (!disposed && visible && ReferenceEquals(pending, cancellation))
                 {
                     if (!IsCurrentIdentity(before))

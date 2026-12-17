@@ -146,12 +146,42 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
             foreach (var header in settings.GetAuthHeaders())
                 request.Headers.Add(header.Key, header.Value);
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellation);
-            cancellation.ThrowIfCancellationRequested();
-            if (Identity() != identity)
-                throw new OperationCanceledException("Connection identity changed.");
+            return await ReadResponse(response, identity, Identity, cancellation);
+        }
+
+        // Preserve only the server handle when a buffered reply outlives its view.
+        // The section knows whether this call actually created the handle.
+        internal sealed class DetachedReply : OperationCanceledException
+        {
+            internal readonly string Owner;
+            internal readonly string Scope;
+            internal readonly string QueryId;
+
+            internal DetachedReply(string owner, JObject result)
+            {
+                Owner = owner;
+                if (result?.Value<bool?>("success") == true && result["data"] is JObject data)
+                {
+                    Scope = data.Value<string>("scope");
+                    QueryId = data.Value<string>("query_id");
+                }
+            }
+        }
+
+        internal static async Task<JObject> ReadResponse(
+            HttpResponseMessage response,
+            string owner,
+            Func<string> currentIdentity,
+            CancellationToken cancellation
+        )
+        {
+            if (!response.IsSuccessStatusCode && (cancellation.IsCancellationRequested || currentIdentity() != owner))
+                throw new OperationCanceledException();
             if (!response.IsSuccessStatusCode)
                 throw RequestFailure((int)response.StatusCode);
             JObject result = JObject.Parse(await response.Content.ReadAsStringAsync());
+            if (cancellation.IsCancellationRequested || currentIdentity() != owner)
+                throw new DetachedReply(owner, result);
             if (result.Value<bool?>("success") != true)
                 throw new InvalidOperationException("The reference graph is unavailable. Check the server connection and retry.");
             return (JObject)result["data"];
