@@ -4,7 +4,7 @@ Changes in the ykh09242 fork of Unity MCP. Open a version heading for its instal
 
 ## Unreleased
 
-Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.7.0) on the beta branch. This section includes local work that has not been published. The checkout and the server selected by the package launcher both use **2.7.1.dev0**. The launcher now selects `70e67087b`. The GitHub archive will only be available once that commit is published. See [source pin updates](docs/source-pin-updates.md) for the delivery check.
+Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.7.0) on the beta branch. This section includes local work that has not been published. The checkout and the server selected by the package launcher both use **2.7.1.dev0**. The launcher now selects `4702d2f03`. The GitHub archive will only be available once that commit is published. See [source pin updates](docs/source-pin-updates.md) for the delivery check.
 
 ### Before you update
 
@@ -24,6 +24,9 @@ Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh0924
 
 ### Edit, refresh and test
 
+- The CLI retains the original test job ID and recovery read when a start response is lost or unreadable. Empty terminal summaries no longer hide rows or cause repeated formatting.
+- The optional Roslyn tools preserve earlier DLLs after a failed or repeated compile and keep distinct script and history exports under the correct project root.
+
 - Test discovery keeps fewer temporary identity strings when a filter matches only a small part of the suite. Case IDs, duplicate detection and generated test names retain their existing meaning.
 - A warm QA project refresh checks the installed package, resolver inputs, file changes and Editor lock before updating its verification record. Prepare a fresh project if a conflict or interruption leaves the previous record out of date.
 - Repeated `execute_code` calls can reuse the last compiled snippet without rebuilding its source wrapper. A compiler change invalidates that match. Unique assemblies still count toward the domain limit.
@@ -33,6 +36,10 @@ Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh0924
 - Script impact checks read serialized assets away from the Editor thread. Search retains the requested results while counting matches. Console queries return the newest matching entries and distinguish partial page totals.
 
 ### Inspect, preview and save Unity content
+
+- Empty and conflicting selectors can no longer widen joint edits, redirect physics writes or turn a prefab modification into an unintended root edit. ProBuilder checks mesh revisions in flat, nested and batched edits.
+- Animation rebuilds preserve indirect references through retained behaviours. Removing a renderer feature protects saved references from another renderer even during an unsaved edit.
+- Direct and batched material commands honor explicit byte and float ranges. Skybox updates now report failure with verification details when every requested property is refused.
 
 - For `find_gameobjects` with `conditions`, omit the top-level search when it is unused. An empty term or a nondefault method without a term now produces a validation error instead of silently widening the search.
 - Partial joint updates preserve omitted spring, motor and drive values. Nested curve and gradient key edits now reach line and trail renderers.
@@ -50,6 +57,9 @@ Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh0924
 
 ### Inspect references and verify changes at scale
 
+- Script impact uses retained metadata without decoding unrelated diagnostics. Incoming dependency paths reach the report, and earlier coverage gaps remain visible on the last page.
+- A restored graph policy older than the acknowledged version blocks collection. Read the visible policy version before restoring the intended exclusions. Reference windows release late first-page handles through their original connection when the response is available.
+
 - A restarted Editor checks prior project identity and policy history before inheriting exclusions. If the graph reports `policy_choice_required`, inspect the policy and restore the intended rules. Use the returned version for subsequent edits.
 - A second server can no longer reclaim a live write allowance from an outdated fallback inventory if the latest file goes missing after a scope was reopened.
 - Servers sharing one graph directory can reclaim unused write allowances when every active owner confirms a scope is idle. Older peers without that evidence prevent reclamation. Database files and receipts remain available, and idle scopes still count toward the default limit of 128 per principal.
@@ -58,6 +68,8 @@ Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh0924
 - Mutation tracking renews admission after reload within the caller's wait budget. Verification shares overlapping dependency work, caches immutable script facts across merge trees and expands serialized references one asset at a time.
 
 ### Run scenarios and recover results
+
+- Player preparation, import and launch share one deadline. Live and offline replay checks agree on process identity, exit and finalization. Hang and damaged-payload fixtures require evidence of the expected outcome.
 
 - The resume journal reuses unchanged rows and streams its checksum. It keeps the v1 format and each durable phase transition.
 - Local and provider ZIP imports move inspection and extraction to a worker on the asynchronous path. Unity still imports assets on the Editor thread. Staging verifies the planned files and owner before publication. Cleanup skips replacements and avoids rescanning every deferred file on each download increment.
@@ -70,6 +82,10 @@ Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh0924
 
 ### Packaging and developer tools
 
+- Unity source selection preserves concurrent manifest edits. Pin recovery checks which files the interrupted operation actually published. Package staging checks registry provenance on cold and warm paths.
+- Background QA keeps track of the Editor it started through shutdown and restores files after exit. Local Windows checks distinguish server and tool test names. Timing reports separate independent Editor traffic from server samples.
+- Workload capture rechecks source fingerprints at publication. Graph benchmarks reuse matching fixture and runtime evidence only. Trial reports require a completed, reviewed answer and preserve uncertain attempts. Generated tool examples retain direct links across group moves.
+
 - Updated the server lock and SDK to FastMCP 4.2.9, refreshed diagnostics and website dependencies, and expanded validation of immutable server archives, wheels, package releases and exact-revision evidence.
 - Improved Windows hook compatibility, limited reference regeneration to relevant changes, and added cleanup of owned test processes after interruption. See the [improvement record](docs/improvements.md) for measured results, controls and remaining platform checks.
 
@@ -79,6 +95,10 @@ These Windows results use controlled inputs and Unity 6000.0.69f1. Times vary wi
 
 | Measured operation | Earlier | Updated |
 | --- | ---: | ---: |
+| Capture 18 concurrent-reader variants, median | 1,227.89 ms | 141.63 ms |
+| Read eight script impact pages against a baseline, median | 451.15 ms | 1.84 ms |
+| Peak traced Python allocations during the same impact workload | 13,465,851 B | 62,488 B |
+| Check graph worker ownership and policy with 2,000 exclusions, median | 3.80 µs | 58.77 µs |
 | Scan 7,000 console rows with no matching errors or warnings, median | 28.76 ms | 17.35 ms |
 | Trim 200 synthetic VFX properties to 31,000 characters, median | 40.68 ms | 4.25 ms |
 | Refresh a prepared QA project with one changed file in 240, median | 1.87 s | 1.44 s |
@@ -95,13 +115,15 @@ These Windows results use controlled inputs and Unity 6000.0.69f1. Times vary wi
 | Longest observed Editor update gap during a 336 MiB ZIP import | 1.50 s | 0.95 s |
 | New graph scopes admitted out of 50 with a second server and a 200 MiB budget | 2 | 48 |
 
+The capture comparison used real input files with fixed Git metadata. The impact comparison used two retained analyses with 10,000 diagnostics each and simulated graph and Editor replies. The additional policy check costs more on large exclusion lists. Its timing covers one guard call on an open SQLite connection.
+
 The VFX measurement covers response trimming only. The discovery measurement includes forced collections at the first and last test. It showed lower live memory and slightly longer elapsed time.
 
 The ZIP measurement covers the cancellation call. Cleanup finished after 332 ms in that run. In a separate SQLite test with 20 Editors' policies, extra validation increased the latest-first median from 67.65 to 77.28 ms. With a rebuilt ledger in oldest-first order, peak Python allocations fell from 20.22 to 1.89 MB.
 
 ### Detailed changes since 2.7.0
 
-The groups below cover all 1,096 commits from the 2.7.0 tag through `d32cc30d8`, in chronological order within each group. Read the overview for current behavior. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
+The groups below cover all 1,124 commits from the 2.7.0 tag through `171633fde`, in chronological order within each group. Read the overview for current behavior. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
 
 <details>
 <summary>Tool discovery, permissions and resources (41)</summary>
@@ -151,7 +173,7 @@ The groups below cover all 1,096 commits from the 2.7.0 tag through `d32cc30d8`,
 </details>
 
 <details>
-<summary>Setup, connected clients and credentials (40)</summary>
+<summary>Setup, connected clients and credentials (41)</summary>
 
 - `86250383d` · Docs · setup — start CLI checks with the installed package pin
 - `1601f95f3` · Fix · config — preserve unrelated source tokens when updating clients
@@ -193,6 +215,7 @@ The groups below cover all 1,096 commits from the 2.7.0 tag through `d32cc30d8`,
 - `9a051d3b2` · Fix · connection — refresh remote key state when endpoint policy changes
 - `8b2238023` · Fix · setup — isolate unavailable registrations and recheck pending Codex support
 - `81cf3d630` · Test · setup — exercise project-scoped tools across HTTP, stdio and preferences
+- `61e4db214` · Fix · setup — preserve concurrent Unity manifest edits during source selection
 
 </details>
 
@@ -383,7 +406,7 @@ The groups below cover all 1,096 commits from the 2.7.0 tag through `d32cc30d8`,
 </details>
 
 <details>
-<summary>Project analysis and script edits (51)</summary>
+<summary>Project analysis and script edits (53)</summary>
 
 - `c3299bf3c` · Fix · diagnostics — capture connection state before opening editor panels
 - `a60135c2a` · Test · diagnostics — run preview interaction checks in headless editors
@@ -436,11 +459,13 @@ The groups below cover all 1,096 commits from the 2.7.0 tag through `d32cc30d8`,
 - `9178073f5` · Performance · scripts — inspect assets off the editor thread and retain bounded impact evidence
 - `e9ec6e31d` · Fix · scripts — honor C# directive whitespace across declaration and text edits
 - `2bb975974` · Performance · execute-code — reuse exact snippet hits before wrapping source
+- `6f17ebbd3` · Fix · impact — keep graph coverage and avoid decoding unrelated diagnostics
+- `1bd4e5dc9` · Fix · roslyn — preserve earlier assemblies and history exports on repeated saves
 
 </details>
 
 <details>
-<summary>Reference graph, snapshots and storage (155)</summary>
+<summary>Reference graph, snapshots and storage (157)</summary>
 
 - `18d420da7` · Feature · graph — page declaration versions within the response budget
 - `69c688ff5` · Feature · graph — list user snapshots within the selected project
@@ -597,6 +622,8 @@ The groups below cover all 1,096 commits from the 2.7.0 tag through `d32cc30d8`,
 - `a4cbd6c8a` · Fix · graph — retire stale scope inventories before granting storage claims
 - `336803b3a` · Test · graph — verify shutdown publishes a single release inventory
 - `99567860a` · Fix · graph — preserve exclusion history and policy revisions across editor recovery
+- `5682cf486` · Fix · graph — fence restored collection policies across readers and workers
+- `69e42f0d2` · Fix · graph — retire detached first-page handles on the original Editor connection
 
 </details>
 
@@ -720,7 +747,7 @@ The groups below cover all 1,096 commits from the 2.7.0 tag through `d32cc30d8`,
 </details>
 
 <details>
-<summary>Scenes, components, prefabs and Editor state (82)</summary>
+<summary>Scenes, components, prefabs and Editor state (83)</summary>
 
 - `d6aa02f2c` · Fix · scene — validate lifecycle selectors during tool preparation
 - `1340b8e1f` · Docs · scene — align the creation example with the editor contract
@@ -804,11 +831,12 @@ The groups below cover all 1,096 commits from the 2.7.0 tag through `d32cc30d8`,
 - `c05e8463e` · Fix · components — write detached curve and gradient changes back to native owners
 - `70e67087b` · Fix · hierarchy — reject incomplete filters in compound scene searches
 - `d3e3cf871` · Test · components — exercise native trail keys through game object edits
+- `ef528d3b3` · Fix · probuilder — enforce mesh revision guards across flat and batched edits
 
 </details>
 
 <details>
-<summary>Animation, sprites, Timeline and physics (55)</summary>
+<summary>Animation, sprites, Timeline and physics (57)</summary>
 
 - `cca9546d5` · Fix · sprite — reject ineligible clips before slicing
 - `9ab3957c8` · Fix · sprite — preflight clips against the resolved slice grid
@@ -865,11 +893,13 @@ The groups below cover all 1,096 commits from the 2.7.0 tag through `d32cc30d8`,
 - `07117609c` · Test · animation — reload saved controllers after undoing blend tree creation
 - `ca43b3804` · Fix · physics — preserve joint settings across partial drive and property updates
 - `9041b6b1f` · Fix · animation — retire detached blend trees without breaking shared references
+- `6f12f072a` · Fix · editor — retain indirect animation references and shared renderer features
+- `a78ff770e` · Fix · editor — reject ambiguous component and prefab mutation targets
 
 </details>
 
 <details>
-<summary>UI, graphics and effects (64)</summary>
+<summary>UI, graphics and effects (66)</summary>
 
 - `4c7731f77` · Fix · material — preserve pending edits before saving material properties
 - `968dcb4d1` · Fix · material — isolate generated renderer colors on change
@@ -935,6 +965,8 @@ The groups below cover all 1,096 commits from the 2.7.0 tag through `d32cc30d8`,
 - `81ae66c14` · Formatting · ui — align canvas profile checks with the pinned formatter
 - `772c7b4a5` · Test · vfx — verify ordered template selection at the active lookup
 - `a0ced1cb9` · Performance · vfx — account for exposed property page limits without repeated serialization
+- `1e6a13ed2` · Fix · materials — honor explicit color ranges in direct and batched requests
+- `3502c0e15` · Fix · graphics — retain skybox verification when all properties are refused
 
 </details>
 
@@ -973,7 +1005,7 @@ The groups below cover all 1,096 commits from the 2.7.0 tag through `d32cc30d8`,
 </details>
 
 <details>
-<summary>Play scenarios, standalone Players and reports (91)</summary>
+<summary>Play scenarios, standalone Players and reports (93)</summary>
 
 - `fd15db12d` · Fix · scenarios — retain completed suite IDs after report failures
 - `e2138f6a8` · Fix · scenarios — restore a completed shutdown checkpoint
@@ -1066,11 +1098,13 @@ The groups below cover all 1,096 commits from the 2.7.0 tag through `d32cc30d8`,
 - `861871174` · Fix · player — retry transient sharing conflicts during diagnostic publication
 - `e4a5371f6` · Fix · player — bound startup and lost progress independently of scenario execution
 - `2bed239df` · Test · scenarios — persist target diagnostics and reset owners across Play sessions
+- `4f05975cb` · Fix · player — carry the absolute execution deadline through every launch
+- `4702d2f03` · Fix · player — verify retained replay lifetimes and exact fixture outcomes
 
 </details>
 
 <details>
-<summary>Command-line interface (49)</summary>
+<summary>Command-line interface (51)</summary>
 
 - `c35787ee8` · Fix · cli — verify the expected project in connection diagnostics
 - `8dbdac2bb` · Fix · cli — identify the owner of a mismatched server
@@ -1121,11 +1155,13 @@ The groups below cover all 1,096 commits from the 2.7.0 tag through `d32cc30d8`,
 - `75443b65d` · Fix · cli — preserve relative and comma-bearing skybox texture paths
 - `eacce532b` · Feature · cli — expose capsule cast endpoints and 2D shape angles
 - `c88c988c3` · Fix · cli — decode Blender source files consistently with inline execution
+- `d881df374` · Fix · cli — retain uncertain test starts and render empty page metadata
+- `0c63503d9` · Fix · cli — preserve job recovery on unreadable start acknowledgements
 
 </details>
 
 <details>
-<summary>Builds, distribution, dependency updates and qualification (91)</summary>
+<summary>Builds, distribution, dependency updates and qualification (94)</summary>
 
 - `8b885bda3` · Test · build — keep temporary .NET tool directories off the user PATH
 - `1ad7653bd` · Automation · distribution — qualify both stable and beta server archives
@@ -1218,11 +1254,14 @@ The groups below cover all 1,096 commits from the 2.7.0 tag through `d32cc30d8`,
 - `722243cd6` · Maintenance · server — pin the verified graph admission changes for beta
 - `c8073d91f` · Maintenance · release — pin the server archive with graph recovery fixes
 - `9c2b705f5` · Maintenance · release — pin the server archive with scoped search validation
+- `cce88ab78` · Fix · release — recover only source pin changes published by this transaction
+- `e74ae2047` · Fix · packages — verify registry provenance before reusing staged dependencies
+- `139715edd` · Maintenance · release — pin the verified graph, selector and Player server changes
 
 </details>
 
 <details>
-<summary>Diagnostics, documentation and maintenance (74)</summary>
+<summary>Diagnostics, documentation and maintenance (85)</summary>
 
 - `402e02b5e` · Docs · reference — regenerate scene, graph, and resource contracts
 - `f1cd086d7` · Test · bench — measure sealed resource reads across editor reconnects
@@ -1357,6 +1396,17 @@ The groups below cover all 1,096 commits from the 2.7.0 tag through `d32cc30d8`,
 - `bc987c0cb` · Docs · changelog — cover graph recovery, search and model import changes on beta
 - `570f50c8c` · Performance · console — reuse entry arguments and severity filters during native reads
 - `d32cc30d8` · Docs · improvements — record native lifetime checks and large-project measurements
+- `757617ab3` · Docs · changelog — cover editor fixes, import cleanup and performance on beta
+- `c5dc0c139` · Performance · tools — verify workload fingerprints once per capture boundary
+- `40e87d119` · Fix · tools — preserve owned Editor cleanup when evidence publication fails
+- `b694584b0` · Fix · docs — rebase generated tool links when example groups move
+- `9c86e5ffa` · Fix · tools — make conditional fingerprint inputs explicit for native captures
+- `75216159f` · Fix · reports — distinguish Editor background traffic and verify unique test identities
+- `3168929d2` · Fix · trials — avoid resubmitting uncertain turns and require a completed answer
+- `65783bfe5` · Fix · benchmarks — bind reusable graph verification to the fixture and runtime
+- `685c11545` · Fix · trials — require explicit approval of the reviewed answer
+- `78ab65868` · Fix · tools — isolate server and tool test imports in the Windows regression runner
+- `171633fde` · Docs · improvements — record the resumed code and developer tooling review
 
 </details>
 
