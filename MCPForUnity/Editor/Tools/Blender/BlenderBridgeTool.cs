@@ -357,12 +357,7 @@ namespace MCPForUnity.Editor.Tools.Blender
 
             // The public importer only accepts Assets-contained sources. Stage this bridge's
             // own export there without broadening that boundary to arbitrary local files.
-            JObject importResult;
-            using (var stagedExport = await StageExportForImportAsync(exportPath, ProjectRoot(), cancellationToken))
-            {
-                importParams["sourcePath"] = stagedExport.Path;
-                importResult = JObject.FromObject(await ImportModelFile.HandleCommand(importParams, cancellationToken));
-            }
+            JObject importResult = await export.ImportAsync(importParams, cancellationToken);
             // Cancellation before publication throws. After publication the importer
             // returns ownership and recovery details that must survive this adapter.
             if ((string)importResult["code"] == "model_import_canceled_after_publication")
@@ -1470,6 +1465,68 @@ print(json.dumps(result))
 
             internal TemporaryBlenderExport(string path) => this.path = path;
 
+            internal async Task<JObject> ImportAsync(JObject parameters, CancellationToken caller)
+            {
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(caller);
+                var staging = StageExportForImportAsync(path, ProjectRoot(), stop.Token);
+                void Drain()
+                {
+                    try
+                    {
+                        stop.Cancel();
+                        // Only the staging worker is independent of the Editor thread.
+                        // A failed copy releases its lease inside StageExportForImportAsync.
+                        StagedBlenderExport staged;
+                        try
+                        {
+                            staged = staging.GetAwaiter().GetResult();
+                        }
+                        catch (Exception)
+                        {
+                            return;
+                        }
+                        staged.Dispose();
+                    }
+                    finally
+                    {
+                        Dispose();
+                    }
+                }
+                void Attach()
+                {
+                    AssemblyReloadEvents.beforeAssemblyReload += Drain;
+                    EditorApplication.quitting += Drain;
+                }
+                void Detach()
+                {
+                    AssemblyReloadEvents.beforeAssemblyReload -= Drain;
+                    EditorApplication.quitting -= Drain;
+                }
+
+                Attach();
+                try
+                {
+                    using var staged = await staging;
+                    stop.Token.ThrowIfCancellationRequested();
+                    parameters["sourcePath"] = staged.Path;
+                    var import = ImportModelFile.HandleCommand(parameters, caller);
+                    // The nested importer has now registered its own drain. Let it
+                    // close the source before we retire the file it was reading.
+                    Detach();
+                    Attach();
+                    return JObject.FromObject(await import);
+                }
+                catch (OperationCanceledException) when (caller.IsCancellationRequested)
+                {
+                    caller.ThrowIfCancellationRequested();
+                    throw;
+                }
+                finally
+                {
+                    Detach();
+                }
+            }
+
             internal object Preserve(object response)
             {
                 preserved = true;
@@ -1483,6 +1540,7 @@ print(json.dumps(result))
                 try
                 {
                     File.Delete(path);
+                    preserved = true; // A later teardown may see a new file at this path.
                 }
                 catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
                 {

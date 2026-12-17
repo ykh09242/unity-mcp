@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
+using MCPForUnity.Editor.Services.AssetGen.Http;
 using MCPForUnity.Editor.Services.Blender;
 using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Editor.Tools;
@@ -916,7 +917,7 @@ namespace MCPForUnityTests.Editor.Blender
             public void Dispose() => watcher.Dispose();
         }
 
-        private sealed class OwnedDiscovery : IToolDiscoveryService
+        internal sealed class OwnedDiscovery : IToolDiscoveryService
         {
             public List<ToolMetadata> DiscoverAllTools() => new List<ToolMetadata>();
 
@@ -931,7 +932,7 @@ namespace MCPForUnityTests.Editor.Blender
             public void InvalidateCache() { }
         }
 
-        private sealed class LoopbackAddon : IDisposable
+        internal sealed class LoopbackAddon : IDisposable
         {
             private readonly TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
             private readonly string unique;
@@ -1139,6 +1140,117 @@ Connections: {
  C: ""OO"",2000,0
 }
 ";
+    }
+
+    public sealed class BlenderStageReloadTests
+    {
+        private const string Prefix = "MCPForUnity.BlenderStageReload.";
+        private static readonly string Domain = Guid.NewGuid().ToString("N");
+        private static ManualResetEventSlim release;
+        private static string copy;
+        private static string staged;
+        private static string export;
+
+        [UnityTest, Explicit("Run only in a dedicated native QA project.")]
+        public IEnumerator ReloadDuringNestedBlenderImportRetiresBothCopies()
+        {
+            string project = Path.GetDirectoryName(Application.dataPath);
+            if (
+                !string.Equals(
+                    Environment.GetEnvironmentVariable("UNITY_MCP_NATIVE_QA_PROJECT")?.Replace('\\', '/'),
+                    project.Replace('\\', '/'),
+                    StringComparison.Ordinal
+                )
+            )
+                Assert.Ignore("Requires a disposable QA project.");
+
+            string name = "reload_" + Guid.NewGuid().ToString("N");
+            var previousConsent = BlenderBridgeTool.ConsentGrantedOverride;
+            var previousEndpoint = BlenderBridgeTool.EndpointOverride;
+            var previousDiscovery = MCPServiceLocator.ToolDiscovery;
+            var ready = new ManualResetEventSlim();
+            release = new ManualResetEventSlim();
+            SessionState.SetString(Prefix + "domain", Domain);
+            SessionState.SetBool(Prefix + "clean", false);
+            AssemblyReloadEvents.beforeAssemblyReload += Resume;
+            LocalAssetCopy.BeforeSealForTests = path =>
+            {
+                copy = path;
+                ready.Set();
+                if (!release.Wait(60000))
+                    throw new TimeoutException();
+            };
+            try
+            {
+                using var peer = new BlenderCancellationTests.LoopbackAddon(name, false, false, false);
+                BlenderBridgeTool.ConsentGrantedOverride = () => true;
+                BlenderBridgeTool.EndpointOverride = () => peer.Endpoint;
+                MCPServiceLocator.Register<IToolDiscoveryService>(new BlenderCancellationTests.OwnedDiscovery());
+                peer.Release.Set();
+                var command = BlenderBridgeTool.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "import_model",
+                        ["format"] = "fbx",
+                        ["name"] = name,
+                        ["output_folder"] = "Assets/" + name,
+                        ["place_in_scene"] = false,
+                    }
+                );
+                var clock = Stopwatch.StartNew();
+                while (!ready.IsSet && !command.IsCompleted && clock.Elapsed.TotalSeconds < 30)
+                    yield return null;
+                Assert.IsTrue(ready.IsSet, "The nested importer must be holding its private copy.");
+                peer.AssertCompleted();
+                export = (string)peer.Request.Task.Result["params"]["filepath"];
+                staged = Directory.GetFiles("Assets/.BlenderBridge", Path.GetFileName(export), SearchOption.AllDirectories).Single();
+                Assert.IsTrue(File.Exists(copy) && File.Exists(export));
+                Assert.Greater(AssetDiskBudget.ReservedBytesForTests(project), 0);
+                SessionState.SetString(Prefix + "stage", staged);
+                SessionState.SetString(Prefix + "output", "Assets/" + name);
+            }
+            finally
+            {
+                BlenderBridgeTool.ConsentGrantedOverride = previousConsent;
+                BlenderBridgeTool.EndpointOverride = previousEndpoint;
+                MCPServiceLocator.Register<IToolDiscoveryService>(previousDiscovery);
+                if (string.IsNullOrEmpty(SessionState.GetString(Prefix + "stage", "")))
+                {
+                    AssemblyReloadEvents.beforeAssemblyReload -= Resume;
+                    LocalAssetCopy.BeforeSealForTests = null;
+                    Resume();
+                }
+            }
+            AssemblyReloadEvents.beforeAssemblyReload += Observe;
+            EditorUtility.RequestScriptReload();
+            yield return new WaitForDomainReload();
+            try
+            {
+                Assert.AreNotEqual(SessionState.GetString(Prefix + "domain", ""), Domain);
+                Assert.IsFalse(File.Exists(SessionState.GetString(Prefix + "stage", "")), "The outer Blender stage survived reload.");
+                Assert.IsFalse(Directory.Exists(SessionState.GetString(Prefix + "output", "")));
+                Assert.IsTrue(SessionState.GetBool(Prefix + "clean", false), "Both files and disk credit must be retired before the domain exits.");
+            }
+            finally
+            {
+                foreach (string key in new[] { "domain", "stage", "output" })
+                    SessionState.EraseString(Prefix + key);
+                SessionState.EraseBool(Prefix + "clean");
+            }
+        }
+
+        private static void Resume() => release?.Set();
+
+        private static void Observe()
+        {
+            SessionState.SetBool(
+                Prefix + "clean",
+                !File.Exists(copy)
+                    && !File.Exists(staged)
+                    && !File.Exists(export)
+                    && AssetDiskBudget.ReservedBytesForTests(Path.GetDirectoryName(Application.dataPath)) == 0
+            );
+        }
     }
 
     internal sealed class BlenderAssetCreationCancellationProcessor : AssetModificationProcessor
