@@ -242,7 +242,10 @@ namespace MCPForUnityTests.EditMode.Tools
                     }
                     var ambiguous = Create(suffix);
                     Assert.IsFalse(ambiguous.Value<bool>("success"));
-                    CollectionAssert.AreEquivalent(new[] { source, target }, ambiguous["candidates"].Values<string>().ToArray());
+                    CollectionAssert.AreEqual(
+                        new[] { source, target }.OrderBy(path => path, StringComparer.Ordinal).ToArray(),
+                        ambiguous["candidates"].Values<string>().ToArray()
+                    );
                     WithExpectedMissingRenderPipelineWarning(() =>
                     {
                         var created = Create(null);

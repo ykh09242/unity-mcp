@@ -29,5 +29,25 @@ def test_first_find_assets_hit_requires_a_unique_guard():
 
 def test_vfx_template_lookup_orders_candidates():
     source = (EDITOR / "Tools" / "Vfx" / "VfxGraphAssets.cs").read_text(encoding="utf-8-sig")
-    assert "files.Sort(StringComparer.Ordinal);" in source
-    assert ".ThenBy(path => path, StringComparer.Ordinal)" in source
+    # Shipped defaults use the package's declared folder and name precedence.
+    # Named selectors use a single sorted inventory of package and project paths.
+    inventory = source.split("private static string[] TemplatePaths()", 1)[1].split(
+        "private static", 1
+    )[0]
+    assert re.search(
+        r"PackageTemplates\(\)\s*\.Concat\(project\)\s*\.Distinct\(StringComparer\.Ordinal\)"
+        r"\s*\.OrderBy\((\w+)\s*=>\s*\1,\s*StringComparer\.Ordinal\)\s*\.ToArray\(\)",
+        inventory,
+    )
+    package_files = source.split("private static string[] FindContainedTemplateFiles(", 1)[1].split(
+        "private static", 1
+    )[0]
+    assert package_files.index("files.Sort(StringComparer.Ordinal);") < package_files.index(
+        "return files.ToArray();"
+    )
+    selection = source.split("private static string[] FindTemplates(", 1)[1].split(
+        "private static", 1
+    )[0]
+    assert "var shipped = PackageTemplates().ToArray();" in selection
+    assert "var paths = TemplatePaths();" in selection
+    assert "return exact;" in selection and "return possible;" in selection
