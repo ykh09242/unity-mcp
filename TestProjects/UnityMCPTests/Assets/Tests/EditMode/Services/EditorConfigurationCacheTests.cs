@@ -291,6 +291,7 @@ namespace MCPForUnityTests.Editor.Services
             finally
             {
                 scope.RestoreSessionTransportOverride();
+                scope.RestoreTransportOwner();
             }
 
             Assert.AreEqual(pinState == 2, SessionState.GetBool(key, false));

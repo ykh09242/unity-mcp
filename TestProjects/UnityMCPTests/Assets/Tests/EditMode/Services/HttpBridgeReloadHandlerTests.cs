@@ -45,7 +45,7 @@ namespace MCPForUnityTests.Editor.Services
             _fakeClient = new FakeTransportClient();
             _manager = new TransportManager();
             _manager.Configure(() => _fakeClient, () => _fakeClient);
-            MCPServiceLocator.Register(_manager);
+            UseTemporaryTransport(_manager);
 
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
             EditorConfigurationCache.Instance.Refresh();
@@ -62,8 +62,6 @@ namespace MCPForUnityTests.Editor.Services
             SessionState.SetString(HttpBridgeReloadHandler.ResumeStatusSessionKey, _savedResumeStatus);
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, _savedUseHttpTransport);
             EditorConfigurationCache.Instance.Refresh();
-            // Register retires the previous owner; a saved instance cannot be restored.
-            MCPServiceLocator.Register(new TransportManager());
         }
 
         private static bool ResumeFlagSet => SessionState.GetBool(HttpBridgeReloadHandler.ResumeSessionKey, false);
@@ -300,7 +298,7 @@ namespace MCPForUnityTests.Editor.Services
             var client = new ConnectingHttpClient();
             var manager = new TransportManager();
             manager.Configure(() => client, () => client);
-            MCPServiceLocator.Register(manager);
+            MCPServiceLocator.Register(WithFixtureStdio(manager));
             SynchronizationContext saved = SynchronizationContext.Current;
             SynchronizationContext.SetSynchronizationContext(null);
             try
@@ -309,7 +307,7 @@ namespace MCPForUnityTests.Editor.Services
                 Task resume = HttpBridgeReloadHandler.ResumeHttpWithRetriesAsync(new[] { TimeSpan.Zero }, () => false);
                 Assert.IsFalse(resume.IsCompleted);
                 if (replaceOwner)
-                    MCPServiceLocator.Register(new TransportManager());
+                    MCPServiceLocator.Register(WithFixtureStdio());
                 else
                     HttpBridgeReloadHandler.CancelPendingResume();
                 HttpBridgeReloadHandler.RecordResume(HttpEndpointUtility.ConnectionIdentity());

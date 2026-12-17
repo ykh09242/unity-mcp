@@ -47,7 +47,7 @@ namespace MCPForUnityTests.Editor.Services
                 entry.Equals(editorReadyCallback)
             );
 
-            foreach (string name in new[] { "_bridgeService", "_serverManagementService", "_transportManager" })
+            foreach (string name in new[] { "_bridgeService", "_serverManagementService" })
                 savedServices[name] = typeof(MCPServiceLocator).GetField(name, StaticFlags).GetValue(null);
             hadAutoStart = EditorPrefs.HasKey(EditorPrefKeys.AutoStartOnLoad);
             savedDestination = SessionState.GetString(HttpAutoStartHandler.DestinationKey, "");
@@ -73,7 +73,7 @@ namespace MCPForUnityTests.Editor.Services
             bridge = new FakeBridge();
             MCPServiceLocator.Register<IServerManagementService>(server);
             MCPServiceLocator.Register<IBridgeControlService>(bridge);
-            MCPServiceLocator.Register(new TransportManager());
+            UseTemporaryTransport();
         }
 
         [UnityTearDown]

@@ -1287,6 +1287,7 @@ namespace MCPForUnityTests.EditMode.Windows
         [UnityTest]
         public IEnumerator LocalConnectionBlockerFocusesItsFieldAndClearsAfterCorrection()
         {
+            using var transport = new MCPForUnityTests.Editor.TemporaryTransportScope();
             var fields = new[] { "_bridgeService", "_serverManagementService" };
             var previousServices = fields.ToDictionary(n => n, n => typeof(MCPServiceLocator).GetField(n, Static).GetValue(null));
             var keys = new[] { EditorPrefKeys.HttpBaseUrl, EditorPrefKeys.HttpTransportScope };

@@ -39,7 +39,7 @@ namespace MCPForUnityTests.Editor.Services
             _stdio = new ControlledClient();
             _manager = new TransportManager();
             _manager.Configure(() => _http, () => _stdio);
-            MCPServiceLocator.Register(_manager);
+            UseTemporaryTransport(_manager);
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
             EditorPrefs.SetString(EditorPrefKeys.HttpTransportScope, "local");
             EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:8080");
@@ -57,8 +57,6 @@ namespace MCPForUnityTests.Editor.Services
             _stdio.PendingStart?.TrySetResult(false);
             _stdio.PendingStop?.TrySetResult(true);
             _manager.StopAsync().GetAwaiter().GetResult();
-            // Register retires the previous owner; a saved instance cannot be restored.
-            MCPServiceLocator.Register(new TransportManager());
             foreach (var pref in _preferences)
                 if (pref.Value.exists)
                     EditorPrefs.SetString(pref.Key, pref.Value.value);
@@ -76,17 +74,20 @@ namespace MCPForUnityTests.Editor.Services
         [Test]
         public void CachedDefaultBridge_UsesReplacementOwnerAndRejectsRetiredRestoration()
         {
+            // A successful HTTP start explicitly closes even an unmanaged
+            // listener. Exercise the cached bridge through the fixture's stdio client.
+            EditorConfigurationCache.Instance.SetUseHttpTransport(false);
             // Given the cached default bridge while its original owner is active.
             IBridgeControlService previousBridge = MCPServiceLocator.Bridge;
             var bridge = new BridgeControlService();
             MCPServiceLocator.Register<IBridgeControlService>(bridge);
             var client = new ControlledClient();
             var replacement = new TransportManager();
-            replacement.Configure(() => client, () => new ControlledClient());
+            replacement.Configure(() => new ControlledClient(), () => client);
             try
             {
                 // When the locator transfers ownership to a replacement manager.
-                MCPServiceLocator.Register(replacement);
+                MCPServiceLocator.Register(WithFixtureStdio(replacement));
 
                 // Then the same bridge reaches that owner, and an invalid restoration leaves it usable.
                 Assert.AreSame(bridge, MCPServiceLocator.Bridge);
@@ -163,6 +164,7 @@ namespace MCPForUnityTests.Editor.Services
             _http.PendingStop = new TaskCompletionSource<bool>();
             Task<bool> pending = new BridgeControlService().StartAsync();
             Assert.IsFalse(pending.IsCompleted);
+            Assert.Throws<IgnoreException>(() => new EditorConfigurationCacheTests().ProtectPendingRecovery());
             EditorConfigurationCache.Instance.SetUseHttpTransport(true);
             EditorConfigurationCache.Instance.SetUseHttpTransport(false);
             _http.PendingStop.SetResult(true);

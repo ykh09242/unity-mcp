@@ -19,6 +19,7 @@ namespace MCPForUnityTests.Editor.Services
         [SetUp]
         public void TraceOwnedTest()
         {
+            TemporaryTransportTestBase.RequireIdleRecovery();
             if (Environment.GetEnvironmentVariable("UNITY_MCP_OWNED_TRANSPORT_TESTS") == "1")
                 UnityEngine.Debug.Log("Owned lifecycle test: " + TestContext.CurrentContext.Test.FullName);
         }
@@ -73,6 +74,126 @@ namespace MCPForUnityTests.Editor.Services
             {
                 DisposeCalls++;
                 State = TransportState.Disconnected(TransportName);
+            }
+        }
+
+        [TestCase("initScheduled")]
+        [TestCase("ensureUpdateHooked")]
+        public void PendingStdioStart_PreventsTransportOverrides(string signal)
+        {
+            var flag = typeof(MCPForUnity.Editor.Services.Transport.Transports.StdioBridgeHost).GetField(signal, BindingFlags.NonPublic | BindingFlags.Static);
+            var original = flag.GetValue(null);
+            try
+            {
+                flag.SetValue(null, true);
+                Assert.Throws<IgnoreException>(() => new EditorConfigurationCacheTests().ProtectPendingRecovery());
+                Assert.AreEqual(true, flag.GetValue(null));
+            }
+            finally
+            {
+                flag.SetValue(null, original);
+            }
+        }
+
+        [TestCase(typeof(HttpAutoStartHandler), "WaitForEditorReady")]
+        [TestCase(typeof(HttpBridgeReloadHandler), "ResumeTick")]
+        public void PendingTransportCallback_IsLeftArmed(Type handler, string method)
+        {
+            var tick = (UnityEditor.EditorApplication.CallbackFunction)
+                Delegate.CreateDelegate(
+                    typeof(UnityEditor.EditorApplication.CallbackFunction),
+                    handler.GetMethod(method, BindingFlags.NonPublic | BindingFlags.Static)
+                );
+            var owner = MCPServiceLocator.ExistingTransportManager;
+            UnityEditor.EditorApplication.update += tick;
+            try
+            {
+                var fixture = new EditorConfigurationCacheTests();
+                Assert.Throws<IgnoreException>(() => fixture.ProtectPendingRecovery());
+                Assert.AreSame(owner, MCPServiceLocator.ExistingTransportManager);
+                CollectionAssert.Contains(UnityEditor.EditorApplication.update.GetInvocationList(), tick);
+            }
+            finally
+            {
+                UnityEditor.EditorApplication.update -= tick;
+            }
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ConfigurationFixture_LeavesTheActiveClientRunning(bool http)
+        {
+            var field = typeof(MCPServiceLocator).GetField("_transportManager", BindingFlags.NonPublic | BindingFlags.Static);
+            object saved = field.GetValue(null);
+            using var owner = new TransportManager();
+            var client = new ControlledClient { State = TransportState.Connected("owned"), ClearStateOnStop = true };
+            owner.Configure(() => client, () => client);
+            var mode = http ? TransportMode.Http : TransportMode.Stdio;
+            field.SetValue(null, owner);
+            var fixture = new EditorConfigurationCacheTests();
+            try
+            {
+                var start = owner.StartAsync(mode);
+                if (!start.IsCompleted)
+                    client.Starts[0].SetResult(true);
+                Assert.IsTrue(start.IsCompleted && start.Result);
+                fixture.SuspendSessionTransportOverride();
+                fixture.SetUp();
+                try
+                {
+                    EditorConfigurationCache.Instance.SetUseHttpTransport(http);
+                    fixture.SetUseHttpTransport_UpdatesCacheAndEditorPrefs();
+                }
+                finally
+                {
+                    fixture.TearDown();
+                    fixture.RestoreSessionTransportOverride();
+                    fixture.RestoreTransportOwner();
+                }
+                Assert.AreSame(owner, MCPServiceLocator.ExistingTransportManager);
+                Assert.AreEqual(0, client.StopCalls);
+                Assert.IsTrue(owner.IsRunning(mode));
+            }
+            finally
+            {
+                field.SetValue(null, saved);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void WindowFixture_PreservesTheLiveTransportOwner(bool resident)
+        {
+            var field = typeof(MCPServiceLocator).GetField("_transportManager", BindingFlags.NonPublic | BindingFlags.Static);
+            object saved = field.GetValue(null);
+            using var original = resident ? new TransportManager() : null;
+            field.SetValue(null, original);
+            try
+            {
+                var fixture = new Windows.McpToolsSettingsStateTests();
+                for (int iteration = 0; iteration < 2; iteration++)
+                {
+                    fixture.SetUp();
+                    using var temporary = MCPServiceLocator.ExistingTransportManager;
+                    Assert.IsNotNull(temporary);
+                    Assert.AreNotSame(original, temporary);
+                    // Run fixture cleanup from the most derived type to its bases, as NUnit does.
+                    for (var type = fixture.GetType(); type != null; type = type.BaseType)
+                        foreach (var method in type.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Public))
+                            if (method.IsDefined(typeof(TearDownAttribute), false))
+                                method.Invoke(fixture, null);
+                    Assert.AreSame(original, MCPServiceLocator.ExistingTransportManager);
+                    if (original != null)
+                    {
+                        Assert.IsFalse(original.IsDisposed);
+                        original.Configure(() => new DisposableClient(), () => new DisposableClient());
+                    }
+                    Assert.IsTrue(temporary.IsDisposed);
+                }
+            }
+            finally
+            {
+                field.SetValue(null, saved);
             }
         }
 

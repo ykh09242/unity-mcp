@@ -16,7 +16,7 @@ using UnityEngine.UIElements;
 namespace MCPForUnityTests.EditMode.Windows
 {
     [Parallelizable(ParallelScope.None)]
-    public class McpToolsLayoutTests
+    public class McpToolsLayoutTests : MCPForUnityTests.Editor.TemporaryTransportTestBase
     {
         private sealed class EvidenceWindow : EditorWindow { }
 
@@ -26,15 +26,13 @@ namespace MCPForUnityTests.EditMode.Windows
             if (UnityEngine.SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
                 Assert.Ignore("A graphics-enabled Editor is required for real window evidence.");
             var discoveryField = typeof(MCPServiceLocator).GetField("_toolDiscoveryService", BindingFlags.Static | BindingFlags.NonPublic);
-            var transportField = typeof(MCPServiceLocator).GetField("_transportManager", BindingFlags.Static | BindingFlags.NonPublic);
-            object oldDiscovery = discoveryField.GetValue(null),
-                oldTransport = transportField.GetValue(null);
+            object oldDiscovery = discoveryField.GetValue(null);
             EvidenceWindow window = null;
             try
             {
                 var tools = new LayoutDiscovery();
                 MCPServiceLocator.Register<IToolDiscoveryService>(tools);
-                MCPServiceLocator.Register(new TransportManager());
+                UseTemporaryTransport();
                 window = ScriptableObject.CreateInstance<EvidenceWindow>();
                 window.titleContent = new GUIContent("Unity MCP Tools");
                 window.minSize = new Vector2(360, 420);
@@ -148,7 +146,6 @@ namespace MCPForUnityTests.EditMode.Windows
                 if (window != null)
                     window.Close();
                 discoveryField.SetValue(null, oldDiscovery);
-                transportField.SetValue(null, oldTransport);
             }
         }
 

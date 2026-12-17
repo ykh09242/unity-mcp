@@ -16,7 +16,7 @@ namespace MCPForUnityTests.EditMode.Windows
 {
     [TestFixture]
     [Parallelizable(ParallelScope.None)]
-    public class McpCatalogSearchTests
+    public class McpCatalogSearchTests : MCPForUnityTests.Editor.TemporaryTransportTestBase
     {
         private readonly Dictionary<string, object> previousServices = new();
         private readonly List<IDisposable> panels = new();
@@ -26,13 +26,13 @@ namespace MCPForUnityTests.EditMode.Windows
         [SetUp]
         public void SetUp()
         {
-            foreach (string fieldName in new[] { "_toolDiscoveryService", "_resourceDiscoveryService", "_transportManager" })
+            foreach (string fieldName in new[] { "_toolDiscoveryService", "_resourceDiscoveryService" })
                 previousServices[fieldName] = ServiceField(fieldName).GetValue(null);
             tools = new FakeToolDiscovery();
             resources = new FakeResourceDiscovery();
             MCPServiceLocator.Register<IToolDiscoveryService>(tools);
             MCPServiceLocator.Register<IResourceDiscoveryService>(resources);
-            MCPServiceLocator.Register(new TransportManager());
+            UseTemporaryTransport();
         }
 
         [TearDown]

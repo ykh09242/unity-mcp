@@ -25,7 +25,7 @@ namespace MCPForUnityTests.Editor.Windows
 {
     [TestFixture]
     [Parallelizable(ParallelScope.None)]
-    public class McpConnectionSectionInteractionTests
+    public class McpConnectionSectionInteractionTests : MCPForUnityTests.Editor.TemporaryTransportTestBase
     {
         private const BindingFlags InstanceFlags = BindingFlags.Instance | BindingFlags.NonPublic;
         private const BindingFlags StaticFlags = BindingFlags.Static | BindingFlags.NonPublic;
@@ -46,7 +46,7 @@ namespace MCPForUnityTests.Editor.Windows
         public void SetUp()
         {
             credentialScope = new RemoteKeyStorageTestScope();
-            foreach (string name in new[] { "_bridgeService", "_serverManagementService", "_transportManager" })
+            foreach (string name in new[] { "_bridgeService", "_serverManagementService" })
                 services[name] = typeof(MCPServiceLocator).GetField(name, StaticFlags).GetValue(null);
             foreach (string key in new[] { EditorPrefKeys.HttpBaseUrl, EditorPrefKeys.HttpRemoteBaseUrl, EditorPrefKeys.HttpTransportScope })
                 stringPrefs[key] = (EditorPrefs.HasKey(key), EditorPrefs.GetString(key));
@@ -76,7 +76,7 @@ namespace MCPForUnityTests.Editor.Windows
             server = new FakeServer();
             MCPServiceLocator.Register<IBridgeControlService>(bridge);
             MCPServiceLocator.Register<IServerManagementService>(server);
-            MCPServiceLocator.Register(new TransportManager());
+            UseTemporaryTransport();
             EditorConfigurationCache.Instance.UnpinStdioForSession();
             EditorConfigurationCache.Instance.SetUseHttpTransport(false);
             EditorConfigurationCache.Instance.SetHttpTransportScope("local");
@@ -492,8 +492,7 @@ namespace MCPForUnityTests.Editor.Windows
             Type protocol = typeof(McpConnectionSection).GetNestedType("TransportProtocol", BindingFlags.NonPublic);
             dropdown.SetValueWithoutNotify((Enum)Enum.Parse(protocol, "HTTPLocal"));
             var client = new RetiringHttpClient();
-            var manager = MCPServiceLocator.TransportManager;
-            manager.Configure(() => client, () => client);
+            var manager = InstallClients(client, client);
             MCPServiceLocator.Register<IBridgeControlService>(new BridgeControlService());
             try
             {
@@ -649,8 +648,7 @@ namespace MCPForUnityTests.Editor.Windows
             var stdio = new RetiringHttpClient();
             http.StopGate.SetResult(true);
             stdio.StopGate.SetResult(true);
-            var manager = MCPServiceLocator.TransportManager;
-            manager.Configure(() => http, () => stdio);
+            var manager = InstallClients(http, stdio);
             MCPServiceLocator.Register<IBridgeControlService>(new BridgeControlService());
             Assert.IsTrue(manager.StartAsync(TransportMode.Http).Result);
             var client = new MemoryClaudeDesktop();
@@ -700,6 +698,14 @@ namespace MCPForUnityTests.Editor.Windows
             }
         }
 
+        private static TransportManager InstallClients(RetiringHttpClient http, RetiringHttpClient stdio)
+        {
+            var manager = new TransportManager();
+            manager.Configure(() => http, () => stdio);
+            MCPServiceLocator.Register(WithFixtureStdio(manager));
+            return manager;
+        }
+
         private sealed class MemoryClaudeDesktop : ClaudeDesktopConfigurator
         {
             public override bool IsInstalled => true;
@@ -726,8 +732,7 @@ namespace MCPForUnityTests.Editor.Windows
             Get<EnumField>(section, "transportDropdown").SetValueWithoutNotify((Enum)Enum.Parse(protocol, protocolName));
             var client = new RetiringHttpClient();
             client.StopGate.SetResult(true);
-            var manager = MCPServiceLocator.TransportManager;
-            manager.Configure(() => client, () => client);
+            var manager = InstallClients(client, client);
             MCPServiceLocator.Register<IBridgeControlService>(new BridgeControlService());
             Assert.IsTrue(manager.StartAsync(TransportMode.Http).Result);
             client.DropConnection();

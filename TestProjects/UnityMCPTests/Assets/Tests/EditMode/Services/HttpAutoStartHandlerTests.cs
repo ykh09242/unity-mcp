@@ -44,7 +44,7 @@ namespace MCPForUnityTests.Editor.Services
             _fakeClient = new FakeTransportClient();
             var manager = new TransportManager();
             manager.Configure(() => _fakeClient, () => _fakeClient);
-            MCPServiceLocator.Register(manager);
+            UseTemporaryTransport(manager);
         }
 
         [TearDown]
@@ -58,8 +58,6 @@ namespace MCPForUnityTests.Editor.Services
             EditorPrefs.SetBool(EditorPrefKeys.AutoStartOnLoad, _savedAutoStart);
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, _savedUseHttpTransport);
             EditorConfigurationCache.Instance.Refresh();
-            // Register retires the previous owner; a saved instance cannot be restored.
-            MCPServiceLocator.Register(new TransportManager());
         }
 
         [TestCase(true)]

@@ -15,25 +15,22 @@ using UnityEngine.UIElements;
 namespace MCPForUnityTests.Editor.Windows
 {
     [Parallelizable(ParallelScope.None)]
-    public class McpToolsSettingsStateTests
+    public class McpToolsSettingsStateTests : MCPForUnityTests.Editor.TemporaryTransportTestBase
     {
         private object previousDiscovery;
-        private object previousTransport;
 
         [SetUp]
         public void SetUp()
         {
             previousDiscovery = ServiceField("_toolDiscoveryService").GetValue(null);
-            previousTransport = ServiceField("_transportManager").GetValue(null);
             MCPServiceLocator.Register<IToolDiscoveryService>(new EmptyDiscovery());
-            MCPServiceLocator.Register(new TransportManager());
+            UseTemporaryTransport();
         }
 
         [TearDown]
         public void TearDown()
         {
             ServiceField("_toolDiscoveryService").SetValue(null, previousDiscovery);
-            ServiceField("_transportManager").SetValue(null, previousTransport);
         }
 
         [Test]

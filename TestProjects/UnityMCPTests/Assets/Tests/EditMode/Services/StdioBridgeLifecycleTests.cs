@@ -1124,6 +1124,56 @@ namespace MCPForUnityTests.Editor.Services
             typeof(TransportCommandDispatcher).GetMethod("ProcessQueue", Static).Invoke(null, null);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TemporaryWindowTransport_LeavesExistingListenerAndConnectionAlive(bool readState)
+        {
+            AssertIdle();
+            string token = new string('b', 64);
+            try
+            {
+                StdioBridgeHost.StartOwned(0, token);
+                int port = StdioBridgeHost.GetCurrentPort();
+                using var peer = Connect(port, token);
+                var replacement = new BridgeConnectionIntentTests();
+                replacement.SuspendSessionTransportOverride();
+                replacement.SetUp();
+                try
+                {
+                    replacement.CachedDefaultBridge_UsesReplacementOwnerAndRejectsRetiredRestoration();
+                }
+                finally
+                {
+                    replacement.TearDown();
+                    replacement.RestoreSessionTransportOverride();
+                    replacement.RestoreTransportOwner();
+                }
+                var window = new Windows.McpToolsSettingsStateTests();
+                window.SetUp();
+                try
+                {
+                    var temporary = MCPServiceLocator.TransportManager;
+                    if (readState)
+                        temporary.GetState(TransportMode.Stdio);
+                    else
+                        Assert.IsTrue(temporary.StopAsync(TransportMode.Stdio).IsCompleted);
+                }
+                finally
+                {
+                    window.TearDown();
+                    window.RestoreTransportOwner();
+                }
+                Assert.IsTrue(StdioBridgeHost.IsRunning);
+                Assert.AreEqual(port, StdioBridgeHost.GetCurrentPort());
+                Send(peer.GetStream(), "ping");
+                Assert.AreEqual("pong", (string)ReadReply(peer.GetStream())["result"]?["message"]);
+            }
+            finally
+            {
+                StdioBridgeHost.Stop();
+            }
+        }
+
         private static void AssertIdle()
         {
             Assert.IsFalse(StdioBridgeHost.IsRunning, "Use an idle owned fixture; never replace an existing host.");

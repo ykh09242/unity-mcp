@@ -45,7 +45,7 @@ namespace MCPForUnityTests.Editor.Services
             client = new HeldClient();
             var manager = new TransportManager();
             manager.Configure(() => client, () => client);
-            MCPServiceLocator.Register(manager);
+            UseTemporaryTransport(manager);
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, false);
             EditorConfigurationCache.Instance.Refresh();
         }
@@ -57,8 +57,6 @@ namespace MCPForUnityTests.Editor.Services
                 return;
             StdioBridgeReloadHandler.CancelPendingResume();
             client.Completion.TrySetResult(false);
-            // Register retires the previous owner; a saved instance cannot be restored.
-            MCPServiceLocator.Register(new TransportManager());
             typeof(MCPForUnity.Editor.Services.Transport.Transports.StdioBridgeHost)
                 .GetField("explicitlyStopped", BindingFlags.NonPublic | BindingFlags.Static)
                 .SetValue(null, savedExplicitStop);
@@ -170,8 +168,8 @@ namespace MCPForUnityTests.Editor.Services
         public void DirectStopCancelsBackoffAndNextReload(string route)
         {
             const string stopKey = "MCPForUnity.StdioExplicitlyStopped";
-            if (route == "host" && StdioBridgeHost.IsRunning)
-                Assert.Ignore("Never stop an existing listener.");
+            if (route == "host" && (StdioBridgeHost.IsRunning || StdioStartPending))
+                Assert.Ignore("Never stop an existing listener, scheduled start or retry.");
             bool savedStop = SessionState.GetBool(stopKey, false);
             bool hadStop = savedStop == SessionState.GetBool(stopKey, true);
             try

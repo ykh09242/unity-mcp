@@ -27,7 +27,7 @@ using UnityEngine.UIElements;
 namespace MCPForUnityTests.EditMode.Windows
 {
     [Parallelizable(ParallelScope.None)]
-    public sealed class EditorCatalogLayoutTests
+    public sealed class EditorCatalogLayoutTests : MCPForUnityTests.Editor.TemporaryTransportTestBase
     {
         private const string BasePath = "Packages/com.ykh09242.unity-mcp/Editor/Windows/";
         private const BindingFlags PrivateStatic = BindingFlags.NonPublic | BindingFlags.Static;
@@ -96,7 +96,7 @@ namespace MCPForUnityTests.EditMode.Windows
             object originalSkin = skinIndex.GetValue(null);
             var storeField = typeof(SecureKeyStore).GetField("_current", PrivateStatic);
             var originalStore = storeField.GetValue(null);
-            string[] serviceFields = { "_toolDiscoveryService", "_resourceDiscoveryService", "_transportManager" };
+            string[] serviceFields = { "_toolDiscoveryService", "_resourceDiscoveryService" };
             var services = serviceFields.ToDictionary(name => name, name => typeof(MCPServiceLocator).GetField(name, PrivateStatic).GetValue(null));
             string directory = Path.GetFullPath(Path.Combine(Application.dataPath, "../Library/McpTestEvidence/catalog-" + Guid.NewGuid().ToString("N")));
             Directory.CreateDirectory(directory);
@@ -117,7 +117,7 @@ namespace MCPForUnityTests.EditMode.Windows
                     (IToolDiscoveryService)Activator.CreateInstance(typeof(McpToolsLayoutTests).GetNestedType("LayoutDiscovery", BindingFlags.NonPublic), true)
                 );
                 MCPServiceLocator.Register<IResourceDiscoveryService>(new ResourceCatalog());
-                MCPServiceLocator.Register(new TransportManager());
+                UseTemporaryTransport();
                 foreach (int skin in new[] { 1, 0 })
                 {
                     skinIndex.SetValue(null, skin);
