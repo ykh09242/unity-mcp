@@ -462,7 +462,7 @@ async def test_final_native_await_cannot_deliver_a_pre_policy_query(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("restore", [False, "row", "both", "before_poll", "before_start"])
+@pytest.mark.parametrize("restore", [False, "row", "both", "stop", "before_poll", "before_start"])
 async def test_delivery_fence_accepts_own_mutation_and_runtime_ingestion_once(
     tmp_path, monkeypatch, restore
 ):
@@ -482,11 +482,11 @@ async def test_delivery_fence_accepts_own_mutation_and_runtime_ingestion_once(
             result.update(events=[], next_offset=0, state="running")
         elif values["action"] == "runtime_read":
             reads += 1
-            if restore in ("row", "both"):
+            if restore in ("row", "both", "stop"):
                 assert workspace is not None
                 with workspace.store._connect(write=True) as db:
                     workspace._set(db, "policy", {"version": 1, "exclude": []})
-                    if restore == "both":
+                    if restore in ("both", "stop"):
                         workspace._set(db, "policy_expected", 1)
             result.update(
                 events=[
@@ -550,6 +550,8 @@ async def test_delivery_fence_accepts_own_mutation_and_runtime_ingestion_once(
             with pytest.raises(RevisionConflict):
                 if restore == "before_start":
                     await service.execute(ctx, "runtime_start", {})
+                elif restore == "stop":
+                    await service.execute(ctx, "runtime_stop", {"id": capture})
                 else:
                     await service.execute(ctx, "runtime_poll", {"id": capture})
             assert reads == (0 if restore in ("before_poll", "before_start") else 1)
@@ -1218,3 +1220,35 @@ async def test_live_status_reports_policy_lost_during_request(tmp_path, monkeypa
         assert status["policy_choice_required"] and not status["current"]
     finally:
         await service.aclose()
+
+
+def test_reconciliation_and_runtime_write_sites_keep_their_admission_proof():
+    """Classify direct calls and callables passed to the worker thread adapters."""
+    import ast
+    import inspect
+
+    from services.reference_graph import reconcile, runtime_service
+
+    for module, names, keyword in (
+        (reconcile, {"block_admission", "invalidate_ignore"}, "worker"),
+        (runtime_service, {"begin", "ingest"}, "expected"),
+    ):
+        tree = ast.parse(inspect.getsource(module))
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        covered = set()
+        for ref in ast.walk(tree):
+            if not isinstance(ref, ast.Attribute) or ref.attr not in names:
+                continue
+            covered.add(ref.attr)
+            call = parents[ref]
+            assert isinstance(call, ast.Call), (module, ref.lineno)
+            if ref.attr == "invalidate_ignore" and len(call.args) == 3:
+                # Request-time snapshot checks compare the exact prior proof,
+                # without taking ownership of the reconciliation lease.
+                assert [ast.unparse(a) for a in call.args[1:]] == ["known", "policy_version"]
+                continue
+            assert any(
+                arg.arg == keyword and not isinstance(arg.value, ast.Constant)
+                for arg in call.keywords
+            ), (module, ref.lineno, keyword)
+        assert covered == names
