@@ -7,7 +7,9 @@ commit flushes can overshoot between samples. Normal cache spilling stays enable
 
 from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from itertools import count
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -30,7 +32,20 @@ PROGRESS_INSTRUCTIONS: Final = 5000
 ARCHIVE_PENDING: Final = ".archive-pending.json"
 LIVE_PREFIX: Final = ".graph-live-"
 _process_token = uuid.uuid4().hex
-_directory_owners: dict[tuple[str, int], list] = {}
+_sequence = count(1)
+
+
+@dataclass
+class _Directory:
+    lock: object
+    manifest: Path
+    counts: dict[str, int] = field(default_factory=dict)
+    publishing: bool = False
+    batched: bool = False
+    dirty: bool = False
+
+
+_directory_owners: dict[tuple[str, int], _Directory] = {}
 # Allocations under the guard can collect another store and re-enter its finalizer.
 _directory_guard = threading.RLock()
 
@@ -113,6 +128,70 @@ def _reservation(capacity: int) -> int:
     return 6 * capacity + MIB
 
 
+# The process lock is still the authoritative maintenance barrier. Only a
+# complete manifest from a currently locked process can identify its live
+# scopes. Older peers have no manifest and continue to veto all reductions.
+def _scope_manifest(marker: Path) -> Path:
+    return marker.with_name(".graph-scopes-" + marker.name[len(LIVE_PREFIX) : -5] + ".json")
+
+
+def _slots(manifest):
+    return manifest, manifest.with_suffix(".alternate.json")
+
+
+def _publish_scopes(entry):
+    payload = json.dumps(
+        [next(_sequence), [_hash((name,)) for name in tuple(entry.counts)]], separators=(",", ":")
+    )
+    path = entry.manifest
+    temp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+    stream = temp.open("x", encoding="ascii")
+    try:
+        with stream:
+            stream.write(payload)
+        # Only one pressure reader can hold the ledger lock. If it
+        # still holds the primary file on Windows, publish in the other
+        # slot. Generations never reset while this process token lives.
+        for slot in _slots(path):
+            if entry.dirty:
+                return
+            try:
+                os.replace(temp, slot)
+                break
+            except PermissionError:
+                if slot != path:
+                    raise
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _peer_scopes(marker: Path) -> set[str]:
+    records = []
+    for slot in _slots(_scope_manifest(marker)):
+        _regular(slot)
+        try:
+            with slot.open("rb") as stream:
+                data = stream.read(1024 * 1024 + 1)
+        except FileNotFoundError:
+            continue
+        if len(data) > 1024 * 1024:
+            raise StorageBudgetError("Unknown graph scope inventory")
+        record = json.loads(data)
+        if not isinstance(record, list) or len(record) != 2 or type(record[0]) is not int:
+            raise StorageBudgetError("Unknown graph scope inventory")
+        records.append(record)
+    if not records:
+        raise StorageBudgetError("Unknown graph scope inventory")
+    _, names = max(records, key=lambda record: record[0])
+    if (
+        not isinstance(names, list)
+        or not names
+        or not all(isinstance(name, str) and re.fullmatch("[a-f0-9]{64}", name) for name in names)
+    ):
+        raise StorageBudgetError("Unknown graph scope inventory")
+    return set(names)
+
+
 def claim_directory(root: Path, owner: object) -> weakref.finalize:
     """Keep offline maintenance out while any local store can still access this root."""
     key = (os.path.normcase(str(root.resolve(strict=True))), os.getpid())
@@ -127,17 +206,25 @@ def claim_directory(root: Path, owner: object) -> weakref.finalize:
         with _directory_guard:
             entry = _directory_owners.get(key)
             if entry is None:
-                lock = file_lock(root / f"{LIVE_PREFIX}{os.getpid()}-{_process_token}.lock")
+                marker = root / f"{LIVE_PREFIX}{os.getpid()}-{_process_token}.lock"
+                lock = file_lock(marker)
                 lock.__enter__()
-                entry = [lock, 0, {}]
+                entry = _Directory(lock, _scope_manifest(marker))
                 _directory_owners[key] = entry
-            return _retain_owner(owner, key, entry)
+            first = owner.path.name not in entry.counts
+            release = _retain_owner(owner, key, entry)
+            if first:
+                try:
+                    _sync_claims(key, entry)
+                except BaseException:
+                    release()
+                    raise
+            return release
 
 
 def _retain_owner(owner, key, entry):
-    entry[1] += 1
     name = owner.path.name
-    entry[2][name] = entry[2].get(name, 0) + 1
+    entry.counts[name] = entry.counts.get(name, 0) + 1
     return weakref.finalize(owner, _release_directory, key, name)
 
 
@@ -150,21 +237,72 @@ class LiveScope:
         # The store already owns the directory lease. Share that exact lease
         # without opening files or waiting for the ledger on the event loop.
         key = store._directory_key
+        self._directory_key = key
         with _directory_guard:
             self.release = _retain_owner(self, key, _directory_owners[key])
+
+    @staticmethod
+    def release_all(scopes):
+        # Shutdown can retire many routes in one directory. Publish the
+        # remaining inventory only once per affected root.
+        with _directory_guard:
+            pending = {}
+            try:
+                for scope in scopes:
+                    if not scope.release.alive:
+                        continue
+                    key = scope._directory_key
+                    entry = _directory_owners[key]
+                    pending[key] = entry
+                    entry.batched = True
+                    scope.release()
+            finally:
+                for key, entry in pending.items():
+                    entry.batched = False
+                    if entry.dirty:
+                        _sync_release(key, entry)
+
+
+def _sync_claims(key, entry):
+    # Serializing the list can invoke another owner's GC finalizer on
+    # this same thread. Only the outermost caller may publish or unlock.
+    entry.dirty = True
+    if entry.publishing or entry.batched:
+        return
+    entry.publishing = True
+    try:
+        while entry.counts and entry.dirty:
+            entry.dirty = False
+            _publish_scopes(entry)
+    finally:
+        entry.publishing = False
+        if not entry.counts:
+            del _directory_owners[key]
+            try:
+                for slot in _slots(entry.manifest):
+                    try:
+                        slot.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            finally:
+                entry.lock.__exit__(None, None, None)
+
+
+def _sync_release(key, entry):
+    try:
+        _sync_claims(key, entry)
+    except OSError:
+        # Persistent I/O failure leaves a safe superset of live scopes.
+        entry.dirty = True
 
 
 def _release_directory(key: tuple[str, int], name: str) -> None:
     with _directory_guard:
         entry = _directory_owners[key]
-        entry[1] -= 1
-        entry[2][name] -= 1
-        if not entry[2][name]:
-            del entry[2][name]
-        if not entry[1]:
-            del _directory_owners[key]
-            # Keep the inode stable. Maintenance may already be probing it.
-            entry[0].__exit__(None, None, None)
+        entry.counts[name] -= 1
+        if not entry.counts[name]:
+            del entry.counts[name]
+            _sync_release(key, entry)
 
 
 class StorageBudget:
@@ -273,9 +411,9 @@ class StorageBudget:
     def _release_idle_headroom(self, db, needed):
         """Return unused write headroom, never the donor database or its evidence.
 
-        The ledger lock excludes new claimants. Older processes only claim the
-        directory, so any live foreign process prevents downsizing. Reactivation
-        must reserve the full write allowance again before opening a writer.
+        The ledger lock excludes new claimants. A live peer without a
+        readable scope list vetoes downsizing. Reactivation must reserve
+        the full write allowance again before opening a writer.
         """
         root = self.path.parent
         key = (os.path.normcase(str(root.resolve(strict=True))), os.getpid())
@@ -283,7 +421,8 @@ class StorageBudget:
         with _directory_guard:
             if key not in _directory_owners:
                 return 0
-            active = set(_directory_owners[key][2])
+            active = set(_directory_owners[key].counts)
+        foreign = set()
         try:
             for marker in root.iterdir():
                 if not marker.name.startswith(LIVE_PREFIX) or marker.name == own:
@@ -291,9 +430,12 @@ class StorageBudget:
                 if not re.fullmatch(r"\.graph-live-\d+-[a-f0-9]{32}\.lock", marker.name):
                     return 0
                 _regular(marker)
-                with file_lock(marker, wait=False):
-                    pass
-        except (StorageBudgetError, OSError):
+                try:
+                    with file_lock(marker, wait=False):
+                        pass
+                except BlockingIOError:
+                    foreign.update(_peer_scopes(marker))
+        except (OSError, ValueError, RecursionError):
             return 0
         released = 0
         candidates = db.execute(
@@ -304,6 +446,7 @@ class StorageBudget:
             if (
                 name == self.path.name
                 or name in active
+                or (foreign and _hash((name,)) in foreign)
                 or not re.fullmatch(r"[a-f0-9]{64}\.sqlite", name)
             ):
                 continue

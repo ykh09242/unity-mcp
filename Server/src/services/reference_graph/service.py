@@ -399,11 +399,15 @@ class ReferenceGraphService:
             else:
                 self._coordination[key] = (lock, users - 1)
 
+    @staticmethod
+    def _selector(user, instance):
+        return _hash((user, instance.rsplit("@", 1)[-1]))
+
     @contextmanager
     def _route(self, user: str, instance: str):
         # The transport accepts both Name@hash and hash. Keep the original selector
         # for native dispatch, but order replacement observations across both spellings.
-        key = _hash((user, instance.rsplit("@", 1)[-1]))
+        key = self._selector(user, instance)
         route = self._routes.setdefault(key, _Route())
         route.users += 1
         route.sequence += 1
@@ -547,7 +551,7 @@ class ReferenceGraphService:
             async with self.lock:
                 if self.closed:
                     raise RuntimeError("Reference graph service is stopping")
-                selector = _hash((user, instance.rsplit("@", 1)[-1]))
+                selector = self._selector(user, instance)
                 previous = self._live_scopes.get(selector)
                 if previous is not None and previous.scope != scope.key:
                     # Positive replacement of the same transport route, not an idle timeout.
@@ -560,7 +564,7 @@ class ReferenceGraphService:
                     if old_entry.workspace.store.scope.user_id == scope.user_id
                     and (
                         old_key != scope.key
-                        and old_entry.instance == instance
+                        and self._selector(user, old_entry.instance) == selector
                         or old_key == scope.key
                         and old_entry.instance != instance
                     )
@@ -973,11 +977,9 @@ class ReferenceGraphService:
 
     async def _close_owned(self) -> None:
         async with self.lock:
-            for live in self._live_scopes.values():
-                live.release()
-            self._live_scopes.clear()
-            for entry in list(self.entries.values()):
-                self._retire(entry)
+            for current in list(self.entries.values()):
+                self._retire(current)
+                del current
             for request in self._resolve_tasks:
                 if request is not asyncio.current_task() and not request.cancelling():
                     request.cancel()
@@ -987,6 +989,10 @@ class ReferenceGraphService:
             # gather may complete synchronously for done tasks (Python 3.14+).
             # Let their registry callbacks run before taking the next snapshot.
             await asyncio.sleep(0)
+        # Retain route claims until workspace cleanup has drained. Release
+        # their final references in one publication per state directory.
+        LiveScope.release_all(self._live_scopes.values())
+        self._live_scopes.clear()
 
     @staticmethod
     def _grant(

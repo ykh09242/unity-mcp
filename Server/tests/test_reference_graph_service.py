@@ -2555,18 +2555,21 @@ async def test_unwatched_first_request_releases_idle_entry_and_live_store_claim(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pinned", [False, True])
+@pytest.mark.parametrize("selector", ["one", "Name@one"])
 async def test_replacement_reuses_idle_capacity_but_preserves_live_donor(
-    setup, monkeypatch, pinned
+    setup, monkeypatch, pinned, selector
 ):
     from services.reference_graph.storage_budget import StorageBudgetError, MIB
 
     service, sender, ctx = setup
     monkeypatch.setenv("UNITY_MCP_REFERENCE_GRAPH_STORAGE_MAX_USER_BYTES", str(64 * MIB))
+    ctx.instance = selector
     try:
         if pinned:
             old, _ = await service.resolve(ctx, "status")
         else:
             await service.resolve(ctx, "status")
+        ctx.instance = "one"
         sender.identity = "replacement"
         if pinned:
             with pytest.raises(StorageBudgetError):
@@ -2610,3 +2613,24 @@ async def test_parked_live_editor_keeps_large_reservation_during_peer_admission(
     finally:
         await service.aclose()
     assert not service._live_scopes
+
+
+@pytest.mark.asyncio
+async def test_close_coalesces_inventory_writes_and_keeps_external_store(setup, monkeypatch):
+    from services.reference_graph import storage_budget
+
+    service, _, ctx = setup
+    held, _ = await service.resolve(ctx, "status")
+    for i in range(8):
+        await service.resolve(Context(service, f"peer{i}"), "status")
+    writes = []
+    original = storage_budget._publish_scopes
+
+    def observe(entry):
+        writes.append(len(entry.counts))
+        return original(entry)
+
+    monkeypatch.setattr(storage_budget, "_publish_scopes", observe)
+    await service.aclose()
+    assert held.workspace.store.status()["backend"] == "sqlite"
+    assert writes == [1]

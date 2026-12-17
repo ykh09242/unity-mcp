@@ -545,3 +545,150 @@ except StorageBudgetError:
     assert open_peer("retry") == 0
     recovered = GraphStore.open(tmp_path, GraphScope("owner", "first", "project"))
     assert recovered.query("owner")["edges"][0]["target"] == "target"
+
+
+def test_peer_keeps_only_its_own_write_allowance_under_pressure(tmp_path, monkeypatch):
+    import gc
+
+    monkeypatch.setenv(
+        "UNITY_MCP_REFERENCE_GRAPH_STORAGE_MAX_USER_BYTES", str(112 * storage_budget.MIB)
+    )
+    live = GraphStore.open(tmp_path, GraphScope("owner", "live", "project"))
+    live._budget.identify_project("project")
+    kept = storage_budget.LiveScope(live)
+    live_name, live_reserved = live.path.name, live._budget.reserved
+    donor = GraphStore.open(tmp_path, GraphScope("owner", "idle", "project"))
+    donor._budget.identify_project("project")
+    donor.put_declaration("saved", "owner", Edge("target", "manual"), expected_version=0)
+    name, original = donor.path.name, donor._budget.reserved
+    script = """
+import sys
+from pathlib import Path
+from services.reference_graph.store import GraphScope, GraphStore
+from services.reference_graph.storage_budget import StorageBudgetError
+try:
+    s=GraphStore.open(Path(sys.argv[1]), GraphScope("owner", "new", "project"))
+    s._budget.identify_project("project")
+except StorageBudgetError:
+    sys.exit(17)
+"""
+
+    def peer():
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", script, str(tmp_path)],
+            capture_output=True,
+            text=True,
+            timeout=watchdog_timeout(30),
+        )
+        assert result.returncode in (0, 17), result.stderr
+        return result.returncode
+
+    del live
+    gc.collect()
+    assert peer() == 17
+    del donor
+    gc.collect()
+    assert peer() == 0
+    with closing(sqlite3.connect(tmp_path / ".storage.sqlite")) as db:
+        reservations = dict(db.execute("SELECT name,reserved FROM scopes"))
+    assert reservations[live_name] == live_reserved
+    assert reservations[name] < original
+    kept.release()
+    reopened = GraphStore.open(tmp_path, GraphScope("owner", "idle", "project"))
+    assert reopened.query("owner")["edges"][0]["target"] == "target"
+
+
+def test_unknown_legacy_process_still_blocks_downgrade(tmp_path, monkeypatch):
+    import gc
+
+    monkeypatch.setenv(
+        "UNITY_MCP_REFERENCE_GRAPH_STORAGE_MAX_USER_BYTES", str(64 * storage_budget.MIB)
+    )
+    first = GraphStore.open(tmp_path, GraphScope("owner", "first", "project"))
+    first._budget.identify_project("project")
+    del first
+    gc.collect()
+    legacy = tmp_path / (".graph-live-8888-" + "a" * 32 + ".lock")
+    with storage_budget.file_lock(legacy):
+        with pytest.raises(StorageBudgetError):
+            GraphStore.open(tmp_path, GraphScope("owner", "new", "project"))
+    assert (
+        GraphStore.open(tmp_path, GraphScope("owner", "new", "project")).status()["backend"]
+        == "sqlite"
+    )
+
+
+@pytest.mark.parametrize("keep_third", [False, True])
+def test_last_release_reentered_while_serializing_same_root(tmp_path, monkeypatch, keep_third):
+    import gc
+    import weakref
+
+    first = GraphStore.open(tmp_path, GraphScope("owner", "a", "project"))
+    second = GraphStore.open(tmp_path, GraphScope("owner", "b", "project"))
+    third = GraphStore.open(tmp_path, GraphScope("owner", "c", "project")) if keep_third else None
+    (marker,) = tmp_path.glob(".graph-live-*.lock")
+    original = storage_budget._hash
+
+    def collect_during_hash(value):
+        monkeypatch.setattr(storage_budget, "_hash", original)
+        gc.collect()
+        return original(value)
+
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        second.cycle = second
+        reference = weakref.ref(second)
+        del second
+        monkeypatch.setattr(storage_budget, "_hash", collect_during_hash)
+        first._directory_owner()
+        assert reference() is None
+        if third is not None:
+            assert storage_budget._peer_scopes(marker) == {original((third.path.name,))}
+        else:
+            assert not storage_budget._scope_manifest(marker).exists()
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
+def test_scope_publication_retries_transient_sharing_conflict(tmp_path, monkeypatch):
+    live = GraphStore.open(tmp_path, GraphScope("owner", "first", "project"))
+    idle = GraphStore.open(tmp_path, GraphScope("owner", "second", "project"))
+    (marker,) = tmp_path.glob(".graph-live-*.lock")
+    original = os.replace
+    calls = []
+
+    def busy_once(src, dst):
+        calls.append(dst)
+        if len(calls) == 1:
+            raise PermissionError("Simulated concurrent reader")
+        original(src, dst)
+
+    monkeypatch.setattr(os, "replace", busy_once)
+    idle._directory_owner()
+    assert storage_budget._peer_scopes(marker) == {storage_budget._hash((live.path.name,))}
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_pressure_reader_keeps_old_inventory_open_through_release(tmp_path, monkeypatch):
+    live = GraphStore.open(tmp_path, GraphScope("owner", "first", "project"))
+    idle = GraphStore.open(tmp_path, GraphScope("owner", "second", "project"))
+    (marker,) = tmp_path.glob(".graph-live-*.lock")
+    path = storage_budget._scope_manifest(marker)
+    original = os.replace
+
+    def busy(src, dst):
+        if dst == path:
+            raise PermissionError("Reader holds this slot throughout the release")
+        original(src, dst)
+
+    with path.open("rb"), monkeypatch.context() as patch:
+        patch.setattr(os, "replace", busy)
+        idle._directory_owner()
+    assert storage_budget._peer_scopes(marker) == {storage_budget._hash((live.path.name,))}
+    reopened = GraphStore.open(tmp_path, GraphScope("owner", "second", "project"))
+    assert len(storage_budget._peer_scopes(marker)) == 2
+    reopened._directory_owner()
+    live._directory_owner()
+    assert not list(tmp_path.glob(".graph-scopes-*"))

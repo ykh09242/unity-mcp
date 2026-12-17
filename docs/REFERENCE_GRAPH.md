@@ -372,8 +372,10 @@ by the per-scope maximum, must allow at least 64 KiB.
 An active scope reserves six times its main capacity plus 1 MiB. The ledger
 accounts for another 33 MiB. When the byte budget would block admission,
 the server can reduce the write allowance for an idle scope of the same
-principal with a recorded project. This requires no live handle for that
-scope and no other live graph process in the directory. The new reservation
+principal with a recorded project. Every live server in the directory must
+agree that the scope is idle. Servers publish the hashes of active scopes
+under the directory lease. A missing or unreadable inventory, including
+an older server that publishes none, blocks reclamation. The new reservation
 covers all files, a second copy of the WAL for checkpoints and 1 MiB.
 No evidence is deleted. These scopes still count toward the scope limit
 (128 per principal by default). The `status` action reports the principal's
