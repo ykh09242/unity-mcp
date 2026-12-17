@@ -127,6 +127,8 @@ namespace MCPForUnity.Editor.Tools.Physics
                 if (option != null && option.Type != JTokenType.Null)
                     return new ErrorResponse($"'{field}' requires configure_joint after add_joint.");
             }
+            if (p.GetRaw("properties") is JToken input && input.Type != JTokenType.Null && input is not JObject)
+                return new ErrorResponse("'properties' must be an object.");
             var properties = p.GetRaw("properties") as JObject;
             var propertyChanges = PrepareProperties(jointComponentType, properties);
 
@@ -202,6 +204,13 @@ namespace MCPForUnity.Editor.Tools.Physics
 
                 return new ErrorResponse($"No joint found on '{go.name}'.");
             }
+            // Validate structured sections before any direct setters or Undo capture.
+            foreach (var section in new[] { "motor", "limits", "spring", "drive", "properties" })
+            {
+                var token = p.GetRaw(section);
+                if (token != null && token.Type != JTokenType.Null && token is not JObject)
+                    return new ErrorResponse($"'{section}' must be an object.");
+            }
 
             var changes = new List<Action>();
 
@@ -211,6 +220,8 @@ namespace MCPForUnity.Editor.Tools.Physics
             var motorToken = p.GetRaw("motor") as JObject;
             if (motorToken != null)
             {
+                if (!Only(motorToken, "targetVelocity", "force", "freeSpin"))
+                    return new ErrorResponse("Expected targetVelocity, force or freeSpin in motor.");
                 if (joint is HingeJoint hingeForMotor)
                 {
                     var motor = hingeForMotor.motor;
@@ -234,6 +245,8 @@ namespace MCPForUnity.Editor.Tools.Physics
             var limitsToken = p.GetRaw("limits") as JObject;
             if (limitsToken != null)
             {
+                if (!Only(limitsToken, "min", "max", "bounciness"))
+                    return new ErrorResponse("Expected min, max or bounciness in limits.");
                 if (joint is HingeJoint hingeForLimits)
                 {
                     var limits = hingeForLimits.limits;
@@ -257,6 +270,8 @@ namespace MCPForUnity.Editor.Tools.Physics
             var springToken = p.GetRaw("spring") as JObject;
             if (springToken != null)
             {
+                if (!Only(springToken, "spring", "damper", "targetPosition"))
+                    return new ErrorResponse("Expected spring, damper or targetPosition in spring.");
                 if (joint is HingeJoint hingeForSpring)
                 {
                     var spring = hingeForSpring.spring;
@@ -299,20 +314,25 @@ namespace MCPForUnity.Editor.Tools.Physics
             var driveToken = p.GetRaw("drive") as JObject;
             if (driveToken != null)
             {
-                if (joint is ConfigurableJoint configJoint)
+                if (joint is ConfigurableJoint)
                 {
-                    var xDriveToken = driveToken["xDrive"] as JObject;
-                    if (xDriveToken != null)
-                    {
-                        var xDrive = configJoint.xDrive;
-                        if (xDriveToken["positionSpring"] != null)
-                            xDrive.positionSpring = xDriveToken["positionSpring"].ReadScalar<float>();
-                        if (xDriveToken["positionDamper"] != null)
-                            xDrive.positionDamper = xDriveToken["positionDamper"].ReadScalar<float>();
-                        if (xDriveToken["maximumForce"] != null)
-                            xDrive.maximumForce = xDriveToken["maximumForce"].ReadScalar<float>();
-                        changes.Add(() => configJoint.xDrive = xDrive);
-                    }
+                    if (
+                        !Only(
+                            driveToken,
+                            nameof(ConfigurableJoint.xDrive),
+                            nameof(ConfigurableJoint.yDrive),
+                            nameof(ConfigurableJoint.zDrive),
+                            nameof(ConfigurableJoint.angularXDrive),
+                            nameof(ConfigurableJoint.angularYZDrive),
+                            nameof(ConfigurableJoint.slerpDrive)
+                        )
+                    )
+                        return new ErrorResponse("Expected one or more ConfigurableJoint drive names.");
+                    foreach (var section in driveToken.Properties())
+                        if (section.Value is not JObject settings || settings.Count == 0)
+                            return new ErrorResponse($"'{section.Name}' requires a nonempty drive object.");
+                    foreach (var change in PrepareProperties(joint.GetType(), driveToken))
+                        changes.Add(() => change(joint));
                     configured.Add("drive");
                 }
                 else
@@ -470,6 +490,14 @@ namespace MCPForUnity.Editor.Tools.Physics
             return null;
         }
 
+        private static bool Only(JObject section, params string[] allowed)
+        {
+            foreach (var field in section.Properties())
+                if (Array.IndexOf(allowed, field.Name) < 0)
+                    return false;
+            return section.Count > 0;
+        }
+
         private static List<Action<Component>> PrepareProperties(Type type, JObject properties)
         {
             var changes = new List<Action<Component>>();
@@ -478,40 +506,26 @@ namespace MCPForUnity.Editor.Tools.Physics
 
             foreach (var prop in properties.Properties())
             {
-                var propInfo = type.GetProperty(prop.Name, BindingFlags.Public | BindingFlags.Instance);
-                if (propInfo != null && propInfo.CanWrite)
-                {
-                    object value = ConvertValue(prop.Value, propInfo.PropertyType);
-                    changes.Add(component =>
-                    {
-                        try
-                        {
-                            propInfo.SetValue(component, value);
-                        }
-                        catch (Exception ex)
-                        {
-                            McpLog.Warn($"[JointOps] Failed to set property '{prop.Name}': {ex.Message}");
-                        }
-                    });
+                const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
+                var property = type.GetProperty(prop.Name, flags);
+                MemberInfo member = property != null && property.CanWrite ? (MemberInfo)property : type.GetField(prop.Name, flags);
+                // Unknown top-level direct keys have historically been ignored.
+                if (member == null)
                     continue;
-                }
-
-                var fieldInfo = type.GetField(prop.Name, BindingFlags.Public | BindingFlags.Instance);
-                if (fieldInfo != null)
+                Type valueType = member is PropertyInfo writable ? writable.PropertyType : ((FieldInfo)member).FieldType;
+                JToken input = prop.Value;
+                bool patch = PropertyConversion.IsPatch(input, valueType);
+                // Validate every field, including nested keys, before AddComponent or the
+                // first setter. Overlay patches on Unity defaults and preceding sections.
+                object prepared = patch ? PropertyConversion.PrepareValue(input, valueType) : ConvertValue(input, valueType);
+                changes.Add(component =>
                 {
-                    object value = ConvertValue(prop.Value, fieldInfo.FieldType);
-                    changes.Add(component =>
-                    {
-                        try
-                        {
-                            fieldInfo.SetValue(component, value);
-                        }
-                        catch (Exception ex)
-                        {
-                            McpLog.Warn($"[JointOps] Failed to set field '{prop.Name}': {ex.Message}");
-                        }
-                    });
-                }
+                    object value = patch ? PropertyConversion.MemberValue(component, member, input, prepared, component) : prepared;
+                    if (member is PropertyInfo propertyInfo)
+                        propertyInfo.SetValue(component, value);
+                    else
+                        ((FieldInfo)member).SetValue(component, value);
+                });
             }
             return changes;
         }

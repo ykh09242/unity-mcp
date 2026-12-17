@@ -171,6 +171,94 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(go));
         }
 
+        [TestCase("{properties:{spring:{damper:5}}}")]
+        [TestCase("{spring:{damper:5}}")]
+        public void JointPartialSpringPreservesOmittedValues(string options)
+        {
+            var go = Body();
+            var joint = go.AddComponent<HingeJoint>();
+            joint.spring = new JointSpring
+            {
+                spring = 100,
+                damper = 1,
+                targetPosition = 30,
+            };
+            var response = Send(go, "configure_joint", JObject.Parse(options));
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(5, joint.spring.damper);
+            Assert.AreEqual(100, joint.spring.spring);
+            Assert.AreEqual(30, joint.spring.targetPosition);
+        }
+
+        [Test]
+        public void JointDriveUpdatesEachRequestedAxisWithoutResettingOtherMembers()
+        {
+            var go = Body();
+            var joint = go.AddComponent<ConfigurableJoint>();
+            joint.yDrive = new JointDrive
+            {
+                positionSpring = 12,
+                positionDamper = 2,
+                maximumForce = 40,
+            };
+            joint.zDrive = joint.yDrive;
+            var response = Send(
+                go,
+                "configure_joint",
+                JObject.Parse("{drive:{xDrive:{positionSpring:3},yDrive:{positionSpring:8}},properties:{zDrive:{positionDamper:7}}}")
+            );
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(3, joint.xDrive.positionSpring);
+            Assert.AreEqual(8, joint.yDrive.positionSpring);
+            Assert.AreEqual(2, joint.yDrive.positionDamper);
+            Assert.AreEqual(40, joint.zDrive.maximumForce);
+            Assert.AreEqual(7, joint.zDrive.positionDamper);
+        }
+
+        [Test]
+        public void Joint2DMotorPatchPreservesTorque()
+        {
+            var go = Body(true);
+            var joint = go.AddComponent<HingeJoint2D>();
+            joint.motor = new JointMotor2D { motorSpeed = 12, maxMotorTorque = 30 };
+            var response = Send(go, "configure_joint", JObject.Parse("{properties:{motor:{motorSpeed:8}}}"));
+            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            Assert.AreEqual(8, joint.motor.motorSpeed);
+            Assert.AreEqual(30, joint.motor.maxMotorTorque);
+        }
+
+        [Test]
+        public void DirectPatchUsesDefaultsAndEarlierSection()
+        {
+            var go = Body();
+            var defaultForce = Body().AddComponent<ConfigurableJoint>().xDrive.maximumForce;
+            var result = Send(go, "add_joint", JObject.Parse("{joint_type:'configurable',properties:{xDrive:{positionSpring:2}}}"));
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            var joint = go.GetComponent<ConfigurableJoint>();
+            Assert.AreEqual(defaultForce, joint.xDrive.maximumForce);
+            var update = Send(go, "configure_joint", JObject.Parse("{drive:{xDrive:{positionSpring:9}},properties:{xDrive:{positionDamper:7}}}"));
+            Assert.IsTrue(update.Value<bool>("success"), update.ToString());
+            Assert.AreEqual(9, joint.xDrive.positionSpring);
+            Assert.AreEqual(7, joint.xDrive.positionDamper);
+        }
+
+        [TestCase("add_joint")]
+        [TestCase("configure_joint")]
+        public void InvalidNestedMemberIsRejectedBeforeMutation(string action)
+        {
+            var go = Body();
+            var joint = action == "configure_joint" ? go.AddComponent<HingeJoint>() : null;
+            var options = JObject.Parse("{joint_type:'hinge',properties:{spring:{dampre:7}}}");
+            if (joint != null)
+                options["motor"] = JObject.Parse("{force:4}");
+            LogAssert.Expect(LogType.Error, new Regex("\\[ManagePhysics\\] Action '" + action + "' failed:"));
+            Assert.IsFalse(Send(go, action, options).Value<bool>("success"));
+            if (joint != null)
+                Assert.IsFalse(joint.useMotor);
+            else
+                Assert.IsNull(go.GetComponent<Joint>());
+        }
+
         [TestCase("limits")]
         [TestCase("drive")]
         [TestCase("properties")]
