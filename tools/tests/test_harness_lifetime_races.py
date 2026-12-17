@@ -234,3 +234,47 @@ def test_failed_docker_relaunch_retains_pending_replacement_and_scene(sandbox, m
     assert receipt["ownership_confirmed"] is False
     assert Path(receipt["status_dir"]).is_dir() and state["scene"].is_file()
     assert all(call[-1] == owned_id for call in calls if call[:3] == ["docker", "rm", "-f"])
+
+
+@pytest.mark.parametrize("next_run", ["stop", "retain", "dead", "unknown"])
+def test_independent_resident_receipts_survive_a_second_run(sandbox, monkeypatch, next_run):
+    # A reports directory can outlive several independently owned registries.
+    registries = []
+    stopped = []
+
+    def launch(_editor, _project, status, *_):
+        registries.append(status)
+        return lh.Handle(pid=len(registries))
+
+    def alive(handle):
+        if handle.pid in stopped:
+            return False
+        if handle.pid == 2 and next_run == "unknown":
+            raise OSError("unavailable")
+        return handle.pid == 1 or next_run != "dead"
+
+    launcher = SimpleNamespace(
+        resolve_editor=lambda *_: lh.EditorSpec("owned-fake", "6000"),
+        launch=launch,
+        teardown=lambda handle: stopped.append(handle.pid),
+        is_alive=alive,
+        tail_log=lambda *_: "",
+    )
+    monkeypatch.setattr(lh, "make_launcher", lambda _: launcher)
+    assert lh.main([*sandbox.argv, "--keep-alive"]) == 0
+    first = (sandbox.reports / "reuse.json").read_bytes()
+    result = lh.main(sandbox.argv if next_run == "stop" else [*sandbox.argv, "--keep-alive"])
+    assert result == (2 if next_run in ("dead", "unknown") else 0)
+    assert stopped == ([2] if next_run == "stop" else [])
+    assert registries[0].is_dir()
+    assert (sandbox.reports / f"reuse-{registries[0].name}.json").read_bytes() == first
+    retained = next_run in ("retain", "unknown")
+    assert registries[1].is_dir() is retained
+    assert (sandbox.reports / f"reuse-{registries[1].name}.json").exists() is retained
+    alias = sandbox.reports / "reuse.json"
+    if retained:
+        assert json.loads(alias.read_bytes())["status_dir"] == str(registries[1])
+    else:
+        assert not alias.exists()
+    failures = ET.parse(sandbox.reports / "junit-all.xml").findall(".//failure")
+    assert bool(failures) == (next_run in ("dead", "unknown"))

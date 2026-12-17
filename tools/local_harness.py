@@ -907,6 +907,11 @@ class LocalLauncher:
         argv = self.warmup_argv(editor, project_path, log_path)
         proc = subprocess.Popen(argv)
         self.args._warmup_handle = Handle(proc=proc, log_path=str(log_path), pid=proc.pid)
+        # Popen itself can return after the watchdog saw an empty acquisition.
+        # Leave the handle published for the acquisition handoff and cleanup.
+        expired = getattr(self.args, "_execution_expired", None)
+        if expired is not None and expired.is_set():
+            return -1
         try:
             result = proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
@@ -1152,6 +1157,12 @@ class DockerLauncher:
     def is_alive(self, handle: Handle) -> bool:
         if handle.container not in self._owned_containers:
             return self.pending_handle is not None and handle is self.pending_handle
+        # An ambiguous inspect cannot authorize cleanup.
+        return self.resident_running(handle) is not False
+
+    def resident_running(self, handle: Handle) -> bool | None:
+        if handle.container not in self._owned_containers:
+            return None
         try:
             out = _run_docker(
                 ["docker", "inspect", "-f", "{{.State.Status}}", handle.container],
@@ -1160,10 +1171,15 @@ class DockerLauncher:
                 capture_output=True,
                 check=False,
             )
-            # An inspect failure cannot prove the owned process stopped.
-            return out.returncode != 0 or out.stdout.strip() not in ("exited", "dead")
+            if out.returncode == 0:
+                state = out.stdout.strip()
+                if state == "running":
+                    return True
+                if state in ("exited", "dead"):
+                    return False
         except (OSError, subprocess.TimeoutExpired):
-            return True
+            pass
+        return None
 
     def tail_log(self, handle: Handle, n: int) -> str:
         container = handle.container
@@ -2329,6 +2345,10 @@ def _main(argv: list[str] | None = None) -> int:
                 return 2
             base.mkdir(parents=True, exist_ok=True)
         status_dir = Path(tempfile.mkdtemp(prefix="unity-mcp-harness-", dir=base))
+    # The compatibility alias is shared by successive runs. The owned
+    # registry's unique name remains the stable recovery address.
+    run_receipt = reports_dir / f"reuse-{status_dir.name}.json"
+    latest_receipt = reports_dir / "reuse.json"
     args._owned_status_dir = status_dir if owns_status_dir else None
 
     launcher = make_launcher(args)
@@ -2368,6 +2388,7 @@ def _main(argv: list[str] | None = None) -> int:
     lifecycle_lock = threading.Lock()
     _watchdog_stop = threading.Event()
     _watchdog_expired = threading.Event()
+    args._execution_expired = _watchdog_expired
     _cleanup_done = threading.Event()
     execution_finished = False
     acquisitions = 0
@@ -2379,6 +2400,8 @@ def _main(argv: list[str] | None = None) -> int:
     cleanup_snapshot: tuple[int, tuple[int, ...]] | None = None
     cleanup_result: bool | None = None
     confirmed_stopped: list[Handle] = []
+    published_receipts: set[str] = set()
+    recovery_copies: list[Path] = []
     summary_exit_code: int | None = None
 
     def require_execution_locked() -> None:
@@ -2435,7 +2458,9 @@ def _main(argv: list[str] | None = None) -> int:
                         )
                         publication = reports_dir / f"reuse-{status_dir.name}-{generation}.json"
                         publication.write_text(receipt, encoding="utf-8")
-                        (reports_dir / "reuse.json").write_text(receipt, encoding="utf-8")
+                        recovery_copies.append(publication)
+                        latest_receipt.write_text(receipt, encoding="utf-8")
+                        published_receipts.add(receipt)
             finally:
                 with lifecycle_lock:
                     acquisitions -= 1
@@ -2481,7 +2506,7 @@ def _main(argv: list[str] | None = None) -> int:
                 try:
                     if (resources or in_flight) and owns_status_dir:
                         reports_dir.mkdir(parents=True, exist_ok=True)
-                        (reports_dir / "reuse.json").write_text(
+                        receipt = (
                             json.dumps(
                                 {
                                     "project_path": str(project_path),
@@ -2503,9 +2528,12 @@ def _main(argv: list[str] | None = None) -> int:
                                 },
                                 indent=2,
                             )
-                            + "\n",
-                            encoding="utf-8",
+                            + "\n"
                         )
+                        if primary is not None:
+                            run_receipt.write_text(receipt, encoding="utf-8")
+                        latest_receipt.write_text(receipt, encoding="utf-8")
+                        published_receipts.add(receipt)
                 except OSError as error:
                     # Evidence I/O must not strand an owned Editor.
                     _cleanup_warning(
@@ -2531,7 +2559,23 @@ def _main(argv: list[str] | None = None) -> int:
                         stopped = successful = False
                         continue
                     if not should_stop:
-                        stopped = False
+                        # A keep-alive handoff is successful only for a live
+                        # resident. Never stop it or discard uncertain evidence.
+                        if not owns_status_dir or in_flight or remaining_cleanup() <= 0:
+                            stopped = False
+                            successful = successful and not owns_status_dir
+                            continue
+                        try:
+                            running = getattr(launcher, "resident_running", launcher.is_alive)(
+                                candidate
+                            )
+                        except Exception as error:
+                            _cleanup_warning(
+                                f"::error:: Could not confirm resident Editor: {error}"
+                            )
+                            running = None
+                        stopped = stopped and running is False
+                        successful = successful and running is True
                         continue
                     try:
                         launcher.teardown(candidate)
@@ -2561,13 +2605,22 @@ def _main(argv: list[str] | None = None) -> int:
                 if not stopped:
                     if owns_status_dir:
                         print(
-                            f"== retained Editor registry: {status_dir}; reuse handle: {reports_dir / 'reuse.json'} =="
+                            f"== retained Editor registry: {status_dir}; reuse handle: {run_receipt if primary is not None else latest_receipt} =="
                         )
                     return successful
-                if (resources or in_flight) and owns_status_dir and not receipt_failed:
+                if owns_status_dir and (resources or published_receipts or recovery_copies):
                     try:
-                        (reports_dir / "reuse.json").unlink(missing_ok=True)
-                    except OSError as error:
+                        # No acquisition can still publish after this generation's
+                        # confirmed stop. Retire only this run's known copies.
+                        for owned_receipt in [run_receipt, *recovery_copies]:
+                            owned_receipt.unlink(missing_ok=True)
+                        if (
+                            not receipt_failed
+                            and latest_receipt.exists()
+                            and latest_receipt.read_text(encoding="utf-8") in published_receipts
+                        ):
+                            latest_receipt.unlink(missing_ok=True)
+                    except (OSError, UnicodeError) as error:
                         print(
                             f"::error:: Could not retire Editor recovery details: {error}",
                             flush=True,
@@ -2828,22 +2881,29 @@ def _main(argv: list[str] | None = None) -> int:
             cleanup_report_failed = False
             cleanup_outcome = None
             if (
-                (handle is not None and owns_editor)
+                (handle is not None and owns_status_dir)
                 or getattr(args, "_warmup_handle", None)
                 or getattr(launcher, "pending_handle", None)
             ):
+                cleanup_detail = (
+                    "Resident Editor handoff has not been confirmed"
+                    if args.keep_alive
+                    else "Owned Editor exit has not been confirmed"
+                )
                 cleanup_outcome = LegOutcome(
                     "cleanup",
                     "error",
                     blocking=True,
-                    detail="Owned Editor exit has not been confirmed",
+                    detail=cleanup_detail,
                     exit_code=2,
                     junit_suite=JUnitSuite(
                         name="cleanup",
                         cases=[
                             JUnitCase(
-                                name="cleanup.editor_exit",
-                                failure="Owned Editor exit has not been confirmed",
+                                name="cleanup.editor_handoff"
+                                if args.keep_alive
+                                else "cleanup.editor_exit",
+                                failure=cleanup_detail,
                             )
                         ],
                     ),
@@ -2860,7 +2920,11 @@ def _main(argv: list[str] | None = None) -> int:
             if cleanup_outcome is not None:
                 if cleaned:
                     cleanup_outcome.status = "pass"
-                    cleanup_outcome.detail = "Owned Editor exit confirmed"
+                    cleanup_outcome.detail = (
+                        "Resident Editor handoff confirmed"
+                        if args.keep_alive
+                        else "Owned Editor exit confirmed"
+                    )
                     cleanup_outcome.exit_code = 0
                     # Cleanup is a lifecycle gate, not another executed test.
                     cleanup_outcome.junit_suite.cases.clear()

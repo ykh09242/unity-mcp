@@ -15,7 +15,8 @@ import local_harness as lh
 
 
 @pytest.mark.parametrize(
-    "phase,held_wait", [("warmup", False), ("warmup", True), ("resident", False)]
+    "phase,held_wait",
+    [("warmup", False), ("warmup", True), ("resident", False), ("delayed_spawn", False)],
 )
 def test_watchdog_stops_published_owned_editor_before_acquisition_finishes(
     tmp_path, monkeypatch, phase, held_wait
@@ -84,7 +85,15 @@ def test_watchdog_stops_published_owned_editor_before_acquisition_finishes(
         exits.append((code, time.monotonic() - start))
         hard_exit.set()
 
-    monkeypatch.setattr(lh.subprocess, "Popen", lambda *_a, **_kw: child)
+    def start_child(*_args, **_kwargs):
+        if phase == "delayed_spawn":
+            entered.set()
+            while not (reports / "reuse.json").is_file():
+                if hard_exit.wait(0.001):
+                    raise TimeoutError("first cleanup publication missing")
+        return child
+
+    monkeypatch.setattr(lh.subprocess, "Popen", start_child)
     monkeypatch.setattr(lh, "make_launcher", make_launcher)
     monkeypatch.setattr(
         lh,
@@ -167,8 +176,12 @@ def test_watchdog_stops_published_owned_editor_before_acquisition_finishes(
             assert receipt["pid"] == child.pid and receipt["ownership_confirmed"] is True
             assert receipt["acquisition_in_flight"] is True
             assert Path(receipt["status_dir"]).is_dir()
+            owned = reports / f"reuse-{Path(receipt['status_dir']).name}.json"
+            assert json.loads(owned.read_bytes()) == receipt
         release_wait.set()
         assert main_done.wait(1)
+        if phase == "delayed_spawn" and hard_exit.is_set() and not stopped.is_set():
+            stopped.set()
     finally:
         # Release only the owned fake, including the failing-baseline path.
         release_wait.set()
@@ -178,3 +191,4 @@ def test_watchdog_stops_published_owned_editor_before_acquisition_finishes(
                 thread.join(2)
     assert not errors and state["result"] == 2
     assert not any(thread.is_alive() for thread in threads)
+    assert not list(reports.glob("reuse*.json"))

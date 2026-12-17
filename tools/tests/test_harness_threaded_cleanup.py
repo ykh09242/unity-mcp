@@ -199,6 +199,7 @@ def test_real_watchdog_hands_off_latest_generation_with_one_cleanup_deadline(
     if mode == "owned":
         assert state["stops"] == 1 and not state["alive"]
         assert not state["status"].exists()
+        assert not list(report_dir.glob(f"reuse-{state['status'].name}*.json"))
     else:
         assert state["status"].is_dir()
         receipt = json.loads((report_dir / "reuse.json").read_text())
