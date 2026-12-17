@@ -7,6 +7,8 @@ namespace MCPForUnityTests.Editor.Tools
     {
         public int backing = 2;
         public bool failRestore;
+        public UnityEngine.Object reference;
+        public ExposedReference<UnityEngine.Object> exposed;
 
         public int Value
         {

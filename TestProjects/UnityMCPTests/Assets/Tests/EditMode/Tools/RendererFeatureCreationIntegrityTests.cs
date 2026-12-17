@@ -178,6 +178,58 @@ namespace MCPForUnityTests.EditMode.Tools
             );
         }
 
+        [TestCase("sameFile")]
+        [TestCase("separateFile")]
+        [TestCase("pendingSave")]
+        public void RemovingOwnerSlotKeepsFeatureUsedByOtherAsset(string storage)
+        {
+            var add = new JObject
+            {
+                ["action"] = "feature_add",
+                ["type"] = featureType,
+                ["name"] = "Shared",
+            };
+            Assert.IsTrue(JObject.FromObject(ManageGraphics.HandleCommand(add)).Value<bool>("success"));
+            var feature = AssetDatabase.LoadAllAssetsAtPath(rendererPath).Single(item => item.name == "Shared");
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(feature, out string guid, out long id));
+            var holder = ScriptableObject.CreateInstance<MCPForUnityTests.Editor.Tools.VerificationAsset>();
+            try
+            {
+                holder.reference = feature;
+                string path = storage == "sameFile" ? rendererPath : assetRoot + "/Other.asset";
+                if (storage == "sameFile")
+                    AssetDatabase.AddObjectToAsset(holder, renderer);
+                else if (storage == "separateFile")
+                    AssetDatabase.CreateAsset(holder, path);
+                EditorUtility.SetDirty(holder);
+                if (storage == "pendingSave")
+                    Assert.IsFalse(EditorUtility.IsPersistent(holder));
+                else
+                    AssetDatabase.SaveAssetIfDirty(holder);
+                var remove = new JObject { ["action"] = "feature_remove", ["name"] = "Shared" };
+                var response = JObject.FromObject(ManageGraphics.HandleCommand(remove));
+                Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+                using (var updated = new SerializedObject(renderer))
+                    Assert.Zero(updated.FindProperty("m_RendererFeatures").arraySize);
+                if (storage == "pendingSave")
+                {
+                    Assert.IsTrue(holder.reference != null);
+                    AssetDatabase.CreateAsset(holder, path);
+                }
+                AssetDatabase.ImportAsset(rendererPath, ImportAssetOptions.ForceSynchronousImport);
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                var saved = AssetDatabase.LoadAllAssetsAtPath(path).OfType<MCPForUnityTests.Editor.Tools.VerificationAsset>().Single().reference;
+                Assert.IsTrue(saved != null);
+                Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(saved, out string kept, out long keptId));
+                Assert.AreEqual((guid, id), (kept, keptId));
+            }
+            finally
+            {
+                if (holder != null && !EditorUtility.IsPersistent(holder))
+                    UnityEngine.Object.DestroyImmediate(holder);
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void RemovingOwnerSlotKeepsSavedRendererReference(bool dirtyPeer)

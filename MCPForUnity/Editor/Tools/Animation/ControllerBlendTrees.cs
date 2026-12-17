@@ -30,26 +30,15 @@ namespace MCPForUnity.Editor.Tools.Animation
             {
                 if (removing.Contains(item))
                     return;
-                if (item is AnimatorController || item is ScriptableObject)
+                if (item is AnimationClip clip)
                 {
-                    using var serialized = new SerializedObject(item);
-                    using var property = serialized.GetIterator();
-                    int visits = 0;
-                    bool children = true;
-                    while (property.Next(children))
-                    {
-                        // Do not follow object references or cycle indefinitely in
-                        // polymorphic data. Keep uncertain candidates on exhaustion.
-                        if (++visits > 65536)
-                        {
-                            removing.RemoveWhere(candidate => candidate is BlendTree || candidate is StateMachineBehaviour);
-                            return;
-                        }
-                        children = property.propertyType == SerializedPropertyType.Generic || property.propertyType == SerializedPropertyType.ManagedReference;
-                        if (property.propertyType != SerializedPropertyType.ObjectReference)
-                            continue;
-                        Preserve(property.objectReferenceValue);
-                    }
+                    SubAssetReferences.VisitClip(clip, Preserve);
+                    return;
+                }
+                if ((item is AnimatorController || item is ScriptableObject) && !SubAssetReferences.Visit(item, Preserve))
+                {
+                    removing.RemoveWhere(candidate => candidate is BlendTree || candidate is StateMachineBehaviour);
+                    return;
                 }
                 if (item is AnimatorStateMachine machine)
                     foreach (var behaviour in machine.behaviours)
@@ -74,12 +63,11 @@ namespace MCPForUnity.Editor.Tools.Animation
                 Inspect(other);
             if (!CandidatesRemain())
                 return;
-            foreach (var item in AssetDatabase.LoadAllAssetsAtPath(owner).OfType<ScriptableObject>())
+            foreach (var item in AssetDatabase.LoadAllAssetsAtPath(owner).Where(item => item is ScriptableObject || item is AnimationClip))
                 Inspect(item);
             // The dependency database cannot see unsaved reference additions.
-            foreach (var item in UnityEngine.Resources.FindObjectsOfTypeAll<ScriptableObject>())
-                if (EditorUtility.IsPersistent(item) && EditorUtility.IsDirty(item))
-                    Inspect(item);
+            foreach (var item in SubAssetReferences.DirtyScriptableObjects())
+                Inspect(item);
             if (!CandidatesRemain())
                 return;
             // File dependencies narrow the search. Inspect actual object references,
@@ -100,6 +88,12 @@ namespace MCPForUnity.Editor.Tools.Animation
                     Inspect(item);
                 }
             }
+            SubAssetReferences.KeepExternal(
+                owner,
+                removing.Where(item => item is BlendTree || item is StateMachineBehaviour).ToArray(),
+                Preserve,
+                includeScripts: false
+            );
             // A holder discovered last can restore an earlier skipped behaviour.
             while (retained.Count != 0 && CandidatesRemain())
                 Inspect(retained.Dequeue());

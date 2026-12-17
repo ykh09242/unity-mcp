@@ -2391,6 +2391,235 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsTrue(old != null && old == state.motion);
         }
 
+        [TestCase("exposed")]
+        [TestCase("director")]
+        [TestCase("embedded")]
+        public void SetupController_RebuildKeepsUnsavedSceneReference(string source)
+        {
+            var clips = BuildClips("exposed", "walk", "run");
+            Assert.IsTrue(SetupController(clips).Value<bool>("success"));
+            string path = $"{TempRoot}/Hero.controller";
+            var tree = AssetDatabase.LoadAllAssetsAtPath(path).OfType<BlendTree>().Single();
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(tree, out string guid, out long id));
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            var key = new PropertyName("held-motion");
+            VerificationAsset embedded = null;
+            Object Read(GameObject root)
+            {
+                if (source == "embedded")
+                    return ((VerificationAsset)root.GetComponent<PrefabAssignmentFixture>().reference).reference;
+                if (source == "exposed")
+                    return root.GetComponent<PrefabAssignmentFixture>().exposed.defaultValue;
+                var value = root.GetComponent<UnityEngine.Playables.PlayableDirector>().GetReferenceValue(key, out bool valid);
+                Assert.IsTrue(valid);
+                return value;
+            }
+            try
+            {
+                var root = new GameObject("holder");
+                UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(root, scene);
+                string scenePath = $"{TempRoot}/Exposed.unity";
+                if (source == "director")
+                    root.AddComponent<UnityEngine.Playables.PlayableDirector>();
+                else
+                    root.AddComponent<PrefabAssignmentFixture>();
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene, scenePath));
+                if (source == "director")
+                {
+                    var binding = root.GetComponent<UnityEngine.Playables.PlayableDirector>();
+                    binding.SetReferenceValue(key, tree);
+                    EditorUtility.SetDirty(binding);
+                }
+                else
+                {
+                    var component = root.GetComponent<PrefabAssignmentFixture>();
+                    if (source == "embedded")
+                    {
+                        embedded = ScriptableObject.CreateInstance<VerificationAsset>();
+                        embedded.reference = tree;
+                        component.reference = embedded;
+                        EditorUtility.SetDirty(embedded);
+                        Assert.IsFalse(EditorUtility.IsPersistent(embedded));
+                    }
+                    else
+                        component.exposed.defaultValue = tree;
+                    EditorUtility.SetDirty(component);
+                }
+                Assert.AreSame(tree, Read(root));
+                Assert.IsTrue(SetupController(clips, true).Value<bool>("success"));
+                Assert.IsTrue(Read(root) != null);
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene, scenePath));
+                Assert.IsTrue(EditorSceneManager.CloseScene(scene, true));
+                scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Additive);
+                var saved = Read(scene.GetRootGameObjects().Single());
+                Assert.IsTrue(saved != null);
+                Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(saved, out string kept, out long keptId));
+                Assert.AreEqual((guid, id), (kept, keptId));
+            }
+            finally
+            {
+                if (scene.IsValid() && scene.isLoaded)
+                    EditorSceneManager.CloseScene(scene, true);
+                if (embedded != null && !EditorUtility.IsPersistent(embedded))
+                    Object.DestroyImmediate(embedded);
+            }
+        }
+
+        [Test]
+        public void SetupController_RebuildKeepsSameFileClipEvent()
+        {
+            var clips = BuildClips("embedded", "walk", "run");
+            Assert.IsTrue(SetupController(clips).Value<bool>("success"));
+            string path = $"{TempRoot}/Hero.controller";
+            var tree = AssetDatabase.LoadAllAssetsAtPath(path).OfType<BlendTree>().Single();
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(tree, out string guid, out long id));
+            var clip = new AnimationClip { name = "Embedded" };
+            AssetDatabase.AddObjectToAsset(clip, path);
+            AnimationUtility.SetAnimationEvents(
+                clip,
+                new[]
+                {
+                    new AnimationEvent { functionName = "Sample", objectReferenceParameter = tree },
+                }
+            );
+            EditorUtility.SetDirty(clip);
+            AssetDatabase.SaveAssets();
+            Assert.IsFalse(EditorUtility.IsDirty(clip));
+            Assert.IsTrue(SetupController(clips, true).Value<bool>("success"));
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            var saved = AssetDatabase.LoadAllAssetsAtPath(path).OfType<AnimationClip>().Single(x => x.name == "Embedded");
+            var target = AnimationUtility.GetAnimationEvents(saved).Single().objectReferenceParameter;
+            Assert.IsTrue(target != null);
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(target, out string kept, out long keptId));
+            Assert.AreEqual((guid, id), (kept, keptId));
+        }
+
+        [Test]
+        public void ExternalSubAssets_ObserveSplitIdsAndRejectUnsupportedFiles()
+        {
+            var ids = Enumerable.Range(1, 4096).ToDictionary(n => (long)n + 1000000, _ => (Object)null);
+            ids.Add(long.MinValue, null);
+            char[] buffer = new char[64];
+            int matches = 0;
+            bool Inspect(string text)
+            {
+                using var reader = new StringReader(text);
+                return SubAssetReferences.InspectText(reader, buffer, ids, _ => matches++);
+            }
+            Assert.IsFalse(Inspect("binary"));
+            Assert.IsFalse(Inspect("%YAML 1.1\n\0"));
+            Assert.IsTrue(Inspect("%YAML 1.1\n" + new string(' ', 38) + "fileID: -9223372036854775808, other: 1004096"));
+            Assert.AreEqual(2, matches);
+            Assert.AreEqual(4095, ids.Count);
+        }
+
+        [Test]
+        public void SetupController_KeepsUnsavedObjectReferenceKeyframe()
+        {
+            var clips = BuildClips("curve", "walk", "run");
+            Assert.IsTrue(SetupController(clips).Value<bool>("success"));
+            string path = $"{TempRoot}/Hero.controller";
+            var tree = AssetDatabase.LoadAllAssetsAtPath(path).OfType<BlendTree>().Single();
+            var clip = new AnimationClip();
+            AssetDatabase.CreateAsset(clip, $"{TempRoot}/Curve.anim");
+            AssetDatabase.SaveAssetIfDirty(clip);
+            var binding = EditorCurveBinding.PPtrCurve("", typeof(PrefabAssignmentFixture), "reference");
+            AnimationUtility.SetObjectReferenceCurve(
+                clip,
+                binding,
+                new[]
+                {
+                    new ObjectReferenceKeyframe { time = 0, value = tree },
+                }
+            );
+            EditorUtility.SetDirty(clip);
+            Assert.IsTrue(SetupController(clips, true).Value<bool>("success"));
+            var kept = AnimationUtility.GetObjectReferenceCurve(clip, binding).Single().value;
+            Assert.IsTrue(kept != null && kept == tree);
+            Assert.IsTrue(EditorUtility.IsDirty(clip));
+        }
+
+        [TestCase("prefab")]
+        [TestCase("scene")]
+        [TestCase("clip")]
+        [TestCase("unsaved")]
+        public void SetupController_RebuildKeepsMotionUsedOutsideControllers(string kind)
+        {
+            var clips = BuildClips("external", "walk", "run");
+            Assert.IsTrue(SetupController(clips).Value<bool>("success"));
+            var path = $"{TempRoot}/Hero.controller";
+            var tree = AssetDatabase.LoadAllAssetsAtPath(path).OfType<BlendTree>().Single();
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(tree, out string guid, out long localId));
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            var target = $"{TempRoot}/Holder";
+            try
+            {
+                var root = new GameObject("holder");
+                UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(root, scene);
+                var child = new GameObject("inactive");
+                child.transform.SetParent(root.transform);
+                child.SetActive(false);
+                var holder = child.AddComponent<PrefabAssignmentFixture>();
+                if (kind == "clip")
+                {
+                    var clip = new AnimationClip();
+                    AssetDatabase.CreateAsset(clip, target + ".anim");
+                    AnimationUtility.SetAnimationEvents(
+                        clip,
+                        new[]
+                        {
+                            new AnimationEvent { functionName = "Sample", objectReferenceParameter = tree },
+                        }
+                    );
+                    AssetDatabase.SaveAssetIfDirty(clip);
+                }
+                else
+                {
+                    holder.reference = tree;
+                    EditorUtility.SetDirty(holder);
+                    if (kind == "scene")
+                        Assert.IsTrue(EditorSceneManager.SaveScene(scene, target + ".unity"));
+                    if (kind == "prefab")
+                        Assert.IsNotNull(PrefabUtility.SaveAsPrefabAsset(root, target + ".prefab"));
+                }
+                if (kind != "unsaved")
+                    Assert.IsTrue(EditorSceneManager.CloseScene(scene, true));
+                Assert.IsTrue(SetupController(clips, true).Value<bool>("success"));
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                Object retained;
+                if (kind == "clip")
+                {
+                    AssetDatabase.ImportAsset(target + ".anim", ImportAssetOptions.ForceSynchronousImport);
+                    retained = AnimationUtility
+                        .GetAnimationEvents(AssetDatabase.LoadAssetAtPath<AnimationClip>(target + ".anim"))
+                        .Single()
+                        .objectReferenceParameter;
+                }
+                else
+                {
+                    if (kind == "scene")
+                    {
+                        scene = EditorSceneManager.OpenScene(target + ".unity", OpenSceneMode.Additive);
+                        root = scene.GetRootGameObjects().Single();
+                    }
+                    if (kind == "prefab")
+                    {
+                        AssetDatabase.ImportAsset(target + ".prefab", ImportAssetOptions.ForceSynchronousImport);
+                        root = AssetDatabase.LoadAssetAtPath<GameObject>(target + ".prefab");
+                    }
+                    retained = root.GetComponentInChildren<PrefabAssignmentFixture>(true).reference;
+                }
+                Assert.IsTrue(retained is BlendTree && retained != null, kind);
+                Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(retained, out string actual, out long id));
+                Assert.AreEqual((guid, localId), (actual, id));
+            }
+            finally
+            {
+                if (scene.IsValid() && scene.isLoaded)
+                    EditorSceneManager.CloseScene(scene, true);
+            }
+        }
+
         [Test]
         public void SetupController_RebuildKeepsSavedTreeWhenPeerHasUnsavedRemoval()
         {
@@ -2428,7 +2657,7 @@ namespace MCPForUnityTests.Editor.Tools
         [Test]
         public void SetupController_ExistingControllerWithOverwrite_Replaces()
         {
-            var clips = BuildClips("overwrite", "idle", "walk");
+            var clips = BuildClips("overwrite", "walk", "run");
             Assert.IsTrue(SetupController(clips).Value<bool>("success"));
 
             // Marked so reuse is distinguishable from replacement: two successes fit both.
@@ -2444,6 +2673,7 @@ namespace MCPForUnityTests.Editor.Tools
                 var animator = root.AddComponent<Animator>();
                 animator.runtimeAnimatorController = first;
                 var prefab = PrefabUtility.SaveAsPrefabAsset(root, $"{TempRoot}/Loaded.prefab");
+                Assert.AreEqual(1, AssetDatabase.LoadAllAssetsAtPath(ctrlPath).OfType<BlendTree>().Count());
                 int count = AssetDatabase.LoadAllAssetsAtPath(ctrlPath).Length;
                 for (int i = 0; i < 2; i++)
                 {

@@ -48,6 +48,18 @@ namespace MCPForUnity.Editor.Tools.Graphics
             return false;
         }
 
+        private static bool SharedOutsideRendererSlots(UnityEngine.Object owner, ScriptableObject feature)
+        {
+            string path = AssetDatabase.GetAssetPath(owner);
+            bool shared = false;
+            void Keep(UnityEngine.Object value) => shared |= value == feature;
+            foreach (var item in AssetDatabase.LoadAllAssetsAtPath(path))
+                if (item != feature && (!SubAssetReferences.Visit(item, Keep) || shared))
+                    return true;
+            SubAssetReferences.KeepExternal(path, new UnityEngine.Object[] { feature }, Keep, includeScripts: true);
+            return shared;
+        }
+
         // === feature_list ===
         internal static object ListFeatures(JObject @params)
         {
@@ -385,6 +397,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 && ownsFeature
                 && featuresProp.GetValue(rendererData) is System.Collections.IList remainingFeatures
                 && !remainingFeatures.Cast<object>().Any(remaining => ReferenceEquals(remaining, feature))
+                && !SharedOutsideRendererSlots(rendererOwner, feature)
             )
             {
                 var disposableFeature = feature as IDisposable;

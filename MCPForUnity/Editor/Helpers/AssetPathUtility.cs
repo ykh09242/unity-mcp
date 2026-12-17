@@ -21,20 +21,28 @@ namespace MCPForUnity.Editor.Helpers
         internal static IEnumerable<string> DirectDependents(string owner, string filter)
         {
             const int batchSize = 128;
-            var paths = AssetDatabase
-                .FindAssets(filter)
-                .Select(AssetDatabase.GUIDToAssetPath)
-                .Where(path => path != owner && !string.IsNullOrEmpty(path))
-                .Distinct(StringComparer.Ordinal)
-                .ToArray();
-            for (int offset = 0; offset < paths.Length; offset += batchSize)
+            // Unity already owns the full GUID array. Resolve paths one batch
+            // at a time and retain only matches for duplicate suppression.
+            var guids = AssetDatabase.FindAssets(filter);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var batch = new string[Math.Min(batchSize, guids.Length)];
+            for (int offset = 0; offset < guids.Length; )
             {
-                var batch = new string[Math.Min(batchSize, paths.Length - offset)];
-                Array.Copy(paths, offset, batch, 0, batch.Length);
+                int count = 0;
+                while (offset < guids.Length && count < batch.Length)
+                {
+                    string path = AssetDatabase.GUIDToAssetPath(guids[offset++]);
+                    if (!string.IsNullOrEmpty(path) && path != owner)
+                        batch[count++] = path;
+                }
+                if (count == 0)
+                    yield break;
+                if (count != batch.Length)
+                    Array.Resize(ref batch, count);
                 if (!AssetDatabase.GetDependencies(batch, false).Contains(owner))
                     continue;
                 foreach (string path in batch)
-                    if (AssetDatabase.GetDependencies(path, false).Contains(owner))
+                    if (AssetDatabase.GetDependencies(path, false).Contains(owner) && seen.Add(path))
                         yield return path;
             }
         }
