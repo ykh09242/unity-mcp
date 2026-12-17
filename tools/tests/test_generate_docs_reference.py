@@ -335,3 +335,40 @@ def test_generated_tool_page_includes_optional_common_routing(name, routed):
     if routed:
         assert r"| `unity_instance` | `str \| int \| None` | — |" in page
         assert "mcpforunity://instances" in page
+
+
+def test_group_move_rebases_authored_links_in_both_directions(tmp_path, monkeypatch):
+    def example_tool() -> None:
+        pass
+
+    tools = [
+        {"name": name, "group": "old", "func": example_tool}
+        for name in ["stay", "move", "together"]
+    ]
+    root, resources = tmp_path / "tools", tmp_path / "resources"
+    monkeypatch.setattr(docs, "load_registries", lambda: (tools, []))
+    monkeypatch.setattr(docs, "TOOLS_OUT", root)
+    monkeypatch.setattr(docs, "RESOURCES_OUT", resources)
+    docs.generate(root, resources)
+    literal = (
+        "`[sample](./stay.md)`\n~~~md\n[code](./stay.md)\n~~~\n[guide](../../../guides/foo.md)"
+    )
+    for name, body in [
+        ("move", "[peer](./stay.md#examples) [other](./together.md)\n" + literal),
+        ("stay", "[example](./move.md)"),
+    ]:
+        page = root / "old" / (name + ".md")
+        page.write_text(
+            page.read_text(encoding="utf8").replace(
+                docs.EXAMPLES_PLACEHOLDER, f"{docs.EXAMPLES_OPEN}\n{body}\n{docs.EXAMPLES_CLOSE}\n"
+            ),
+            encoding="utf8",
+        )
+    tools[1]["group"] = tools[2]["group"] = "new"
+    assert docs.main(["--check"]) != 0
+    docs.generate(root, resources)
+    moved = (root / "new/move.md").read_text(encoding="utf8")
+    assert "[peer](../old/stay.md#examples) [other](./together.md)" in moved
+    assert literal in moved
+    assert "[example](../new/move.md)" in (root / "old/stay.md").read_text(encoding="utf8")
+    assert docs.main(["--check"]) == 0

@@ -559,6 +559,37 @@ def _prune_obsolete_pages(tools_root: Path, expected_pages: set[Path]) -> None:
             group_dir.rmdir()
 
 
+def _move_example_links(examples: str, old_group: str, group: str, destinations: dict) -> str:
+    """Rebase links between generated tool pages, preserving authored code and fragments."""
+
+    def replace(match):
+        if not match.group("page"):
+            return match.group()
+        source = match.group("parent") or old_group
+        page = match.group("page")
+        target = destinations.get((source, page))
+        if target is None or (source == target and old_group == group):
+            return match.group()
+        return "](" + ("./" if target == group else f"../{target}/") + page
+
+    lines = []
+    fence = None
+    for line in examples.splitlines(keepends=True):
+        if fence:
+            if re.fullmatch(rf" {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}\s*", line):
+                fence = None
+        elif start := re.match(r"^ {0,3}(`{3,}|~{3,})", line):
+            fence = start[1]
+        elif not line.startswith(("    ", "\t")):
+            line = re.sub(
+                r"(`+).*?\1|\]\((?:\./|\.\./(?P<parent>[\w-]+)/)?(?P<page>[\w-]+\.md)(?=[#?)])",
+                replace,
+                line,
+            )
+        lines.append(line)
+    return "".join(lines)
+
+
 def generate(
     tools_root: Path = TOOLS_OUT,
     resources_root: Path = RESOURCES_OUT,
@@ -583,6 +614,14 @@ def generate(
     stats = {"tools": 0, "groups": 0, "resources": 0, "writes": 0}
     examples_root = examples_source if examples_source is not None else tools_root
     expected_pages = {tools_root / "index.md"}
+    # Snapshot old locations before writing. A link's source or destination
+    # may move, and regeneration order must not affect either case.
+    groups = {t["name"]: group for group, members in tools_by_group.items() for t in members}
+    destinations = {
+        (page.parent.name, page.name): groups[page.stem]
+        for page in examples_root.glob("*/*.md")
+        if page.stem in groups and GENERATED_BANNER in page.read_text(encoding="utf-8")
+    }
 
     # Per-tool pages + per-group landing + Docusaurus category metadata.
     for group, group_tools in sorted(tools_by_group.items()):
@@ -601,6 +640,9 @@ def generate(
                 if len(previous) == 1:
                     examples_path = previous[0]
             existing_examples = _read_existing_examples(examples_path)
+            existing_examples = _move_example_links(
+                existing_examples, examples_path.parent.name, group, destinations
+            )
             page_md = render_tool_page(tool, existing_examples)
             expected_pages.add(page_path)
             if _write(page_path, page_md):
