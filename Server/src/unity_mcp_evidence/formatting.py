@@ -251,7 +251,12 @@ def format_as_table(data: Any, *, complete_lists: bool = False) -> str:
         result = data
         # Check for success response with data
         if "success" in data and data.get("success"):
-            result = data.get("data") or data.get("result") or data.get("items") or data
+            # Empty page summaries are legitimate values. Falling back to the
+            # enclosing response would wrap the same empty object forever.
+            result = next(
+                (data[key] for key in ("data", "result", "items") if data.get(key) is not None),
+                data,
+            )
             if isinstance(result, list):
                 return _build_table(
                     result, row_limit=row_limit, cell_limit=None if complete_lists else 40

@@ -549,13 +549,14 @@ async def send_command(
             not entered_post or isinstance(error, (httpx.ConnectTimeout, httpx.PoolTimeout))
         ):
             raise compile_transport_failure(refused=True) from None
-        if starting_compile and isinstance(error, httpx.WriteError):
-            raise compile_transport_failure() from None
         if (starting_tests or starting_compile) and isinstance(
             error,
             (
                 httpx.TimeoutException,
                 httpx.ReadError,
+                httpx.WriteError,
+                httpx.DecodingError,
+                UnicodeDecodeError,
                 httpx.RemoteProtocolError,
                 json.JSONDecodeError,
             ),

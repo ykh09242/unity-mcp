@@ -175,3 +175,15 @@ def test_complete_table_preserves_long_message_without_padding_every_row_to_its_
     rendered = format_output({"success": True, "data": rows}, "table", complete_lists=True)
     assert message in rendered and rendered.count("short") == 100
     assert len(rendered) < 120_000
+
+
+@pytest.mark.parametrize("summary", [{}, [], {"errors": {}}, {"ok": False}])
+def test_empty_terminal_page_metadata_cannot_hide_rows(summary):
+    from cli.utils.output import format_output
+
+    payload = {
+        "success": True,
+        "data": {"items": [{"name": "row-visible"}], "next_cursor": None, "summary": summary},
+    }
+    rendered = format_output(payload, "table", complete_lists=True)
+    assert rendered.count("row-visible") == 1 and "summary" in rendered

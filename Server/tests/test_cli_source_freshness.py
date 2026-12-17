@@ -279,7 +279,8 @@ async def test_ordinary_compile_read_preserves_native_pending(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("guarded", [False, True])
-async def test_explicit_source_token_survives_lost_http_response(monkeypatch, guarded):
+@pytest.mark.parametrize("failure", ["read", "write", "encoding", "body"])
+async def test_explicit_source_token_survives_lost_http_response(monkeypatch, guarded, failure):
     sent = []
 
     def handler(request):
@@ -298,6 +299,12 @@ async def test_explicit_source_token_survives_lost_http_response(monkeypatch, gu
         mode = payload["params"]["mode"]
         assert mode["job_session"] == "owned"
         sent.append(mode["job_id"])
+        if failure == "encoding":
+            return httpx.Response(200, content=b"\xff")
+        if failure == "body":
+            return httpx.Response(200, headers={"Content-Encoding": "gzip"}, content=b"invalid")
+        if failure == "write":
+            raise httpx.WriteError("outcome unknown")
         raise httpx.ReadError("reply lost")
 
     monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
