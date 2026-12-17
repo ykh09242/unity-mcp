@@ -194,3 +194,40 @@ def test_single_session_checkpoint_validation_budget_cannot_hide_an_unknown_tail
     result = report(tmp_path, [first, second, third], max_traces=2)
     assert result["capture_coverage"]["checkpoint_overflow"] == 1
     assert not result["capture_coverage"]["complete"]
+
+
+def test_editor_traffic_does_not_invalidate_complete_server_windows(tmp_path):
+    rows = [sample(1), sample(2), checkpoint(offered=2, dropped=0, drop_queue=0)]
+    native = {
+        "event": "phase_timing",
+        "correlation_source": "native",
+        "correlation": "e" * 32,
+        "delivery": "sent",
+        "execution_settled": True,
+        "execution_settled_after_delivery": False,
+        "total_ms": 2,
+    }
+    rows.extend(
+        [
+            {"event": "session_start", "ts": "utc", "unity": "6000"},
+            {
+                "ts": "utc",
+                "tool": "read_console",
+                "type": "command",
+                "status": "OK",
+                "ms": 1,
+                "failed": 0,
+                "dropped": 0,
+            },
+            native,
+        ]
+    )
+    result = report(tmp_path, rows)
+    assert result["capture_coverage"]["complete"]
+    assert result["server_only"] == 2 and not result["native_only"]
+    for bad in [
+        dict(native, correlation_source="server", delivery="bad"),
+        dict(native, execution_settled=False),
+        {"tool": "lost"},
+    ]:
+        assert not report(tmp_path, [*rows, bad])["capture_coverage"]["complete"]

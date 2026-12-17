@@ -208,7 +208,7 @@ def records(path):
                 yield None
 
 
-def normalized(row):
+def normalized(row, *, include_local=False):
     if not isinstance(row, dict) or not re.fullmatch(
         "[a-f0-9]{32}", str(row.get("correlation", ""))
     ):
@@ -233,7 +233,10 @@ def normalized(row):
             and sequence > 0
         ):
             detail.update(capture_session=session, capture_sequence=sequence)
-    elif event == "phase_timing" and row.get("correlation_source") == "server":
+    elif event == "phase_timing" and (
+        row.get("correlation_source") == "server"
+        or (include_local and row.get("correlation_source") == "native")
+    ):
         side, stages = "native", NATIVE
         if (
             not isinstance(row.get("delivery"), str)
@@ -269,12 +272,27 @@ def percentile(values, fraction):
     return values[lower] + (values[math.ceil(position)] - values[lower]) * (position - lower)
 
 
+def _editor_background(row):
+    """Recognize independent Editor records sharing a server timing log."""
+    if not isinstance(row, dict) or "capture_session" in row or "capture_sequence" in row:
+        return False
+    if row.get("event") == "session_start":
+        return "ts" in row and "unity" in row
+    if "event" not in row:
+        return {"ts", "tool", "type", "status", "ms", "dropped", "failed"} <= row.keys()
+    return (
+        row.get("event") == "phase_timing"
+        and row.get("correlation_source") == "native"
+        and normalized(row, include_local=True) is not None
+    )
+
+
 def summarize(paths, max_traces=10000):
     if type(max_traces) is not int or max_traces <= 0:
         raise ValueError("max_traces must be a positive integer")
     traces = {}
     capture = CaptureCoverage(max_traces)
-    ignored = overflow = duplicates = 0
+    ignored = overflow = duplicates = background = 0
     for path in paths:
         for row in records(path):
             if isinstance(row, dict) and row.get("event") == "phase_capture_coverage":
@@ -286,6 +304,9 @@ def summarize(paths, max_traces=10000):
                 continue
             parsed = normalized(row)
             if parsed is None:
+                if _editor_background(row):
+                    background += 1
+                    continue
                 ignored += 1
                 continue
             token, side, value = parsed
@@ -341,6 +362,7 @@ def summarize(paths, max_traces=10000):
         "ambiguous_traces": ambiguous,
         "duplicate_records": duplicates,
         "ignored_lines": ignored,
+        "editor_background_lines": background,
         "overflow_records": overflow,
         "server_outcomes": outcomes,
         "native_deliveries": deliveries,

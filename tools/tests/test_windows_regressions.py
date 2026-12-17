@@ -118,12 +118,25 @@ def test_report_requires_every_selected_case_to_execute(tmp_path):
         for index in range(count):
             name = node.rsplit("::", 1)[-1]
             ElementTree.SubElement(
-                suite, "testcase", name=name if "[" in name else f"{name}[{index}]"
+                suite,
+                "testcase",
+                classname=node.rsplit("::", 1)[0]
+                .replace(".py", "")
+                .replace("/", ".")
+                .replace("::", "."),
+                name=name if "[" in name else f"{name}[{index}]",
             )
     report = tmp_path / "results.xml"
     tree = ElementTree.ElementTree(suite)
     tree.write(report)
     assert check_report(report) == sum(CASES.values())
+    for key, value in (("classname", "other.module"), ("name", suite[2].attrib["name"])):
+        original = suite[1].attrib[key]
+        suite[1].attrib[key] = value
+        tree.write(report)
+        with pytest.raises(ValueError, match="mismatch"):
+            check_report(report)
+        suite[1].attrib[key] = original
     junction = next(case for case in suite if case.attrib["name"].endswith("[junction]"))
     junction.attrib["name"] = junction.attrib["name"].replace("[junction]", "[symlink]")
     tree.write(report)

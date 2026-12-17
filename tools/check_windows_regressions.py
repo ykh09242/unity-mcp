@@ -54,13 +54,21 @@ def check_report(path: Path) -> int:
         case.find(kind) is not None for case in cases for kind in ("skipped", "failure", "error")
     ):
         raise ValueError("Windows regressions must execute without skips, failures or errors")
-    expected = {node.rsplit("::", 1)[-1]: count for node, count in CASES.items()}
-    counts = Counter(
-        case.attrib["name"]
-        if case.attrib["name"] in expected
-        else case.attrib["name"].split("[", 1)[0]
-        for case in cases
-    )
+    expected = {}
+    for node, count in CASES.items():
+        module, *classes, name = node.split("::")
+        owner = ".".join([module.removesuffix(".py").replace("/", "."), *classes])
+        expected[owner, name] = count
+    counts = Counter()
+    seen = set()
+    for case in cases:
+        owner = case.get("classname", "")
+        name = case.get("name", "")
+        if (owner, name) in seen:
+            raise ValueError("Windows regression identity mismatch: duplicate execution")
+        seen.add((owner, name))
+        family = name if (owner, name) in expected else name.partition("[")[0]
+        counts[owner, family] += 1
     if counts != expected:
         raise ValueError(
             f"Windows regression execution count mismatch: {dict(counts)} != {expected}"
@@ -93,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
             "pytest",
             "-o",
             "asyncio_default_fixture_loop_scope=function",
+            f"--rootdir={ROOT}",
             "--import-mode=importlib",
             *CASES,
             "-q",
