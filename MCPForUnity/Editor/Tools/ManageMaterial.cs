@@ -176,6 +176,53 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
+        // The server sends normalized floats and omits color_range. Direct
+        // and batch requests can still carry explicit byte components.
+        private static Color RequestColor(JObject request, JToken token)
+        {
+            var range = request["color_range"] ?? request["colorRange"];
+            if (request["color_range"] != null && request["colorRange"] != null && !JToken.DeepEquals(request["color_range"], request["colorRange"]))
+                throw new ArgumentException("Conflicting color ranges.");
+            if (range == null)
+                return MaterialOps.ParseColor(token, UnityJsonSerializer.Instance);
+            if (range.Type != JTokenType.String || (range.Value<string>() != "float" && range.Value<string>() != "byte"))
+                throw new ArgumentException("color_range must be float or byte.");
+            if (token.Type == JTokenType.String)
+            {
+                string text = token.Value<string>().Trim();
+                if (text.StartsWith("#", StringComparison.Ordinal))
+                {
+                    if ((text.Length == 4 || text.Length == 7 || text.Length == 9) && ColorUtility.TryParseHtmlString(text, out Color parsed))
+                        return parsed;
+                    throw new ArgumentException("Invalid hex color.");
+                }
+                if (text.StartsWith("(", StringComparison.Ordinal) && text.EndsWith(")", StringComparison.Ordinal))
+                    text = text.Substring(1, text.Length - 2);
+                if (!text.StartsWith("[", StringComparison.Ordinal) && !text.StartsWith("{", StringComparison.Ordinal))
+                    text = "[" + text + "]";
+                token = JToken.Parse(text);
+            }
+            bool bytes = range.Value<string>() == "byte";
+            float Channel(JToken value)
+            {
+                if (value == null || (value.Type != JTokenType.Integer && value.Type != JTokenType.Float && value.Type != JTokenType.String))
+                    throw new ArgumentException("Color components must be numbers.");
+                if (!bytes)
+                    return value.ReadScalar<float>();
+                // Check bounds before narrowing. A value just outside the byte
+                // range can round to exactly zero or 255 as a float.
+                double component = value.ReadScalar<double>();
+                if (component < 0 || component > 255)
+                    throw new ArgumentException("Byte color components must be in 0-255.");
+                return (float)(component / 255d);
+            }
+            if (token is JObject channels)
+                return new Color(Channel(channels["r"]), Channel(channels["g"]), Channel(channels["b"]), channels["a"] == null ? 1f : Channel(channels["a"]));
+            if (token is JArray array && (array.Count == 3 || array.Count == 4))
+                return new Color(Channel(array[0]), Channel(array[1]), Channel(array[2]), array.Count == 3 ? 1f : Channel(array[3]));
+            throw new ArgumentException("Color requires RGB or RGBA components.");
+        }
+
         private static object SetMaterialColor(JObject @params)
         {
             string materialPath = NormalizePath(@params["materialPath"]);
@@ -201,7 +248,7 @@ namespace MCPForUnity.Editor.Tools
             Color color;
             try
             {
-                color = MaterialOps.ParseColor(colorToken, UnityJsonSerializer.Instance);
+                color = RequestColor(@params, colorToken);
             }
             catch (Exception e)
             {
@@ -366,7 +413,7 @@ namespace MCPForUnity.Editor.Tools
             Color color;
             try
             {
-                color = MaterialOps.ParseColor(colorToken, UnityJsonSerializer.Instance);
+                color = RequestColor(@params, colorToken);
             }
             catch (Exception e)
             {
@@ -961,7 +1008,7 @@ namespace MCPForUnity.Editor.Tools
                 {
                     try
                     {
-                        color = MaterialOps.ParseColor(colorToken, UnityJsonSerializer.Instance);
+                        color = RequestColor(@params, colorToken);
                     }
                     catch (Exception e)
                     {

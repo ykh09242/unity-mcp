@@ -318,6 +318,76 @@ namespace MCPForUnityTests.EditMode.Tools
                 ["shader"] = _shader.name,
             };
 
+        [TestCase("create", false)]
+        [TestCase("set_material_color", true)]
+        [TestCase("set_renderer_color", false)]
+        public void ExplicitByteColorsMatchTransportAndSurviveReimport(string action, bool batch)
+        {
+            var req = action == "create" ? Create() : new JObject { ["action"] = action };
+            string path = action == "create" ? req.Value<string>("materialPath") : AssetDatabase.GetAssetPath(_material);
+            if (action == "set_renderer_color")
+            {
+                req["target"] = _target.GetInstanceIDCompat().ToString();
+                req["searchMethod"] = "by_id";
+                req["mode"] = "shared";
+            }
+            if (action == "set_material_color")
+                req["material_path"] = path;
+            req["color_range"] = "byte";
+            req["color"] =
+                action == "create"
+                    ? (JToken)
+                        new JObject
+                        {
+                            ["r"] = 1,
+                            ["g"] = 0,
+                            ["b"] = 0,
+                        }
+                    : new JArray(1, 0, 0, 1);
+            if (batch)
+                req = BatchExecute.NormalizeParameterKeys(req, "manage_material");
+            var reply = Call(req);
+            Assert.IsTrue(reply.Value<bool>("success"), reply.ToString());
+            string persistedPath = _root + "/Reload.mat";
+            File.Copy(path, persistedPath);
+            AssetDatabase.ImportAsset(persistedPath, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            var value = AssetDatabase.LoadAssetAtPath<Material>(persistedPath).GetColor("_Color");
+            Assert.That(value.r, Is.EqualTo(1f / 255).Within(0.00001f));
+            Assert.That(value.a, Is.EqualTo(action == "create" ? 1f : 1f / 255).Within(0.00001f));
+        }
+
+        [Test]
+        public void InvalidByteChannelsAndConflictingAliasesPreserveOriginal()
+        {
+            string path = AssetDatabase.GetAssetPath(_material);
+            byte[] before = File.ReadAllBytes(path);
+            var req = new JObject
+            {
+                ["action"] = "set_material_color",
+                ["materialPath"] = path,
+                ["color"] = new JArray(256, 0, 0),
+                ["colorRange"] = "byte",
+            };
+            Fails(req);
+            foreach (double outOfRange in new[] { -1e-50, 255.000001 })
+            {
+                req["color"] = new JArray(outOfRange, 0, 0);
+                Fails(BatchExecute.NormalizeParameterKeys(req, "manage_material"));
+            }
+            req["color"] = new JArray(1, 0, 0);
+            req["color_range"] = "float";
+            Fails(req);
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+            req.Remove("color_range");
+            req["color"] = new JArray(255, 0, 0);
+            Succeeds(req);
+            Assert.AreEqual(1f, _material.GetColor("_Color").r);
+            req.Remove("colorRange");
+            req["color"] = new JArray(3, 0, 0);
+            Succeeds(req);
+            Assert.That(_material.GetColor("_Color").r, Is.EqualTo(3f));
+        }
+
         [TestCase(true)]
         [TestCase(false)]
         public void PanelCreationRespectsUnimportedSidecars(bool orphan)
