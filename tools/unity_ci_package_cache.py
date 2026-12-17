@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import stat
 import subprocess
 import sys
@@ -236,14 +235,10 @@ def _validate(directory: Path, details: CacheIdentity) -> dict[str, str]:
             raise packages.PreparationError("Optional dependency size, mode or SHA256 mismatch")
         archives = receipt["archiveSha256"]
         expected = {f"{name}@{version}" for name, version in details.registries}
-        if (
-            not isinstance(archives, dict)
-            or set(archives) != expected
-            or any(
-                not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
-                for value in archives.values()
-            )
-        ):
+        if archives != {
+            f"{name}@{version}": packages.registry_pin(name, version)
+            for name, version in details.registries
+        }:
             raise packages.PreparationError("Missing exact registry archive provenance")
         if {path.name for path in (directory / "Registry").iterdir()} != expected:
             raise packages.PreparationError("Unexpected registry package inventory")

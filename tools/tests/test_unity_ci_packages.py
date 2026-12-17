@@ -275,6 +275,11 @@ def dependency_cache(environment, monkeypatch):
         target = repo / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, target)
+    monkeypatch.setattr(
+        packages,
+        "registry_pin",
+        lambda name, version: hashlib.sha256(f"archive:{name}@{version}".encode()).hexdigest(),
+    )
     calls = []
 
     def copy_image(image, destination, *, unity_version=None):
@@ -907,7 +912,7 @@ def test_optional_dependency_cache_warm_path_still_checks_dependency_closure(dep
     assert not (request.repo / ".unity-ci/warm").exists()
 
 
-@pytest.mark.parametrize("damage", ["identity", "minimum", "archive"])
+@pytest.mark.parametrize("damage", ["identity", "minimum", "archive", "wrong_pin"])
 def test_optional_dependency_cache_warm_path_checks_package_metadata(dependency_cache, damage):
     # Given a hash-consistent cache with invalid package or archive provenance metadata.
     helper, request, _ = dependency_cache
@@ -925,6 +930,8 @@ def test_optional_dependency_cache_warm_path_checks_package_metadata(dependency_
     receipt["files"] = helper.inventory(directory)
     if damage == "archive":
         receipt["archiveSha256"].pop("com.unity.ai.navigation@2.0.9")
+    if damage == "wrong_pin":
+        receipt["archiveSha256"]["com.unity.ai.navigation@2.0.9"] = "0" * 64
     receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
     # When the matching hash inventory is consumed on a warm path.
     with pytest.raises(packages.PreparationError):
@@ -2345,3 +2352,13 @@ def test_copy_rejects_output_inside_sources(tmp_path, tree):
     with pytest.raises(packages.PreparationError, match="outside source trees"):
         packages.prepare_local_copy(output, tmp_path)
     assert not output.exists()
+
+
+def test_staging_cannot_publish_mismatched_registry_provenance(dependency_cache, monkeypatch):
+    helper, request, _ = dependency_cache
+    monkeypatch.setattr(packages, "registry_pin", lambda *_: "0" * 64)
+    output = request.repo / ".unity-ci/cold"
+    with pytest.raises(packages.PreparationError, match="archive"):
+        helper.prepare(request, output)
+    assert not output.exists()
+    assert not helper.destination(request).exists()

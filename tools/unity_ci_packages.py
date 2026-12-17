@@ -759,13 +759,20 @@ def prepare(
                     version = spec["version"]
                     package_numbers(version)
                     if registry_cache is not None:
+                        archive = (registry_integrity or {}).get(f"{name}@{version}")
+                        if registry_integrity is not None and archive != registry_pin(
+                            name, version
+                        ):
+                            raise PreparationError(
+                                f"Registry archive provenance mismatch: {name}@{version}"
+                            )
                         package = read_package(
                             registry_cache / f"{name}@{version}",
                             name,
                             unity_version,
                             "registry-cache",
                             expected=version,
-                            archive_sha256=(registry_integrity or {}).get(f"{name}@{version}"),
+                            archive_sha256=archive,
                         )
                     else:
                         sha256 = fetch_registry_package(name, version, destination)
