@@ -167,7 +167,7 @@ def _observe_saved_status(root: Path, scope: GraphScope, editor: dict) -> dict:
                 or not store._rule_guards_installed(db)
                 or not store._configuration_guards_installed(db)
             )
-            policy_pending = workspace.state("restart_policy_pending", False, bounded=True)
+            policy_pending = workspace._policy_pending(db)
     except sqlite3.DatabaseError as error:
         raise RuntimeError("Stored graph status is unavailable") from error
     native_current = _native_current(
@@ -1403,9 +1403,7 @@ class ReferenceGraphService:
         # bounded admission checks resume below after the write has succeeded.
         replacing_policy = action == "set_policy"
         policy_choice_required = (
-            check_choice
-            and not replacing_policy
-            and await drained_thread(workspace.state, "restart_policy_pending", False)
+            check_choice and not replacing_policy and await drained_thread(workspace.policy_pending)
         )
         if policy_choice_required and action not in {"status", "policy"}:
             await drained_thread(workspace.require_restart_policy)

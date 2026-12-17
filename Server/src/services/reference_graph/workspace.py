@@ -37,7 +37,8 @@ class GraphWorkspace:
     LEASE_SECONDS = 120
     RESTART_POLICY_HINT = (
         "The previous collection exclusions could not be safely inherited. "
-        "Use set_policy with expected_version=0 and the intended exclusions."
+        "Read policy, then use set_policy with its version as expected_version "
+        "(expected_version=0 if absent) and the intended exclusions."
     )
 
     @classmethod
@@ -302,7 +303,7 @@ class GraphWorkspace:
         return receipts
 
     def require_restart_policy(self) -> None:
-        if self.state("restart_policy_pending", False):
+        if self.policy_pending():
             raise RevisionConflict(self.RESTART_POLICY_HINT)
 
     def queries(self):
@@ -360,16 +361,30 @@ class GraphWorkspace:
             (key, _json(value)),
         )
 
-    @staticmethod
-    def _policy_missing(connection) -> bool:
-        # A separate key distinguishes a lost restriction/choice from a
-        # never-configured or legacy scope. Both records commit together.
-        return bool(
-            connection.execute(
-                "SELECT EXISTS(SELECT 1 FROM graph_state WHERE key='policy_expected') "
-                "AND NOT EXISTS(SELECT 1 FROM graph_state WHERE key='policy')"
-            ).fetchone()[0]
-        )
+    # The marker is absent in legacy scopes. Compare in SQLite so a large
+    # restored policy never has to cross the Python row budget for this check.
+    _POLICY_MISSING = (
+        "EXISTS(SELECT 1 FROM graph_state e WHERE e.key='policy_expected' AND NOT EXISTS("
+        "SELECT 1 FROM graph_state p WHERE p.key='policy' AND CASE WHEN json_valid(p.value) THEN "
+        "json_type(p.value,'$.version')='integer' AND CAST(json_extract(p.value,'$.version') AS TEXT)=e.value END))"
+    )
+    _PENDING = (
+        "(EXISTS(SELECT 1 FROM graph_state WHERE key='restart_policy_pending' AND value<>'false') OR "
+        + _POLICY_MISSING
+        + ")"
+    )
+
+    @classmethod
+    def _policy_missing(cls, connection) -> bool:
+        return bool(connection.execute("SELECT " + cls._POLICY_MISSING).fetchone()[0])
+
+    @classmethod
+    def _policy_pending(cls, connection) -> bool:
+        return bool(connection.execute("SELECT " + cls._PENDING).fetchone()[0])
+
+    def policy_pending(self) -> bool:
+        with self.store._connect() as connection:
+            return self._policy_pending(connection)
 
     @classmethod
     def _record_policy(cls, connection, value):
@@ -449,6 +464,8 @@ class GraphWorkspace:
     def acquire(self, owner: str) -> bool:
         now = time.time()
         with self.store._connect(write=True) as connection:
+            if self._policy_pending(connection):
+                return False
             current = connection.execute(
                 "SELECT owner,expires FROM graph_worker WHERE id=1"
             ).fetchone()
@@ -517,6 +534,8 @@ class GraphWorkspace:
 
     def renew(self, owner: str) -> bool:
         with self.store._connect(write=True) as connection:
+            if self._policy_pending(connection):
+                return False
             return (
                 connection.execute(
                     "UPDATE graph_worker SET expires=? WHERE id=1 AND owner=? AND expires>?",
@@ -553,6 +572,8 @@ class GraphWorkspace:
         row = connection.execute("SELECT owner,expires FROM graph_worker WHERE id=1").fetchone()
         if row is None or row[0] != owner or row[1] <= time.time():
             raise RevisionConflict("Reference reconciliation ownership changed")
+        if GraphWorkspace._policy_pending(connection):
+            raise RevisionConflict(GraphWorkspace.RESTART_POLICY_HINT)
 
     def set_progress(self, worker: str, value: dict) -> None:
         with self._write(worker) as connection:
@@ -616,7 +637,7 @@ class GraphWorkspace:
 
     def admitted(self, path: str) -> bool:
         with self.store._connect() as connection:
-            if self._state(connection, "restart_policy_pending", False):
+            if self._policy_pending(connection):
                 raise RevisionConflict(self.RESTART_POLICY_HINT)
             return self._admission(connection)(path)
 
@@ -624,7 +645,7 @@ class GraphWorkspace:
         """Capture one compiled policy for a bounded request or reconciliation batch."""
         with self.store._connect() as connection:
             # The token carries the same gate in its existing snapshot query.
-            if not with_token and self._state(connection, "restart_policy_pending", False):
+            if not with_token and self._policy_pending(connection):
                 raise RevisionConflict(self.RESTART_POLICY_HINT)
             return self._admission(connection, with_token=with_token)
 
@@ -635,7 +656,7 @@ class GraphWorkspace:
                 "SELECT coalesce((SELECT json_extract(value,'$.version') FROM graph_state WHERE key='policy'),0),"
                 "(SELECT json_extract(value,'$') FROM graph_state WHERE key='ignore_key'),revision,"
                 "coalesce((SELECT CAST(value AS INTEGER) FROM graph_state WHERE key='probe_admission_generation'),0),"
-                "ready AND NOT EXISTS(SELECT 1 FROM graph_state WHERE key='restart_policy_pending' AND value='true') "
+                f"ready AND NOT {GraphWorkspace._PENDING} "
                 "FROM graph_admission WHERE id=1"
             ).fetchone()
         )
@@ -657,7 +678,9 @@ class GraphWorkspace:
         with self.store._connect() as connection:
             return tuple(
                 connection.execute(
-                    "SELECT m.revision,a.revision,a.ready,COALESCE((SELECT json_extract(value,'$.version') FROM graph_state WHERE key='policy'),0),(SELECT value FROM graph_state WHERE key='ignore_key') FROM graph_meta m CROSS JOIN graph_admission a WHERE a.id=1"
+                    f"SELECT m.revision,a.revision,a.ready AND NOT {GraphWorkspace._PENDING},"
+                    "COALESCE((SELECT json_extract(value,'$.version') FROM graph_state WHERE key='policy'),0),"
+                    "(SELECT value FROM graph_state WHERE key='ignore_key') FROM graph_meta m CROSS JOIN graph_admission a WHERE a.id=1"
                 ).fetchone()
             )
 
@@ -1021,12 +1044,15 @@ class GraphWorkspace:
             ).fetchone()
             if current != expected_version:
                 raise RevisionConflict("Graph policy changed")
-            # Repair uses the public absent-row CAS (zero), but must never
+            # Repair uses the visible row's CAS (zero if absent), but must never
             # reuse a revision another Editor has already acknowledged.
-            if not authored:
+            recovering = self._policy_missing(connection)
+            if recovering:
+                if _rebuild:
+                    raise RevisionConflict(self.RESTART_POLICY_HINT)
                 previous = self._state(connection, "policy_expected", 0, bounded=True)
-                if type(previous) is int and previous > 0:
-                    replacement["version"] = previous + 1
+                if type(previous) is int:
+                    replacement["version"] = max(current, previous) + 1
             # Apply the same raw JSON row admission as every bounded policy read
             # before changing authored state or retiring collection ownership.
             PageBudget().require(
@@ -1045,7 +1071,7 @@ class GraphWorkspace:
             ).fetchone()[0]
             if not _rebuild:
                 connection.execute("DELETE FROM graph_state WHERE key='restart_policy_pending'")
-                if identical:
+                if identical and not recovering:
                     if self._state(connection, "policy_expected", bounded=True) is None:
                         self._set(connection, "policy_expected", current)
                     return current, False
@@ -1053,7 +1079,7 @@ class GraphWorkspace:
                     not authored
                     and not patterns
                     and replacement["respect_gitignore"]
-                    and not self._policy_missing(connection)
+                    and not recovering
                 ):
                     self._record_policy(connection, replacement)
                     return expected_version + 1, False

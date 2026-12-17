@@ -138,6 +138,7 @@ def _merge_exclusions(store, active, versions, cached):
                     if (
                         not previous
                         or previous.project_id != store.scope.project_id
+                        or GraphWorkspace._policy_missing(db)
                         or policy.version != versions[key]
                     ):
                         return None
@@ -184,8 +185,11 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, dict[str
                     continue
                 policy = _prior_policy(db, key, cached)
                 version, patterns = policy.version, policy.patterns
-                lost = version == 0 and GraphWorkspace._policy_missing(db)
-                if lost and GraphWorkspace._state(db, "policy_expected", bounded=True) != 0:
+                lost = GraphWorkspace._policy_missing(db)
+                if lost and (
+                    policy.raw is not None
+                    or GraphWorkspace._state(db, "policy_expected", bounded=True) != 0
+                ):
                     # A lost authored row is neither an unconfigured scope
                     # nor a version-zero choice another Editor can supersede.
                     raise ValueError("Prior reference graph policy is missing")
@@ -277,6 +281,7 @@ def _resume(workspace, db, *, writable=False):
         if not writable:
             return False
         workspace._set(db, "restart_policy_pending", True)
+        db.execute("DELETE FROM graph_worker")
         db.execute("UPDATE graph_admission SET ready=0 WHERE id=1")
         pending = True
     workspace.restart_policy_pending = pending

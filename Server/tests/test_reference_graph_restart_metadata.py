@@ -320,3 +320,45 @@ async def test_existing_service_observes_gate_repaired_by_another_handle(tmp_pat
         assert not other.admitted("Assets/Private/hidden.asset")
     finally:
         await service.aclose()
+
+
+@pytest.mark.parametrize("replacement", [[], ["Assets/Private/**"]])
+def test_restored_older_policy_cannot_undo_acknowledged_constraints(tmp_path, replacement):
+    scope = GraphScope("alice", "old", "project")
+    old = open_workspace(tmp_path, scope)
+    old.set_policy({"exclude": []}, expected_version=0)
+    old.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=1)
+    assert old.acquire("original")
+    with closing(sqlite3.connect(old.store.path)) as db, db:
+        old._set(db, "policy", {"exclude": [], "version": 1, "respect_gitignore": True})
+    from services.reference_graph.service import _observe_saved_status
+
+    status = _observe_saved_status(tmp_path, scope, {})
+    assert not old.renew("original")
+    with pytest.raises(RevisionConflict):
+        old.set_progress("original", {"phase": "scan"})
+    assert status["policy_choice_required"] and not status["current"]
+    with pytest.raises(RevisionConflict, match="set_policy"):
+        old.require_restart_policy()
+    with pytest.raises(RevisionConflict):
+        old.admitted("Assets/Private/test.asset")
+    with pytest.raises(RevisionConflict):
+        old.admission(with_token=True)
+    with pytest.raises(RevisionConflict):
+        old.rebuild()
+    with pytest.raises(RevisionConflict):
+        old.set_policy({"exclude": replacement}, expected_version=0)
+    with pytest.raises(RevisionConflict, match="set_policy"):
+        open_workspace(tmp_path, GraphScope("alice", "new", "project")).require_restart_policy()
+    reopened = open_workspace(tmp_path, scope)
+    assert not reopened.acquire("new")
+    with pytest.raises(RevisionConflict, match="set_policy"):
+        reopened.require_restart_policy()
+    with pytest.raises(RevisionConflict):
+        reopened.admitted("Assets/Private/test.asset")
+    reopened.set_policy({"exclude": replacement}, expected_version=1)
+    fixed = open_workspace(tmp_path, scope)
+    fixed.require_restart_policy()
+    assert fixed.policy()["version"] == 3
+    assert fixed.acquire("new")
+    assert fixed.admitted("Assets/Private/test.asset") is (not replacement)

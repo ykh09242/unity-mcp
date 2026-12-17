@@ -23,6 +23,7 @@ from services.reference_graph.storage_budget import (
     file_lock,
 )
 from services.reference_graph.store import GraphStore, check_owned_path
+from services.reference_graph.workspace import GraphWorkspace
 
 
 MANIFEST = "archive.json"
@@ -255,11 +256,7 @@ def _database_report(root: Path, name: str, reservation: dict) -> dict:
                 if any(type(value) is not int or value < 0 for value in row):
                     raise ValueError("Stored policy summary is invalid; preserve the scope")
                 policy.update(version=row[0], exclusion_count=row[1])
-            policy["pending"] = bool(
-                db.execute(
-                    "SELECT 1 FROM graph_state WHERE key='restart_policy_pending' AND value='true'"
-                ).fetchone()
-            )
+            policy["pending"] = GraphWorkspace._policy_pending(db)
     with _ledger(root) as ledger:
         peers = ledger.execute(
             "SELECT name FROM scopes WHERE owner=? AND name<>? AND "
