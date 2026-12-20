@@ -13,6 +13,7 @@ from contextlib import nullcontext
 from typing import Annotated, Optional
 
 from fastmcp import Context, FastMCP
+from fastmcp.server.providers.local_provider import LocalProvider
 from fastmcp.tools import Tool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from starlette.requests import Request
@@ -1354,9 +1355,8 @@ class CustomToolService:
                             },
                             project_hash.lower(): project_id,
                         }
-                # FastMCP 4.1's local provider stores components by exact Tool.key;
-                # _remove_component mutates that map and has no separate cache.
-                # Keep this version-pinned rollback seam confined to owned keys.
+                # FastMCP 4.2.10 also indexes tools by identity. Undo only owned
+                # keys through provider primitives so listing and dispatch agree.
                 missing = object()
                 delta = [(tool.key, tool, effective_owned.get(tool.name)) for tool in additions]
                 delta.extend((tool.key, None, tool) for tool in removals)
@@ -1371,6 +1371,13 @@ class CustomToolService:
                     component_key: components.get(component_key, missing)
                     for component_key, _, _ in delta
                 }
+                # Capture the exact prior wire schemas. A list call may have
+                # populated transformed schemas that add_tool cannot reconstruct.
+                schemas = provider._schema_cache if provider is not None else {}
+                previous_schemas = {
+                    (new or old).name: schemas.get((new or old).name, missing)
+                    for _, new, old in delta
+                }
                 attempted = []
                 try:
                     for tool in additions:
@@ -1380,6 +1387,7 @@ class CustomToolService:
                     for tool in removals:
                         attempted.append((tool.key, None))
                         provider._remove_component(tool.key)
+                        schemas.pop(tool.name, None)
                     if visibility is not None:
                         visibility[0]()
                 except BaseException:
@@ -1390,10 +1398,17 @@ class CustomToolService:
                             published if published is not None else missing
                         ):
                             old_component = previous[component_key]
-                            if old_component is missing:
-                                components.pop(component_key, None)
+                            # Do not re-enter the instance hook that failed on publication.
+                            if published is not None:
+                                LocalProvider._remove_component(provider, component_key)
+                            if old_component is not missing:
+                                LocalProvider._add_component(provider, old_component)
+                            name = (published or old_component).name
+                            schema = previous_schemas[name]
+                            if schema is missing:
+                                schemas.pop(name, None)
                             else:
-                                components[component_key] = old_component
+                                schemas[name] = schema
                     raise
                 self._sources = sources
                 self._global_tools = global_tools

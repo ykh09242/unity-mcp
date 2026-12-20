@@ -377,8 +377,8 @@ def test_hub_catalog_and_visibility_roll_back_together(tmp_path, mode, failure):
                 original_revision = getattr(await registry.get_session("session"), "tools_revision", 0)
                 original_transforms = app._transforms
                 original_component = next(value for value in app._local_provider._components.values() if value.name == "stable")
+                previous_schemas = dict(app._local_provider._schema_cache)
                 stable_key = original_component.key
-                gone_key = next(value.key for value in app._local_provider._components.values() if value.name == "gone")
                 add = app._local_provider.add_tool
                 remove = app._local_provider._remove_component
                 if FAILURE == "after_insert":
@@ -390,7 +390,7 @@ def test_hub_catalog_and_visibility_roll_back_together(tmp_path, mode, failure):
                 elif FAILURE == "after_delete":
                     def fail(key):
                         remove(key)
-                        if key == gone_key: raise RuntimeError("owned remove failed after mutation")
+                        raise RuntimeError("owned remove failed after mutation")
                     app._local_provider._remove_component = fail
                 elif FAILURE == "reentrant":
                     def fail(tool):
@@ -408,6 +408,10 @@ def test_hub_catalog_and_visibility_roll_back_together(tmp_path, mode, failure):
                 assert session.tools is original_tools and session.tools_revision == original_revision
                 assert app._transforms is original_transforms
                 assert app._local_provider._components[stable_key] is original_component
+                assert app._local_provider._schema_cache == previous_schemas
+                assert await app._local_provider.get_tool("stable") is original_component
+                assert await app._local_provider.get_tool("gone") is not None
+                assert await app._local_provider.get_tool("late") is None
                 assert {tool.name: tool.input_schema for tool in await client.list_tools()} == before
                 assert notify.await_count == 1
                 result = await client.call_tool("stable", {"old": 3})
