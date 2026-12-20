@@ -9,6 +9,7 @@ import sys
 from collections.abc import Iterator, MutableMapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import cache
 from typing import Any, Callable
 
 from pydantic import BaseModel, AnyUrl
@@ -89,14 +90,31 @@ def response_limit_error(reason: str = "response_payload_limit") -> dict[str, An
     }
 
 
+@cache
+def _reviewed_mcp_schema_hook():
+    # MCP Types 2.4 enables fail_fast on collection validation. It does not
+    # change serialization. Resolve this once and only for non-default hooks.
+    from core.sdk_compatibility import REVIEWED_SDK, sdk_versions
+
+    if sdk_versions()["mcp-types"] != REVIEWED_SDK["mcp-types"]:
+        return None
+    from mcp_types import Result
+
+    return Result.__get_pydantic_core_schema__.__func__
+
+
 def _model_wire_is_safe(model: BaseModel) -> bool:
     """Refuse extension hooks before a serializer can allocate an unbounded value."""
     model_type = type(model)
     decorators = model_type.__pydantic_decorators__
+    schema_hook = getattr(model_type.__get_pydantic_core_schema__, "__func__", None)
     if (
         model_type.model_dump is not BaseModel.model_dump
-        or getattr(model_type.__get_pydantic_core_schema__, "__func__", None)
-        is not BaseModel.__get_pydantic_core_schema__.__func__
+        or schema_hook is None
+        or (
+            schema_hook is not BaseModel.__get_pydantic_core_schema__.__func__
+            and schema_hook is not _reviewed_mcp_schema_hook()
+        )
         or type(model.__pydantic_serializer__) is not SchemaSerializer
         or decorators.field_serializers
         or decorators.model_serializers

@@ -11,8 +11,11 @@ from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-SDK_PAIR = ("fastmcp", "fastmcp-slim")
-ARMS = {"previous": "4.2.7", "reviewed": "4.2.9"}
+ARMS = {
+    "previous": {"fastmcp": "4.2.9", "mcp": "2.3.0", "mcp-types": "2.3.0"},
+    "reviewed": {"fastmcp": "4.2.10", "mcp": "2.4.0", "mcp-types": "2.4.0"},
+}
+SDK_PACKAGES = (*ARMS["reviewed"], "fastmcp-slim")
 
 
 def run(*command, **kwargs):
@@ -22,15 +25,15 @@ def run(*command, **kwargs):
 def validate(previous, reviewed):
     """Guard the environment identity, adapter decisions and only expected wire delta."""
     assert previous["python"] == reviewed["python"]
-    manifest = {"fastmcp": ARMS["reviewed"], "mcp": "2.3.0", "mcp-types": "2.3.0"}
     for name, result in (("previous", previous), ("reviewed", reviewed)):
-        assert all(result["packages"].get(pkg) == ARMS[name] for pkg in SDK_PAIR)
+        expected = {**ARMS[name], "fastmcp-slim": ARMS[name]["fastmcp"]}
+        assert all(result["packages"].get(pkg) == v for pkg, v in expected.items())
         assert "authlib" not in result["packages"]
         adapters = result["adapters"]
         runtime = adapters["runtime"]
-        assert runtime["sdk"]["reviewed"] == manifest
-        assert runtime["sdk"]["resolved"] == {**manifest, "fastmcp": ARMS[name]}
-        # Only the locked SDK set is supported; the previous patch keeps the adapters off.
+        assert runtime["sdk"]["reviewed"] == ARMS["reviewed"]
+        assert runtime["sdk"]["resolved"] == ARMS[name]
+        # Only the locked SDK set is supported. The previous set keeps adapters off.
         active = name == "reviewed"
         assert runtime["sdk"]["supported"] is active
         assert adapters["tasks_installed"] is active
@@ -41,8 +44,8 @@ def validate(previous, reviewed):
         for feature in ("execution_receipts", "wait_tasks"):
             assert runtime["features"][feature] == {"configured": True, "state": expected_state}
         assert result["modern_tools_changed"] is True
-    assert {pkg: v for pkg, v in previous["packages"].items() if pkg not in SDK_PAIR} == {
-        pkg: v for pkg, v in reviewed["packages"].items() if pkg not in SDK_PAIR
+    assert {pkg: v for pkg, v in previous["packages"].items() if pkg not in SDK_PACKAGES} == {
+        pkg: v for pkg, v in reviewed["packages"].items() if pkg not in SDK_PACKAGES
     }
 
     for mode in ("legacy", "2026-07-28"):
@@ -79,8 +82,8 @@ def compare(scratch: Path, output: Path):
         omit = []
         inputs = [requirements]
         if arm == "previous":
-            omit = [part for pkg in SDK_PAIR for part in ("--no-emit-package", pkg)]
-            inputs.append(HERE / "fastmcp-4.2.7.txt")
+            omit = [part for pkg in SDK_PACKAGES for part in ("--no-emit-package", pkg)]
+            inputs.append(HERE / "sdk-4.2.9-2.3.0.txt")
         run(
             "uv",
             "export",
@@ -105,7 +108,7 @@ def compare(scratch: Path, output: Path):
             *link_mode,
             *inputs,
         )
-        # Retain the synced graph. The previous arm deliberately overrides one wheel requirement.
+        # The previous arm deliberately overrides the wheel's reviewed SDK pins.
         run("uv", "pip", "install", "--no-config", "--no-deps", "--python", python, wheel)
         with (output / f"{arm}.json").open("w", encoding="utf-8") as stream:
             subprocess.run(

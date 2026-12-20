@@ -79,6 +79,7 @@ from transport.request_body_limit_middleware import (
 from transport.response_limit_middleware import ResponseLimitMiddleware, ResponseRetentionMiddleware
 from starlette.routing import WebSocketRoute
 import argparse
+import inspect
 import asyncio
 from base64 import b64encode
 import contextvars
@@ -800,8 +801,15 @@ def create_mcp_server(
 ) -> FastMCP:
     scene_inputs = prepare_scene_load_inputs()
     state_store = SessionStateStore()
+    # The comparison wheel also runs on FastMCP versions before 4.2.10.
+    identity = {}
+    if "description" in inspect.signature(FastMCP).parameters:
+        identity["description"] = (
+            "Inspect and edit Unity projects, run tests, and verify Editor state."
+        )
     mcp = UnityMCP(
         name="mcp-for-unity-server",
+        **identity,
         version=RUNNING_SERVER.version,
         icons=_server_icons(),
         lifespan=server_lifespan,
@@ -811,7 +819,7 @@ def create_mcp_server(
         ),
         **({"request_state_security": scene_inputs.policy} if scene_inputs is not None else {}),
     )
-    # FastMCP 4.2.9 exposes the SDK's display title only on its protocol server.
+    # FastMCP exposes the SDK's display title only on its protocol server.
     mcp._mcp_server.title = "Unity MCP"
     mcp._unity_session_state_store = state_store
     mcp._scene_load_inputs = scene_inputs

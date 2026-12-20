@@ -131,6 +131,10 @@ def test_modern_discovery_is_self_contained(protocol_http, omit_client_info):
     assert info["name"] == "mcp-for-unity-server"
     assert info["title"] == "Unity MCP"
     assert info["version"]
+    assert (
+        info["description"]
+        == "Inspect and edit Unity projects, run tests, and verify Editor state."
+    )
     _assert_server_icons(info)
     assert type(result["ttlMs"]) is int and result["ttlMs"] >= 0
     assert result["cacheScope"] in {"public", "private"}
@@ -384,6 +388,10 @@ def test_explicit_legacy_initialize_and_tool_listing_remain_compatible(protocol_
     assert result["protocolVersion"] == LEGACY_VERSION
     assert result["serverInfo"]["name"] == "mcp-for-unity-server"
     assert result["serverInfo"]["title"] == "Unity MCP"
+    assert (
+        result["serverInfo"]["description"]
+        == "Inspect and edit Unity projects, run tests, and verify Editor state."
+    )
     _assert_server_icons(result["serverInfo"])
     assert "resultType" not in result
     headers = {"MCP-Protocol-Version": LEGACY_VERSION}

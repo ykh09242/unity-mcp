@@ -51,6 +51,22 @@ class ExtraResult(CallToolResult):
     model_config = ConfigDict(extra="allow")
 
 
+def test_sdk_validation_hook_keeps_the_wire_budget_and_requires_a_reviewed_version(monkeypatch):
+    from core import sdk_compatibility
+
+    raw = CallToolResult(content=[TextContent(text="bounded")])
+    size = len(raw.model_dump_json(by_alias=True, exclude_none=True).encode())
+    assert limits.response_size(raw, max_bytes=size + 32) is not None
+    assert limits.response_size(raw, max_bytes=size - 1) is None
+
+    monkeypatch.setattr(sdk_compatibility, "sdk_versions", lambda: {"mcp-types": "unreviewed"})
+    limits._reviewed_mcp_schema_hook.cache_clear()
+    try:
+        assert limits.response_size(raw) is None
+    finally:
+        limits._reviewed_mcp_schema_hook.cache_clear()
+
+
 def test_middleware_edits_to_public_fields_reach_wire_with_protocol_extras():
     raw = ExtraResult(content=[TextContent(text="original")], extension="retained")
     edited = ToolResult.from_mcp_result(raw).model_copy(

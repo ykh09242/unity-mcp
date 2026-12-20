@@ -211,6 +211,12 @@ def test_reviewed_sdk_versions_are_supported(monkeypatch, fastmcp_version) -> No
     require_sdk()
 
 
+def test_current_sdk_pair_is_supported(monkeypatch) -> None:
+    versions = {"mcp": "2.4.0", "fastmcp": "4.2.10"}
+    monkeypatch.setattr("tools.bench_transport_diagnostic.importlib.metadata.version", versions.get)
+    require_sdk()
+
+
 def test_sdk_version_mismatch_fails_before_patching(monkeypatch) -> None:
     monkeypatch.setattr(
         "tools.bench_transport_diagnostic.importlib.metadata.version", lambda _: "unsupported"
@@ -219,7 +225,10 @@ def test_sdk_version_mismatch_fails_before_patching(monkeypatch) -> None:
         require_sdk()
 
 
-@pytest.mark.parametrize("package,unreviewed", [("mcp", "2.3.1"), ("fastmcp", "4.1.5")])
+@pytest.mark.parametrize(
+    "package,unreviewed",
+    [("mcp", "2.3.1"), ("fastmcp", "4.1.5"), ("mcp", "2.4.0"), ("fastmcp", "4.2.10")],
+)
 def test_unreviewed_package_fails_with_reviewed_counterpart(
     monkeypatch, package, unreviewed
 ) -> None:

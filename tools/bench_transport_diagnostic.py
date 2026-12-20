@@ -28,31 +28,30 @@ class DiagnosticError(RuntimeError):
 
 def require_sdk() -> None:
     """Only the source-reviewed installed SDK versions are supported."""
-    for package, supported in (
-        ("mcp", ("2.3.0",)),
-        (
-            "fastmcp",
-            (
-                "4.0.11",
-                "4.1.0",
-                "4.1.1",
-                "4.1.3",
-                "4.1.4",
-                "4.1.6",
-                "4.1.8",
-                "4.2.1",
-                "4.2.2",
-                "4.2.3",
-                "4.2.6",
-                "4.2.7",
-                "4.2.9",
-            ),
+    mcp_version = importlib.metadata.version("mcp")
+    fastmcp_version = importlib.metadata.version("fastmcp")
+    supported = {
+        "2.3.0": (
+            "4.0.11",
+            "4.1.0",
+            "4.1.1",
+            "4.1.3",
+            "4.1.4",
+            "4.1.6",
+            "4.1.8",
+            "4.2.1",
+            "4.2.2",
+            "4.2.3",
+            "4.2.6",
+            "4.2.7",
+            "4.2.9",
         ),
-    ):
-        if importlib.metadata.version(package) not in supported:
-            raise DiagnosticError(
-                f"Unsupported diagnostic SDK: {package}; expected {' or '.join(supported)}"
-            )
+        "2.4.0": ("4.2.10",),
+    }
+    if fastmcp_version not in supported.get(mcp_version, ()):
+        raise DiagnosticError(
+            f"Unsupported diagnostic SDK pair: mcp {mcp_version}, fastmcp {fastmcp_version}"
+        )
 
 
 def write_sidecar(
