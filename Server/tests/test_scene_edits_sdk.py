@@ -37,8 +37,8 @@ def test_scene_edit_sdk_schema_preserves_expected_old_presence():
             warnings.simplefilter('always')
             server.tool(name='manage_scene_edits')(wrapped)
         assert not caught, [str(item.message) for item in caught]
-        async def main():
-            async with Client(server, mode='2026-07-28') as client:
+        async def exercise(mode):
+            async with Client(server, mode=mode) as client:
                 schema = (await client.list_tools())[0].input_schema
                 json.dumps(schema, allow_nan=False)
                 edit = {'target': 42, 'component_type': 'BoxCollider', 'property': 'm_IsTrigger', 'value': True}
@@ -70,7 +70,10 @@ def test_scene_edit_sdk_schema_preserves_expected_old_presence():
                 assert result.structured_content['success'] is True
                 assert 'edits' not in sent[-1]
                 assert all(entry['refresh_if_dirty'] is False for entry in gates)
-                print('scene-edit SDK schema and expected_old presence passed')
+                print(mode, 'scene-edit SDK schema and expected_old presence passed')
+        async def main():
+            for mode in ('2026-07-28', 'legacy'):
+                await exercise(mode)
         asyncio.run(main())
     """)
     result = subprocess.run(
@@ -85,4 +88,5 @@ def test_scene_edit_sdk_schema_preserves_expected_old_presence():
         },
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "scene-edit SDK schema and expected_old presence passed" in result.stdout
+    for mode in ("2026-07-28", "legacy"):
+        assert f"{mode} scene-edit SDK schema and expected_old presence passed" in result.stdout

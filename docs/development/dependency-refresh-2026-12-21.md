@@ -22,6 +22,8 @@ Compared the dependency declarations and locks at beta `de144bee8` with stable p
 
 ## SDK migration checks
 
+FastMCP 4.2.10 no longer advertises a null default for the optional UI snapshot component and identity map, the path and ID selectors on both UI entry points, or the nested scene edit `expected_old` field. Regenerating the public fixture from both protocol listings removed seven default annotations per protocol. No type or required-field constraint changed. Omit unused UI selectors. The scene-edit command still distinguishes an omitted value from explicit null, false and zero. Both SDK pairs passed those dispatch cases in modern and legacy mode.
+
 FastMCP maintains an additional name index in 4.2.10. Restoring only the component dictionary after a rejected registration returned the old tool list but dispatched to a replacement schema. Restore the owned provider entries through the SDK storage primitives and restore the prior wire schema for each affected name. A separate regression checks the schema before a new listing can repair it. Successful withdrawals also drop the retired schema.
 
 A Windows Python 3.14 local probe registered copies of one tool, warmed the provider and timed five batches of 300 matched lookups per size. The median microseconds per lookup were as follows. The old environment used FastMCP 4.2.9 with MCP 2.3.0 and the new one used 4.2.10 with 2.4.0.

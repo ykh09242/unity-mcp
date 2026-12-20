@@ -2387,7 +2387,6 @@
             "additionalProperties": false,
             "properties": {
               "component_type": {
-                "default": null,
                 "enum": [
                   "auto",
                   "ui_document",
@@ -2403,7 +2402,6 @@
                 "type": "string"
               },
               "identity_map": {
-                "default": null,
                 "items": {
                   "additionalProperties": false,
                   "properties": {
@@ -22096,9 +22094,7 @@
                           ],
                           "type": "string"
                         },
-                        "expected_old": {
-                          "default": null
-                        },
+                        "expected_old": {},
                         "property": {
                           "maxLength": 128,
                           "minLength": 1,
@@ -26676,7 +26672,6 @@
                 "default": null
               },
               "element_id": {
-                "default": null,
                 "type": "string"
               },
               "element_name": {
@@ -26691,7 +26686,6 @@
                 "default": null
               },
               "element_path": {
-                "default": null,
                 "type": "string"
               },
               "enabled": {
@@ -31967,7 +31961,6 @@
                 "default": null
               },
               "element_id": {
-                "default": null,
                 "type": "string"
               },
               "element_name": {
@@ -31982,7 +31975,6 @@
                 "default": null
               },
               "element_path": {
-                "default": null,
                 "type": "string"
               },
               "enabled": {
@@ -35330,7 +35322,6 @@
             "additionalProperties": false,
             "properties": {
               "component_type": {
-                "default": null,
                 "enum": [
                   "auto",
                   "ui_document",
@@ -35346,7 +35337,6 @@
                 "type": "string"
               },
               "identity_map": {
-                "default": null,
                 "items": {
                   "additionalProperties": false,
                   "properties": {
@@ -55039,9 +55029,7 @@
                           ],
                           "type": "string"
                         },
-                        "expected_old": {
-                          "default": null
-                        },
+                        "expected_old": {},
                         "property": {
                           "maxLength": 128,
                           "minLength": 1,
@@ -59619,7 +59607,6 @@
                 "default": null
               },
               "element_id": {
-                "default": null,
                 "type": "string"
               },
               "element_name": {
@@ -59634,7 +59621,6 @@
                 "default": null
               },
               "element_path": {
-                "default": null,
                 "type": "string"
               },
               "enabled": {
@@ -64910,7 +64896,6 @@
                 "default": null
               },
               "element_id": {
-                "default": null,
                 "type": "string"
               },
               "element_name": {
@@ -64925,7 +64910,6 @@
                 "default": null
               },
               "element_path": {
-                "default": null,
                 "type": "string"
               },
               "enabled": {
