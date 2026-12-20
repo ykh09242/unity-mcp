@@ -380,7 +380,7 @@ async def readiness_fixture(tmp_path: Path, monkeypatch, fault: str = ""):
     listener.settimeout(10)
     control = None
     process = None
-    observed = {"held": None, "released": False, "cleanup_called": False}
+    observed = {"released": False, "cleanup_called": False}
     entered = anyio.Event()
     original_process = anyio.open_process
     original_sleep = anyio.sleep

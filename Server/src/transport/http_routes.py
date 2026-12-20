@@ -56,7 +56,12 @@ from transport.plugin_hub import (
     http_request_budget,
     command_outcome_unknown,
 )
-from transport.rest_command_input import InputFailure, ReceiptedCommand, RestCommandInput
+from transport.rest_command_input import (
+    InputFailure,
+    ReceiptedCommand,
+    RestCommandInput,
+    RestEnvelope,
+)
 
 logger = logging.getLogger("mcp-for-unity-server")
 
@@ -194,67 +199,68 @@ def install_http_routes(
         async def parsed_rest_command(request, path, forward, execute):
             async with command_inputs.parse(
                 request, guarded=path == "/api/context-command"
-            ) as body:
-                if isinstance(body, InputFailure):
-                    return body.response()
-                command_body = body.body if isinstance(body, ReceiptedCommand) else body
-                command = (
-                    command_body["type"] if isinstance(command_body, dict) else command_body.type
-                )
-                params = (
-                    command_body.get("params", {})
-                    if isinstance(command_body, dict)
-                    else command_body.params
-                )
-                if command.casefold() == "run_tests" and (error := validate_test_selectors(params)):
-                    return JSONResponse(
-                        {
-                            "success": False,
-                            "code": "invalid_test_selector",
-                            "error": error,
-                            "data": {"dispatch": "not_dispatched", "test_job_created": False},
-                        },
-                        status_code=400,
-                    )
-                if isinstance(body, ReceiptedCommand):
-                    return await execute_receipted_rest(
-                        runtime.execution_receipts,
-                        request,
-                        body.body,
-                        path,
-                        forward,
-                        options=body.options,
-                    )
-                if isinstance(body, dict) and body["type"] == "get_execution_receipt":
-                    try:
-                        return await rest_receipt_control(runtime.execution_receipts, request, body)
-                    except ReceiptInvalid:
-                        return InputFailure.INVALID.response()
-                if command.casefold() == "manage_addressables":
-                    from services.tools.manage_addressables import PREFAB_ACTIONS
+            ) as parsed:
+                if isinstance(parsed, InputFailure):
+                    return parsed.response()
+                return await dispatch_rest_command(parsed, request, path, forward, execute)
 
-                    action = params.get("action")
-                    if isinstance(action, str) and action.casefold() in (
-                        *PREFAB_ACTIONS,
-                        *SNAPSHOT_ACTIONS,
-                    ):
-                        bind = (
-                            rest_snapshot_parameters
-                            if action.casefold() in SNAPSHOT_ACTIONS
-                            else prefab_parameters
+        async def dispatch_rest_command(body: RestEnvelope, request, path, forward, execute):
+            command_body = body.body if isinstance(body, ReceiptedCommand) else body
+            command = command_body["type"] if isinstance(command_body, dict) else command_body.type
+            params = (
+                command_body.get("params", {})
+                if isinstance(command_body, dict)
+                else command_body.params
+            )
+            if command.casefold() == "run_tests" and (error := validate_test_selectors(params)):
+                return JSONResponse(
+                    {
+                        "success": False,
+                        "code": "invalid_test_selector",
+                        "error": error,
+                        "data": {"dispatch": "not_dispatched", "test_job_created": False},
+                    },
+                    status_code=400,
+                )
+            if isinstance(body, ReceiptedCommand):
+                return await execute_receipted_rest(
+                    runtime.execution_receipts,
+                    request,
+                    body.body,
+                    path,
+                    forward,
+                    options=body.options,
+                )
+            if isinstance(body, dict) and body["type"] == "get_execution_receipt":
+                try:
+                    return await rest_receipt_control(runtime.execution_receipts, request, body)
+                except ReceiptInvalid:
+                    return InputFailure.INVALID.response()
+            if command.casefold() == "manage_addressables":
+                from services.tools.manage_addressables import PREFAB_ACTIONS
+
+                action = params.get("action")
+                if isinstance(action, str) and action.casefold() in (
+                    *PREFAB_ACTIONS,
+                    *SNAPSHOT_ACTIONS,
+                ):
+                    bind = (
+                        rest_snapshot_parameters
+                        if action.casefold() in SNAPSHOT_ACTIONS
+                        else prefab_parameters
+                    )
+                    try:
+                        scoped = bind({**params, "action": action.casefold()})
+                    except ValueError as error:
+                        return JSONResponse(
+                            {"success": False, "message": str(error)}, status_code=400
                         )
-                        try:
-                            scoped = bind({**params, "action": action.casefold()})
-                        except ValueError as error:
-                            return JSONResponse(
-                                {"success": False, "message": str(error)}, status_code=400
-                            )
-                        body = (
-                            {**body, "params": scoped}
-                            if isinstance(body, dict)
-                            else body.model_copy(update={"params": scoped})
-                        )
-                return await execute(body)
+                    body = (
+                        {**body, "params": scoped}
+                        if isinstance(body, dict)
+                        else body.model_copy(update={"params": scoped})
+                    )
+            return await execute(body)
 
         @mcp.custom_route("/api/server/shutdown", methods=["POST"])
         async def local_shutdown_route(request: Request) -> JSONResponse:
