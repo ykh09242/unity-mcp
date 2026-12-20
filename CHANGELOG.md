@@ -136,7 +136,7 @@ The ZIP measurement covers the cancellation call. Cleanup finished after 332 ms 
 
 ### Detailed changes since 2.7.0
 
-The groups below cover all 1,139 commits from the 2.7.0 tag through `8f3cdeb27`, in chronological order within each group. Read the overview for current behavior. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
+The groups below cover all 1,143 commits from the 2.7.0 tag through `98c56a054`, in chronological order within each group. Read the overview for current behavior. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
 
 <details>
 <summary>Tool discovery, permissions and resources (41)</summary>
@@ -691,7 +691,7 @@ The groups below cover all 1,139 commits from the 2.7.0 tag through `8f3cdeb27`,
 </details>
 
 <details>
-<summary>Assets, search and packages (36)</summary>
+<summary>Assets, search and packages (37)</summary>
 
 - `f8c7f8ac1` · Docs · assets — align search snapshot limits with the editor
 - `e59b6131b` · Fix · assets — preserve pending edits on unchanged scriptable object patches
@@ -729,6 +729,7 @@ The groups below cover all 1,139 commits from the 2.7.0 tag through `8f3cdeb27`,
 - `816843ba9` · Fix · assets — require exact bare names and reject missing renderer materials
 - `5bafef99b` · Fix · download — observe late name lookup faults after cancellation
 - `be187a4e3` · Performance · assets — bound folder reuse and revalidate search paths before publication
+- `2fc22d085` · Test · asset-gen — verify tracked ZIP preparation before staged import
 
 </details>
 
@@ -919,7 +920,7 @@ The groups below cover all 1,139 commits from the 2.7.0 tag through `8f3cdeb27`,
 </details>
 
 <details>
-<summary>UI, graphics and effects (67)</summary>
+<summary>UI, graphics and effects (68)</summary>
 
 - `4c7731f77` · Fix · material — preserve pending edits before saving material properties
 - `968dcb4d1` · Fix · material — isolate generated renderer colors on change
@@ -988,6 +989,7 @@ The groups below cover all 1,139 commits from the 2.7.0 tag through `8f3cdeb27`,
 - `1e6a13ed2` · Fix · materials — honor explicit color ranges in direct and batched requests
 - `3502c0e15` · Fix · graphics — retain skybox verification when all properties are refused
 - `18c91c5e7` · Fix · materials — protect exposed and animated consumers during reuse and rollback
+- `b433b40e2` · Test · materials — classify the color range alias for batch dispatch
 
 </details>
 
@@ -1283,7 +1285,7 @@ The groups below cover all 1,139 commits from the 2.7.0 tag through `8f3cdeb27`,
 </details>
 
 <details>
-<summary>Diagnostics, documentation and maintenance (91)</summary>
+<summary>Diagnostics, documentation and maintenance (93)</summary>
 
 - `402e02b5e` · Docs · reference — regenerate scene, graph, and resource contracts
 - `f1cd086d7` · Test · bench — measure sealed resource reads across editor reconnects
@@ -1435,6 +1437,8 @@ The groups below cover all 1,139 commits from the 2.7.0 tag through `8f3cdeb27`,
 - `b18d2fc3c` · Fix · harness — preserve resident receipts and reap delayed warmup launches
 - `c86a98b44` · Fix · reports — bind delivered trials to the initial actor tool listing
 - `8f3cdeb27` · Docs · improvements — record SQLite costs and remaining lifecycle coverage
+- `5e8be550e` · Docs · changelog — cover SQLite, asset ownership and developer tooling on beta
+- `98c56a054` · Docs · improvements — record the beta archive and material CI repairs
 
 </details>
 
