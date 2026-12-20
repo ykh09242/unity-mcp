@@ -37,7 +37,7 @@ A server commit and a Unity-package commit need not be the same: the latter reco
 
 ### Validate the selected server commit
 
-Run the focused regression suite using the source, tests, `pyproject.toml` and `uv.lock` committed at the selected server SHA S. A clean checkout of S or a fresh extraction of `git --no-replace-objects archive S Server tools` works before S is pushed. Use uv 0.14.0 and Python 3.14. From that copy's `Server/` directory, run:
+Run the focused regression suite using the source, tests, `pyproject.toml` and `uv.lock` committed at the selected server SHA S. A clean checkout of S or a fresh extraction of `git -c core.autocrlf=false -c core.eol=lf --no-replace-objects archive --format=zip --output=server-source.zip S Server tools` works before S is pushed. Use uv 0.14.0 and Python 3.14. From that copy's `Server/` directory, run:
 
 ```sh
 UNITY_MCP_DISABLE_TELEMETRY=1 uv run --python 3.14 --locked --extra dev python -m pytest \
@@ -160,6 +160,8 @@ Lead with a task someone can now complete, the problem they used to encounter, a
 Only tags and releases actually created for this fork belong on [Fork Releases](https://github.com/ykh09242/unity-mcp/releases). Do not relabel inherited upstream tags or release bodies as fork releases. The [Upstream Release History](/releases) page and `release-metadata.json` intentionally retain CoplayDev history.
 
 ### Verify the staged stable release assets
+
+Use the same per-command Git settings as the selected-server extraction when preparing the package tarball. For example, run `git -c core.autocrlf=false -c core.eol=lf --no-replace-objects archive --format=tar.gz --prefix=package/ --output=PACKAGE_FILE.tgz P:MCPForUnity` with the actual package commit and filename. Automatic CRLF conversion can otherwise change packaged data such as the server icon on Windows. The staged check compares the published payload to Git blobs, including data files. Keep the repository and user Git settings unchanged.
 
 Use a dedicated directory containing exactly the files selected for upload. Every stable
 release requires the following four files. The package version comes from P and the server
