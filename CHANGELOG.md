@@ -96,6 +96,8 @@ Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh0924
 - Background QA keeps track of the Editor it started through shutdown and restores files after exit. Local Windows checks distinguish server and tool test names. Timing reports separate independent Editor traffic from server samples.
 - Workload capture rechecks source fingerprints at publication. Graph benchmarks reuse matching fixture and runtime evidence only. Trial reports require a completed, reviewed answer and preserve uncertain attempts. Generated tool examples retain direct links across group moves.
 
+- The updated client schemas omit null defaults for UI selectors and scene edit checks. Omit unused selectors. For direct scene edits, preserve explicit `expected_old` values including null, false and zero.
+- The script diagnostics host loads its own analyzer versions while the build keeps the SDK compiler's checks.
 - Updated to FastMCP 4.2.10, MCP 2.4.0, Roslyn 5.13.0 and uv 0.14.0. Refreshed the website build and validated the package archives against Git, including Windows line endings. See the [dependency review](docs/development/dependency-refresh-2026-12-21.md).
 - Improved Windows hook compatibility, limited reference regeneration to relevant changes, and added cleanup of owned test processes after interruption. See the [improvement record](docs/improvements.md) for measured results, controls and remaining platform checks.
 
@@ -137,10 +139,10 @@ The ZIP measurement covers the cancellation call. Cleanup finished after 332 ms 
 
 ### Detailed changes since 2.7.0
 
-The groups below cover all 1,159 commits from the 2.7.0 tag through `b58cb3486`, in chronological order within each group. Read the overview for current behavior. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
+The groups below cover all 1,163 commits from the 2.7.0 tag through `2db3f1200`, in chronological order within each group. Read the overview for current behavior. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
 
 <details>
-<summary>Tool discovery, permissions and resources (42)</summary>
+<summary>Tool discovery, permissions and resources (43)</summary>
 
 - `a2c151cf4` · Fix · discovery — preserve the selected editor in ranked tool calls
 - `25a275a2c` · Fix · discovery — honor listing middleware in catalog inventory
@@ -184,6 +186,7 @@ The groups below cover all 1,159 commits from the 2.7.0 tag through `b58cb3486`,
 - `b1192a001` · Performance · discovery — track serialized diagnostic size incrementally
 - `05ef82faf` · Fix · tools — refresh native physics and camera capability descriptions
 - `412b0b3e1` · Fix · catalog — restore provider indexes and wire schemas on failed publication
+- `301505403` · Test · server — refresh optional SDK defaults and cover legacy scene edits
 
 </details>
 
@@ -426,7 +429,7 @@ The groups below cover all 1,159 commits from the 2.7.0 tag through `b58cb3486`,
 </details>
 
 <details>
-<summary>Project analysis and script edits (54)</summary>
+<summary>Project analysis and script edits (55)</summary>
 
 - `c3299bf3c` · Fix · diagnostics — capture connection state before opening editor panels
 - `a60135c2a` · Test · diagnostics — run preview interaction checks in headless editors
@@ -482,6 +485,7 @@ The groups below cover all 1,159 commits from the 2.7.0 tag through `b58cb3486`,
 - `6f17ebbd3` · Fix · impact — keep graph coverage and avoid decoding unrelated diagnostics
 - `1bd4e5dc9` · Fix · roslyn — preserve earlier assemblies and history exports on repeated saves
 - `a07e44b65` · Build · diagnostics — align Roslyn analyzers and reported versions on 5.13.0
+- `a04afc4a4` · Fix · diagnostics — keep Unity runtime analyzers out of the host compiler
 
 </details>
 
@@ -1300,7 +1304,7 @@ The groups below cover all 1,159 commits from the 2.7.0 tag through `b58cb3486`,
 </details>
 
 <details>
-<summary>Diagnostics, documentation and maintenance (95)</summary>
+<summary>Diagnostics, documentation and maintenance (97)</summary>
 
 - `402e02b5e` · Docs · reference — regenerate scene, graph, and resource contracts
 - `f1cd086d7` · Test · bench — measure sealed resource reads across editor reconnects
@@ -1456,6 +1460,8 @@ The groups below cover all 1,159 commits from the 2.7.0 tag through `b58cb3486`,
 - `98c56a054` · Docs · improvements — record the beta archive and material CI repairs
 - `de144bee8` · Docs · changelog — include the beta CI contract fixes
 - `b58cb3486` · Docs · improvements — record CI timing and SDK release checks
+- `78b366e22` · Docs · changelog — cover the 2.8.0 package and CI updates
+- `2db3f1200` · Docs · improvements — trace SDK schema and analyzer CI failures
 
 </details>
 
