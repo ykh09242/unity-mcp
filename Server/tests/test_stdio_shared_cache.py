@@ -629,6 +629,17 @@ async def test_job_polling_releases_superseded_copies_and_keeps_final_delivery(
     entered = asyncio.Event()
     polls = 0
     original_sleep = asyncio.sleep
+    deadline = None
+    fetch = job_waits.ResponsePollLifetime.fetch
+
+    async def controlled_fetch(self, operation, timeout):
+        # Expire the waiting consumer only after its second producer has started.
+        nonlocal deadline
+        async with asyncio.timeout(None) as deadline:
+            return await fetch(self, operation, timeout)
+
+    if completion == "timeout":
+        monkeypatch.setattr(job_waits.ResponsePollLifetime, "fetch", controlled_fetch)
 
     async def next_poll(delay):
         await original_sleep(0)
@@ -637,6 +648,9 @@ async def test_job_polling_releases_superseded_copies_and_keeps_final_delivery(
         nonlocal polls
         polls += 1
         if completion in ("cancel", "timeout") and polls == 2:
+            if completion == "timeout":
+                assert deadline is not None
+                deadline.reschedule(asyncio.get_running_loop().time())
             entered.set()
             await asyncio.Event().wait()
         return {
@@ -648,7 +662,7 @@ async def test_job_polling_releases_superseded_copies_and_keeps_final_delivery(
     monkeypatch.setattr(jobs.unity_transport, "send_with_unity_instance", send)
     owner = ResponseOwner()
     token = response_owner.set(owner)
-    caller = asyncio.create_task(jobs.get_test_job(context(), "job", wait_timeout=1))
+    caller = asyncio.create_task(jobs.get_test_job(context(), "job", wait_timeout=30))
     try:
         if completion == "cancel":
             await await_signal(entered, "entered")
@@ -662,6 +676,9 @@ async def test_job_polling_releases_superseded_copies_and_keeps_final_delivery(
             assert reply.success
             assert reply.data.status == ("running" if completion == "timeout" else "succeeded")
             assert polls == (2 if completion == "timeout" else 5)
+            if completion == "timeout":
+                assert deadline is not None and deadline.expired()
+                assert reply.data.observation["last_known_status"] is True
             assert len(owner.entries) == 1
             assert budget.retained_bytes > 0
     finally:
