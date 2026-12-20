@@ -440,7 +440,7 @@ async def test_state_integrity_owner_and_original_arguments_precede_dispatch(flo
         # When: retry state is modified, cross-user/cross-args, or absent.
         response = await request(client, **kwargs)
         # Then: the actual SDK/application boundary refuses before native work.
-        assert response.status_code == 400, response.text
+        assert response.status_code == 200, response.text
         assert response.json()["error"]["code"] == -32602
         assert not peer.commands
 
@@ -475,7 +475,7 @@ async def test_accepted_field_is_validated_before_any_native_work(flow_server, p
             client, state=first["requestState"], answer=accepted(path), request_id="invalid-path"
         )
         # Then: server validation refuses rather than interpreting or searching a target.
-        assert response.status_code == 400, response.text
+        assert response.status_code == 200, response.text
         assert response.json()["error"]["code"] == -32602
         assert not peer.commands
 
@@ -631,7 +631,7 @@ async def test_reopened_runtime_refuses_the_previous_ephemeral_key(flow_server):
     async with connected((other, hosted)) as (_, client, peer, _):
         response = await request(client, state=old, answer=accepted(), request_id="old-runtime")
         # Then: it fails closed before the new instance can receive any command.
-        assert response.status_code == 400, response.text
+        assert response.status_code == 200, response.text
         assert response.json()["error"]["code"] == -32602
         assert not peer.commands
 
@@ -653,7 +653,7 @@ async def test_current_session_replacement_refuses_pending_input(flow_server):
                 client, state=first["requestState"], answer=accepted(), request_id="replaced"
             )
             # Then: fresh authenticated routing cannot silently redirect the prompt.
-            assert response.status_code == 400, response.text
+            assert response.status_code == 200, response.text
             assert response.json()["error"]["code"] == -32602
             assert not replacement.commands
         finally:
@@ -684,7 +684,7 @@ async def test_other_project_and_foreign_tenant_cannot_consume_the_question(flow
                     headers=headers,
                     request_id=selector,
                 )
-                assert response.status_code == 400, response.text
+                assert response.status_code == 200, response.text
                 assert response.json()["error"]["code"] == -32602
             # Then: all three independently scoped Editors have zero commands.
             assert not peer.commands
@@ -798,7 +798,7 @@ async def test_missing_answer_reseal_cannot_refresh_app_expiry(flow_server):
             client, state=refreshed["requestState"], answer=accepted(), request_id="expired"
         )
         # Then: no native work runs and expired inactive capacity is reclaimed.
-        assert response.status_code == 400, response.text
+        assert response.status_code == 200, response.text
         assert response.json()["error"]["code"] == -32602
         assert server._scene_load_inputs.ledger.record_count == 0
         assert not peer.commands
@@ -824,7 +824,7 @@ async def test_sdk_wall_clock_expiry_precedes_continuation_with_live_app_record(
             client, state=first["requestState"], answer=accepted(), request_id="sdk-expired"
         )
         # Then: the SDK refuses the envelope before the application can claim native work.
-        assert response.status_code == 400, response.text
+        assert response.status_code == 200, response.text
         assert response.json()["error"]["code"] == -32602
         assert server._scene_load_inputs.ledger.record_count == 1
         assert not peer.commands

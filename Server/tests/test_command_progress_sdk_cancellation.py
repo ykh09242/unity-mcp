@@ -78,13 +78,13 @@ class _ProgressWriteGate:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("mode", "timeout_code", "timeout_message"),
-    [("legacy", 0, ""), ("2026-07-28", -32603, "Internal server error")],
+    "mode",
+    ["legacy", "2026-07-28"],
     ids=["2025-11-25", "2026-07-28"],
 )
 @pytest.mark.parametrize("ending", ["cancel", "deadline"])
 async def test_real_sdk_pending_notification_joins_before_foreground_exit(
-    tmp_path, monkeypatch, mode, ending, timeout_code, timeout_message
+    tmp_path, monkeypatch, mode, ending
 ):
     # Given: actual public FastMCP Context+session with a generated notification
     # held by its real transport writer, not a substituted report_progress.
@@ -214,8 +214,8 @@ async def test_real_sdk_pending_notification_joins_before_foreground_exit(
                     # JSON-RPC failure, not FastMCP's ToolError result conversion.
                     with pytest.raises(MCPError) as timeout:
                         await asyncio.wait_for(call, watchdog_timeout())
-                    assert timeout.value.code == timeout_code
-                    assert timeout.value.message == timeout_message
+                    assert timeout.value.code == -32603
+                    assert timeout.value.message == "Internal server error"
                     assert timeout.value.data is None
                 await await_signal(foreground_exited, "foreground_exited")
                 # Then: send tasks are joined BEFORE client/session teardown while

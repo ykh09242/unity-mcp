@@ -408,7 +408,7 @@ async def test_unlisted_or_unsafe_uris_never_read_files(skills_server, method, s
         response = await skill_request(client, method, {"uri": uri})
     # Then: the real protocol boundary refuses; no fallback filesystem path is opened.
     message = _message(response)
-    assert response.status_code == 400, message
+    assert response.status_code == 200, message
     assert message["error"]["code"] == -32602, message
 
 

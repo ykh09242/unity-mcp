@@ -129,7 +129,7 @@ async def test_membership_observes_toggle_immediately_and_preserves_server_only(
         await remote_hub.register_tools_for_session("alice", [ToolDefinitionModel(name="direct")])
         assert await middleware.on_call_tool(context_for("alias"), handler) == "owned"
         await remote_hub.register_tools_for_session("alice", [])
-        with pytest.raises(ValueError, match="disabled or unavailable"):
+        with pytest.raises(MCPError, match="disabled or unavailable"):
             await middleware.on_call_tool(context_for("alias"), handler)
         assert await middleware.on_call_tool(context_for("helper"), handler) == "owned"
         assert handler.await_count == 2
@@ -168,7 +168,7 @@ async def test_captured_identity_failure_never_falls_back_to_new_catalog(
         fallback = AsyncMock(return_value={"direct"})
         monkeypatch.setattr(middleware, "_resolve_enabled_tool_names_for_context", fallback)
         handler = AsyncMock()
-        with pytest.raises(ValueError, match="disabled or unavailable"):
+        with pytest.raises(MCPError, match="disabled or unavailable"):
             await middleware.on_call_tool(context_for("direct"), handler)
         handler.assert_not_awaited()
         fallback.assert_not_awaited()
@@ -342,7 +342,7 @@ async def test_lost_required_live_capture_cannot_fall_back_after_replacement(
                     "replacement", [ToolDefinitionModel(name="direct")]
                 )
                 PluginHub._connections.pop("alice")
-            with pytest.raises(ValueError, match="disabled or unavailable"):
+            with pytest.raises(MCPError, match="disabled or unavailable"):
                 await task
             handler.assert_not_awaited()
             fallback.assert_not_awaited()

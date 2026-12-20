@@ -782,13 +782,9 @@ class UnityInstanceMiddleware(Middleware):
                 raise
             raise tool_argument_error(None, cause) from None
         except OperationPermissionError as error:
-            if (
-                not config.http_remote_hosted
-                or context.message.name != "set_active_instance"
-                or not is_sessionless(context.fastmcp_context)
-            ):
+            if not config.http_remote_hosted or context.message.name != "set_active_instance":
                 raise
-            # Retain the modern protocol's opaque error envelope; disclose only
+            # Both SDK protocols mask unhandled errors. Disclose only
             # that this client's selection was refused, never the Editor or grants.
             from mcp.shared.exceptions import MCPError
             from mcp_types import INTERNAL_ERROR
@@ -1292,8 +1288,11 @@ class UnityInstanceMiddleware(Middleware):
         else:
             return
         if not allowed:
-            raise ValueError(
-                f"Tool '{tool_name}' is disabled or unavailable for this Unity instance"
+            from mcp.shared.exceptions import MCPError
+            from mcp_types import INVALID_PARAMS
+
+            raise MCPError(
+                INVALID_PARAMS, "Tool is disabled or unavailable for this Unity instance"
             )
 
     async def _selected_tool_is_visible(

@@ -340,7 +340,8 @@ async def test_hosted_catalog_wire_commits_route_and_relist_across_generations(
 
             denied = ListenStream(app, "foreign-selector", instance="Foreign@foreign")
             await denied.run()
-            assert denied.frames[0]["status"] == 400
+            assert denied.frames[0]["status"] == 200
+            assert denied.messages()[0]["error"]["code"] == -32602
             assert not denied.acknowledged.is_set()
             assert not runtime._leases
 
@@ -567,9 +568,9 @@ async def test_hosted_catalog_wire_commits_route_and_relist_across_generations(
     ("principal", "instance", "status"),
     [
         ("invalid-key", "A@a", 401),
-        ("alice-key", None, 400),
-        ("alice-key", "missing", 400),
-        ("alice-key", "6401", 400),
+        ("alice-key", None, 200),
+        ("alice-key", "missing", 200),
+        ("alice-key", "6401", 200),
     ],
 )
 async def test_invalid_subscription_scope_never_admits(hosted_catalog, principal, instance, status):
@@ -582,6 +583,9 @@ async def test_invalid_subscription_scope_never_admits(hosted_catalog, principal
         await stream.run()
         # Then: it fails before acknowledgment or admission.
         assert stream.frames[0]["status"] == status
+        if status == 200:
+            # MCP 2.4 returns handler errors inside a successful HTTP exchange.
+            assert stream.messages()[0]["error"]["code"] == -32602
         assert not stream.acknowledged.is_set()
         assert not runtime._leases
         assert not runtime.bus.scopes

@@ -347,7 +347,8 @@ async def test_committed_catalog_order_and_scope_remain_current_between_credenti
 
                 denied = ListenStream(app, "inventory-foreign", instance="Foreign@foreign")
                 await denied.run()
-                assert denied.frames[0]["status"] == 400
+                assert denied.frames[0]["status"] == 200
+                assert denied.messages()[0]["error"]["code"] == -32602
                 assert not denied.acknowledged.is_set()
 
                 replacement = PluginStream(
