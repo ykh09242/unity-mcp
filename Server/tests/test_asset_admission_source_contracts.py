@@ -1,5 +1,6 @@
 """Boundary wiring guards; executable metadata/copy behavior lives in AssetAdmissionTests."""
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -44,9 +45,11 @@ def test_archive_inventory_is_admitted_before_extraction_and_recursive_import():
     )
     assert "AssetDatabase." not in preparation and "Application.dataPath" not in preparation
     archive = model[model.index("private static AssetGenJob ImportArchive(") :]
-    assert archive.index("owner.Publish(") < archive.index("AssetDatabase.ImportAsset")
-    local = (ROOT / "MCPForUnity/Editor/Tools/AssetGen/ImportModelFile.cs").read_text()
-    assert local.index("await archive.PrepareAsync()") < local.index("ImportStaged(")
+    assert (
+        archive.index("local?.Prepare()")
+        < archive.index("owner.Publish(")
+        < archive.index("AssetDatabase.ImportAsset")
+    )
     manager = source("AssetGenJobManager.cs")
     assert "validation.PrepareArchive(" in manager and "validation.Archive" in manager
     assert manager.index("Digest(content, length") < manager.index("Archive?.Prepare()")
@@ -55,6 +58,22 @@ def test_archive_inventory_is_admitted_before_extraction_and_recursive_import():
     assert extractor.index("new LocalAssetCopy(") < extractor.index("outputs.CreateOutput(")
     assert "FileMode.CreateNew" not in extractor
     assert "File.Delete(" not in extractor
+
+
+def test_local_zip_preparation_is_tracked_and_awaited_before_import():
+    local = (ROOT / "MCPForUnity/Editor/Tools/AssetGen/ImportModelFile.cs").read_text(
+        encoding="utf-8-sig"
+    )
+    # Match the call site so the ImportStaged declaration cannot satisfy this check.
+    before_import, dispatch, _ = local.partition("result = ImportStaged(")
+    assert dispatch
+    # Reload and shutdown must see the archive and its worker while the handler is suspended.
+    _, registered, preparation = before_import.partition("lifetime.Archive = archive;")
+    assert registered
+    assert re.search(
+        r"\bawait\s*\(\s*lifetime\.Pending\s*=\s*archive\.PrepareAsync\(\)\s*\)\s*;",
+        preparation,
+    )
 
 
 def test_local_single_and_bundle_copy_share_project_ledger_before_creating_files():
