@@ -21,9 +21,9 @@ python tools/update_versions.py --component server --version A.B.C
 
 `unity` is the default component and updates `MCPForUnity/package.json` and the root `manifest.json`. `server` requires an explicit `--version` and updates only `Server/pyproject.toml` and its own distribution entry in `Server/uv.lock`. Neither mode changes the immutable server or skill pin or couples the component versions.
 
-After a server version change, test and commit the server files, then manually repin the Unity package and root manifest to that verified server commit using the procedure below. `--component all` is the legacy synchronized upstream mode, explicitly used by the upstream release workflow; use the independent modes for this fork.
+After a server version change, test and commit the server files, then repin the Unity package and root manifest to that verified server commit using the procedure below. `--component all` is the legacy synchronized upstream mode, explicitly used by the upstream release workflow; use the independent modes for this fork.
 
-When preparing a stable release, also update the current release links and version examples in `README.md` and `website/docs/getting-started/{index,install,migrate}.md`. The version helper does not rewrite these authored pages. Keep historical release references unchanged. Before committing the final package, run `python -m pytest ../tools/tests/test_fork_documentation.py` from `Server/` with the existing development environment; this checks the canonical install tag and pinned launch examples against package metadata.
+While preparing the candidate, keep the current stable links on the last verified release. [Update the stable install examples after publication](#update-the-stable-install-examples-after-publication). Keep historical release references unchanged. Before committing the package, run `python -m pytest ../tools/tests/test_fork_documentation.py` from `Server/` in the development environment. It checks the stable install tag against the publication record and the pinned launch examples against the candidate metadata.
 
 ## Prepare a pinned source version
 
