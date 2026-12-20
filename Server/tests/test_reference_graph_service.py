@@ -2616,21 +2616,45 @@ async def test_parked_live_editor_keeps_large_reservation_during_peer_admission(
 
 
 @pytest.mark.asyncio
-async def test_close_coalesces_inventory_writes_and_keeps_external_store(setup, monkeypatch):
+async def test_close_coalesces_inventory_writes_and_keeps_external_store(
+    setup, monkeypatch, tmp_path
+):
     from services.reference_graph import storage_budget
 
     service, _, ctx = setup
     held, _ = await service.resolve(ctx, "status")
+
+    async def park(owner, name):
+        entry, _ = await owner.resolve(Context(owner, name), "status")
+        await owner._retire(entry)
+        # The executor can briefly keep the last workspace alive after the drain.
+        # Settle its store claim before measuring the independent route claims.
+        entry.workspace.store._directory_owner()
+
     for i in range(8):
-        await service.resolve(Context(service, f"peer{i}"), "status")
+        await park(service, f"peer{i}")
+    # Finalizers for another root can publish during the same shutdown.
+    peer = ReferenceGraphService(tmp_path / "unrelated", send=Sender())
+    retained = [await peer.resolve(Context(peer, f"other{i}"), "status") for i in range(2)]
+    await park(peer, "other2")
+    # The hook is process-wide. Count writes for each owned directory separately.
+    owners = storage_budget._directory_owners
+    target = owners[held.workspace.store._directory_key]
+    other = owners[retained[0][0].workspace.store._directory_key]
     writes = []
+    peer_writes = []
     original = storage_budget._publish_scopes
 
     def observe(entry, *, admitting):
-        writes.append((len(entry.counts), admitting))
+        if entry is target:
+            writes.append((len(entry.counts), admitting))
+        elif entry is other:
+            peer_writes.append((len(entry.counts), admitting))
         return original(entry, admitting=admitting)
 
     monkeypatch.setattr(storage_budget, "_publish_scopes", observe)
-    await service.aclose()
+    assert await peer.aclose()
+    assert await service.aclose()
+    assert peer_writes == [(2, False)]
     assert held.workspace.store.status()["backend"] == "sqlite"
     assert writes == [(1, False)]
