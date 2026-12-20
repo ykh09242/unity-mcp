@@ -4,7 +4,7 @@ Changes in the ykh09242 fork of Unity MCP. Open a version heading for its instal
 
 ## Unreleased
 
-Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.7.0) on the beta branch. This section includes local work that has not been published. The checkout and the server selected by the package launcher both use **2.7.1.dev0**. The launcher now selects `48302892b`. The GitHub archive will only be available once that commit is published. See [source pin updates](docs/source-pin-updates.md) for the delivery check.
+Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.7.0) on the beta branch. The **2.8.0** candidate pairs the Unity package with the server at [`0ab11eb82`](https://github.com/ykh09242/unity-mcp/commit/0ab11eb82f7d913f7f4614f18482b484faba383b). The stable install links stay on the last verified release until publication. See [source pin updates](docs/source-pin-updates.md) for the delivery check.
 
 ### Before you update
 
@@ -17,6 +17,7 @@ Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh0924
 
 ### Find tools and connect to the right project
 
+- Failed custom tool registrations now restore both lookup and validation state. A fresh tools list and a direct call agree on the previous parameters. Discovery reports the server description while preserving response limits. Modern clients should check JSON-RPC errors even on HTTP 200. Both client generations can identify a refused Editor handoff.
 - Browse the tool directory without a search query, inspect the connected server's advertised tools and find bundled skills in the offline catalog. Discovery retains the selected Editor across ranked calls and links resources to supported reads.
 - Project and instance checks now apply to more composed CLI calls, batch previews, inventories, resource lists and cursors. An unavailable selection gives a useful error on both protocol generations.
 - Setup preserves unrelated client entries, manifest encoding and permissions. It distinguishes pending client support from changed settings, isolates an unavailable registration and updates the key indicator when the HTTP endpoint policy changes.
@@ -95,7 +96,7 @@ Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh0924
 - Background QA keeps track of the Editor it started through shutdown and restores files after exit. Local Windows checks distinguish server and tool test names. Timing reports separate independent Editor traffic from server samples.
 - Workload capture rechecks source fingerprints at publication. Graph benchmarks reuse matching fixture and runtime evidence only. Trial reports require a completed, reviewed answer and preserve uncertain attempts. Generated tool examples retain direct links across group moves.
 
-- Updated the server lock and SDK to FastMCP 4.2.9, refreshed diagnostics and website dependencies, and expanded validation of immutable server archives, wheels, package releases and exact-revision evidence.
+- Updated to FastMCP 4.2.10, MCP 2.4.0, Roslyn 5.13.0 and uv 0.14.0. Refreshed the website build and validated the package archives against Git, including Windows line endings. See the [dependency review](docs/development/dependency-refresh-2026-12-21.md).
 - Improved Windows hook compatibility, limited reference regeneration to relevant changes, and added cleanup of owned test processes after interruption. See the [improvement record](docs/improvements.md) for measured results, controls and remaining platform checks.
 
 ### Local performance checks
@@ -136,10 +137,10 @@ The ZIP measurement covers the cancellation call. Cleanup finished after 332 ms 
 
 ### Detailed changes since 2.7.0
 
-The groups below cover all 1,143 commits from the 2.7.0 tag through `98c56a054`, in chronological order within each group. Read the overview for current behavior. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
+The groups below cover all 1,159 commits from the 2.7.0 tag through `b58cb3486`, in chronological order within each group. Read the overview for current behavior. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
 
 <details>
-<summary>Tool discovery, permissions and resources (41)</summary>
+<summary>Tool discovery, permissions and resources (42)</summary>
 
 - `a2c151cf4` · Fix · discovery — preserve the selected editor in ranked tool calls
 - `25a275a2c` · Fix · discovery — honor listing middleware in catalog inventory
@@ -182,6 +183,7 @@ The groups below cover all 1,143 commits from the 2.7.0 tag through `98c56a054`,
 - `411e7f349` · Docs · tools — share joint and Cinemachine selection guidance across catalogs
 - `b1192a001` · Performance · discovery — track serialized diagnostic size incrementally
 - `05ef82faf` · Fix · tools — refresh native physics and camera capability descriptions
+- `412b0b3e1` · Fix · catalog — restore provider indexes and wire schemas on failed publication
 
 </details>
 
@@ -234,7 +236,7 @@ The groups below cover all 1,143 commits from the 2.7.0 tag through `98c56a054`,
 </details>
 
 <details>
-<summary>Transport, batching and recovery (99)</summary>
+<summary>Transport, batching and recovery (102)</summary>
 
 - `6ccd96774` · Fix · transport — honor request deadlines during WebSocket result delivery
 - `57ebf201d` · Fix · transport — hand off cancelled stdio inventory refreshes
@@ -335,6 +337,9 @@ The groups below cover all 1,143 commits from the 2.7.0 tag through `98c56a054`,
 - `68e33b793` · Fix · transport — preserve bounded request errors and skip irrelevant metadata scans
 - `33b2cc0d4` · Fix · receipts — retain publication facts from oversized canceled import batches
 - `9444dd23c` · Performance · transport — stream resume digests and reuse authenticated rows
+- `ec1e74117` · Test · stdio — expire job polling after the replacement read starts
+- `82fbab17c` · Refactor · server — separate validated REST commands from input failures
+- `1194401c7` · Fix · transport — preserve tool and handoff errors across MCP protocol versions
 
 </details>
 
@@ -421,7 +426,7 @@ The groups below cover all 1,143 commits from the 2.7.0 tag through `98c56a054`,
 </details>
 
 <details>
-<summary>Project analysis and script edits (53)</summary>
+<summary>Project analysis and script edits (54)</summary>
 
 - `c3299bf3c` · Fix · diagnostics — capture connection state before opening editor panels
 - `a60135c2a` · Test · diagnostics — run preview interaction checks in headless editors
@@ -476,11 +481,12 @@ The groups below cover all 1,143 commits from the 2.7.0 tag through `98c56a054`,
 - `2bb975974` · Performance · execute-code — reuse exact snippet hits before wrapping source
 - `6f17ebbd3` · Fix · impact — keep graph coverage and avoid decoding unrelated diagnostics
 - `1bd4e5dc9` · Fix · roslyn — preserve earlier assemblies and history exports on repeated saves
+- `a07e44b65` · Build · diagnostics — align Roslyn analyzers and reported versions on 5.13.0
 
 </details>
 
 <details>
-<summary>Reference graph, snapshots and storage (161)</summary>
+<summary>Reference graph, snapshots and storage (162)</summary>
 
 - `18d420da7` · Feature · graph — page declaration versions within the response budget
 - `69c688ff5` · Feature · graph — list user snapshots within the selected project
@@ -643,6 +649,7 @@ The groups below cover all 1,143 commits from the 2.7.0 tag through `98c56a054`,
 - `48302892b` · Fix · graph — fence late workers and runtime writes against the admitted policy
 - `8811afe5d` · Test · graph — make the runtime policy race fixture binding explicit
 - `99747b21e` · Test · graph — guard worker proof coverage and runtime stop races
+- `022a038ed` · Test · reference-graph — isolate shutdown writes by directory and owner
 
 </details>
 
@@ -1184,7 +1191,7 @@ The groups below cover all 1,143 commits from the 2.7.0 tag through `98c56a054`,
 </details>
 
 <details>
-<summary>Builds, distribution, dependency updates and qualification (95)</summary>
+<summary>Builds, distribution, dependency updates and qualification (103)</summary>
 
 - `8b885bda3` · Test · build — keep temporary .NET tool directories off the user PATH
 - `1ad7653bd` · Automation · distribution — qualify both stable and beta server archives
@@ -1281,11 +1288,19 @@ The groups below cover all 1,143 commits from the 2.7.0 tag through `98c56a054`,
 - `e74ae2047` · Fix · packages — verify registry provenance before reusing staged dependencies
 - `139715edd` · Maintenance · release — pin the verified graph, selector and Player server changes
 - `4bdec9476` · Maintenance · release — pin the verified graph policy and runtime fixes
+- `7bd63cc16` · Build · website — update webpack and the development server
+- `cf20d5e61` · Build · ci — align workflow and container installs on uv 0.14.0
+- `a26566898` · Build · deps — update FastMCP and MCP with bounded response validation
+- `4437e220c` · Docs · deps — record the December SDK and packaging review
+- `7f3d80654` · Docs · release — keep stable install links on the verified publication
+- `0ab11eb82` · Maintenance · release — prepare the 2.8.0 server
+- `481a3092b` · Maintenance · release — pin Unity MCP 2.8.0 to the verified server
+- `6a583acfb` · Docs · release — preserve Git payload bytes when staging archives on Windows
 
 </details>
 
 <details>
-<summary>Diagnostics, documentation and maintenance (93)</summary>
+<summary>Diagnostics, documentation and maintenance (95)</summary>
 
 - `402e02b5e` · Docs · reference — regenerate scene, graph, and resource contracts
 - `f1cd086d7` · Test · bench — measure sealed resource reads across editor reconnects
@@ -1439,6 +1454,8 @@ The groups below cover all 1,143 commits from the 2.7.0 tag through `98c56a054`,
 - `8f3cdeb27` · Docs · improvements — record SQLite costs and remaining lifecycle coverage
 - `5e8be550e` · Docs · changelog — cover SQLite, asset ownership and developer tooling on beta
 - `98c56a054` · Docs · improvements — record the beta archive and material CI repairs
+- `de144bee8` · Docs · changelog — include the beta CI contract fixes
+- `b58cb3486` · Docs · improvements — record CI timing and SDK release checks
 
 </details>
 
