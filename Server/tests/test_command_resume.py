@@ -18,6 +18,13 @@ from transport.plugin_hub import PluginHub
 from services.operation_permissions import OperationPermissionError
 
 
+def test_console_get_bypasses_journal_only_for_the_builtin_observation():
+    assert not resume_eligible("read_console", {"action": "get"})
+    assert resume_eligible("read_console", {"action": "get"}, custom=True)
+    for action in ("clear", "other", []):
+        assert resume_eligible("read_console", {"action": action})
+
+
 def test_only_known_builtin_graph_and_reflection_observations_bypass_the_journal():
     assert not resume_eligible("manage_reference_graph", {"action": "dependencies"})
     assert not resume_eligible("unity_reflect", {"action": "get_member"})

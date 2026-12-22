@@ -314,6 +314,8 @@ def configure(monkeypatch, port, reconnect_failures=0):
     "command,params,reloads",
     [
         ("manage_reference_graph", {"action": "inventory"}, 0),
+        ("read_console", {"action": "get"}, 0),
+        ("read_console", {"action": "clear"}, 0),
         ("manage_scene", {"action": "save"}, 0),
         ("manage_scene", {"action": "save"}, 1),
     ],
@@ -334,7 +336,9 @@ async def test_stdio_queue_capacity_keeps_socket_and_original_uncertainty(
             assert connection.send_command("ping", {}) == {"message": "pong"}
             assert connection.sock is sock
             assert [c["type"] for c in commands] == [command] * (reloads + 1) + ["ping"]
-            assert ("resume" in commands[0]) is (command == "manage_scene")
+            assert ("resume" in commands[0]) is (
+                command == "manage_scene" or params["action"] == "clear"
+            )
             assert isinstance(response, VerifiedQueueRefusal) is (reloads == 0)
             if reloads:
                 assert commands[1]["resume"]["action"] == "resume"

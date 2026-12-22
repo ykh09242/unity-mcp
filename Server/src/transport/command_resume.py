@@ -91,6 +91,9 @@ def _journal_health(raw: object) -> dict[str, JsonValue]:
 # These built-in native reads can maintain observation caches and still need their
 # normal arbitration. They do not need durable mutation fences between pages.
 _JOURNAL_FREE_READS: Final = {
+    # Console filtering still needs exclusive native admission. Only an explicit
+    # built-in observation may skip the persistent mutation journal.
+    "read_console": frozenset({"get"}),
     "manage_reference_graph": frozenset(
         {
             "status",
