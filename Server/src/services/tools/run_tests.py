@@ -85,6 +85,7 @@ class _JobNudgeState:
     run_in_background: bool = False
     editor_is_focused: bool = True
     requires_inspection: bool = False
+    editor_busy: bool = False
     latest_observation: int = -1
     retired_through: int = -1
 
@@ -207,6 +208,14 @@ def _observe_nudge(unity_instance, user_id, job_id, data, observation_order, *, 
     if data.get("status") != "running":
         return
     inspection = native_test_settlement(data).requires_inspection
+    # Older Editors reported "editor_unfocused" first, even when the same
+    # response recorded a compile or import in its diagnostics.
+    diagnostics = data.get("diagnostics")
+    causes = diagnostics.get("possible_causes") if isinstance(diagnostics, dict) else None
+    busy = progress.get("blocked_reason") in ("compiling", "asset_import") or (
+        isinstance(causes, list)
+        and ("editor_compiling" in causes or "editor_importing_assets" in causes)
+    )
     if passive:
         progress = dict(progress)
     else:
@@ -249,19 +258,31 @@ def _observe_nudge(unity_instance, user_id, job_id, data, observation_order, *, 
                 # window does not grant us ownership of the desktop again.
                 state.revoke_restore.set()
         state.requires_inspection = inspection
+        state.editor_busy = busy
         state.run_in_background = progress.get("run_in_background") is True
         state.editor_is_focused = progress.get("editor_is_focused") is not False
-        if passive or state.run_in_background or state.editor_is_focused or inspection:
+        if passive or state.run_in_background or state.editor_is_focused or inspection or busy:
             # A later passive observation can retire older polls, never authorize them.
             state.retired_through = max(state.retired_through, observation_order)
     # The desktop worker may still be resolving the original window or PID.
     # Retire only pending activation. A guarded restore must still run if the
     # activation has already started.
     if state.retire_nudge is not None and (
-        advanced or state.run_in_background or state.editor_is_focused or state.requires_inspection
+        advanced
+        or state.run_in_background
+        or state.editor_is_focused
+        or state.requires_inspection
+        or state.editor_busy
     ):
         state.retire_nudge.set()
-    if inspection or state.requires_inspection or observation_order < state.retired_through:
+    # Progress evidence can still advance monotonically from a late reply.
+    # Only the most recent poll can authorize a desktop action.
+    if (
+        inspection
+        or state.requires_inspection
+        or observation_order != state.latest_observation
+        or observation_order < state.retired_through
+    ):
         return
     return state, key, now, observation_order, progress
 
@@ -373,6 +394,9 @@ async def _update_job_nudge(
     if state.editor_is_focused:
         progress["focus_nudge_status"] = "editor_focused"
         return
+    if state.editor_busy:
+        progress["focus_nudge_status"] = "editor_busy"
+        return
     if state.attempts >= _MAX_JOB_NUDGES:
         progress["stuck_suspected"] = True
         progress["focus_nudge_status"] = "attempt_limit_reached"
@@ -406,6 +430,7 @@ async def _update_job_nudge(
     # have completed the job, reported progress, or reserved the desktop.
     if (
         _nudge_states.get(key) is not state
+        or observation_order != state.latest_observation
         or observation_order <= state.retired_through
         or observed_progress
         != (state.last_update, state.completed, state.test_started, state.test_finished)
@@ -413,6 +438,7 @@ async def _update_job_nudge(
         or state.run_in_background
         or state.editor_is_focused
         or state.requires_inspection
+        or state.editor_busy
         or (_active_nudge_task is not None and not _active_nudge_task.done())
     ):
         return

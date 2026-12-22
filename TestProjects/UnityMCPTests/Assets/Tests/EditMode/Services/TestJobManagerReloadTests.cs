@@ -25,6 +25,19 @@ namespace MCPForUnityTests.Editor.Services
     /// </summary>
     public class TestJobManagerReloadTests
     {
+        [TestCase(false, false, false, true, false, "compiling")]
+        [TestCase(true, false, false, true, true, "compiling")]
+        [TestCase(true, false, false, false, true, "asset_import")]
+        [TestCase(true, true, true, false, true, "asset_import")]
+        [TestCase(true, false, true, false, false, "test_duration_threshold_exceeded")]
+        [TestCase(true, true, false, false, false, "test_duration_threshold_exceeded")]
+        [TestCase(true, false, false, false, false, "editor_unfocused")]
+        [TestCase(false, false, false, false, false, null)]
+        public void RunningStatusPrioritizesEditorWork(bool stuck, bool focused, bool background, bool compiling, bool importing, string expected)
+        {
+            Assert.AreEqual(expected, TestJobManager.RunningBlockedReason(stuck, focused, background, compiling, importing));
+        }
+
         private const BindingFlags PrivateStatic = BindingFlags.NonPublic | BindingFlags.Static;
         private const string JobsKey = "MCPForUnity.TestJobsV1";
         private const string CurrentKey = "MCPForUnity.CurrentTestJobIdV1";

@@ -1797,6 +1797,11 @@ namespace MCPForUnity.Editor.Services
             }
 
             var recovery = job.Control?.RecoveryDetails();
+            bool focused = InternalEditorUtility.isApplicationActive;
+            bool background = UnityEngine.Application.runInBackground;
+            bool compiling = EditorStateCache.GetActualIsCompiling();
+            bool importing = EditorApplication.isUpdating;
+            bool stuck = IsStuck(job);
             return new
             {
                 job_id = job.JobId,
@@ -1813,10 +1818,10 @@ namespace MCPForUnity.Editor.Services
                     current_test_started_unix_ms = job.CurrentTestStartedUnixMs,
                     last_finished_test_full_name = job.LastFinishedTestFullName,
                     last_finished_unix_ms = job.LastFinishedUnixMs,
-                    stuck_suspected = IsStuck(job),
-                    editor_is_focused = InternalEditorUtility.isApplicationActive,
-                    run_in_background = UnityEngine.Application.runInBackground,
-                    blocked_reason = GetBlockedReason(job),
+                    stuck_suspected = stuck,
+                    editor_is_focused = focused,
+                    run_in_background = background,
+                    blocked_reason = job.Status == TestJobStatus.Running ? RunningBlockedReason(stuck, focused, background, compiling, importing) : null,
                     failures_so_far = BuildFailuresPayload(job.FailuresSoFar),
                     failures_capped = job.OmittedFailurePreviews > 0 || job.FailuresSoFar?.Count >= FailureCap,
                 },
@@ -1837,9 +1842,9 @@ namespace MCPForUnity.Editor.Services
                     UnityEngine.Application.unityVersion,
                     UnityEngine.Application.platform.ToString(),
                     UnityEngine.SystemInfo.graphicsDeviceType.ToString(),
-                    InternalEditorUtility.isApplicationActive,
-                    EditorStateCache.GetActualIsCompiling(),
-                    EditorApplication.isUpdating
+                    focused,
+                    compiling,
+                    importing
                 ),
             };
         }
@@ -2170,35 +2175,19 @@ namespace MCPForUnity.Editor.Services
             };
         }
 
-        private static string GetBlockedReason(TestJob job)
+        // Sample these values once per reply. A background window may also be
+        // compiling or importing. Changing focus cannot finish either operation.
+        internal static string RunningBlockedReason(bool stuck, bool focused, bool background, bool compiling, bool importing)
         {
-            if (job == null || job.Status != TestJobStatus.Running)
-            {
-                return null;
-            }
-
-            if (!IsStuck(job))
-            {
-                return null;
-            }
-
-            // This matches the real-world symptom you observed: background Unity can get heavily throttled by OS/Editor.
-            if (!InternalEditorUtility.isApplicationActive)
-            {
-                return "editor_unfocused";
-            }
-
-            if (EditorStateCache.GetActualIsCompiling())
-            {
+            if (compiling)
                 return "compiling";
-            }
-
-            if (EditorApplication.isUpdating)
-            {
+            if (importing)
                 return "asset_import";
-            }
-
-            return "unknown";
+            if (!stuck)
+                return null;
+            if (!focused && !background)
+                return "editor_unfocused";
+            return "test_duration_threshold_exceeded";
         }
 
         private static bool IsStuck(TestJob job)

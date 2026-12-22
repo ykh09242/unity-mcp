@@ -64,6 +64,8 @@ async def poll(
         "mismatch",
         "inspection",
         "background",
+        "compiling",
+        "asset_import",
     ],
 )
 async def test_passive_observation_retires_only_the_same_activation(policy, monkeypatch, route):
@@ -100,6 +102,8 @@ async def test_passive_observation_retires_only_the_same_activation(policy, monk
         assert mod.native_test_settlement(data).requires_inspection
     elif route == "background":
         data = snapshot(run_in_background=True)
+    elif route in ("compiling", "asset_import"):
+        data = snapshot(blocked_reason=route)
     elif route not in ("wait", "get_test_job"):
         data.update(status="cancelled", job_id="other" if route == "mismatch" else "job")
     reply = {"success": True, "data": data}
@@ -556,6 +560,65 @@ async def test_stale_running_reply_after_terminal_does_not_recreate_budget(polic
     policy.assert_not_awaited()
     assert not mod._nudge_states
     assert stale["progress"]["focus_nudge_status"] == "terminal_already_observed"
+
+
+@pytest.mark.parametrize(
+    ("reason", "cause"),
+    [
+        ("compiling", None),
+        ("asset_import", None),
+        ("editor_unfocused", "editor_compiling"),
+        ("editor_unfocused", "editor_importing_assets"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_busy_editor_retires_older_polls_until_a_fresh_idle_observation(
+    policy, reason, cause
+):
+    data = snapshot(blocked_reason=reason)
+    if cause:
+        data["diagnostics"] = {"possible_causes": [cause]}
+    await poll(data, observation_order=2)
+    assert data["progress"]["focus_nudge_status"] == "editor_busy"
+    await poll(snapshot(), observation_order=1)
+    policy.assert_not_awaited()
+    await poll(snapshot(), observation_order=3)
+    policy.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stale", [{"editor_is_focused": True}, {"blocked_reason": "compiling"}, {}]
+)
+async def test_late_observation_cannot_authorize_another_project_lookup(policy, stale):
+    mod._get_unity_project_path.side_effect = [None, "live"]
+    await poll(observation_order=2)
+    await poll(snapshot(**stale), observation_order=1)
+    policy.assert_not_awaited()
+    await poll(observation_order=3)
+    policy.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_newer_failed_lookup_retires_a_pending_activation(policy):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def lookup(*args):
+        if started.is_set():
+            return None
+        started.set()
+        await release.wait()
+        return "stale"
+
+    mod._get_unity_project_path.side_effect = lookup
+    first = asyncio.create_task(poll())
+    try:
+        await await_signal(started, "first lookup", producers=(first,))
+        await poll()
+    finally:
+        release.set()
+        await first
+    policy.assert_not_awaited()
 
 
 @pytest.mark.parametrize("fresh_flags", [{"run_in_background": True}, {"editor_is_focused": True}])
