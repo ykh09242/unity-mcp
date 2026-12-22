@@ -131,6 +131,11 @@ class SelectedChecks:
 
     async def run_profile(self, row):
         if row["kind"] == "test":
+            # A mapping claims one literal case. UTF interprets a leading "!"
+            # as exclusion and the Editor accepts legacy stringified arrays.
+            name = row["id"].strip()
+            if not name or name.startswith("!") or (name.startswith("[") and name.endswith("]")):
+                raise ValueError("mapped_test_requires_literal_name")
             profile = VerificationProfile(
                 refresh_policy="never",
                 analysis_required=False,

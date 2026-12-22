@@ -82,6 +82,25 @@ OPTIONS = {"candidate_id": "new", "baseline_candidate_id": "old", "execute_selec
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["!Wind.Gust", '["Wind.Gust","Other"]', "[]"])
+async def test_exact_mapping_cannot_expand_a_native_filter(registered, mapped, child, name):
+    _, _, register = registered
+    register("ambiguous", mappings=[{"path": "Assets/Wind.cs", "tests": [name]}])
+    subject, ctx, _, window, _, _ = mapped
+    started = (
+        await subject.execute(
+            ctx, "run", {**OPTIONS, "candidate_id": "ambiguous", "wait_seconds": 0}
+        )
+    )["data"]
+    await asyncio.wait_for(subject.tasks[started["run_id"]], 60)
+    report = (await subject.execute(ctx, "report", {"run_id": started["run_id"]}))["data"]
+    assert not any(command == "run_tests" for command, _ in window.calls)
+    row = next(item for item in report["selected_check_results"] if item["kind"] == "test")
+    assert row["state"] == "incomplete" and row["job_id"] is None
+    assert row["evidence"]["reason"] == "mapped_test_requires_literal_name"
+
+
+@pytest.mark.asyncio
 async def test_selected_jobs_keep_independent_native_results_and_never_replay(mapped, child):
     subject, ctx, native, window, jobs, _ = mapped
     plan = await subject.execute(ctx, "prepare", {**OPTIONS, "selected_test_mode": "PlayMode"})
