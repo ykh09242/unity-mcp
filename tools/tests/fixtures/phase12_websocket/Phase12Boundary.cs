@@ -72,14 +72,24 @@ namespace MCPForUnity.Editor.Services.Transport
 // only its own handlers, so a call into any built-in validator is an unexpected path.
 namespace MCPForUnity.Editor.Tools
 {
-    internal static class ToolCapabilityCatalog
+    internal static class ManageAudio
     {
-        internal static Func<JObject, BatchActionValidation> GetBatchValidator(Type tool) => throw new NotSupportedException("No built-ins are registered");
+        internal static bool HasConflictingSearch(JObject parameters) => throw new NotSupportedException();
+    }
+
+    internal static class ManageBuild
+    {
+        internal static string GuardError(JObject parameters, string action) => throw new NotSupportedException();
     }
 
     internal sealed class ManageScene
     {
         internal static BatchActionValidation ValidateBatchAction(JObject parameters) => throw new NotSupportedException();
+    }
+
+    internal static class ExecuteCode
+    {
+        public static object HandleCommand(JObject parameters) => throw new NotSupportedException("No built-ins are registered");
     }
 
     internal sealed class ManageAsset { }
@@ -93,6 +103,8 @@ namespace MCPForUnity.Editor.Tools
 
     internal static class BatchTargetPreview
     {
+        internal static string BlockerReason() => null;
+
         internal static object Prepare(JArray commands) => throw new NotSupportedException();
 
         internal static Task<object> PrepareAsync(JArray commands, CancellationToken token) => throw new NotSupportedException();
@@ -123,6 +135,13 @@ namespace MCPForUnity.Editor.Tools.Prefabs
 
 namespace MCPForUnity.Editor.Tools.Capabilities
 {
+    internal static class ToolCapabilityCatalog
+    {
+        internal static string GetSource(string name) => null;
+
+        internal static Func<JObject, BatchActionValidation> GetBatchValidator(Type tool) => throw new NotSupportedException("No built-ins are registered");
+    }
+
     internal sealed class AssetEdit { }
 
     internal sealed class GameobjectEdit { }
@@ -142,6 +161,58 @@ namespace MCPForUnity.Editor.Tools.GameObjects
     internal sealed class ManageComponents
     {
         internal static BatchActionValidation ValidateBatchAction(JObject parameters) => throw new NotSupportedException();
+    }
+}
+
+namespace MCPForUnity.Editor.Helpers
+{
+    internal static class ToolParams
+    {
+        internal static string StatusJobIdError(JObject parameters) => throw new NotSupportedException();
+    }
+}
+
+namespace MCPForUnity.Editor.Tools.Addressables
+{
+    internal static class AddressablePrefabWorkflow
+    {
+        internal static bool IsAction(string action) => throw new NotSupportedException();
+    }
+
+    internal static class AddressablesSnapshots
+    {
+        internal static bool IsAction(string action) => throw new NotSupportedException();
+    }
+}
+
+namespace MCPForUnity.Editor.Tools.Vfx
+{
+    internal static class ManageVFX
+    {
+        internal static void NormalizeParams(JObject parameters) => throw new NotSupportedException();
+    }
+}
+
+namespace MCPForUnity.Editor.Tools.Cameras
+{
+    internal static class ManageCamera
+    {
+        internal static bool IsCaptureAction(string action) => throw new NotSupportedException();
+
+        internal static bool IsCaptureField(string name) => throw new NotSupportedException();
+    }
+}
+
+namespace MCPForUnity.Editor.Tools.AssetGen
+{
+    internal static class AssetGenToolHelpers
+    {
+        internal static bool TryInvokeComposedStatus(
+            string commandName,
+            JObject parameters,
+            Services.Transport.NativeCommandArbitrator.Lease parent,
+            out object result
+        ) => throw new NotSupportedException("No built-ins are registered");
     }
 }
 

@@ -123,6 +123,8 @@ namespace MCPForUnity.Editor.Helpers
     {
         private static bool _debugEnabled = false;
 
+        internal static IDisposable EnterHandler(object lease) => null;
+
         public static void Info(string text, bool enabled = true) { }
 
         public static void Warn(string text) { }

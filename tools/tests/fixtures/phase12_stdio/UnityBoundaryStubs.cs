@@ -78,6 +78,7 @@ namespace MCPForUnity.Editor.Constants
         public const string DebugLogs = "fixture-debug";
         public const string UnitySocketPort = "fixture-port";
         public const string ProjectScopedToolsLocalHttp = "fixture-tools";
+        internal static bool ProjectScopedToolsEnabled => UnityEditor.EditorPrefs.GetBool(ProjectScopedToolsLocalHttp, false);
     }
 }
 

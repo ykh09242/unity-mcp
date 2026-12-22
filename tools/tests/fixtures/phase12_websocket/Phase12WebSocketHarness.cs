@@ -328,7 +328,12 @@ internal static class Phase12WebSocketHarness
                 {
                     type = "command_result",
                     id = "fallback",
-                    result = new { status = "error", error = "Command result exceeds the transport size limit" },
+                    result = new
+                    {
+                        status = "error",
+                        code = "result_payload_limit",
+                        error = "Command result exceeds the transport size or complexity limit. Inspect the target state before repeating the command.",
+                    },
                 }
             );
             Assert.AreEqual(expected, response.ToString(Formatting.None));
