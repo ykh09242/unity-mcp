@@ -882,8 +882,27 @@ namespace MCPForUnityTests.Editor.Tools
                 var newerPath = CompileVersionedAssembly(tempRoot, assemblyName, "2.0.0.0");
                 LoadAssemblyReferencing(referencedPath);
 
-                var filtered = ExecuteCode.FilterAssemblyPathsForCodeDom(new[] { newerPath, referencedPath });
-
+                var paths = new[] { newerPath, referencedPath };
+                var cachedPaths = typeof(ExecuteCode).GetField("_cachedAssemblyPaths", BindingFlags.Static | BindingFlags.NonPublic);
+                var cachedFilter = typeof(ExecuteCode).GetField("_cachedCodeDomAssemblyPaths", BindingFlags.Static | BindingFlags.NonPublic);
+                var reload = typeof(ExecuteCode).GetMethod("OnDomainReload", BindingFlags.Static | BindingFlags.NonPublic);
+                reload.Invoke(null, null);
+                cachedPaths.SetValue(null, paths);
+                string[] filtered;
+                try
+                {
+                    var original = File.ReadAllBytes(referencedPath);
+                    File.WriteAllText(referencedPath, "incomplete");
+                    Assert.AreEqual(2, ExecuteCode.FilterAssemblyPathsForCodeDom(paths).Length);
+                    Assert.IsNull(cachedFilter.GetValue(null), "Transient metadata failures cannot publish a final selection.");
+                    File.WriteAllBytes(referencedPath, original);
+                    filtered = ExecuteCode.FilterAssemblyPathsForCodeDom(paths);
+                    Assert.AreSame(filtered, ExecuteCode.FilterAssemblyPathsForCodeDom(paths));
+                }
+                finally
+                {
+                    reload.Invoke(null, null);
+                }
                 Assert.AreEqual(1, filtered.Length);
                 Assert.AreEqual(referencedPath, filtered[0]);
             }

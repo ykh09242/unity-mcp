@@ -304,6 +304,7 @@ namespace MCPForUnity.Editor.Tools
             private DynamicCompilationCache.Snippet snippet;
             private string[] paths;
             private string[] codeDomPaths;
+            private bool codeDomSelectionComplete;
             private Assembly[] loadedAssemblies;
             private List<string> errors;
 
