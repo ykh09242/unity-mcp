@@ -456,7 +456,17 @@ async def _preflight_test_run(
                 elif time.monotonic() - stable_since >= 0.75:
                     if imported_by is not None and test_import is not None:
                         if imported_by != _source_identity(data):
-                            return _busy("editor_identity_changed", 500)
+                            return MCPResponse(
+                                success=False,
+                                error="operation_target_changed",
+                                hint="select_instance",
+                                message="Confirm the current Editor instance after refresh. No test job was started.",
+                                data={
+                                    "reason": "editor_identity_changed",
+                                    "test_job_created": False,
+                                    "automatic_retry": False,
+                                },
+                            )
                         if coverage is True and assets.get("external_changes_dirty") is False:
                             test_import.identity = imported_by
                     return None

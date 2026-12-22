@@ -30,8 +30,9 @@ async def ensure(**kwargs):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("after_compile", [False, True])
+@pytest.mark.parametrize("gap", [None, "input_limit", "metadata_limit", "excluded_discovery_path"])
 async def test_compile_start_during_capture_is_reobserved_without_replaying(
-    transport, after_compile
+    transport, after_compile, gap
 ):
     stale = {
         "success": True,
@@ -42,6 +43,8 @@ async def test_compile_start_during_capture_is_reobserved_without_replaying(
         },
     }
     transition = {**current(), "status": "incomplete", "reason": "compilation_started"}
+    if gap:
+        transition["coverage"] = {"complete": False, "reasons": [gap]}
     transport.side_effect = (
         [stale, {"success": True}, stale, {"success": True}] if after_compile else []
     ) + [
@@ -66,9 +69,12 @@ async def test_compile_start_during_capture_is_reobserved_without_replaying(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason", ["operation_target_changed", "no_unity_session", "stale_connection"]
+)
 @pytest.mark.parametrize("stage", ["import", "compile", "observe", "start"])
 async def test_replaced_target_preserves_only_issued_compile_id_and_no_test_start(
-    transport, monkeypatch, stage
+    transport, monkeypatch, stage, reason
 ):
     from services.tools import run_tests as starts
     from transport.native_arbitration import VerifiedNotDispatched
@@ -77,8 +83,8 @@ async def test_replaced_target_preserves_only_issued_compile_id_and_no_test_star
     monkeypatch.setattr(starts, "preflight", AsyncMock(return_value=None))
     refusal = VerifiedNotDispatched(
         success=False,
-        error="operation_target_changed",
-        data={"dispatch": "not_dispatched", "reason": "operation_target_changed"},
+        error=reason,
+        data={"dispatch": "not_dispatched", "reason": reason},
     )
     stale = {
         "success": True,

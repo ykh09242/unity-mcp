@@ -95,7 +95,11 @@ async def ensure_source_freshness(
 
 def target_changed(reply):
     data = reply.get("data") if isinstance(reply, dict) else None
-    return isinstance(data, dict) and data.get("reason") == "operation_target_changed"
+    return isinstance(data, dict) and data.get("reason") in (
+        "operation_target_changed",
+        "no_unity_session",
+        "stale_connection",
+    )
 
 
 async def observe_source_freshness(send, permitted, *, deadline, refresh_policy, imported_by=None):
@@ -157,11 +161,6 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy,
             identity = pair
         if evidence.status in ("observed_current", "compile_failed", "unavailable"):
             return evidence
-        if evidence.status == "incomplete" and _GAPS_IMPORT_CANNOT_REPAIR.intersection(
-            evidence.coverage.reasons
-        ):
-            # An import changes neither the observer's budgets nor its discovery exclusions.
-            return evidence
         # Compilation can invalidate a capture between the initial transition
         # check and publication. Observe the same request again without writing.
         if evidence.status == "pending" or (
@@ -171,6 +170,11 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy,
         ):
             await asyncio.sleep(min(0.1, max(0, deadline - time.monotonic())))
             continue
+        if evidence.status == "incomplete" and _GAPS_IMPORT_CANNOT_REPAIR.intersection(
+            evidence.coverage.reasons
+        ):
+            # An import changes neither the observer's budgets nor its discovery exclusions.
+            return evidence
         # A deleted/renamed source can still appear in Unity's old imported
         # assembly inventory. One authorized import may repair that context.
         if refresh_policy == "never" or compiled or (imported and not evidence.coverage.complete):
