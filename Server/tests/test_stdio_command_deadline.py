@@ -322,6 +322,42 @@ assert waits == [{delay * 0.2!r}], waits
     )
 
 
+@pytest.mark.parametrize("case", ["journal", "header", "body", "ok", "abandoned"])
+def test_only_the_body_claims_dispatch_and_receipt(case, tmp_path):
+    _run(
+        f"""
+case = {case!r}
+class Receipt:
+    expires_at = 1.0
+    def __init__(self): self.dispatched = self.observed = 0
+    def native(self, *args, **kwargs):
+        if case == "journal": clock.now = 1.1
+    def dispatch_started(self, **kwargs): self.dispatched += 1
+    def observe(self, *args, **kwargs): self.observed += 1
+receipt = Receipt()
+module.execution_owner.set(receipt)
+claims = []
+def claim(command):
+    claims.append(command)
+    return case != "abandoned"
+module.claim_dispatch = claim
+sock = ClockedSocket(clock, [(0, header), (0, payload)], [1.0 if case=="header" else 0,1.0 if case=="body" else 0])
+conn.sock = sock
+try:
+    conn.send_command("manage_scene", {{"action":"create"}}, max_attempts=0, deadline=1.0)
+except (TimeoutError, ConnectionError, module.CommandResumeAbandoned):
+    assert case != "ok"
+body = case in ("ok","body")
+assert len(claims) == int(body or case=="abandoned")
+assert receipt.dispatched == int(body)
+assert receipt.observed == int(case=="ok")
+assert len(sock.send_attempts) == (2 if body else 0 if case=="journal" else 1)
+assert case not in ("header","abandoned") or sock.closed
+""",
+        tmp_path,
+    )
+
+
 def test_first_receive_retains_configured_idle_limit_after_socket_peek(tmp_path):
     _run(
         """

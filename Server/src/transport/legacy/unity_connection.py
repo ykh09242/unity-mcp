@@ -1299,15 +1299,6 @@ class UnityConnection:
                             self.sock.sendall(prelude)
                             self._check_deadline(deadline)
                         check_cancelled()
-                        if not claim_dispatch(command_type):
-                            raise CommandResumeAbandoned()
-                        if receipt is not None:
-                            receipt.dispatch_started(
-                                kind="stdio",
-                                attempt_id=receipt_attempt,
-                                session_id="stdio:" + receipt_project,
-                                generation=self.session_generation,
-                            )
                         if self.use_framing:
                             header = struct.pack(">Q", len(payload))
                             self._set_socket_deadline(self.sock, deadline)
@@ -1317,6 +1308,17 @@ class UnityConnection:
                             self._check_deadline(deadline)
                         self._set_socket_deadline(self.sock, deadline)
                         check_cancelled()
+                        # Neither a progress association nor a frame header contains
+                        # an executable request. Commit dispatch at the body write.
+                        if not claim_dispatch(command_type):
+                            raise CommandResumeAbandoned()
+                        if receipt is not None:
+                            receipt.dispatch_started(
+                                kind="stdio",
+                                attempt_id=receipt_attempt,
+                                session_id="stdio:" + receipt_project,
+                                generation=self.session_generation,
+                            )
                         command_sent = True
                         from transport.command_budget import record_status_dispatch
 
