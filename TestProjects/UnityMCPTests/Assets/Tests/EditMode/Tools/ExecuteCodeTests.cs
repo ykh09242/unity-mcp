@@ -136,11 +136,51 @@ namespace MCPForUnityTests.Editor.Tools
             var json = (await operation.Response).ToJson();
             await operation.Completion;
             StringAssert.Contains(value, json);
+            var digits = JObject.Parse(json)["result"]["data"]["result"];
+            Assert.AreEqual(JTokenType.String, digits.Type, json);
+            Assert.AreEqual(value, (string)digits);
             parameters["code"] = "return new Newtonsoft.Json.Linq.JRaw(\"{'x':[1,]}\");";
             var raw = MCPForUnity.Editor.Services.Transport.TransportCommandDispatcher.ExecuteCommandAsync(command, System.Threading.CancellationToken.None);
             string normalized = (await raw.Response).ToJson();
             await raw.Completion;
             StringAssert.Contains("\"x\":[1]", normalized);
+        }
+
+        [Test]
+        public async System.Threading.Tasks.Task RegisteredAndBatchedInvalidResultsStayReadable()
+        {
+            using var consent = new Services.ScopedConsentTestState(ToolName, "batch_execute");
+            CommandRegistry.Initialize();
+            var invalid = ThreadProbe();
+            invalid["code"] = "return new Newtonsoft.Json.Linq.JRaw(\"[1,,2]\");";
+            var command = new MCPForUnity.Editor.Models.Command { type = ToolName, @params = invalid };
+            var operation = MCPForUnity.Editor.Services.Transport.TransportCommandDispatcher.ExecuteCommandAsync(
+                command,
+                System.Threading.CancellationToken.None
+            );
+            var response = JObject.Parse((await operation.Response).ToJson());
+            await operation.Completion;
+            StringAssert.Contains("invalid JSON", response.ToString());
+            var valid = ThreadProbe();
+            valid["code"] = "return new object[] { 9007199254740993m, 0.125m };";
+            var batch = ToJObject(
+                await CommandRegistry.InvokeCommandAsync(
+                    "batch_execute",
+                    new JObject
+                    {
+                        ["commands"] = new JArray(
+                            new JObject { ["tool"] = ToolName, ["params"] = valid },
+                            new JObject { ["tool"] = ToolName, ["params"] = invalid }
+                        ),
+                    }
+                )
+            );
+            var rows = batch["data"]["results"];
+            Assert.AreEqual("9007199254740993", (string)rows[0]["result"]["data"]["result"][0]);
+            Assert.AreEqual(JTokenType.Float, rows[0]["result"]["data"]["result"][1].Type);
+            Assert.IsFalse((bool)rows[1]["callSucceeded"]);
+            StringAssert.Contains("invalid JSON", rows[1]["result"].ToString());
+            Assert.AreEqual(3, GetHistoryTotal());
         }
 
         [Test]

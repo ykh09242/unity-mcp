@@ -369,7 +369,7 @@ namespace MCPForUnity.Editor.Tools
                 string source = WrapUserCode(code);
                 if (usedCompiler == "roslyn")
                     return RoslynCompiler.Emit(source, paths, token, out errors);
-                codeDomPaths ??= PrepareCodeDomPaths(paths, loadedAssemblies, token);
+                codeDomPaths ??= PrepareCodeDomPaths(paths, loadedAssemblies, token, out codeDomSelectionComplete);
                 return CodeDomEmit(source, codeDomPaths, token, out errors);
             }
 
@@ -454,7 +454,7 @@ namespace MCPForUnity.Editor.Tools
 
             private object LoadAndExecute(byte[] image, CancellationToken cancellationToken)
             {
-                if (codeDomPaths != null && ReferenceEquals(paths, _cachedAssemblyPaths))
+                if (codeDomSelectionComplete && ReferenceEquals(paths, _cachedAssemblyPaths))
                     _cachedCodeDomAssemblyPaths = codeDomPaths;
                 if (image == null)
                     return new ErrorResponse(
@@ -539,7 +539,8 @@ namespace MCPForUnity.Editor.Tools
                 {
                     return SuccessResponse.FromFrozenData("Code executed successfully.", new { result = SerializeResult(result), compiler = compilerUsed });
                 }
-                catch (Exception exception) when (exception is ResponseLimitException || exception is UnsupportedAwaitableResultException)
+                catch (Exception exception)
+                    when (exception is ResponseLimitException || exception is InvalidResponseJsonException || exception is UnsupportedAwaitableResultException)
                 {
                     return new ErrorResponse($"Result serialization failed: {exception.Message}", new { compiler = compilerUsed });
                 }
@@ -694,13 +695,13 @@ namespace MCPForUnity.Editor.Tools
             if (useCache && _cachedCodeDomAssemblyPaths != null)
                 return _cachedCodeDomAssemblyPaths;
 
-            var result = PrepareCodeDomPaths(allPaths, null, CancellationToken.None);
-            if (useCache)
+            var result = PrepareCodeDomPaths(allPaths, null, CancellationToken.None, out var complete);
+            if (useCache && complete)
                 _cachedCodeDomAssemblyPaths = result;
             return result;
         }
 
-        private static string[] PrepareCodeDomPaths(string[] allPaths, Assembly[] assemblies, CancellationToken token)
+        private static string[] PrepareCodeDomPaths(string[] allPaths, Assembly[] assemblies, CancellationToken token, out bool complete)
         {
             token.ThrowIfCancellationRequested();
             var hasNetstandard = allPaths.Any(p => string.Equals(Path.GetFileNameWithoutExtension(p), "netstandard", StringComparison.OrdinalIgnoreCase));
@@ -725,6 +726,9 @@ namespace MCPForUnity.Editor.Tools
                 }
             }
 
+            // A DLL can exist but still be mid-write. Pass it through for the
+            // current compile and retry version selection on the next miss.
+            complete = unresolvedPaths.Count == 0;
             var groups = candidates.GroupBy(candidate => candidate.AssemblyName.Name, StringComparer.OrdinalIgnoreCase).ToArray();
 
             if (groups.All(group => group.Count() == 1))
@@ -921,7 +925,7 @@ namespace MCPForUnity.Editor.Tools
             if (result == null)
                 return null;
 
-            var budget = new BoundedResponseJson.Budget();
+            var budget = new BoundedResponseJson.Budget { ProtectDecimalPrecision = true };
             var awaitables = new AwaitableResultConverter();
             var serializer = CreateResultSerializer(awaitables);
             try

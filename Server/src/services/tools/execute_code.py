@@ -25,7 +25,8 @@ from transport.legacy.unity_connection import async_send_command_with_retry
     description=(
         "Execute arbitrary C# code inside the Unity Editor. "
         "The code runs as a method body with access to UnityEngine and UnityEditor namespaces; Object aliases UnityEngine.Object. "
-        "Use 'return' to send data back. Large results include a delivery handle. "
+        "Use 'return' to send data back. High-precision CLR decimals and decimals with magnitude >= 10^15 use invariant strings. "
+        "Large results include a delivery handle. "
         "Read the stored response with read_response instead of replaying code. "
         "Compiled in-memory — no script files created. "
         "For an authorized test that must preserve the current Play state, proactively use this tool "

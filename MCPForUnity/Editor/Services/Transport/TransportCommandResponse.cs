@@ -99,6 +99,10 @@ namespace MCPForUnity.Editor.Services.Transport
             {
                 return BoundedResponseJson.Serialize(Wire(payload));
             }
+            catch (InvalidResponseJsonException)
+            {
+                return BoundedResponseJson.Serialize(Wire(InvalidPayload()));
+            }
             catch (ResponseLimitException)
             {
                 // Only replace the business result. These proofs were established by the
@@ -185,6 +189,14 @@ namespace MCPForUnity.Editor.Services.Transport
             return response.WithResume(receipt);
         }
 
+        internal static JObject InvalidPayload() =>
+            new JObject
+            {
+                ["status"] = "error",
+                ["code"] = "invalid_response_payload",
+                ["error"] = "Invalid response payload. Inspect the target state before repeating the command.",
+            };
+
         internal static JObject LimitPayload() =>
             new JObject
             {
@@ -199,6 +211,10 @@ namespace MCPForUnity.Editor.Services.Transport
             try
             {
                 return new TransportCommandResponse(BoundedResponseJson.Freeze(payload));
+            }
+            catch (InvalidResponseJsonException)
+            {
+                return new TransportCommandResponse(InvalidPayload());
             }
             catch (ResponseLimitException)
             {
@@ -217,13 +233,9 @@ namespace MCPForUnity.Editor.Services.Transport
             {
                 return FromObject(LimitPayload());
             }
-            catch (JsonException)
+            catch (Exception error) when (error is JsonException || error is ArgumentNullException)
             {
-                return FromObject(new { status = "error", error = "Invalid response payload" });
-            }
-            catch (ArgumentNullException)
-            {
-                return FromObject(new { status = "error", error = "Invalid response payload" });
+                return new TransportCommandResponse(InvalidPayload());
             }
         }
     }

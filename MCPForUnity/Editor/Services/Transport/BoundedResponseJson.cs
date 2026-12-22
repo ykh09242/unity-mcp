@@ -14,6 +14,12 @@ namespace MCPForUnity.Editor.Services.Transport
             : base("Command result exceeds the transport size or complexity limit") { }
     }
 
+    internal sealed class InvalidResponseJsonException : JsonSerializationException
+    {
+        internal InvalidResponseJsonException()
+            : base("Command produced an invalid JSON value. Inspect the target state before repeating the command.") { }
+    }
+
     /// <summary>Admit response graphs before freezing, and stop JSON writes before oversize copies.</summary>
     internal static class BoundedResponseJson
     {
@@ -24,7 +30,7 @@ namespace MCPForUnity.Editor.Services.Transport
         {
             budget ??= new Budget();
             budget.Check();
-            if (payload is JToken token)
+            if (payload is JToken token && !budget.ProtectDecimalPrecision)
             {
                 using var reader = token.CreateReader();
                 reader.MaxDepth = null; // Validate below returns the bounded transport error.
@@ -49,11 +55,33 @@ namespace MCPForUnity.Editor.Services.Transport
         internal static JToken Parse(string json)
         {
             CheckText(json);
-            using var input = new JsonTextReader(new StringReader(json)) { DateParseHandling = DateParseHandling.None, MaxDepth = MaxDepth };
+            using var input = new ResponseReader(json);
             using var output = new TokenWriter();
             output.WriteToken(input);
-            while (input.Read()) { }
+            if (input.Read())
+                throw new InvalidResponseJsonException();
             return output.Token ?? throw new JsonReaderException("Invalid response payload");
+        }
+
+        // JsonWriter.WriteToken special-cases new Date(...) before the writer
+        // sees the constructor. Reject it at the reader like every other one.
+        private sealed class ResponseReader : JsonTextReader
+        {
+            internal ResponseReader(string json)
+                : base(new StringReader(json))
+            {
+                DateParseHandling = DateParseHandling.None;
+                MaxDepth = BoundedResponseJson.MaxDepth;
+            }
+
+            public override bool Read()
+            {
+                if (!base.Read())
+                    return false;
+                if (TokenType == JsonToken.StartConstructor)
+                    throw new InvalidResponseJsonException();
+                return true;
+            }
         }
 
         internal static string Serialize(object payload)
@@ -106,6 +134,11 @@ namespace MCPForUnity.Editor.Services.Transport
                     budget.Fail();
                 switch (reader.TokenType)
                 {
+                    case JsonToken.Comment:
+                    case JsonToken.StartConstructor:
+                    case JsonToken.Undefined:
+                        budget.Invalid();
+                        break;
                     case JsonToken.EndObject:
                     case JsonToken.EndArray:
                     case JsonToken.EndConstructor:
@@ -133,7 +166,14 @@ namespace MCPForUnity.Editor.Services.Transport
                 budget.Fail();
             }
             using var reader = new JsonTextReader(new StringReader(json ?? "null")) { MaxDepth = null, DateParseHandling = DateParseHandling.None };
-            Validate(reader, budget, depthOffset);
+            try
+            {
+                Validate(reader, budget, depthOffset);
+            }
+            catch (JsonReaderException)
+            {
+                budget.Invalid();
+            }
         }
 
         internal sealed class Budget
@@ -141,9 +181,20 @@ namespace MCPForUnity.Editor.Services.Transport
             private int nodes;
             private long scalarBytes;
             internal bool Exceeded { get; private set; }
+            internal bool ProtectDecimalPrecision { get; set; }
+            private bool invalid;
+
+            internal void Invalid()
+            {
+                // Keep the refusal even if a converter handles the exception.
+                invalid = true;
+                throw new InvalidResponseJsonException();
+            }
 
             internal void Check()
             {
+                if (invalid)
+                    throw new InvalidResponseJsonException();
                 if (Exceeded)
                     throw new ResponseLimitException();
             }
@@ -156,6 +207,8 @@ namespace MCPForUnity.Editor.Services.Transport
 
             internal void Node()
             {
+                if (invalid)
+                    throw new InvalidResponseJsonException();
                 if (Exceeded || ++nodes > MaxNodes)
                     Fail();
             }
@@ -221,13 +274,7 @@ namespace MCPForUnity.Editor.Services.Transport
                 target.WriteStartArray();
             }
 
-            public override void WriteStartConstructor(string name)
-            {
-                Enter();
-                budget.Value(name);
-                base.WriteStartConstructor(name);
-                target.WriteStartConstructor(name);
-            }
+            public override void WriteStartConstructor(string name) => budget.Invalid();
 
             protected override void WriteEnd(JsonToken token) => target.WriteEnd();
 
@@ -247,19 +294,9 @@ namespace MCPForUnity.Editor.Services.Transport
                 target.WriteNull();
             }
 
-            public override void WriteUndefined()
-            {
-                budget.Value(null);
-                base.WriteUndefined();
-                target.WriteUndefined();
-            }
+            public override void WriteUndefined() => budget.Invalid();
 
-            public override void WriteComment(string text)
-            {
-                budget.Value(text);
-                base.WriteComment(text);
-                target.WriteComment(text);
-            }
+            public override void WriteComment(string text) => budget.Invalid();
 
             public override void WriteRaw(string json) => WriteRawValue(json);
 
@@ -388,6 +425,14 @@ namespace MCPForUnity.Editor.Services.Transport
 
             public override void WriteValue(decimal value)
             {
+                // ExecuteCode has no result schema. Preserve exact CLR decimal digits
+                // before either server decoder can round them to a binary64 value.
+                // The range check also avoids an overflowing conversion at decimal.MaxValue.
+                if (budget.ProtectDecimalPrecision && (value <= -1e15m || value >= 1e15m || (decimal)(double)value != value))
+                {
+                    WriteValue(value.ToString(CultureInfo.InvariantCulture));
+                    return;
+                }
                 budget.Node();
                 base.WriteValue(value);
                 target.WriteValue(value);
@@ -472,17 +517,9 @@ namespace MCPForUnity.Editor.Services.Transport
                 base.WriteNull();
             }
 
-            public override void WriteUndefined()
-            {
-                budget.Node();
-                base.WriteUndefined();
-            }
+            public override void WriteUndefined() => budget.Invalid();
 
-            public override void WriteComment(string text)
-            {
-                budget.Node();
-                base.WriteComment(text);
-            }
+            public override void WriteComment(string text) => budget.Invalid();
 
             public override void WriteValue(object value)
             {
@@ -517,12 +554,7 @@ namespace MCPForUnity.Editor.Services.Transport
                 base.WriteStartArray();
             }
 
-            public override void WriteStartConstructor(string name)
-            {
-                Enter();
-                budget.Node();
-                base.WriteStartConstructor(name);
-            }
+            public override void WriteStartConstructor(string name) => budget.Invalid();
 
             public override void WriteValue(string value)
             {
@@ -692,11 +724,11 @@ namespace MCPForUnity.Editor.Services.Transport
                 base.WriteStartArray();
             }
 
-            public override void WriteStartConstructor(string name)
-            {
-                Enter();
-                base.WriteStartConstructor(name);
-            }
+            public override void WriteStartConstructor(string name) => throw new InvalidResponseJsonException();
+
+            public override void WriteUndefined() => throw new InvalidResponseJsonException();
+
+            public override void WriteComment(string text) => throw new InvalidResponseJsonException();
         }
 
         private sealed class AdmittedTextOutput : LimitedTextWriter

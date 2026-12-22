@@ -10,8 +10,9 @@ from services.response_delivery import ResponseAuthority, ResponseScope, Respons
 from utils.retained_response import assemble_response
 
 
-def fixture_payload():
-    value = {"summary": "saved", "details": "x" * 300_000}
+def fixture_payload(value=None):
+    if value is None:
+        value = {"summary": "saved", "details": "x" * 300_000}
     store = ResponseStore()
     authority = ResponseAuthority(ResponseScope("a", "p", "s"), frozenset())
     handle = store.put(json.dumps(value).encode(), authority)
@@ -24,6 +25,34 @@ def fixture_payload():
         }
 
     return value, handle, AsyncMock(side_effect=call)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["stdio", "websocket"])
+async def test_execute_decimal_strings_survive_decoding_and_retained_pages(transport):
+    from transport.large_result_assembler import CompletedLargeResult
+    from transport.legacy.unity_connection import _decode_unity_response
+    from transport.payload_processing import decode_large_result
+
+    # The editor sends sensitive decimal digits as strings, including in batch results.
+    values = ["9007199254740993", "0.1234567890123456789012345678", 0.125, 1e-80, 42]
+    business = {"success": True, "data": {"result": values, "text": "x" * 300_000}}
+    if transport == "stdio":
+        decoded = _decode_unity_response(json.dumps(business).encode())
+    else:
+        frame = {"type": "command_result", "id": "test", "result": business}
+        decoded = decode_large_result(
+            CompletedLargeResult("test", bytearray(json.dumps(frame), "utf-8")),
+            8_000_000,
+            max_bytes=1_000_000,
+            max_depth=64,
+            max_nodes=1000,
+            max_retained=8_000_000,
+        ).result
+    assert decoded == business
+    _, handle, read = fixture_payload(decoded)
+    assert await assemble_response(read, handle) == business
+    assert read.await_count == 2
 
 
 @pytest.mark.asyncio

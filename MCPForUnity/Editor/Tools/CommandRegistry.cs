@@ -813,6 +813,10 @@ namespace MCPForUnity.Editor.Tools
             {
                 return BoundedResponseJson.SerializeAdmitted(response);
             }
+            catch (InvalidResponseJsonException)
+            {
+                return TransportCommandResponse.InvalidPayload().ToString(Newtonsoft.Json.Formatting.None);
+            }
             catch (ResponseLimitException)
             {
                 // This fixed envelope must remain useful even if custom serializers caused

@@ -67,6 +67,41 @@ namespace MCPForUnityTests.EditMode.Tools
         }
 
         [Test]
+        public void InvalidJsonCannotEscapeAsPartialSuccessOrFallback()
+        {
+            foreach (
+                object value in new object[]
+                {
+                    new JRaw("[1,,2]"),
+                    new JArray(new JRaw("new Thing(1)")),
+                    new JRaw("[1,/*note*/2]"),
+                    new JRaw("[1,"),
+                    JValue.CreateUndefined(),
+                    new JConstructor("Thing", 1),
+                    new JArray(JValue.CreateComment("note"), 1),
+                    new HandledErrorResult { Value = new JRaw("[undefined]") },
+                }
+            )
+                Assert.AreEqual("InvalidResponseJsonException", SerializeFailure(value).GetType().Name);
+        }
+
+        [Test]
+        public void ExactDecimalsSurviveFloatingPointClients()
+        {
+            const decimal fraction = 0.1234567890123456789012345678m;
+            Assert.AreEqual("0.1234567890123456789012345678", (string)(JToken)Serialize(fraction));
+            var values = (JArray)Serialize(new JArray(9007199254740993m, 0.125m, 0.1m, 1e-80, 42));
+            Assert.AreEqual(JTokenType.String, values[0].Type);
+            Assert.AreEqual("9007199254740993", (string)values[0]);
+            Assert.AreEqual(JTokenType.Float, values[1].Type);
+            Assert.AreEqual(JTokenType.Float, values[2].Type);
+            Assert.AreEqual(1e-80, (double)values[3]);
+            Assert.AreEqual(JTokenType.Integer, values[4].Type);
+            var nested = (JObject)Serialize(new { amount = decimal.MaxValue });
+            Assert.AreEqual("79228162514264337593543950335", (string)nested["amount"]);
+        }
+
+        [Test]
         public void OrdinaryResultsRetainUnityConvertersAndSerializationFallback()
         {
             var result = JToken.FromObject(Serialize(new { position = new UnityEngine.Vector3(1, 2, 3), values = new[] { 1, 2 } }));

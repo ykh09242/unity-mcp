@@ -311,6 +311,32 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual("unavailable", journal.Admit(Request("resume"), "test", new JObject()).State);
         }
 
+        [TestCase("[1,,2]")]
+        [TestCase("[1,/*note*/2]")]
+        [TestCase("[new Thing(1)]")]
+        [TestCase("new Date(0)")]
+        [TestCase("new Date(253402300800000)")]
+        [TestCase("[undefined]")]
+        [TestCase("[1,")]
+        public void InvalidJsonRefusalSurvivesDeliveryAndResume(string json)
+        {
+            var request = Request();
+            var admission = journal.Admit(request, "test", new JObject());
+            Assert.IsTrue(journal.TryStart(admission.Ticket));
+            var response = TransportCommandResponse.FromObject(new JObject { ["result"] = new JRaw(json) });
+            Assert.AreEqual("invalid_response_payload", (string)JObject.Parse(response.ToJson())["code"]);
+            var frame = JObject.Parse(TransportCommandResponse.ToWebSocketJson("wire", response));
+            Assert.AreEqual("invalid_response_payload", (string)frame["result"]["code"]);
+            Assert.AreEqual("invalid_response_payload", (string)TransportCommandResponse.FromJson(json).BusinessPayload["code"]);
+            journal.Complete(admission.Ticket, response.BusinessPayload);
+            journal.Release(admission.Ticket);
+            journal = Open();
+            var restored = journal.Admit(Request("resume"), "test", new JObject());
+            Assert.AreEqual("completed", restored.State);
+            Assert.IsNull(restored.Ticket);
+            Assert.AreEqual("invalid_response_payload", (string)restored.Payload["code"]);
+        }
+
         [Test]
         public void ExactDecimalAndExponentReplaySurvivesSnapshotReload()
         {

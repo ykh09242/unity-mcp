@@ -158,7 +158,10 @@ namespace MCPForUnityTests.Editor.Services
             var response = TransportCommandResponse.FromObject(new { result = bytes });
             bytes[0] = 5;
             Assert.AreEqual("AQID", (string)JObject.Parse(response.ToJson())["result"]);
-            Assert.Throws<JsonReaderException>(() => TransportCommandResponse.FromObject(new { result = new JRaw("[") }));
+            var invalid = TransportCommandResponse.FromObject(new { result = new JRaw("[") });
+            var refusal = JObject.Parse(invalid.ToJson());
+            Assert.AreEqual("error", (string)refusal["status"]);
+            Assert.AreEqual("invalid_response_payload", (string)refusal["code"]);
             var valid = TransportCommandResponse.FromObject(new { result = new JRaw("[1,2]") });
             Assert.AreEqual(2, (int)JObject.Parse(valid.ToJson())["result"][1]);
             var loose = TransportCommandResponse.FromObject(new { result = new JRaw("{'x':[1,]}") });
