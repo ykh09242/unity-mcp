@@ -64,6 +64,7 @@ async def sdk_wire(
     tasks=False,
     scene=False,
     search=False,
+    mirror=False,
 ):
     """Use the installed public SDK wire adapter and actual receipt middleware/store."""
     monkeypatch.setattr(config, "transport_mode", "stdio")
@@ -122,9 +123,8 @@ async def sdk_wire(
     async def code(action: str, code: str) -> ToolResult:
         assert action == "execute" and code == "return 1;"
         counts["body"] += 1
-        return ToolResult(
-            content=[], structured_content={"success": True, "data": {"result": "x" * 68000}}
-        )
+        data = {"success": True, "data": {"result": "x" * 68000}}
+        return ToolResult(content=data if mirror else [], structured_content=data)
 
     @server.tool(name="receipt_array")
     async def receipt_array() -> ToolResult:
@@ -278,10 +278,27 @@ async def test_search_receipt_binds_the_submitted_form(tmp_path, monkeypatch, pr
 
 
 @pytest.mark.asyncio
-async def test_compact_receipt_replay_and_lookup_bind_verified_project(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mirror", [False, True])
+async def test_compact_receipt_replay_and_lookup_bind_verified_project(
+    tmp_path, monkeypatch, mirror
+):
     import json
 
-    async with sdk_wire(tmp_path, monkeypatch) as (runtime, counts, call):
+    if mirror:
+        # Scale both boundaries. A 48 MiB string fits as a plain JSON result,
+        # but a second retained SDK model pushes it over the working budget.
+        from functools import partial
+        from models.response_limits import response_size
+
+        monkeypatch.setattr(
+            "transport.response_limit_middleware.response_size",
+            partial(response_size, max_retained=768 * 1024),
+        )
+        monkeypatch.setattr("transport.execution_receipts.MAX_RESPONSE_BYTES", 32768 + 110000)
+        monkeypatch.setattr(
+            "transport.response_limit_middleware.MAX_RESPONSE_BYTES", 32768 + 110000
+        )
+    async with sdk_wire(tmp_path, monkeypatch, mirror=mirror) as (runtime, counts, call):
         params = {
             "name": "execute_code",
             "arguments": {"action": "execute", "code": "return 1;"},
@@ -289,6 +306,7 @@ async def test_compact_receipt_replay_and_lookup_bind_verified_project(tmp_path,
         }
         first = (await call("tools/call", params, "initial"))["result"]
         receipt_id = first["_meta"][META_KEY]["receipt_id"]
+        assert first["structuredContent"]["delivery"]["state"] == "retained"
         lookup = {
             "name": "get_execution_receipt",
             "arguments": {
@@ -299,8 +317,8 @@ async def test_compact_receipt_replay_and_lookup_bind_verified_project(tmp_path,
                 "include_result": True,
             },
         }
-        for name, request in [("duplicate", params), ("lookup", lookup)]:
-            wire = (await call("tools/call", request, name))["result"]
+        for name, request in [("initial", None), ("duplicate", params), ("lookup", lookup)]:
+            wire = first if request is None else (await call("tools/call", request, name))["result"]
             assert len(json.dumps(wire)) < 56 * 1024
             summary = wire["structuredContent"]
             read = summary["next_call"]
@@ -355,19 +373,16 @@ async def test_large_delivery_and_replay_are_measured_off_loop(tmp_path, monkeyp
 
     monkeypatch.setattr(receipts, "_delivery_parts", track)
     converted = []
-    convert = receipts.ToolResult.from_mcp_result
+    convert = receipts._materialize_receipt
 
-    def track_delivery(result):
-        if (
-            getattr(result, "meta", None)
-            and META_KEY in result.meta
-            and getattr(result, "structured_content", None)
-            and "items" in result.structured_content
-        ):
+    def track_delivery(*args):
+        result = convert(*args)
+        if result.meta and META_KEY in result.meta and "items" in (result.structured_content or {}):
             converted.append(threading.get_ident())
-        return convert(result)
+            assert result._raw_mcp_result is None
+        return result
 
-    monkeypatch.setattr(receipts.ToolResult, "from_mcp_result", staticmethod(track_delivery))
+    monkeypatch.setattr(receipts, "_materialize_receipt", track_delivery)
     async with sdk_wire(tmp_path, monkeypatch) as (runtime, counts, call):
         params = {"name": "receipt_array", "arguments": {}, "_meta": {META_KEY: options(runtime)}}
         first = (await call("tools/call", params, "initial"))["result"]
@@ -397,7 +412,9 @@ async def test_large_delivery_and_replay_are_measured_off_loop(tmp_path, monkeyp
         assert lookup["result"]["structuredContent"] == first["structuredContent"]
         assert counts["body"] == 1
         assert len(measured) == 3 and loop_thread not in measured
-        assert len(converted) >= 3 and loop_thread not in converted
+        assert (
+            len(converted) >= 3 and loop_thread not in converted
+        )  # first delivery, replay and lookup
     assert builds and loop_thread not in builds
 
 

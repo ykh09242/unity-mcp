@@ -57,6 +57,7 @@ from services.execution_receipt_identity import (
 )
 from services.execution_receipts import ExecutionReceiptStore, ReceiptInvocation, ReceiptView
 from services.tools.response_work import needs_response_worker, response_work
+from transport.response_delivery import collapse_json_mirror
 from services.operation_permissions import Permission, required_permissions
 from transport.local_auth_middleware import AUTHENTICATED_LOCAL_STATE
 from transport.local_project_context import full_hash
@@ -201,7 +202,15 @@ def _materialize_receipt(parts, view: ReceiptView, replayed: bool) -> ToolResult
         isError=error,
         _meta={**(meta or {}), META_KEY: _receipt_meta(view, replayed=replayed)},
     )
-    return ToolResult.from_mcp_result(fresh)
+    # The receipt builds exactly the four public fields. Keeping a raw
+    # protocol model as well charges the same large structured graph a
+    # second time at final admission. No extension fields are present here.
+    return ToolResult.model_construct(
+        content=fresh.content,
+        structured_content=fresh.structured_content,
+        meta=fresh.meta,
+        is_error=fresh.is_error,
+    )
 
 
 def _public_projection(result: ToolResult) -> CallToolResult:
@@ -481,7 +490,7 @@ class PreparedExecution:
                 result = await invoke()
             # The handler has returned. Keep the observed outcome through response
             # sizing, encoding and the journal commit even if delivery is cancelled.
-            view = await _adopt(asyncio.create_task(self._observe(result)))
+            view, result = await _adopt(asyncio.create_task(self._observe(result)))
             await anyio.lowlevel.checkpoint()
             await self.authority.check()
             # The journal is immutable now. Delivery cannot acquire a new
@@ -508,7 +517,7 @@ class PreparedExecution:
         finally:
             execution_owner.reset(token)
 
-    async def _observe(self, result: ToolResult) -> ReceiptView:
+    async def _observe(self, result: ToolResult) -> tuple[ReceiptView, ToolResult]:
         await self.authority.check()
         if type(result) is not ToolResult:
             raise ReceiptUnavailable("execution_receipt_result_kind_unsupported")
@@ -521,7 +530,13 @@ class PreparedExecution:
             )
             is None
         ):
-            raise ReceiptUnavailable("execution_receipt_response_limit")
+            reduced = await response_work(
+                lambda: collapse_json_mirror(result, MAX_RESPONSE_BYTES - 32768), large=large
+            )
+            if reduced is None:
+                raise ReceiptUnavailable("execution_receipt_response_limit")
+            result = reduced
+            wire = _public_projection(result)
         raw = None
         reason = None
         memory = ResponseOwner() if self.options.retain_result else None
@@ -573,7 +588,7 @@ class PreparedExecution:
         finally:
             if memory is not None:
                 memory.release()
-        return view
+        return view, result
 
     async def _finish(self, status: str, raw: bytes | None, reason: str | None) -> ReceiptView:
         invocation = self.invocation

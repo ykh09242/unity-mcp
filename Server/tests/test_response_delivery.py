@@ -105,9 +105,16 @@ async def test_interactive_execution_is_recoverable_within_the_transcript_limit(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
-async def test_batch_with_execution_is_recoverable_without_resending(monkeypatch, mode):
+@pytest.mark.parametrize("mirrored_overflow", [False, True])
+async def test_batch_with_execution_is_recoverable_without_resending(
+    monkeypatch, mode, mirrored_overflow
+):
     from services.tools import batch_execute as tool
 
+    from transport.response_limit_middleware import MAX_RESPONSE_BYTES as original_limit
+
+    if mirrored_overflow:
+        monkeypatch.setattr("transport.response_limit_middleware.MAX_RESPONSE_BYTES", 32768 + 60000)
     value = "x" * 34000
     calls = []
 
@@ -152,7 +159,80 @@ async def test_batch_with_execution_is_recoverable_without_resending(monkeypatch
         ordinary = await client.call_tool(
             "batch_execute", {"commands": [{"tool": "get_editor_state"}]}
         )
-        assert "delivery" not in ordinary.structured_content
+        if mirrored_overflow:
+            # The fake returns the same oversized graph to this ordinary
+            # batch too. Remove the synthetic limit before reading its
+            # normal (larger, base64-encoded) pages.
+            page = ordinary.structured_content
+            assert "next_call" not in page
+            monkeypatch.setattr(
+                "transport.response_limit_middleware.MAX_RESPONSE_BYTES", original_limit
+            )
+            stored = await assemble_response(client.call_tool, page["delivery"])
+            assert stored["structuredContent"] == assembled["structuredContent"]
+        else:
+            assert "delivery" not in ordinary.structured_content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+async def test_oversized_mirrored_text_keeps_original_structured_result(monkeypatch, mode):
+    from services.tools import execute_code as tool
+
+    monkeypatch.setattr("transport.response_limit_middleware.MAX_RESPONSE_BYTES", 32768 + 110000)
+    calls = []
+    value = '🌎"\\\n' * 8100
+
+    async def send(*args, **kwargs):
+        calls.append(1)
+        return {"success": True, "message": "ok", "data": {"result": value, "nullable": None}}
+
+    async def selected(ctx):
+        return None
+
+    monkeypatch.setattr(tool, "send_with_unity_instance", send)
+    monkeypatch.setattr(tool, "get_unity_instance_from_context", selected)
+    server = FastMCP("single-projection")
+    server.add_middleware(ResponseLimitMiddleware())
+    register_isolated(server, tool.execute_code)
+    register_isolated(server, read_response)
+    async with Client(server, mode=mode, cache=False) as client:
+        reply = await client.call_tool(
+            "execute_code", {"action": "execute", "code": "return 1;"}, raise_on_error=False
+        )
+        assert not reply.is_error
+        summary = reply.structured_content
+        assert summary["success"] and summary["preview"] == value[:512]
+        original = await assemble_response(client.call_tool, summary["delivery"])
+        assert original["structuredContent"] == {
+            "success": True,
+            "message": "ok",
+            "data": {"result": value, "nullable": None},
+        }
+        assert "structuredContent" in original["content"][0]["text"]
+        assert len(calls) == 1
+
+
+@pytest.mark.parametrize("variant", ["different", "annotated", "extra", "oversized", "multiple"])
+def test_overflow_never_discards_independent_content_or_bypasses_limits(monkeypatch, variant):
+    monkeypatch.setattr("transport.response_limit_middleware.MAX_RESPONSE_BYTES", 32768 + 90000)
+    data = {"success": True, "data": {"result": "x" * (91000 if variant == "oversized" else 68000)}}
+    result = ToolResult(content=data, structured_content=data)
+    if variant == "different":
+        result.content[0].text += "!"
+    if variant == "annotated":
+        result.content[0].meta = {"owner": "original"}
+    if variant == "extra":
+        result.content[0] = TextContent(
+            type="text", text=result.content[0].text, annotations={"priority": 1}
+        )
+    if variant == "multiple":
+        result.content.append(TextContent(type="text", text="additional evidence"))
+    checked = ResponseLimitMiddleware().admit_tool_result(result, compact=True)
+    assert (
+        checked.is_error
+        and checked.structured_content["data"]["reason"] == "response_payload_limit"
+    )
 
 
 def test_compact_burst_keeps_all_handles_and_rejects_mid_character_reads():

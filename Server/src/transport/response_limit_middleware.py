@@ -37,6 +37,7 @@ from transport.response_delivery import (
     MCP_RESULT_BYTES,
     ResponseOutcome,
     capture_response_delivery,
+    collapse_json_mirror,
     delivery_meta,
     response_delivery,
     response_summary,
@@ -353,7 +354,14 @@ class ResponseLimitMiddleware(ResponseCatalogLimits):
             delivery_limit = min(delivery_limit, 56 * 1024)
         fits_delivery = final_delivery and response_size(wire, max_bytes=delivery_limit) is not None
         if not fits_delivery and response_size(wire, max_bytes=MAX_RESPONSE_BYTES - 32_768) is None:
-            return _limit_tool_result()
+            reduced = (
+                collapse_json_mirror(result, MAX_RESPONSE_BYTES - 32_768)
+                if final_delivery
+                else None
+            )
+            if reduced is None:
+                return _limit_tool_result()
+            result = reduced
         if raw is not None:
             # Eligibility and stored/alias/extra bounds precede this allocation.
             # Extension serializers are never executed by either this dump or the

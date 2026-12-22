@@ -4,13 +4,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from contextvars import ContextVar
+import sys
+
+from fastmcp.tools.base import ToolResult
+from mcp_types import TextContent
 
 from fastmcp import Context
 from pydantic import BaseModel, JsonValue
 from pydantic_core import to_json
 
 from core.config import config
-from models.response_limits import response_size
+from models.response_limits import MAX_RESPONSE_RETAINED_BYTES, ResponseCopyPlan, response_size
 from services.credential_lease import require_credential_lease
 from services.operation_permissions import Permission
 from services.response_delivery import (
@@ -83,6 +87,64 @@ async def capture_response_delivery(
     return ResponseDelivery(
         response_store(ctx.fastmcp),
         ResponseAuthority(ResponseScope(principal, project or "", session), permissions, instance),
+    )
+
+
+def collapse_json_mirror(result: ToolResult, limit: int) -> ToolResult | None:
+    """Recover a plain SDK JSON mirror only when the full envelope has overflowed."""
+    if (
+        type(result) is not ToolResult
+        or result._raw_mcp_result is not None
+        or type(result.content) is not list
+        or len(result.content) != 1
+        or type(result.structured_content) is not dict
+    ):
+        return None
+    block = result.content[0]
+    if (
+        type(block) is not TextContent
+        or block.type != "text"
+        or block.annotations is not None
+        or block.meta is not None
+        or block.model_extra
+        or type(block.text) is not str
+        or len(block.text) > limit
+    ):
+        return None
+    # Reject extension serializers, shared mutable nodes and oversize
+    # application graphs before allocating an encoded comparison buffer.
+    plan = ResponseCopyPlan()
+    data = result.structured_content
+    if response_size(data, max_bytes=limit, copy_plan=plan) is None or not plan.shareable:
+        return None
+    content = [TextContent(type="text", text="The complete JSON result is in structuredContent.")]
+    projection = {
+        "content": content,
+        "structuredContent": data,
+        "_meta": result.meta,
+        "isError": result.is_error,
+    }
+    # response_size already charges the encoded buffer. Add the existing
+    # text and space for one comparison chunk, including wide Unicode.
+    remaining = MAX_RESPONSE_RETAINED_BYTES - sys.getsizeof(block.text) - 512 * 1024
+    if response_size(projection, max_bytes=limit, max_retained=remaining) is None:
+        return None
+    # Compare the SDK's exact encoding in bounded chunks. Never parse or
+    # discard independently authored text, annotations or other blocks.
+    try:
+        encoded = memoryview(to_json(data))
+        offset = 0
+        for i in range(0, len(block.text), 65536):
+            part = block.text[i : i + 65536].encode("utf-8")
+            if encoded[offset : offset + len(part)] != part:
+                return None
+            offset += len(part)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if offset != len(encoded):
+        return None
+    return ToolResult.model_construct(
+        content=content, structured_content=data, meta=result.meta, is_error=result.is_error
     )
 
 
