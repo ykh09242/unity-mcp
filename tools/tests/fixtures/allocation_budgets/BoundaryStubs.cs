@@ -70,6 +70,8 @@ namespace MCPForUnity.Editor.Services
     internal static class EditorStateCache
     {
         internal static bool IsDomainReloadPending => false;
+
+        internal static void ForceUpdate(string reason, bool? compilationState = null) { }
     }
 }
 
