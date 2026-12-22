@@ -18,6 +18,42 @@ from transport.plugin_hub import PluginHub
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [True, False])
+@pytest.mark.parametrize("disconnect", [True, False])
+async def test_resumable_cancel_preserves_owner_result(command_hub, explicit, disconnect):
+    socket = command_hub.websocket
+    socket.state.plugin_features |= {RESUME_CAPABILITY}
+    socket.state.plugin_resume_generation = "e" * 32
+    execute = asyncio.Event()
+
+    async def send(message):
+        command_hub.sent.append(message)
+        if message["type"] == "execute":
+            execute.set()
+        elif disconnect:
+            raise websockets.WebSocketDisconnect(code=1006)
+
+    socket.send_json = send
+    budget = _CommandBudget(asyncio.get_running_loop().time() + (5 if explicit else 0.15))
+    task = asyncio.create_task(
+        PluginHub.send_command("session", "manage_scene", {"action": "save"}, _budget=budget)
+    )
+    if explicit:
+        await asyncio.wait_for(execute.wait(), 3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        result = await task
+        assert result["data"]["reason"] == "outcome_unknown"
+        assert result["data"]["cause"] == "timeout"
+    assert [item["type"] for item in command_hub.sent] == ["execute", "cancel"]
+    assert not PluginHub._pending and not PluginHub._retained_results
+    assert not PluginHub._active_sends
+    assert PluginHub._pending_usage("session", None)[0] == 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("resumable", [False, True])
 @pytest.mark.parametrize("delay_at", ["schedule", "serialization", "none", "write"])
 async def test_actual_socket_writer_deadline(command_hub, monkeypatch, resumable, delay_at):

@@ -2419,7 +2419,11 @@ class PluginHub(WebSocketEndpoint):
                         budget.cleanup_remaining(cls.CANCEL_TIMEOUT), shield=True
                     ):
                         with suppress(
-                            OSError, RuntimeError, OperationPermissionError, CredentialLeaseError
+                            OSError,
+                            WebSocketDisconnect,
+                            RuntimeError,
+                            OperationPermissionError,
+                            CredentialLeaseError,
                         ):
                             await cls._cancel_resumable_command(
                                 registry,
