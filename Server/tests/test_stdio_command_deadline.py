@@ -358,6 +358,64 @@ assert case not in ("header","abandoned") or sock.closed
     )
 
 
+@pytest.mark.parametrize(
+    "case", ["target", "catalog", "retired", "receipt", "guard_error", "unchanged"]
+)
+def test_frame_header_cannot_outlive_target_or_receipt(case, tmp_path):
+    _run(
+        f"""
+case = {case!r}
+class Receipt:
+    expires_at=10.0
+    def native(self,*args,**kwargs): pass
+    def dispatch_started(self,**kwargs):
+        from transport.execution_receipts import ReceiptUnavailable
+        raise ReceiptUnavailable("execution_receipt_invocation_closed")
+
+class Catalog:
+    def check_stdio(self,connection):
+        return case!="catalog" or not sock.sent
+
+def current():
+    if case=="guard_error" and sock.sent: raise RuntimeError("guard changed")
+    return case!="target" or not sock.sent
+
+class Socket(ClockedSocket):
+    def sendall(self, data):
+        super().sendall(data)
+        if case=="retired":conn._retired=True
+
+claims=[]
+module.claim_dispatch=lambda name: claims.append(name) or True
+if case=="receipt": module.execution_owner.set(Receipt())
+sock=Socket(clock,[(0,header),(0,payload)])
+conn.sock=sock
+try:
+    result=conn.send_command("manage_scene",{{"action":"create"}},max_attempts=0,deadline=3.0,_operation_guard=current,_catalog_guard=Catalog() if case=="catalog" else None)
+except RuntimeError as exc:
+    assert case in ("guard_error","receipt"),exc
+else:
+    if case=="unchanged":
+        assert result=={{"ok":True}}
+    else:
+        assert case in ("target","retired","catalog")
+        assert result["success"] is False
+        assert result["data"]["reason"]==("custom_tool_catalog_changed" if case=="catalog" else "operation_target_changed")
+assert len(sock.sent)==(2 if case=="unchanged" else 1)
+assert len(claims)==int(case in ("receipt","unchanged"))
+if case!="unchanged":
+    assert sock.closed and conn.sock is None
+    if case!="retired":
+        module.execution_owner.set(None)
+        replacement=ClockedSocket(clock,[(0,header),(0,payload)])
+        conn.sock=replacement
+        assert conn.send_command("get_editor_state",{{}},deadline=4.0)=={{"ok":True}}
+        assert len(replacement.sent)==2 and len(sock.sent)==1
+""",
+        tmp_path,
+    )
+
+
 def test_first_receive_retains_configured_idle_limit_after_socket_peek(tmp_path):
     _run(
         """

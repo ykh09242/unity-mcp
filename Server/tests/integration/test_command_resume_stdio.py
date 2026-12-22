@@ -971,7 +971,8 @@ async def test_catalog_rejection_after_lost_stdio_reply_is_unknown(monkeypatch):
 
         def check_stdio(self, connection):
             self.count += 1
-            return self.count == 1
+            # Both admission and the original body are authorized.
+            return self.count <= 2
 
     with resume_peer("catalog_changed") as (port, commands, _, _):
         connection = configure(monkeypatch, port)
@@ -982,6 +983,47 @@ async def test_catalog_rejection_after_lost_stdio_reply_is_unknown(monkeypatch):
             assert result["data"]["reason"] == "outcome_unknown"
             assert result["data"]["cause"] == "custom_tool_catalog_changed"
             assert len(commands) == 1
+        finally:
+            connection.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["fin", "replaced"])
+@pytest.mark.parametrize("bound", [False, True])
+async def test_selection_lost_after_admission_never_rebinds_an_unsent_command(
+    monkeypatch, mode, bound
+):
+    from unittest.mock import AsyncMock
+    import asyncio
+
+    with resume_peer("preflight", reloads=0) as (port, commands, _, _):
+        connection = configure(monkeypatch, port)
+        await asyncio.to_thread(uc.get_unity_connection, connection.instance_id)
+        original = connection.session_generation
+
+        def changed():
+            if mode == "fin":
+                connection.disconnect()
+            else:
+                connection.session_generation = "replacement"
+
+        monkeypatch.setattr(connection, "_ensure_live_connection", changed)
+        reselect = AsyncMock(return_value=None)
+        monkeypatch.setattr(uc, "_resume_stdio_connection", reselect)
+        try:
+            result = await uc.async_send_command_with_retry(
+                "manage_gameobject",
+                {"action": "delete", "target": 123},
+                instance_id=connection.instance_id,
+                retry_on_reload=not bound,
+                _expected_generation=original if bound else None,
+            )
+            reselect.assert_not_awaited()
+            assert commands == []
+            assert result["data"] == {
+                "reason": "operation_target_changed",
+                "dispatch": "not_dispatched",
+            }
         finally:
             connection.disconnect()
 

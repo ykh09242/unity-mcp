@@ -1114,6 +1114,32 @@ class UnityConnection:
                 raise _StdioPreDispatchTimeout("Unity command exceeded total deadline")
             return deadline
 
+        def admission_refusal(*, connected: bool):
+            # A continuation may change wires only after its first body was sent.
+            # The original selection still owns every pre-dispatch wait.
+            reason = None
+            if self._retired or (_operation_guard is not None and not _operation_guard()):
+                reason = "operation_target_changed"
+            elif _expected_generation is not None and (
+                not self.sock or self.session_generation != _expected_generation
+            ):
+                reason = "observation_generation_changed"
+            if reason is not None:
+                if _resume is not None and _resume.dispatched:
+                    raise CommandResumeInterrupted()
+                return MCPResponse(
+                    success=False,
+                    error=reason,
+                    data={"reason": reason, "dispatch": "not_dispatched"},
+                ).model_dump()
+            if connected and _catalog_guard is not None and not _catalog_guard.check_stdio(self):
+                from transport.command_budget import catalog_rejection
+
+                return catalog_rejection(
+                    command_type, dispatched=bool(_resume and _resume.dispatched)
+                )
+            return None
+
         # Canonical IDs end in the hash; older IDs may be just the hash.
         target_hash: str | None = None
         if self.instance_id:
@@ -1155,27 +1181,8 @@ class UnityConnection:
                     # Discard stale sockets left over from a previous domain reload
                     # so we reconnect instead of writing to a dead connection.
                     self._ensure_live_connection()
-                    if _operation_guard is not None and not _operation_guard():
-                        if _resume is not None:
-                            raise CommandResumeInterrupted()
-                        return MCPResponse(
-                            success=False,
-                            error="operation_target_changed",
-                            data={
-                                "reason": "operation_target_changed",
-                                "dispatch": "not_dispatched",
-                            },
-                        ).model_dump()
-                    if _expected_generation is not None and (
-                        not self.sock or self.session_generation != _expected_generation
-                    ):
-                        if _resume is not None:
-                            raise CommandResumeInterrupted()
-                        return MCPResponse(
-                            success=False,
-                            error="observation_generation_changed",
-                            data={"reason": "observation_generation_changed"},
-                        ).model_dump()
+                    if (refusal := admission_refusal(connected=False)) is not None:
+                        return refusal
                     # Ensure connected (handshake occurs within connect())
                     t_conn_start = time.time()
                     if not self.sock and not self.connect(
@@ -1190,26 +1197,8 @@ class UnityConnection:
                         time.time() - t_conn_start,
                         command_type,
                     )
-                    if _operation_guard is not None and not _operation_guard():
-                        if _resume is not None:
-                            raise CommandResumeInterrupted()
-                        return MCPResponse(
-                            success=False,
-                            error="operation_target_changed",
-                            data={
-                                "reason": "operation_target_changed",
-                                "dispatch": "not_dispatched",
-                            },
-                        ).model_dump()
-
-                    # Linearize catalog admission after liveness/reconnect,
-                    # while this exact connection owns the existing I/O lock.
-                    if _catalog_guard is not None and not _catalog_guard.check_stdio(self):
-                        from transport.command_budget import catalog_rejection
-
-                        return catalog_rejection(
-                            command_type, dispatched=bool(_resume and _resume.dispatched)
-                        )
+                    if (refusal := admission_refusal(connected=True)) is not None:
+                        return refusal
 
                     receipt = execution_owner.get()
                     receipt_attempt = uuid4().hex if receipt is not None else None
@@ -1305,7 +1294,11 @@ class UnityConnection:
                             check_cancelled()
                             frame_started = True
                             self.sock.sendall(header)
-                            self._check_deadline(deadline)
+                        # Headers, progress association and receipt preparation may
+                        # block. Revalidate before committing the executable body.
+                        if (refusal := admission_refusal(connected=True)) is not None:
+                            return refusal
+                        self._check_deadline(deadline)
                         self._set_socket_deadline(self.sock, deadline)
                         check_cancelled()
                         # Neither a progress association nor a frame header contains
@@ -1319,12 +1312,12 @@ class UnityConnection:
                                 session_id="stdio:" + receipt_project,
                                 generation=self.session_generation,
                             )
-                        command_sent = True
                         from transport.command_budget import record_status_dispatch
 
                         record_status_dispatch(command_type)
                         if _resume is not None:
                             _resume.dispatch()
+                        command_sent = True
                         self.sock.sendall(payload)
                         self._check_deadline(deadline)
                         logger.info(
@@ -1364,8 +1357,12 @@ class UnityConnection:
                         with contextlib.suppress(Exception):
                             logger.debug(f"recv {len(response_data)} bytes; mode={mode}")
                     finally:
-                        self._detach_stdio_progress()
-                        self.sock.settimeout(restore_timeout)
+                        if frame_started and not command_sent:
+                            # Never let a later request finish a discarded frame.
+                            self.disconnect()
+                        else:
+                            self._detach_stdio_progress()
+                            self.sock.settimeout(restore_timeout)
 
                     # Parse
                     self._check_deadline(deadline)
@@ -1441,13 +1438,7 @@ class UnityConnection:
                         err = resp.get("error") or resp.get("message", "Unknown Unity error")
                         raise Exception(err)
                     return resp.get("result", {})
-                except CommandResumeAbandoned:
-                    # An incomplete frame or a complete progress prelude may
-                    # still bind the peer's next read to this abandoned request.
-                    if frame_started:
-                        self.disconnect()
-                    raise
-                except CommandResumeInterrupted:
+                except (CommandResumeAbandoned, CommandResumeInterrupted):
                     raise
                 except Exception as e:
                     logger.warning(
