@@ -136,14 +136,20 @@ namespace MCPForUnityTests.Editor.Services
             type.GetField("Id").SetValue(request, id);
             type.GetField("Owner").SetValue(request, owner);
             type.GetField("Deadline").SetValue(request, source);
+            type.GetField("TimeoutClock").SetValue(request, System.Diagnostics.Stopwatch.StartNew());
             return request;
         }
 
         private static Func<Task> RequestCancel(object request) =>
             (Func<Task>)Delegate.CreateDelegate(typeof(Func<Task>), request, request.GetType().GetMethod("CancelAsync"));
 
-        private static void ScheduleRequestDeadline(object request, double remainingMilliseconds) =>
-            request.GetType().GetMethod("ScheduleDeadline").Invoke(request, new object[] { remainingMilliseconds });
+        private static void ScheduleRequestDeadline(object request, long? remainingMilliseconds)
+        {
+            // Exercise both the native timeout and a shorter continuation deadline
+            // using the same clock and units as HandleExecuteAsync.
+            long? resumeDeadline = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + remainingMilliseconds;
+            request.GetType().GetMethod("ScheduleDeadline").Invoke(request, new object[] { 60, resumeDeadline });
+        }
 
         [Test]
         public void WebSocketExpiredAtAdmission_MarksDeadlineWithoutBlockingOnCallbacks()
@@ -163,7 +169,7 @@ namespace MCPForUnityTests.Editor.Services
                     "expired",
                     _ =>
                     {
-                        ScheduleRequestDeadline(request, WebSocketTransportClient.CommandDeadlineRemainingMilliseconds(1, 1000, null, 0));
+                        ScheduleRequestDeadline(request, 0);
                         return Task.CompletedTask;
                     },
                     RequestCancel(request),
@@ -248,7 +254,7 @@ namespace MCPForUnityTests.Editor.Services
                     "reused",
                     _ =>
                     {
-                        ScheduleRequestDeadline(request, 60000);
+                        ScheduleRequestDeadline(request, null);
                         return Task.CompletedTask;
                     },
                     RequestCancel(request),
