@@ -286,12 +286,15 @@ async def test_retained_results_budget_spans_delayed_consumers(isolated, monkeyp
 @pytest.mark.asyncio
 async def test_final_mcp_content_and_structured_copies_have_independent_limit(monkeypatch):
     from fastmcp import FastMCP, Client
+    from fastmcp.tools.base import ToolResult
     import transport.response_limit_middleware as middleware
     from models.response_limits import response_size
 
     server = FastMCP("inert-output-bound")
     server.add_middleware(middleware.ResponseLimitMiddleware())
     monkeypatch.setattr(middleware, "MAX_RESPONSE_BYTES", 35_768)
+    # Exercise the no-retention path even if the SDK dispatches work off-thread.
+    monkeypatch.setattr(middleware, "capture_response_delivery", AsyncMock(return_value=None))
     result = {"success": True, "data": "x" * 1600}
     assert response_size(result, max_bytes=3000) is not None
 
@@ -299,10 +302,30 @@ async def test_final_mcp_content_and_structured_copies_have_independent_limit(mo
     async def preview() -> dict:
         return result
 
+    @server.tool
+    async def independent() -> ToolResult:
+        # One byte differs, but the JSON and the SDK mirror have the same length.
+        text_data = {**result, "data": "x" * 1599 + "y"}
+        return ToolResult(content=text_data, structured_content=result)
+
     async with Client(server) as sdk:
-        reply = await sdk.call_tool("preview", raise_on_error=False)
-    assert reply.is_error
-    assert reply.structured_content["data"]["reason"] == "response_payload_limit"
+        mirror = await sdk.call_tool("preview", raise_on_error=False)
+        distinct = await sdk.call_tool("independent", raise_on_error=False)
+
+    # An exact SDK mirror can be collapsed without changing the operation's outcome.
+    assert not mirror.is_error
+    summary = mirror.structured_content
+    assert summary["success"] is True and summary["original_is_error"] is False
+    assert summary["delivery"] == {
+        "state": "unavailable",
+        "reason": "response_retention_unavailable",
+        "retry_safe": False,
+    }
+    assert json.loads(mirror.content[0].text) == summary
+    assert "data" not in summary
+    # Independent text must still count against the combined envelope limit.
+    assert distinct.is_error
+    assert distinct.structured_content["data"]["reason"] == "response_payload_limit"
 
 
 @pytest.mark.asyncio
