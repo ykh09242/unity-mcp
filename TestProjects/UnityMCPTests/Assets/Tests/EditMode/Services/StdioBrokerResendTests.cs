@@ -173,8 +173,10 @@ namespace MCPForUnityTests.Editor.Services
                 CommandJson = "{\"type\":\"" + name + "\"}",
                 Input = StdioBridgeHost.PrepareCommandInput("{\"type\":\"" + name + "\"}"),
                 ResumeCommand = command,
+                ResponseBinding = command,
                 Tcs = result,
                 TimeoutMs = 300000,
+                AdmittedAtMs = beforeAdmission,
                 DeadlineAtMs = legacy ? 0 : deadline,
                 Progress = progress ? new CommandProgressBuffer() : null,
             };
@@ -182,6 +184,8 @@ namespace MCPForUnityTests.Editor.Services
             await NativeProgressProbe.AwaitOwned(result.Task);
             Assert.AreEqual(expired ? 0 : 1, calls);
             Assert.That(await result.Task, Does.Contain(expired ? "timed out" : "done"));
+            if (expired)
+                StringAssert.IsMatch(@"timed out after 1\d{4} ms\b", await result.Task);
         }
 
         [TestCase("{\"type\":\"blender_bridge\",\"params\":{\"timeout_seconds\":900}}", 300000, 930000)]

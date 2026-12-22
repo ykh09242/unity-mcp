@@ -41,6 +41,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
         public CommandProgressBuffer Progress;
         public string ProgressId;
         public StdioAuthenticatedSession Session;
+        public bool ResponseInterrupted;
+        public long AdmittedAtMs;
         public long DeadlineAtMs;
         public StdioCommandInput Input;
         public Command ResumeCommand;
@@ -1276,6 +1278,14 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
 
         internal static int RemainingUntilMs(long deadlineAtMs, long monotonicNowMs) => (int)Math.Max(0, Math.Min(int.MaxValue, deadlineAtMs - monotonicNowMs));
 
+        private static TransportCommandResponse TimedOut(Command binding, long admittedAtMs, int timeoutMs, bool mayHaveStarted)
+        {
+            // A sender can cap a resumable request well before the bridge timeout.
+            // Legacy resend peers expect the original timeout envelope byte for byte.
+            long durationMs = binding?.resume == null ? timeoutMs : Math.Max(0, _uptime.ElapsedMilliseconds - admittedAtMs);
+            return TransportCommandResponse.Interrupted(binding, $"Command processing timed out after {durationMs} ms", mayHaveStarted);
+        }
+
         private static void LogReceivedCommand(string commandText)
         {
             try
@@ -1393,7 +1403,6 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     arbitration = session.Capabilities.Contains(NativeCommandArbitrator.Capability) ? resumeCommand?.arbitration : null,
                     resume = resumeCommand?.resume,
                 };
-                var timeoutMessage = $"Command processing timed out after {timeoutMs} ms";
                 long deadlineAtMs = optedIn ? admittedAt + timeoutMs : -1;
                 if (resumeCommand?.resume != null)
                 {
@@ -1502,6 +1511,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                                 Progress = optedIn ? new CommandProgressBuffer() : null,
                                 ProgressId = optedIn ? progressId : null,
                                 Session = session,
+                                AdmittedAtMs = admittedAt,
                                 DeadlineAtMs = deadlineAtMs >= 0 ? deadlineAtMs : 0,
                                 Input = input,
                                 ResumeCommand = resumeCommand,
@@ -1567,6 +1577,13 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     await WriteInterruptedAsync(owned != null || observed != null).ConfigureAwait(false);
                     return;
                 }
+                if (owned?.ResponseInterrupted == true)
+                {
+                    // The queue can settle its cancellation before the connection timer.
+                    // Only the error envelope is sent, just as in WriteInterruptedAsync.
+                    timing?.DeliveryDone(CommandPhaseTiming.Delivery.Canceled);
+                    timing = null;
+                }
                 timing?.Start(CommandPhaseTiming.Phase.Serialization);
                 byte[] responseBytes;
                 try
@@ -1594,9 +1611,11 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     // a fresh bounded write, on the same still-connected stream.
                     using var write = CancellationTokenSource.CreateLinkedTokenSource(connectionLifetime.Token);
                     write.CancelAfter(FrameIOTimeoutMs);
-                    string json = TransportCommandResponse.Interrupted(responseBinding, timeoutMessage, mayHaveStarted).ToJson();
+                    string json = TimedOut(responseBinding, admittedAt, timeoutMs, mayHaveStarted).ToJson();
                     await writer.WriteResultAsync(System.Text.Encoding.UTF8.GetBytes(json), write.Token).ConfigureAwait(false);
-                    timing?.DeliveryDone(CommandPhaseTiming.Delivery.Sent);
+                    // This diagnostic has its own write budget. The timed operation's
+                    // original response was canceled and its handler may still be running.
+                    timing?.DeliveryDone(CommandPhaseTiming.Delivery.Canceled);
                 }
             }
             finally
@@ -2205,10 +2224,9 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 catch (OperationCanceledException)
                 {
                     queuedCommand.Progress?.Close();
+                    queuedCommand.ResponseInterrupted = true;
                     completionSource.TrySetResult(
-                        TransportCommandResponse
-                            .Interrupted(queuedCommand.ResponseBinding, $"Command processing timed out after {commandTimeoutMs} ms", operation != null)
-                            .ToJson()
+                        TimedOut(queuedCommand.ResponseBinding, queuedCommand.AdmittedAtMs, commandTimeoutMs, operation != null).ToJson()
                     );
                 }
                 catch (Exception ex)

@@ -1708,7 +1708,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             {
                 Id = commandId,
                 Command = command,
-                TimeoutSeconds = timeoutSeconds,
+                TimeoutClock = timeoutClock,
                 Deadline = deadline,
                 Timing = CommandPhaseTiming.CreateForCommand(McpLogRecord.IsEnabled, phaseTimingNegotiated, payload),
                 Owner = work,
@@ -1782,7 +1782,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
         {
             public string Id;
             public Command Command;
-            public int TimeoutSeconds;
+            public System.Diagnostics.Stopwatch TimeoutClock;
             public CancellationTokenSource Deadline;
             public CommandPhaseTiming Timing;
             public ConnectionCommandWork Owner;
@@ -1906,7 +1906,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                         request.Command,
                         request.CancelRequested
                             ? $"Command '{request.Command.type}' canceled"
-                            : $"Command '{request.Command.type}' timed out after {request.TimeoutSeconds} seconds",
+                            : $"Command '{request.Command.type}' timed out after {request.TimeoutClock.ElapsedMilliseconds} ms",
                         operation != null
                     );
                 }

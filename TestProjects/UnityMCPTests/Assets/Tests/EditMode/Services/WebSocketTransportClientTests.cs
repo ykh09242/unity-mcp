@@ -1549,9 +1549,10 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public async Task HeldEditorAllowsControlAndExpiresOrCancelsResumeAdmission(bool cancel)
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        public async Task HeldEditorAllowsControlAndExpiresOrCancelsResumeAdmission(bool cancel, bool shorterResume)
         {
             RequireOwnedProgressEditor();
             using var peer = new ProgressWirePeer();
@@ -1576,13 +1577,18 @@ namespace MCPForUnityTests.Editor.Services
                 // Hold the real Editor main thread until both control and command response arrive.
                 Task wire = Task.Run(async () =>
                 {
+                    if (shorterResume)
+                        resume["deadline_unix_ms"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 1000;
                     peer.Send(
                         new JObject
                         {
                             ["type"] = "execute",
                             ["id"] = id,
                             ["name"] = name,
-                            ["timeout"] = cancel ? 30 : 1,
+                            ["timeout"] =
+                                shorterResume ? 300
+                                : cancel ? 30
+                                : 1,
                             ["resume"] = resume,
                         }
                     );
@@ -1591,7 +1597,13 @@ namespace MCPForUnityTests.Editor.Services
                     await peer.Barrier();
                     var reply = await peer.Result(id);
                     Assert.AreEqual("unknown", (string)reply.SelectToken("result.command_resume.state"));
-                    StringAssert.Contains(cancel ? "canceled" : "timed out", (string)reply.SelectToken("result.payload.error"));
+                    string error = (string)reply.SelectToken("result.payload.error");
+                    StringAssert.Contains(cancel ? "canceled" : "timed out", error);
+                    if (shorterResume)
+                    {
+                        StringAssert.IsMatch(@"timed out after \d{1,4} ms\b", error);
+                        StringAssert.Contains("outcome is unknown", error);
+                    }
                 });
                 Assert.IsTrue(wire.Wait(TimeSpan.FromSeconds(5)), "Receive and deadline must progress without an Editor frame.");
                 string barrier = Guid.NewGuid().ToString("D");
@@ -1599,7 +1611,7 @@ namespace MCPForUnityTests.Editor.Services
                 await peer.Result(barrier);
                 Assert.AreEqual(0, calls);
                 resume["action"] = "status";
-                Assert.AreEqual("unknown", CommandResumeState.Journal.Admit(resume, name, new JObject()).State);
+                Assert.AreEqual(shorterResume ? "expired" : "unknown", CommandResumeState.Journal.Admit(resume, name, new JObject()).State);
             }
             finally
             {
