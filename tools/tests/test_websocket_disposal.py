@@ -35,7 +35,7 @@ def test_queued_sends_retain_semaphore_until_disposal_settles(tmp_path):
         "IsCurrentConnectionToken",
     ):
         match = re.search(
-            rf"^        (?:public|private) (?:async )?[^\n]*\b{name}\([^\n]*\)\n"
+            rf"^        (?:public|private) (?:async )?[^\n]*\b{name}\([^)]*\)\n"
             rf"        \{{.*?^        \}}$",
             source,
             re.MULTILINE | re.DOTALL,

@@ -43,7 +43,7 @@ namespace MCPForUnityTests.Editor.Services
                 handlers[Name] = previous;
         }
 
-        private CommandResumeJournal Open() =>
+        private CommandResumeJournal Open(Action saved = null) =>
             new CommandResumeJournal(
                 () => stored,
                 value =>
@@ -51,6 +51,7 @@ namespace MCPForUnityTests.Editor.Services
                     if (failWrite)
                         throw new InvalidOperationException("injected write failure");
                     stored = value;
+                    saved?.Invoke();
                 },
                 () => 1000
             );
@@ -401,6 +402,7 @@ namespace MCPForUnityTests.Editor.Services
                     CancellationToken.None,
                     CancellationToken.None,
                     null,
+                    null,
                 },
                 null
             );
@@ -419,6 +421,7 @@ namespace MCPForUnityTests.Editor.Services
                         },
                         true,
                         new NativeAdmissionBlocker("native_job_active", false),
+                        null,
                     }
                 );
             var source = (TaskCompletionSource<TransportCommandResponse>)pendingType.GetProperty("ResponseSource").GetValue(pending);
@@ -433,6 +436,49 @@ namespace MCPForUnityTests.Editor.Services
             var replay = JObject.Parse(journal.Admit(Request("resume"), Name, new JObject()).Response(Binding()).ToJson());
             Assert.AreEqual("not_started", (string)replay["payload"]["native_arbitration"]["disposition"]);
             Assert.AreEqual("native_job_active", (string)replay["payload"]["native_arbitration"]["reason"]);
+        }
+
+        [Test]
+        public void DeadlineDuringStartedCheckpointRefusesHandlerAndSurvivesReload()
+        {
+            bool expired = false;
+            journal = Open(() => expired = true);
+            handlers[Name] = new HandlerInfo(
+                Name,
+                _ =>
+                {
+                    calls++;
+                    return new { done = true };
+                },
+                null
+            );
+            var admission = journal.Admit(Request(), Name, new JObject());
+            expired = false;
+            var operation = TransportCommandDispatcher.ExecuteTimedCommandAsync(
+                new Command
+                {
+                    type = Name,
+                    @params = new JObject(),
+                    ResumeTicket = admission.Ticket,
+                },
+                CancellationToken.None,
+                null,
+                null,
+                null,
+                CancellationToken.None,
+                deadlineExpired: () => expired
+            );
+            Assert.IsTrue(expired);
+            Assert.AreEqual(0, calls);
+            Assert.IsTrue(operation.Completion.IsCompleted);
+            Assert.IsTrue(operation.Response.IsCompleted);
+            journal.Release(admission.Ticket);
+            var reopened = Open();
+            var status = reopened.Admit(Request("status"), Name, new JObject());
+            Assert.AreEqual("completed", status.State);
+            Assert.IsTrue(status.NotStarted);
+            Assert.AreEqual("command_interrupted", (string)status.Payload["code"]);
+            Assert.IsNull(reopened.Admit(Request("new"), Name, new JObject()).Ticket);
         }
 
         [Test]

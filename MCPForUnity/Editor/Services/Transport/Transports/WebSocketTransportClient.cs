@@ -1786,7 +1786,10 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             public Task Response;
             private readonly CommandAdmission cancellation = new CommandAdmission();
             private Timer deadlineTimer;
-            private double deadlineAtMilliseconds;
+            private double deadlineAtMilliseconds = double.PositiveInfinity;
+
+            public bool DeadlineElapsed() => TimeoutClock != null && TimeoutClock.Elapsed.TotalMilliseconds >= deadlineAtMilliseconds;
+
             private CancellationTokenSource delivery;
             private bool deadlineExpired;
             private readonly object cancellationGate = new object();
@@ -1853,7 +1856,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 {
                     // The timer itself may be queued behind other callbacks. No
                     // healthy result may begin transmission past its deadline.
-                    if (!RequestCancellation.IsCancellationRequested && TimeoutClock.Elapsed.TotalMilliseconds >= deadlineAtMilliseconds)
+                    if (!RequestCancellation.IsCancellationRequested && DeadlineElapsed())
                     {
                         deadlineExpired = true;
                         cancellation.Retire();
@@ -1948,7 +1951,13 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     deliveryTiming = null;
                     response = Interrupted();
                 }
-                await SendOwnedCommandResultAsync(request.Id, response, token, delivery, deliveryTiming).ConfigureAwait(false);
+                // Recheck after serialization and each writer wait. The admission
+                // timer may itself still be waiting for a worker thread.
+                Func<bool> expired = interrupted ? null : request.DeadlineElapsed;
+                await SendOwnedCommandResultCoreAsync(request.Id, response, token, delivery, deliveryTiming, (buffer, type, sendToken) =>
+                        SendOwnedFrameAsync(buffer, type, token, sendToken, expired)
+                    )
+                    .ConfigureAwait(false);
                 deliveryTiming?.DeliveryDone(CommandPhaseTiming.Delivery.Sent);
 
                 TransportCommandResponse Interrupted() =>
@@ -1990,7 +1999,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                         request.Progress,
                         request.Admission?.Token ?? CancellationToken.None,
                         request.RequestCancellation,
-                        request.CompleteCancellationAsync
+                        request.CompleteCancellationAsync,
+                        request.DeadlineElapsed
                     );
                     request.Response = operation.Response;
                     return await operation.Response.ConfigureAwait(false);
@@ -2331,7 +2341,13 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
         private Task SendFrameAsync(ArraySegment<byte> buffer, WebSocketMessageType type, CancellationToken token) =>
             SendOwnedFrameAsync(buffer, type, token, token);
 
-        private async Task SendOwnedFrameAsync(ArraySegment<byte> buffer, WebSocketMessageType type, CancellationToken ownerToken, CancellationToken token)
+        private async Task SendOwnedFrameAsync(
+            ArraySegment<byte> buffer,
+            WebSocketMessageType type,
+            CancellationToken ownerToken,
+            CancellationToken token,
+            Func<bool> expired = null
+        )
         {
             ClientWebSocket socket;
             lock (_ownershipLock)
@@ -2357,6 +2373,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     }
 
                     token.ThrowIfCancellationRequested();
+                    if (expired?.Invoke() == true)
+                        throw new OperationCanceledException(token);
                     try
                     {
                         await socket.SendAsync(buffer, type, true, token).ConfigureAwait(false);

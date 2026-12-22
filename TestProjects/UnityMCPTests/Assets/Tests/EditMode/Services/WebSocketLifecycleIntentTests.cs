@@ -124,12 +124,20 @@ namespace MCPForUnityTests.Editor.Services
                         System.Net.WebSockets.WebSocketMessageType.Text,
                         connection.Token,
                         CancellationToken.None,
+                        null,
                     }
                 );
             var canceling = (Task)
                 send.Invoke(
                     client,
-                    new object[] { new ArraySegment<byte>(new byte[1]), System.Net.WebSockets.WebSocketMessageType.Text, connection.Token, canceled.Token }
+                    new object[]
+                    {
+                        new ArraySegment<byte>(new byte[1]),
+                        System.Net.WebSockets.WebSocketMessageType.Text,
+                        connection.Token,
+                        canceled.Token,
+                        null,
+                    }
                 );
             try
             {

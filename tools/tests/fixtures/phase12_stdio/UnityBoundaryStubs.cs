@@ -229,7 +229,8 @@ namespace MCPForUnity.Editor.Services.Transport
             CommandProgressBuffer progress,
             CancellationToken admission,
             CancellationToken owner,
-            Func<Task> complete = null
+            Func<Task> complete = null,
+            Func<bool> deadlineExpired = null
         )
         {
             Calls++;

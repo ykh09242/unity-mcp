@@ -1456,7 +1456,11 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     if (admission.Ticket == null)
                     {
                         string reply = admission.Response(resumeCommand.arbitration).ToJson();
-                        await writer.WriteResultAsync(System.Text.Encoding.UTF8.GetBytes(reply), commandLifetime.Token).ConfigureAwait(false);
+                        var bytes = System.Text.Encoding.UTF8.GetBytes(reply);
+                        if (DeadlineElapsed())
+                            await WriteInterruptedAsync(true).ConfigureAwait(false);
+                        else
+                            await writer.WriteResultAsync(bytes, commandLifetime.Token).ConfigureAwait(false);
                         return;
                     }
                 }
@@ -1572,7 +1576,9 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 owned?.Progress?.Close();
                 stopProgress.Cancel();
                 await progressPump.ConfigureAwait(false);
-                if (response == null || deadlineAtMs >= 0 && commandLifetime.IsCancellationRequested)
+                bool DeadlineElapsed() =>
+                    deadlineAtMs >= 0 && (commandLifetime.IsCancellationRequested || RemainingUntilMs(deadlineAtMs, _uptime.ElapsedMilliseconds) == 0);
+                if (response == null || DeadlineElapsed())
                 {
                     await WriteInterruptedAsync(owned != null || observed != null).ConfigureAwait(false);
                     return;
@@ -1593,6 +1599,11 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 finally
                 {
                     timing?.Stop(CommandPhaseTiming.Phase.Serialization);
+                }
+                if (DeadlineElapsed())
+                {
+                    await WriteInterruptedAsync(owned != null || observed != null).ConfigureAwait(false);
+                    return;
                 }
                 using var legacyWrite = CancellationTokenSource.CreateLinkedTokenSource(connectionLifetime.Token);
                 // Preserve ordinary legacy result behavior; bounded calls share their endpoint.
@@ -2202,7 +2213,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                         queuedCommand.Progress,
                         queuedCommand.AdmissionCancellation,
                         queuedCommand.OwnerCancellation,
-                        cancellation.CompleteAsync
+                        cancellation.CompleteAsync,
+                        () => queuedCommand.DeadlineAtMs > 0 && RemainingUntilMs(queuedCommand.DeadlineAtMs, _uptime.ElapsedMilliseconds) == 0
                     );
                     command = null;
                     // Dispatch above runs on the Editor thread. Below, only frozen responses,

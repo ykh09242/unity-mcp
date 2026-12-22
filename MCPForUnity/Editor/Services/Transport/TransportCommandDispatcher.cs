@@ -38,7 +38,8 @@ namespace MCPForUnity.Editor.Services.Transport
                 ICommandProgress progress,
                 CancellationToken admissionCancellation,
                 CancellationToken requestCancellation,
-                Func<Task> settleCancellation
+                Func<Task> settleCancellation,
+                Func<bool> deadlineExpired
             )
             {
                 CommandJson = commandJson;
@@ -53,6 +54,7 @@ namespace MCPForUnity.Editor.Services.Transport
                 AdmissionCancellation = admissionCancellation;
                 RequestCancellation = requestCancellation;
                 SettleCancellation = settleCancellation;
+                DeadlineExpired = deadlineExpired;
                 CancellationRegistration = registration;
                 QueuedAt = DateTime.UtcNow;
             }
@@ -74,6 +76,7 @@ namespace MCPForUnity.Editor.Services.Transport
             // These tokens are observed only; they are never registered or given to a handler.
             public CancellationToken AdmissionCancellation { get; }
             public CancellationToken RequestCancellation { get; }
+            public Func<bool> DeadlineExpired { get; }
             public CancellationTokenRegistration CancellationRegistration { get; }
             public bool IsExecuting { get; set; }
             public LinkedListNode<string> QueueNode { get; set; }
@@ -213,12 +216,25 @@ namespace MCPForUnity.Editor.Services.Transport
             ICommandProgress progress,
             CancellationToken admissionCancellation,
             CancellationToken requestCancellation = default,
-            Func<Task> settleCancellation = null
+            Func<Task> settleCancellation = null,
+            Func<bool> deadlineExpired = null
         )
         {
             if (command == null)
                 throw new ArgumentNullException(nameof(command));
-            return Enqueue(null, command, cancellationToken, origin, timing, true, progress, admissionCancellation, requestCancellation, settleCancellation);
+            return Enqueue(
+                null,
+                command,
+                cancellationToken,
+                origin,
+                timing,
+                true,
+                progress,
+                admissionCancellation,
+                requestCancellation,
+                settleCancellation,
+                deadlineExpired
+            );
         }
 
         private static TransportCommandOperation Enqueue(
@@ -231,7 +247,8 @@ namespace MCPForUnity.Editor.Services.Transport
             ICommandProgress progress = null,
             CancellationToken admissionCancellation = default,
             CancellationToken requestCancellation = default,
-            Func<Task> settleCancellation = null
+            Func<Task> settleCancellation = null,
+            Func<bool> deadlineExpired = null
         )
         {
             EnsureInitialised();
@@ -255,7 +272,8 @@ namespace MCPForUnity.Editor.Services.Transport
                 progress,
                 admissionCancellation,
                 requestCancellation,
-                settleCancellation
+                settleCancellation,
+                deadlineExpired
             );
             var operation = new TransportCommandOperation(pending.ResponseSource.Task, pending.ExecutionSource.Task, pending.JsonResponseSource?.Task);
 
@@ -530,6 +548,7 @@ namespace MCPForUnity.Editor.Services.Transport
                 pending.CancellationToken.IsCancellationRequested
                 || pending.AdmissionCancellation.IsCancellationRequested
                 || pending.RequestCancellation.IsCancellationRequested
+                || pending.DeadlineExpired?.Invoke() == true
             )
             {
                 RemovePending(id, pending);
@@ -689,20 +708,46 @@ namespace MCPForUnity.Editor.Services.Transport
                 using (McpLog.EnterHandler(pending.Lease))
                 using (NativeCommandArbitrator.EnterComposition(CommandRegistry.IsTrustedCompositionHandler(command.type) ? pending.Lease : null))
                 {
-                    pending.AdmissionCancellation.ThrowIfCancellationRequested();
-                    pending.RequestCancellation.ThrowIfCancellationRequested();
-                    if (command.ResumeTicket != null && !command.ResumeTicket.Owner.TryStart(command.ResumeTicket))
-                    {
-                        pending.ResponseSource.TrySetResult(command.ResumeTicket.Owner.Inspect(command.ResumeTicket).Response(command.arbitration));
-                        RemovePending(id, pending);
-                        return;
-                    }
                     // Only a handler about to execute receives this attempt's clock
                     // request. Journal identity and cached results retain their original data.
                     if (command.EditorClockRequest != null)
                     {
                         parameters = (JObject)parameters.DeepClone();
                         parameters["_editor_clock_request"] = command.EditorClockRequest;
+                    }
+                    pending.AdmissionCancellation.ThrowIfCancellationRequested();
+                    pending.RequestCancellation.ThrowIfCancellationRequested();
+                    if (pending.DeadlineExpired?.Invoke() == true)
+                    {
+                        pending.Timing?.Stop(CommandPhaseTiming.Phase.Handler);
+                        pending.TrySetCanceled();
+                        RemovePending(id, pending);
+                        return;
+                    }
+                    if (command.ResumeTicket != null && !command.ResumeTicket.Owner.TryStart(command.ResumeTicket))
+                    {
+                        pending.ResponseSource.TrySetResult(command.ResumeTicket.Owner.Inspect(command.ResumeTicket).Response(command.arbitration));
+                        RemovePending(id, pending);
+                        return;
+                    }
+                    // Persisting the executing checkpoint can block past the deadline.
+                    // This owner knows the handler never ran. Keep a terminal refusal
+                    // so a reconnect cannot repeat this invocation.
+                    if (command.ResumeTicket != null && pending.DeadlineExpired?.Invoke() == true)
+                    {
+                        pending.Timing?.Stop(CommandPhaseTiming.Phase.Handler);
+                        pending.TrySetResult(
+                            new
+                            {
+                                status = "error",
+                                code = "command_interrupted",
+                                error = "Command expired before handler dispatch.",
+                            },
+                            true,
+                            new NativeAdmissionBlocker("command_interrupted", false)
+                        );
+                        RemovePending(id, pending);
+                        return;
                     }
                     result = CommandRegistry.ExecuteCommand(
                         command.type,

@@ -414,7 +414,7 @@ namespace MCPForUnityTests.Editor.Services
             int sent = 0;
             async Task WriteThenReplace(ArraySegment<byte> bytes, WebSocketMessageType type, CancellationToken sendToken)
             {
-                await (Task)frame.Invoke(client, new object[] { bytes, type, original.Token, sendToken });
+                await (Task)frame.Invoke(client, new object[] { bytes, type, original.Token, sendToken, null });
                 if (++sent == 2)
                 {
                     SetField(client, "_connectionCts", replacement);
@@ -984,6 +984,7 @@ namespace MCPForUnityTests.Editor.Services
         [TestCase("release")]
         [TestCase("expire")]
         [TestCase("cancel")]
+        [TestCase("timer_lag")]
         public async Task CompletedCommandDeliveryUsesOriginalDeadlineAcrossWriterWait(string transition)
         {
             RequireOwnedProgressEditor();
@@ -1026,7 +1027,18 @@ namespace MCPForUnityTests.Editor.Services
                 await AwaitControlCondition(() => calls == 1 && (int)GetField(client, "_activeSends") > 0);
                 var work = (ConnectionCommandWork)GetField(client, "_commandWork");
                 Task drained = work.DrainAsync();
-                if (transition == "release")
+                if (transition == "timer_lag")
+                {
+                    var callbacks =
+                        (Dictionary<string, Func<Task>>)
+                            typeof(ConnectionCommandWork).GetField("_cancellations", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(work);
+                    var queued = callbacks[id].Target;
+                    queued.GetType().GetField("deadlineAtMilliseconds", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(queued, 0d);
+                    writer.Release();
+                    held = false;
+                    await NativeProgressProbe.AwaitOwned(drained);
+                }
+                else if (transition == "release")
                 {
                     await Task.Delay(2500);
                     Assert.IsFalse(drained.IsCompleted, "The caller's deadline still leaves time to deliver the completed response.");
@@ -1041,7 +1053,8 @@ namespace MCPForUnityTests.Editor.Services
                         "The admitted deadline or wire cancellation must release the blocked send."
                     );
                 }
-                writer.Release();
+                if (held)
+                    writer.Release();
                 held = false;
                 if (transition == "release")
                 {
@@ -1615,8 +1628,9 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
-        [Test]
-        public async Task RetiredRequestAdmission_PreventsQueuedHandlerStartBeforeDeadlineCancellation()
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task RetiredRequestAdmission_PreventsQueuedHandlerStartBeforeDeadlineCancellation(bool timerLag)
         {
             RequireOwnedProgressEditor();
             using var fixture = new QueuedAdmissionFixture();
@@ -1633,7 +1647,10 @@ namespace MCPForUnityTests.Editor.Services
                         typeof(ConnectionCommandWork).GetField("_cancellations", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(fixture.Work);
                 object request = callbacks[QueuedAdmissionFixture.Id].Target;
                 object marker = request.GetType().GetField("cancellation", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(request);
-                marker.GetType().GetMethod("Retire", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(marker, null);
+                if (timerLag)
+                    request.GetType().GetField("deadlineAtMilliseconds", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(request, 0d);
+                else
+                    marker.GetType().GetMethod("Retire", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(marker, null);
                 var deadline = (CancellationTokenSource)request.GetType().GetField("Deadline").GetValue(request);
                 Assert.IsFalse(deadline.IsCancellationRequested);
                 fixture.Pump();
