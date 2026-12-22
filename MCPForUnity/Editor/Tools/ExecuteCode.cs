@@ -188,10 +188,10 @@ namespace MCPForUnity.Editor.Tools
             limit = Math.Clamp(limit, 1, MaxHistoryEntries);
 
             if (_history.Count == 0)
-                return new SuccessResponse("No execution history.", new { total = 0, entries = new object[0] });
+                return SuccessResponse.FromFrozenData("No execution history.", new { total = 0, entries = new object[0] });
 
             var entries = _history.Skip(Math.Max(0, _history.Count - limit)).ToList();
-            return new SuccessResponse(
+            return SuccessResponse.FromFrozenData(
                 $"Returning {entries.Count} of {_history.Count} history entries.",
                 new
                 {
@@ -490,7 +490,7 @@ namespace MCPForUnity.Editor.Tools
 
             private object BudgetExceeded()
             {
-                return new ErrorResponse(
+                return ErrorResponse.FromFrozenData(
                     "compilation_budget_exhausted",
                     new
                     {
@@ -511,7 +511,7 @@ namespace MCPForUnity.Editor.Tools
                 if (codeDomSelectionComplete && ReferenceEquals(paths, _cachedAssemblyPaths))
                     _cachedCodeDomAssemblyPaths = codeDomPaths;
                 if (image == null)
-                    return new ErrorResponse(
+                    return ErrorResponse.FromFrozenData(
                         "Compilation failed",
                         new
                         {
@@ -584,7 +584,7 @@ namespace MCPForUnity.Editor.Tools
                         message = message.Substring(0, char.IsHighSurrogate(message[1023]) ? 1023 : 1024) + "…";
                     detail["innerMessage"] = message;
                 }
-                return new ErrorResponse($"Runtime error: {executionError.Message}", detail);
+                return ErrorResponse.FromFrozenData($"Runtime error: {executionError.Message}", detail);
             }
 
             if (result != null)
@@ -596,11 +596,11 @@ namespace MCPForUnity.Editor.Tools
                 catch (Exception exception)
                     when (exception is ResponseLimitException || exception is InvalidResponseJsonException || exception is UnsupportedAwaitableResultException)
                 {
-                    return new ErrorResponse($"Result serialization failed: {exception.Message}", new { compiler = compilerUsed });
+                    return ErrorResponse.FromFrozenData($"Result serialization failed: {exception.Message}", new { compiler = compilerUsed });
                 }
             }
 
-            return new SuccessResponse("Code executed successfully.", new { compiler = compilerUsed });
+            return SuccessResponse.FromFrozenData("Code executed successfully.", new { compiler = compilerUsed });
         }
 
         // ──────────────────── CodeDom compiler ────────────────────

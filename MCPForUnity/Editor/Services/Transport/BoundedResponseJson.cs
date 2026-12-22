@@ -137,6 +137,11 @@ namespace MCPForUnity.Editor.Services.Transport
                 {
                     serializer.StringEscapeHandling = settings.StringEscapeHandling;
                     serializer.Formatting = settings.Formatting;
+                    serializer.DateFormatString = settings.DateFormatString;
+                    serializer.DateFormatHandling = settings.DateFormatHandling;
+                    serializer.DateTimeZoneHandling = settings.DateTimeZoneHandling;
+                    serializer.FloatFormatHandling = settings.FloatFormatHandling;
+                    serializer.Culture = settings.Culture;
                 }
                 int envelopeBytes = serializer.Formatting == Formatting.Indented ? 2048 : 1024;
                 sink = new LimitedTextWriter(Math.Max(0, limit - envelopeBytes - 48 * outcomes.Count), countOnly: true);
@@ -152,8 +157,8 @@ namespace MCPForUnity.Editor.Services.Transport
                 try
                 {
                     // Indentation grows on every line at the final row depth
-                    // (root, result, data, results). Reserve those levels explicitly.
-                    int levels = serializer.Formatting == Formatting.Indented ? 4 : 0;
+                    // including WebSocket, arbitration and command-resume wrappers.
+                    int levels = serializer.Formatting == Formatting.Indented ? 7 : 0;
                     using var writer = new AdmittedTextWriter(sink, budget)
                     {
                         AutoCompleteOnClose = false,

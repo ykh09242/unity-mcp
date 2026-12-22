@@ -184,6 +184,29 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public async System.Threading.Tasks.Task FrozenHistoryStopsBatchBeforeClearingExecutionEvidence()
+        {
+            using var consent = new Services.ScopedConsentTestState(ToolName, "batch_execute");
+            CommandRegistry.Initialize();
+            var snippet = ThreadProbe();
+            snippet["code"] = "return 742; //" + new string('h', 550);
+            for (int i = 0; i < 8; i++)
+                Assert.IsTrue((bool)ToJObject(await CommandRegistry.InvokeCommandAsync(ToolName, snippet))["success"]);
+            JObject Row(string action) =>
+                new JObject
+                {
+                    ["tool"] = ToolName,
+                    ["params"] = new JObject { ["action"] = action, ["limit"] = 50 },
+                };
+            var request = new JObject { ["commands"] = new JArray(Row("get_history"), Row("get_history"), Row("clear_history")) };
+            var response = ToJObject(await BatchExecute.ExecuteBatchAsync(request, System.Threading.CancellationToken.None, null, 9500));
+            Assert.AreEqual("batch_result_limit", (string)response["code"]);
+            Assert.IsTrue((bool)response["data"]["results"][1]["resultOmitted"]);
+            Assert.AreEqual("not_run", (string)response["data"]["outcomes"][2]["state"]);
+            Assert.AreEqual(8, GetHistoryTotal());
+        }
+
+        [Test]
         public async System.Threading.Tasks.Task RegisteredBatchPreservesHistoryIdAndSafetyChecks()
         {
             using var consent = new Services.ScopedConsentTestState(ToolName, "batch_execute");

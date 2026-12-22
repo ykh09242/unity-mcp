@@ -116,11 +116,82 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.AreEqual("not_run", (string)data["outcomes"][2]["state"]);
         }
 
+        [TestCase("error", false)]
+        [TestCase("error", true)]
+        [TestCase("throw", false)]
+        [TestCase("throw", true)]
+        public async Task MixedBatchStopsAfterSettledFailureOrSuccessExceedsBudget(string kind, bool errorFirst)
+        {
+            const string child = "__mixed_budget";
+            int calls = 0;
+            using var handlers = new MCPForUnityTests.Editor.Services.ProgressHandlerScope();
+            object Child(JObject _)
+            {
+                calls++;
+                if ((calls == 1) != errorFirst)
+                    return SuccessResponse.FromFrozenData("ok", new { result = new JValue(new string('x', 5000)) });
+                if (kind == "throw")
+                    throw new InvalidOperationException(new string('e', 5000));
+                return ErrorResponse.FromFrozenData(new string('e', 1750), new JObject { ["detail"] = new string('x', 1500) });
+            }
+            handlers.Set(child, new HandlerInfo(child, Child, null));
+            JObject Row() => new JObject { ["tool"] = child };
+            var request = new JObject { ["commands"] = new JArray(Row(), Row(), Row()), ["failFast"] = false };
+            const int limit = 8700;
+            var response = await BatchExecute.ExecuteBatchAsync(request, System.Threading.CancellationToken.None, null, limit);
+            var wire = MCPForUnity.Editor.Services.Transport.BoundedResponseJson.SerializeAdmitted(new { status = "success", result = response });
+            Assert.AreEqual(2, calls);
+            Assert.LessOrEqual(System.Text.Encoding.UTF8.GetByteCount(wire), limit);
+            var result = JObject.Parse(wire)["result"];
+            Assert.AreEqual("batch_result_limit", (string)result["code"]);
+            var data = result["data"];
+            Assert.AreEqual(1, (int)data["callSuccessCount"]);
+            Assert.AreEqual(1, (int)data["callFailureCount"]);
+            Assert.AreEqual(errorFirst ? "succeeded" : "failed", (string)data["outcomes"][1]["state"]);
+            Assert.AreEqual(errorFirst, (bool)data["results"][1]["callSucceeded"]);
+            Assert.IsTrue((bool)data["results"][1]["resultOmitted"]);
+            Assert.AreEqual("not_run", (string)data["outcomes"][2]["state"]);
+        }
+
         [Test]
-        public async Task FrozenBatchReservesEscapedAndIndentedWireBytes()
+        public async Task OmittedResultBoundsTheToolNameOnTheWire()
+        {
+            using var handlers = new MCPForUnityTests.Editor.Services.ProgressHandlerScope();
+            const string child = "__bounded_name";
+            string name = new string('t', 127) + "🚀" + new string('n', 5000);
+            int calls = 0;
+            object Body(JObject _)
+            {
+                calls++;
+                return SuccessResponse.FromFrozenData("ok", new string('x', 5000));
+            }
+            handlers.Set(child, new HandlerInfo(child, Body, null));
+            handlers.Set(name, new HandlerInfo(name, Body, null));
+            JObject Row(string tool) => new JObject { ["tool"] = tool };
+            var request = new JObject { ["commands"] = new JArray(Row(child), Row(name), Row(child)), ["failFast"] = false };
+            const int limit = 8700;
+            var result = await BatchExecute.ExecuteBatchAsync(request, System.Threading.CancellationToken.None, null, limit);
+            var wire = MCPForUnity.Editor.Services.Transport.TransportCommandResponse.ToWebSocketJson("test", new { status = "success", result });
+            Assert.LessOrEqual(System.Text.Encoding.UTF8.GetByteCount(wire), limit);
+            var row = JObject.Parse(wire).SelectToken("result.result.data.results[1]");
+            Assert.AreEqual(2, calls);
+            Assert.IsTrue((bool)row["resultOmitted"]);
+            Assert.IsTrue((bool)row["toolTruncated"]);
+            Assert.AreEqual(new string('t', 127), (string)row["tool"]);
+        }
+
+        [TestCase("escaped", 18000)]
+        [TestCase("nested", 85000)]
+        [TestCase("dates", 52000)]
+        public async Task FrozenBatchReservesEscapedAndIndentedWireBytes(string variant, int limit)
         {
             const string child = "__batch_formatted";
-            const int limit = 18000;
+            JToken payload = variant switch
+            {
+                "nested" => new JArray(System.Linq.Enumerable.Repeat(0, 2000)),
+                "dates" => new JArray(System.Linq.Enumerable.Repeat(new DateTime(2020, 1, 2), 1000)),
+                _ => new JValue(new string('한', 2048)),
+            };
             var previous = Newtonsoft.Json.JsonConvert.DefaultSettings;
             using var handlers = new MCPForUnityTests.Editor.Services.ProgressHandlerScope();
             int calls = 0;
@@ -131,7 +202,7 @@ namespace MCPForUnityTests.Editor.Tools
                     _ =>
                     {
                         calls++;
-                        return SuccessResponse.FromFrozenData("ok", new { result = new JValue(new string('한', 2048)) });
+                        return SuccessResponse.FromFrozenData("ok", new { result = payload });
                     },
                     null
                 )
@@ -143,7 +214,8 @@ namespace MCPForUnityTests.Editor.Tools
                     new Newtonsoft.Json.JsonSerializerSettings
                     {
                         StringEscapeHandling = Newtonsoft.Json.StringEscapeHandling.EscapeNonAscii,
-                        Formatting = Newtonsoft.Json.Formatting.Indented,
+                        DateFormatString = "yyyy-MM-ddTHH:mm:ss.fffffffK",
+                        Formatting = variant == "dates" ? Newtonsoft.Json.Formatting.None : Newtonsoft.Json.Formatting.Indented,
                     };
                 var request = new JObject { ["commands"] = new JArray(Row(), Row(), Row()), ["failFast"] = false };
                 var response = await BatchExecute.ExecuteBatchAsync(request, System.Threading.CancellationToken.None, null, limit);
@@ -153,7 +225,13 @@ namespace MCPForUnityTests.Editor.Tools
                 var result = JObject.Parse(wire)["result"];
                 Assert.AreEqual("batch_result_limit", (string)result["code"]);
                 Assert.AreEqual("not_run", (string)result["data"]["outcomes"][2]["state"]);
-                StringAssert.Contains("\\u", wire);
+                if (variant == "escaped")
+                    StringAssert.Contains("\\u", wire);
+                var socket = MCPForUnity.Editor.Services.Transport.TransportCommandResponse.ToWebSocketJson(
+                    "test",
+                    new { status = "success", result = response }
+                );
+                Assert.LessOrEqual(System.Text.Encoding.UTF8.GetByteCount(socket), limit);
             }
             finally
             {

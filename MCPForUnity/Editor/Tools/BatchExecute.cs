@@ -59,7 +59,8 @@ namespace MCPForUnity.Editor.Tools
             || string.Equals(name, "batch_validate", StringComparison.OrdinalIgnoreCase)
             || string.Equals(name, "batch_apply_preview", StringComparison.OrdinalIgnoreCase);
 
-        private static string EchoTool(string name) => name == null || name.Length <= 128 ? name : name.Substring(0, 128);
+        private static string EchoTool(string name) =>
+            name == null || name.Length <= 128 ? name : name.Substring(0, char.IsHighSurrogate(name[127]) ? 127 : 128);
 
         private static JArray NewOutcomes(JArray commands, string state, string reason)
         {
@@ -376,6 +377,32 @@ namespace MCPForUnity.Editor.Tools
             int invocationFailureCount = 0;
             bool anyCommandFailed = false;
 
+            // Only measure rows whose producer has finished reading application data.
+            // Keep the settled outcome even when its payload has to be omitted.
+            bool AppendSettled(int index, string toolName, bool succeeded, object row, bool frozen = true)
+            {
+                if (!frozen || (frozenBudget ??= new BoundedResponseJson.FrozenBatchBudget(frozenByteLimit, outcomes)).TryInclude(row))
+                {
+                    commandResults.Add(row);
+                    return true;
+                }
+                resultLimit = true;
+                SetOutcome(outcomes, index, succeeded ? "succeeded" : "failed", "result_limit");
+                commandResults.Add(
+                    new
+                    {
+                        tool = EchoTool(toolName),
+                        toolTruncated = toolName?.Length > 128,
+                        callSucceeded = succeeded,
+                        resultOmitted = true,
+                        reason = "result_limit",
+                    }
+                );
+                for (int remaining = index + 1; remaining < outcomes.Count; remaining++)
+                    SetOutcome(outcomes, remaining, "not_run", "result_limit");
+                return false;
+            }
+
             long sliceStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             long sliceTicks = Math.Max(1, System.Diagnostics.Stopwatch.Frequency / 250); // Four milliseconds, between settled children only.
             var dispatchHashBudget = preview == null ? null : BatchTargetPreview.SynchronousHashBudget.ForEditor();
@@ -422,15 +449,20 @@ namespace MCPForUnity.Editor.Tools
                         SetOutcome(outcomes, index, "failed", "resource_disabled");
                         invocationFailureCount++;
                         anyCommandFailed = true;
-                        commandResults.Add(
-                            new
-                            {
-                                tool = toolName,
-                                callSucceeded = false,
-                                result = new ErrorResponse($"Resource '{toolName}' is disabled in the Unity Editor."),
-                            }
-                        );
-                        if (failFast)
+                        var refusal = new ErrorResponse($"Resource '{toolName}' is disabled in the Unity Editor.");
+                        if (
+                            !AppendSettled(
+                                index,
+                                toolName,
+                                false,
+                                new
+                                {
+                                    tool = toolName,
+                                    callSucceeded = false,
+                                    result = refusal,
+                                }
+                            ) || failFast
+                        )
                             break;
                         continue;
                     }
@@ -442,15 +474,20 @@ namespace MCPForUnity.Editor.Tools
                         SetOutcome(outcomes, index, "failed", "tool_disabled");
                         invocationFailureCount++;
                         anyCommandFailed = true;
-                        commandResults.Add(
-                            new
-                            {
-                                tool = toolName,
-                                callSucceeded = false,
-                                result = new ErrorResponse($"Tool '{toolName}' is disabled in the Unity Editor."),
-                            }
-                        );
-                        if (failFast)
+                        var refusal = new ErrorResponse($"Tool '{toolName}' is disabled in the Unity Editor.");
+                        if (
+                            !AppendSettled(
+                                index,
+                                toolName,
+                                false,
+                                new
+                                {
+                                    tool = toolName,
+                                    callSucceeded = false,
+                                    result = refusal,
+                                }
+                            ) || failFast
+                        )
                             break;
                         continue;
                     }
@@ -501,29 +538,15 @@ namespace MCPForUnity.Editor.Tools
                             callSucceeded,
                             result,
                         };
-                        if (
-                            result is SuccessResponse { HasFrozenData: true }
-                            && !(frozenBudget ??= new BoundedResponseJson.FrozenBatchBudget(frozenByteLimit, outcomes)).TryInclude(row)
-                        )
+                        bool frozen = result switch
                         {
-                            // This handler settled. Do not imply that repeating it is safe,
-                            // or execute another edit after the combined result cannot fit.
-                            resultLimit = true;
-                            SetOutcome(outcomes, index, "succeeded", "result_limit");
-                            commandResults.Add(
-                                new
-                                {
-                                    tool = toolName,
-                                    callSucceeded,
-                                    resultOmitted = true,
-                                    reason = "result_limit",
-                                }
-                            );
-                            for (int remaining = index + 1; remaining < outcomes.Count; remaining++)
-                                SetOutcome(outcomes, remaining, "not_run", "result_limit");
+                            SuccessResponse success => success.HasFrozenData || success.Data is null or string,
+                            ErrorResponse errorResult => errorResult.HasFrozenData || errorResult.Data is null or string,
+                            null or string => true,
+                            _ => false,
+                        };
+                        if (!AppendSettled(index, toolName, callSucceeded, row, frozen && !publishedCancellation))
                             break;
-                        }
-                        commandResults.Add(row);
 
                         if (publishedCancellation)
                         {
@@ -563,15 +586,20 @@ namespace MCPForUnity.Editor.Tools
                         SetOutcome(outcomes, index, "failed", "handler_exception");
                         invocationFailureCount++;
                         anyCommandFailed = true;
-                        commandResults.Add(
-                            new
-                            {
-                                tool = toolName,
-                                callSucceeded = false,
-                                error = ex.Message,
-                            }
-                        );
-
+                        if (
+                            !AppendSettled(
+                                index,
+                                toolName,
+                                false,
+                                new
+                                {
+                                    tool = toolName,
+                                    callSucceeded = false,
+                                    error = ex.Message,
+                                }
+                            )
+                        )
+                            break;
                         if (failFast)
                         {
                             break;

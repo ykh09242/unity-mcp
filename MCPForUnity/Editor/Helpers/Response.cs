@@ -65,6 +65,11 @@ namespace MCPForUnity.Editor.Helpers
         [JsonIgnore]
         public object data => Data;
 
+        [JsonIgnore]
+        internal bool HasFrozenData { get; private set; }
+
+        internal static ErrorResponse FromFrozenData(string messageOrCode, object data) => new ErrorResponse(messageOrCode, data) { HasFrozenData = true };
+
         public ErrorResponse(string messageOrCode, object data = null)
         {
             Code = messageOrCode;
