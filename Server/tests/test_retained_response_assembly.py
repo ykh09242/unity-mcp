@@ -103,6 +103,8 @@ async def test_repeated_task_cancellation_cannot_recycle_an_active_decode_slot(m
 
     def blocked(payload, fields):
         nonlocal count
+        if len(payload) < 64 * 1024:
+            return decode(payload, fields)
         with lock:
             index = count
             count += 1
@@ -117,11 +119,21 @@ async def test_repeated_task_cancellation_cannot_recycle_an_active_decode_slot(m
             tasks.append(asyncio.create_task(assemble_response(call, handle)))
             if i < 2:
                 await asyncio.wait_for(started[i].wait(), 5)
+        assert call.await_count > 0
+        reads = call.await_count
+        waiting = AsyncMock()
+        with pytest.raises(TimeoutError):
+            await assemble_response(waiting, handle, timeout_seconds=0.03)
+        waiting.assert_not_awaited()
+        small, small_handle, small_read = fixture_payload({"summary": "ok"})
+        assert await assemble_response(small_read, small_handle) == small
         for _ in range(3):
             tasks[0].cancel()
             await asyncio.sleep(0)
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(started[2].wait(), 0.1)
+        assert reads == call.await_count
+        assert sum(call_.args[1]["offset"] == 0 for call_ in call.await_args_list) == 2
     finally:
         release.set()
         results = await asyncio.gather(*tasks, return_exceptions=True)
