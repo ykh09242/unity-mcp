@@ -42,6 +42,35 @@ async def test_assembly_checks_full_digest_before_field_selection(selector):
 
 
 @pytest.mark.asyncio
+async def test_large_decode_runs_off_loop_and_cannot_report_late_success(monkeypatch):
+    import threading
+    import utils.retained_response as retained
+
+    value, handle, call = fixture_payload()
+    thread = threading.get_ident()
+    decode = retained._decode_payload
+    clock = retained.anyio.current_time
+    finished = threading.Event()
+
+    def worker(payload, fields):
+        assert threading.get_ident() != thread
+        result = decode(payload, fields)
+        finished.set()
+        return result
+
+    monkeypatch.setattr(retained, "_decode_payload", worker)
+    monkeypatch.setattr(
+        retained.anyio, "current_time", lambda: clock() + (60 if finished.is_set() else 0)
+    )
+    with pytest.raises(TimeoutError):
+        await assemble_response(call, handle)
+    assert finished.is_set()
+    assert call.await_count == 2
+    monkeypatch.setattr(retained.anyio, "current_time", clock)
+    assert await assemble_response(call, handle) == value
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("limits", [{"max_bytes": 100}, {"max_pages": 1}, {"max_bytes": True}])
 async def test_assembly_admits_limits_before_any_read(limits):
     _, handle, call = fixture_payload()

@@ -11,6 +11,17 @@ import anyio
 from models.response_limits import MAX_RESPONSE_BYTES
 from services.response_delivery import COMPACT_PAGE_BYTES, PAGE_BYTES
 
+_decode_slots = anyio.lowlevel.RunVar("retained_response_decode_slots", default=None)
+
+
+def _decode_payload(payload, fields):
+    value = json.loads(payload.decode("utf-8"))
+    if fields is None:
+        return value
+    if not isinstance(value, dict) or any(field not in value for field in fields):
+        raise ValueError("response_field_unavailable")
+    return {field: value[field] for field in fields}
+
 
 async def assemble_response(
     call_tool,
@@ -73,8 +84,11 @@ async def assemble_response(
     ):
         raise ValueError("response_handle_exceeds_limits_or_is_invalid")
     payload = bytearray()
-    with anyio.fail_after(timeout_seconds):
+    verifier = hashlib.sha256()
+    with anyio.fail_after(timeout_seconds) as scope:
         for _ in range(max_pages):
+            if anyio.current_time() >= scope.deadline:
+                raise TimeoutError
             arguments = {"response_id": response_id, "offset": len(payload)}
             if unity_instance is not None:
                 arguments["unity_instance"] = unity_instance
@@ -109,14 +123,26 @@ async def assemble_response(
                 or (end == total and next_offset is not None)
             ):
                 raise ValueError("response_page_sequence_mismatch")
+            verifier.update(chunk)
             payload.extend(chunk)
             if end == total:
                 break
-    if len(payload) != total or hashlib.sha256(payload).hexdigest() != digest:
-        raise ValueError("response_digest_mismatch")
-    value = json.loads(payload.decode("utf-8"))
-    if fields is None:
+        if len(payload) != total or verifier.hexdigest() != digest:
+            raise ValueError("response_digest_mismatch")
+        if anyio.current_time() >= scope.deadline:
+            raise TimeoutError
+        if total < 64 * 1024:
+            value = _decode_payload(payload, fields)
+        else:
+            limiter = _decode_slots.get()
+            if limiter is None:
+                limiter = anyio.CapacityLimiter(2)
+                _decode_slots.set(limiter)
+            value = await anyio.to_thread.run_sync(
+                _decode_payload, payload, fields, limiter=limiter
+            )
+        # A shielded worker or an immediately-ready page can finish after
+        # the deadline without giving the event loop a cancellation turn.
+        if anyio.current_time() >= scope.deadline:
+            raise TimeoutError
         return value
-    if not isinstance(value, dict) or any(field not in value for field in fields):
-        raise ValueError("response_field_unavailable")
-    return {field: value[field] for field in fields}
