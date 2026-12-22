@@ -40,6 +40,19 @@ def command_outcome_unknown(command: str, detail: str, **context: Any) -> dict[s
     ).model_dump()
 
 
+def unavailable_observation(response: dict, action: str) -> dict:
+    """Keep dispatch evidence while asking for another read, never a mutation replay."""
+    details = response.get("data")
+    if not isinstance(details, dict) or details.get("reason") != "outcome_unknown":
+        return response
+    return {
+        **response,
+        "error": "The observation was dispatched but its result could not be confirmed.",
+        "hint": action,
+        "data": {**details, "next_action": action},
+    }
+
+
 def catalog_rejection(command: str, *, dispatched: bool) -> dict[str, Any]:
     """A refused continuation says nothing about the already written invocation."""
     if dispatched:

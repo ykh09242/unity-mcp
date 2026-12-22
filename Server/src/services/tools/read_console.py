@@ -213,7 +213,9 @@ async def _send_console_observation(ctx, instance, command, params):
             response = response.model_dump() if isinstance(response, MCPResponse) else response
     if not isinstance(response, dict):
         response = {"success": False, "error": "console_observation_unavailable"}
-    response = dict(response)
+    from transport.command_budget import unavailable_observation
+
+    response = unavailable_observation(dict(response), "retry_console_read")
     response["observation"] = (
         {"status": "available"}
         if response.get("success") is True

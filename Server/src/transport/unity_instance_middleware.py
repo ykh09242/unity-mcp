@@ -249,6 +249,15 @@ class _StdioCatalogRead:
     abandoned: bool = False
 
 
+def _observation_retry(name, params, custom):
+    if not custom:
+        if name == "inspect_editor_state":
+            return "retry_editor_state"
+        if name == "read_console" and params.get("action") in (None, "get"):
+            return "retry_console_read"
+    return None
+
+
 class UnityInstanceMiddleware(Middleware):
     """
     Middleware that manages per-session Unity instance selection.
@@ -1074,7 +1083,12 @@ class UnityInstanceMiddleware(Middleware):
         except TimeoutError:
             if not scope.expired():
                 raise
-            return ToolResult(structured_content=budget.timeout_response(command), is_error=True)
+            result = budget.timeout_response(command)
+            if retry := _observation_retry(name, public_params, public_custom):
+                from transport.command_budget import unavailable_observation
+
+                result = unavailable_observation(result, retry)
+            return ToolResult(structured_content=result, is_error=True)
         finally:
             http_request_budget.reset(token)
             if wait_token is not None:
@@ -1157,7 +1171,14 @@ class UnityInstanceMiddleware(Middleware):
         selection = self._inject_unity_instance(
             context,
             authenticated_user_id=user_id,
-            allow_reconnect=public_name == "get_compile_job" or selection_deadline is not None,
+            allow_reconnect=(
+                public_name == "get_compile_job"
+                or selection_deadline is not None
+                or (
+                    isinstance(public_params.get("unity_instance"), str)
+                    and _observation_retry(public_name, public_params, public_custom) is not None
+                )
+            ),
             **selection_options,
         )
         try:

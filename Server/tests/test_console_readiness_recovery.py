@@ -200,6 +200,8 @@ async def test_clear_and_uncertain_reads_are_never_replayed(peer, monkeypatch):
     monkeypatch.setattr(console, "send_with_unity_instance", send)
     result = await console.read_console(None, action="get")
     assert not result["success"] and send.await_count == 1
+    assert result["hint"] == "retry_console_read"
+    assert result["data"]["reason"] == "outcome_unknown"
     wait.assert_not_awaited()
 
 

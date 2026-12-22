@@ -408,6 +408,69 @@ async def test_sdk_explicit_reconnect_preserves_selector_validation(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", ["legacy", "2026-07-28"])
+@pytest.mark.parametrize(
+    ("name", "params", "should_wait"),
+    [
+        ("inspect_editor_state", {}, True),
+        ("read_console", {}, True),
+        ("read_console", {"action": "get"}, True),
+        ("read_console", {"action": "clear"}, False),
+    ],
+)
+async def test_exact_read_only_observation_reconnects_once(
+    command_hub, monkeypatch, protocol, name, params, should_wait
+):
+    from fastmcp.exceptions import ToolError
+    from services.tools.editor_observations import inspect_editor_state
+    from services.tools.read_console import read_console
+
+    target = "99a6a4da94b65b84"
+    await command_hub.registry.unregister("session")
+    monkeypatch.setenv("UNITY_MCP_SESSION_RESOLVE_MAX_WAIT_S", "10")
+    waits = []
+
+    async def reconnect(changed, timeout):
+        waits.append(changed)
+        await command_hub.registry.register("session", "Main", target, "6000")
+        return True
+
+    async def answer_read(message):
+        command_hub.sent.append(message)
+        payload = (
+            {"sequence": 8, "compilation": {"is_compiling": False}}
+            if name == "inspect_editor_state"
+            else []
+        )
+        await command_hub.endpoint._handle_command_result(
+            command_hub.websocket,
+            CommandResultMessage(id=message["id"], result={"success": True, "data": payload}),
+        )
+
+    command_hub.websocket.send_json = answer_read
+    monkeypatch.setattr(command_hub.registry, "wait_for_change", reconnect)
+    server = request_server()
+    server.tool(inspect_editor_state)
+    server.tool(read_console)
+    async with Client(server, mode=protocol) as client:
+        with pytest.raises(ToolError, match="No running Unity instance matches"):
+            await client.call_tool(name, {**params, "unity_instance": target[:8]})
+        assert not waits
+        args = {**params, "unity_instance": "Main@" + target}
+        if should_wait:
+            reply = await client.call_tool(name, args)
+            assert reply.structured_content["success"]
+            assert len(waits) == 1
+            assert [message["name"] for message in command_hub.sent] == [
+                "get_editor_state" if name == "inspect_editor_state" else "read_console"
+            ]
+        else:
+            with pytest.raises(ToolError, match="not found"):
+                await client.call_tool(name, args)
+            assert not waits and not command_hub.sent
+
+
+@pytest.mark.asyncio
 async def test_explicit_reconnect_wait_is_scoped_to_authenticated_user(command_hub, monkeypatch):
     from core.config import config
     from tests.integration.test_helpers import DummyContext

@@ -510,6 +510,9 @@ async def get_editor_state_authoritative(
 
 
 def unavailable_editor_state(response: dict) -> MCPResponse:
+    from transport.command_budget import unavailable_observation
+
+    response = unavailable_observation(response, "retry_editor_state")
     detail = response["data"]
     return MCPResponse.model_validate(
         {
