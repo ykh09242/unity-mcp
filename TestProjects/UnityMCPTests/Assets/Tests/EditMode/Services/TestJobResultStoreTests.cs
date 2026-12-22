@@ -426,6 +426,26 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void RetirementIncludesV4JUnitAndItsReceipt()
+        {
+            var owner = (TestJobResultStore)NewStore(root);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var summary = new TestRunSummary(1, 0, 0, 0, 0.1, "Inconclusive", 1);
+            var item = new TestRunTestResult("A", "A", "Passed", 0.1, null, null, null);
+            string id = 1.ToString("x32");
+            var descriptor = owner.Save(id, "EditMode", new TestRunResult(summary, new[] { item }), now - 500);
+            TestJobResultExport.Read(owner, id, descriptor, summary, "junit", null);
+            var export = owner.ExportPath(id, descriptor, "v4.junit");
+            Assert.IsTrue(File.Exists(export));
+            Assert.IsTrue(File.Exists(export + ".sha"));
+            for (int i = 2; i <= 11; i++)
+                Call(owner, "Save", i.ToString("x32"), "EditMode", Result(10), now - 100 + i);
+            NewStore(root);
+            Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(export)));
+            Assert.AreEqual(10, Directory.GetFiles(root, "manifest.json", SearchOption.AllDirectories).Length);
+        }
+
+        [Test]
         public void EleventhCompletionEvictsOldestArtifact()
         {
             store = NewStore(root);

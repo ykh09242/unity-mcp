@@ -17,6 +17,23 @@ namespace MCPForUnity.Editor.Services
     internal sealed class TestJobResultStore
     {
         internal const long JobLimit = 32 * 1024 * 1024;
+        private const int MaxShards = 100;
+        private static readonly HashSet<string> ExportNames = new(StringComparer.Ordinal)
+        {
+            "export.json",
+            "export.junit",
+            "export.v2.json",
+            "export.v2.junit",
+            "export.v3.junit",
+            "export.v4.junit",
+        };
+
+        // Owner, manifest and digest plus one receipt for each allowed export.
+        private static int MaxGenerationFiles => 3 + MaxShards + 2 * ExportNames.Count;
+
+        private static bool IsExportFile(string name) =>
+            ExportNames.Contains(name.EndsWith(".sha", StringComparison.Ordinal) ? name.Substring(0, name.Length - 4) : name);
+
         private const long StoreLimit = 128 * 1024 * 1024;
         private const int ShardLimit = 1024 * 1024;
         private static readonly UTF8Encoding Utf8 = new(false, true);
@@ -325,7 +342,7 @@ namespace MCPForUnity.Editor.Services
                 {
                     if (shardCount == 0)
                         return;
-                    if (shards.Count >= 100)
+                    if (shards.Count >= MaxShards)
                         throw new InvalidDataException("quota_exceeded");
                     byte[] content = buffer.ToArray();
                     string name = shards.Count.ToString("D4") + ".jsonl";
@@ -534,7 +551,7 @@ namespace MCPForUnity.Editor.Services
                 || (string)value["job_id"] != jobId
                 || (string)value["generation"] != generation
                 || value["shards"] is not JArray shards
-                || shards.Count > 100
+                || shards.Count > MaxShards
                 || (int?)value["count"] < 0
                 || (int?)value["count"] > 10000
             )
@@ -777,18 +794,7 @@ namespace MCPForUnity.Editor.Services
             {
                 Checked(directory);
                 JObject owner = Owner(directory);
-                var allowed = new HashSet<string>(StringComparer.Ordinal)
-                {
-                    ".owner.json",
-                    "manifest.json",
-                    ".manifest.sha",
-                    "export.json",
-                    "export.junit",
-                    "export.v2.json",
-                    "export.v2.junit",
-                    "export.v3.junit",
-                    "export.v4.junit",
-                };
+                var allowed = new HashSet<string>(StringComparer.Ordinal) { ".owner.json", "manifest.json", ".manifest.sha" };
                 string manifestPath = Checked(Path.Combine(directory, "manifest.json"));
                 if (!File.Exists(manifestPath))
                     return false;
@@ -829,7 +835,7 @@ namespace MCPForUnity.Editor.Services
                 }
                 foreach (string entry in Directory.EnumerateFileSystemEntries(Checked(directory)))
                 {
-                    if (files.Count >= 114)
+                    if (files.Count >= MaxGenerationFiles)
                         return false;
                     string safe = Checked(entry);
                     if ((File.GetAttributes(safe) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
@@ -839,7 +845,7 @@ namespace MCPForUnity.Editor.Services
                     {
                         bool receipt = name.EndsWith(".sha", StringComparison.Ordinal);
                         string export = receipt ? name.Substring(0, name.Length - 4) : name;
-                        if (!allowed.Contains(export))
+                        if (!IsExportFile(name))
                             return false;
                         if (verifyContents && (receipt ? !File.Exists(Checked(Path.Combine(directory, export))) : !VerifiedExport(safe)))
                             return false;
@@ -899,7 +905,7 @@ namespace MCPForUnity.Editor.Services
                         record["owner"] is not JObject identity
                         || (string)identity["generation"] != Path.GetFileName(directory)
                         || record["files"] is not JObject recorded
-                        || recorded.Count > 114
+                        || recorded.Count > MaxGenerationFiles
                         || recorded["manifest.json"] == null
                         || recorded[".owner.json"] == null
                         || recorded[".manifest.sha"] == null
@@ -916,12 +922,9 @@ namespace MCPForUnity.Editor.Services
                     if (name == RetirementFile)
                         continue;
                     if (
-                        remaining.Count >= 114
+                        remaining.Count >= MaxGenerationFiles
                         || pending[name]?.Type != JTokenType.String
-                        || !Regex.IsMatch(
-                            name,
-                            @"\A(?:\.owner\.json|manifest\.json|\.manifest\.sha|[0-9]{4}\.jsonl|export\.(?:v[23]\.)?(?:json|junit)(?:\.sha)?)\z"
-                        )
+                        || (!IsExportFile(name) && !Regex.IsMatch(name, @"\A(?:\.owner\.json|manifest\.json|\.manifest\.sha|[0-9]{4}\.jsonl)\z"))
                         || RetirementHash(file) != (string)pending[name]
                     )
                         return false;
@@ -961,7 +964,7 @@ namespace MCPForUnity.Editor.Services
                         int count = 0;
                         foreach (var member in Directory.EnumerateFileSystemEntries(Checked(generation)))
                         {
-                            if (++count > 115)
+                            if (++count > MaxGenerationFiles + 1)
                                 throw new InvalidDataException("quota_exceeded");
                             deferredBytes = checked(deferredBytes + new FileInfo(Checked(member)).Length);
                         }
