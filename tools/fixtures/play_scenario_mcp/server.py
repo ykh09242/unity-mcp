@@ -32,6 +32,7 @@ def main():
         path=str(args.project / "Assets"),
         hash=identifier.split("@")[1],
         port=ready["port"],
+        listener_generation=ready["listener_generation"],
         status="running",
         last_heartbeat=datetime.now(timezone.utc),
         unity_version="6000.0.69f1",

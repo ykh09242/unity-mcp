@@ -20,6 +20,7 @@ def test_ready_requires_the_exact_loopback_project(tmp_path):
         "pid": 123,
         "project": str(project),
         "instance": "project@1234abcd",
+        "listener_generation": "a" * 32,
     }
     assert validate_ready(ready, project) == "project@1234abcd"
 
@@ -34,6 +35,9 @@ def test_ready_requires_the_exact_loopback_project(tmp_path):
         ("pid", 0),
         ("project", "different-project"),
         ("instance", "unbound"),
+        ("listener_generation", None),
+        ("listener_generation", "g" * 32),
+        ("listener_generation", "a" * 31),
     ],
 )
 def test_rejects_an_unowned_or_ambiguous_endpoint(tmp_path, field, value):
@@ -45,6 +49,7 @@ def test_rejects_an_unowned_or_ambiguous_endpoint(tmp_path, field, value):
         "pid": 123,
         "project": str(project),
         "instance": "project@1234abcd",
+        "listener_generation": "a" * 32,
     }
     ready[field] = value
     with pytest.raises(ValueError):

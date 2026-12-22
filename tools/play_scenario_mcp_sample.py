@@ -44,6 +44,8 @@ def validate_ready(ready: dict, project: Path) -> str:
         or type(ready.get("port")) is not int
         or not 1024 <= ready["port"] <= 65535
         or ready["port"] in (6400, 6401, 8080)
+        or not isinstance(ready.get("listener_generation"), str)
+        or not re.fullmatch(r"[0-9a-f]{32}", ready["listener_generation"])
         or type(ready.get("pid")) is not int
         or ready["pid"] <= 0
         or Path(ready.get("project", "")).resolve() != project.resolve()

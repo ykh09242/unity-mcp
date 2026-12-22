@@ -60,6 +60,8 @@ namespace UnityMcpLifecycleTransport.Tests
             {
                 ["host"] = "127.0.0.1",
                 ["port"] = StdioBridgeHost.GetCurrentPort(),
+                ["listener_generation"] = (string)
+                    typeof(StdioBridgeHost).GetProperty("OwnedListenerGeneration", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null),
                 ["pid"] = System.Diagnostics.Process.GetCurrentProcess().Id,
                 ["project"] = project,
                 ["instance"] = "project@" + hash,
