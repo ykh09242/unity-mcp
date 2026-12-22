@@ -732,6 +732,8 @@ namespace MCPForUnity.Editor.Tools
 
             Task<object> handlerTask;
             void CloseTransportProgress() => (progress as CommandProgressBuffer)?.Close();
+            var guard = TransportCommandDispatcher.CurrentGuard;
+            bool Interrupted() => cancellationToken.IsCancellationRequested || guard?.Interrupted == true;
 
             try
             {
@@ -740,7 +742,7 @@ namespace MCPForUnity.Editor.Tools
                     : handlerInfo.CooperativeAsyncHandler != null ? handlerInfo.CooperativeAsyncHandler(parameters, cancellationToken)
                     : handlerInfo.AsyncHandler(parameters);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (Interrupted())
             {
                 CloseTransportProgress();
                 tcs.TrySetCanceled(cancellationToken);
@@ -768,7 +770,7 @@ namespace MCPForUnity.Editor.Tools
                     CloseTransportProgress();
                     CompleteAsyncCommand(commandName, tcs, finalResult, outcome);
                 }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (Interrupted())
                 {
                     CloseTransportProgress();
                     tcs.TrySetCanceled(cancellationToken);

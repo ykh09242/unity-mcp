@@ -345,6 +345,7 @@ namespace MCPForUnity.Editor.Tools
         {
             cancellationToken.ThrowIfCancellationRequested();
             var parentLease = NativeCommandArbitrator.TakeCompositionLease();
+            var guard = TransportCommandDispatcher.CurrentGuard;
             object rejected = ReadEnvelope(@params, null, out var commandsToken, out bool failFast, out bool parallelRequested, out int? maxParallel);
             if (rejected != null)
                 return rejected;
@@ -417,6 +418,7 @@ namespace MCPForUnity.Editor.Tools
                     cancellationToken.ThrowIfCancellationRequested();
                     sliceStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 }
+                guard?.ThrowIfInterrupted();
                 if (RejectRevokedBatch(outcomes, index))
                 {
                     anyCommandFailed = true;
@@ -508,6 +510,7 @@ namespace MCPForUnity.Editor.Tools
                         // there is no Editor yield between release and handler invocation.
                         targetObservation?.Dispose();
                         verification?.Dispose();
+                        guard?.ThrowIfInterrupted();
                         var result = await CommandRegistry.InvokeCommandAsync(toolName, commandParams, cancellationToken, parentLease).ConfigureAwait(true);
                         // A settled publication cannot be replaced by a generic cancellation.
                         bool publishedCancellation =
@@ -577,7 +580,7 @@ namespace MCPForUnity.Editor.Tools
                         // Earlier children may have committed changes. Never replay this wrapper.
                         break;
                     }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || guard?.Interrupted == true)
                     {
                         throw;
                     }

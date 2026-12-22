@@ -306,6 +306,21 @@ namespace MCPForUnity.Editor.Tools
             private int pathGeneration;
             private Assembly partialHit;
             private Assembly validatedHit;
+#if UNITY_EDITOR
+            private readonly TransportCommandDispatcher.HandlerGuard guard = TransportCommandDispatcher.CurrentGuard;
+            private bool Interrupted => guard?.Interrupted == true;
+#else
+            private bool Interrupted => false;
+#endif
+
+            private void CheckExecution(CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();
+#if UNITY_EDITOR
+                guard?.ThrowIfInterrupted();
+#endif
+            }
+
             private string[] codeDomPaths;
             private bool codeDomSelectionComplete;
             private Assembly[] loadedAssemblies;
@@ -339,11 +354,11 @@ namespace MCPForUnity.Editor.Tools
                     // at load time without holding the shared lock across a yield.
                     if (!cache.TryGetOrCompileSnippet(ref snippet, () => null, out var hit))
                         return Record(BudgetExceeded());
-                    cancellationToken?.ThrowIfCancellationRequested();
+                    CheckExecution(cancellationToken.GetValueOrDefault());
                     if (hit != null)
                     {
                         if (usedCompiler != "roslyn" || !RoslynCompiler.HasIncompleteReferences(paths))
-                            return Record(InvokeCompiled(hit, usedCompiler));
+                            return Record(InvokeCompiled(hit, usedCompiler, cancellationToken.GetValueOrDefault()));
                         partialHit = hit;
                     }
 
@@ -361,7 +376,7 @@ namespace MCPForUnity.Editor.Tools
 #endif
                     return Record(LoadAndExecute(Emit(), CancellationToken.None));
                 }
-                catch (OperationCanceledException) when (cancellationToken?.IsCancellationRequested == true)
+                catch (OperationCanceledException) when (cancellationToken?.IsCancellationRequested == true || Interrupted)
                 {
                     throw;
                 }
@@ -449,7 +464,7 @@ namespace MCPForUnity.Editor.Tools
                         {
                             _compilingSnippet = false;
                             UnityEditor.EditorApplication.playModeStateChanged -= Changed;
-                            cancellationToken.ThrowIfCancellationRequested();
+                            CheckExecution(cancellationToken);
                             CommandRegistry.RequireAvailable("execute_code");
                             if (modeChanged)
                                 return new ErrorResponse("Play mode changed during compilation. Code was not executed.");
@@ -461,7 +476,7 @@ namespace MCPForUnity.Editor.Tools
                             {
                                 return Record(LoadAndExecute(image, cancellationToken));
                             }
-                            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || Interrupted)
                             {
                                 throw;
                             }
@@ -505,8 +520,7 @@ namespace MCPForUnity.Editor.Tools
             {
                 if (validatedHit != null)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    return InvokeCompiled(validatedHit, usedCompiler);
+                    return InvokeCompiled(validatedHit, usedCompiler, cancellationToken);
                 }
                 if (codeDomSelectionComplete && ReferenceEquals(paths, _cachedAssemblyPaths))
                     _cachedCodeDomAssemblyPaths = codeDomPaths;
@@ -523,84 +537,87 @@ namespace MCPForUnity.Editor.Tools
                         }
                     );
 
-                cancellationToken.ThrowIfCancellationRequested();
+                CheckExecution(cancellationToken);
                 Assembly Load()
                 {
                     // Key hashing and a competing cache owner can delay this callback.
-                    cancellationToken.ThrowIfCancellationRequested();
+                    CheckExecution(cancellationToken);
                     return UnityAssembliesCompat.LoadFromBytes(image);
                 }
                 if (!cache.TryGetOrCompileSnippet(ref snippet, Load, out var compiled))
                     return BudgetExceeded();
-                cancellationToken.ThrowIfCancellationRequested();
-                return InvokeCompiled(compiled, usedCompiler);
-            }
-        }
-
-        private static object InvokeCompiled(Assembly assembly, string compilerUsed)
-        {
-            var type = assembly.GetType(WrapperClassName);
-            if (type == null)
-                return new ErrorResponse("Internal error: failed to find compiled type.");
-
-            var method = type.GetMethod(WrapperMethodName, BindingFlags.Public | BindingFlags.Static);
-            if (method == null)
-                return new ErrorResponse("Internal error: failed to find Execute method.");
-
-            object result = null;
-            Exception executionError = null;
-
-            try
-            {
-                result = method.Invoke(null, null);
-            }
-            catch (TargetInvocationException tie)
-            {
-                executionError = tie.InnerException ?? tie;
-            }
-            catch (Exception e)
-            {
-                executionError = e;
+                return InvokeCompiled(compiled, usedCompiler, cancellationToken);
             }
 
-            if (executionError != null)
+            private object InvokeCompiled(Assembly assembly, string compilerUsed, CancellationToken token)
             {
-                var detail = new JObject
-                {
-                    ["exceptionType"] = executionError.GetType().Name,
-                    ["stackTrace"] = executionError.StackTrace,
-                    ["compiler"] = compilerUsed,
-                };
-                // Reflection inside the snippet can introduce more wrappers.
-                // Preserve the outer error for clients matching its type or code.
-                Exception cause = executionError;
-                for (int depth = 0; depth < 8 && cause is TargetInvocationException && cause.InnerException != null; depth++)
-                    cause = cause.InnerException;
-                if (cause != executionError)
-                {
-                    detail["innerExceptionType"] = cause.GetType().Name;
-                    string message = cause.Message ?? "";
-                    if (message.Length > 1024)
-                        message = message.Substring(0, char.IsHighSurrogate(message[1023]) ? 1023 : 1024) + "…";
-                    detail["innerMessage"] = message;
-                }
-                return ErrorResponse.FromFrozenData($"Runtime error: {executionError.Message}", detail);
-            }
+                var type = assembly.GetType(WrapperClassName);
+                if (type == null)
+                    return new ErrorResponse("Internal error: failed to find compiled type.");
 
-            if (result != null)
-            {
+                var method = type.GetMethod(WrapperMethodName, BindingFlags.Public | BindingFlags.Static);
+                if (method == null)
+                    return new ErrorResponse("Internal error: failed to find Execute method.");
+
+                object result = null;
+                Exception executionError = null;
+                CheckExecution(token);
+
                 try
                 {
-                    return SuccessResponse.FromFrozenData("Code executed successfully.", new { result = SerializeResult(result), compiler = compilerUsed });
+                    result = method.Invoke(null, null);
                 }
-                catch (Exception exception)
-                    when (exception is ResponseLimitException || exception is InvalidResponseJsonException || exception is UnsupportedAwaitableResultException)
+                catch (TargetInvocationException tie)
                 {
-                    return ErrorResponse.FromFrozenData($"Result serialization failed: {exception.Message}", new { compiler = compilerUsed });
+                    executionError = tie.InnerException ?? tie;
                 }
-            }
+                catch (Exception e)
+                {
+                    executionError = e;
+                }
 
-            return SuccessResponse.FromFrozenData("Code executed successfully.", new { compiler = compilerUsed });
+                if (executionError != null)
+                {
+                    var detail = new JObject
+                    {
+                        ["exceptionType"] = executionError.GetType().Name,
+                        ["stackTrace"] = executionError.StackTrace,
+                        ["compiler"] = compilerUsed,
+                    };
+                    // Reflection inside the snippet can introduce more wrappers.
+                    // Preserve the outer error for clients matching its type or code.
+                    Exception cause = executionError;
+                    for (int depth = 0; depth < 8 && cause is TargetInvocationException && cause.InnerException != null; depth++)
+                        cause = cause.InnerException;
+                    if (cause != executionError)
+                    {
+                        detail["innerExceptionType"] = cause.GetType().Name;
+                        string message = cause.Message ?? "";
+                        if (message.Length > 1024)
+                            message = message.Substring(0, char.IsHighSurrogate(message[1023]) ? 1023 : 1024) + "…";
+                        detail["innerMessage"] = message;
+                    }
+                    return ErrorResponse.FromFrozenData($"Runtime error: {executionError.Message}", detail);
+                }
+
+                if (result != null)
+                {
+                    try
+                    {
+                        return SuccessResponse.FromFrozenData("Code executed successfully.", new { result = SerializeResult(result), compiler = compilerUsed });
+                    }
+                    catch (Exception exception)
+                        when (exception is ResponseLimitException
+                            || exception is InvalidResponseJsonException
+                            || exception is UnsupportedAwaitableResultException
+                        )
+                    {
+                        return ErrorResponse.FromFrozenData($"Result serialization failed: {exception.Message}", new { compiler = compilerUsed });
+                    }
+                }
+
+                return SuccessResponse.FromFrozenData("Code executed successfully.", new { compiler = compilerUsed });
+            }
         }
 
         // ──────────────────── CodeDom compiler ────────────────────
@@ -1453,6 +1470,12 @@ namespace MCPForUnity.Editor.Tools
                         _partialReferences[i] = _createFromFile.Invoke(null, args);
                         if (_partialReferences[i] == null)
                             continue;
+                        // Invalidate immediately. A cancellation on a later slot must
+                        // not leave the old compact array or compilation reusable.
+                        _cachedReferences = null;
+#if !UNITY_7000_0_OR_NEWER
+                        _emptyCompilation = null;
+#endif
                         PartialRevision++;
                     }
                     loaded++;
@@ -1464,17 +1487,17 @@ namespace MCPForUnity.Editor.Tools
                 }
             }
 
+            if (_cachedReferences != null)
+                return _cachedReferences;
             var result = Array.CreateInstance(_metadataReferenceType, loaded);
             int index = 0;
             foreach (object reference in _partialReferences)
                 if (reference != null)
                     result.SetValue(reference, index++);
 
+            _cachedReferences = result;
             if (loaded == assemblyPaths.Length)
-            {
-                _cachedReferences = result;
                 _partialReferences = null;
-            }
             return result;
         }
     }

@@ -438,11 +438,23 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual("native_job_active", (string)replay["payload"]["native_arbitration"]["reason"]);
         }
 
-        [Test]
-        public void DeadlineDuringStartedCheckpointRefusesHandlerAndSurvivesReload()
+        [TestCase("deadline")]
+        [TestCase("admission")]
+        [TestCase("request")]
+        [TestCase("handler")]
+        public void DeadlineDuringStartedCheckpointRefusesHandlerAndSurvivesReload(string signal)
         {
+            using var stopped = new CancellationTokenSource();
             bool expired = false;
-            journal = Open(() => expired = true);
+            bool armed = false;
+            journal = Open(() =>
+            {
+                if (!armed)
+                    return;
+                expired = true;
+                if (signal != "deadline")
+                    stopped.Cancel();
+            });
             handlers[Name] = new HandlerInfo(
                 Name,
                 _ =>
@@ -453,7 +465,7 @@ namespace MCPForUnityTests.Editor.Services
                 null
             );
             var admission = journal.Admit(Request(), Name, new JObject());
-            expired = false;
+            armed = true;
             var operation = TransportCommandDispatcher.ExecuteTimedCommandAsync(
                 new Command
                 {
@@ -461,12 +473,13 @@ namespace MCPForUnityTests.Editor.Services
                     @params = new JObject(),
                     ResumeTicket = admission.Ticket,
                 },
-                CancellationToken.None,
+                signal == "handler" ? stopped.Token : CancellationToken.None,
                 null,
                 null,
                 null,
-                CancellationToken.None,
-                deadlineExpired: () => expired
+                signal == "admission" ? stopped.Token : CancellationToken.None,
+                requestCancellation: signal == "request" ? stopped.Token : CancellationToken.None,
+                deadlineExpired: () => expired && signal == "deadline"
             );
             Assert.IsTrue(expired);
             Assert.AreEqual(0, calls);

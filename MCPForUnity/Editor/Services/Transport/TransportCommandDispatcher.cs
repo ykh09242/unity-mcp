@@ -25,6 +25,29 @@ namespace MCPForUnity.Editor.Services.Transport
         private static int _processingFlag;
         private static readonly SemaphoreSlim ResumePreparationSlots = new(2, 2);
 
+        // Child handlers may yield until well after the transport timer should
+        // have fired. Propagate only observation, never dispatch authority.
+        private static readonly AsyncLocal<HandlerGuard> ActiveGuard = new();
+        internal static HandlerGuard CurrentGuard => ActiveGuard.Value;
+
+        internal sealed class HandlerGuard
+        {
+            private Func<bool> stopped;
+
+            internal HandlerGuard(Func<bool> stopped) => this.stopped = stopped;
+
+            internal bool Interrupted => Volatile.Read(ref stopped)?.Invoke() ?? true;
+
+            internal void ThrowIfInterrupted()
+            {
+                if (Interrupted)
+                    throw new OperationCanceledException("Command interrupted before execution.");
+            }
+
+            // Detached user tasks must not retain a command or its transport.
+            internal void Close() => Interlocked.Exchange(ref stopped, null);
+        }
+
         private sealed class PendingCommand
         {
             public PendingCommand(
@@ -89,9 +112,17 @@ namespace MCPForUnity.Editor.Services.Transport
             public NativeCommandArbitrator.Lease Lease { get; set; }
             public Func<Task> SettleCancellation { get; }
             public int SettlementStarted;
+            public HandlerGuard Guard;
+
+            public bool Interrupted() =>
+                CancellationToken.IsCancellationRequested
+                || AdmissionCancellation.IsCancellationRequested
+                || RequestCancellation.IsCancellationRequested
+                || DeadlineExpired?.Invoke() == true;
 
             public void Dispose()
             {
+                Guard?.Close();
                 CancellationRegistration.Dispose();
             }
 
@@ -544,12 +575,7 @@ namespace MCPForUnity.Editor.Services.Transport
 
         private static void ProcessCommand(string id, PendingCommand pending)
         {
-            if (
-                pending.CancellationToken.IsCancellationRequested
-                || pending.AdmissionCancellation.IsCancellationRequested
-                || pending.RequestCancellation.IsCancellationRequested
-                || pending.DeadlineExpired?.Invoke() == true
-            )
+            if (pending.Interrupted())
             {
                 RemovePending(id, pending);
                 pending.TrySetCanceled();
@@ -715,9 +741,7 @@ namespace MCPForUnity.Editor.Services.Transport
                         parameters = (JObject)parameters.DeepClone();
                         parameters["_editor_clock_request"] = command.EditorClockRequest;
                     }
-                    pending.AdmissionCancellation.ThrowIfCancellationRequested();
-                    pending.RequestCancellation.ThrowIfCancellationRequested();
-                    if (pending.DeadlineExpired?.Invoke() == true)
+                    if (pending.Interrupted())
                     {
                         pending.Timing?.Stop(CommandPhaseTiming.Phase.Handler);
                         pending.TrySetCanceled();
@@ -733,7 +757,7 @@ namespace MCPForUnity.Editor.Services.Transport
                     // Persisting the executing checkpoint can block past the deadline.
                     // This owner knows the handler never ran. Keep a terminal refusal
                     // so a reconnect cannot repeat this invocation.
-                    if (command.ResumeTicket != null && pending.DeadlineExpired?.Invoke() == true)
+                    if (command.ResumeTicket != null && pending.Interrupted())
                     {
                         pending.Timing?.Stop(CommandPhaseTiming.Phase.Handler);
                         pending.TrySetResult(
@@ -741,7 +765,7 @@ namespace MCPForUnity.Editor.Services.Transport
                             {
                                 status = "error",
                                 code = "command_interrupted",
-                                error = "Command expired before handler dispatch.",
+                                error = "Command interrupted before handler dispatch.",
                             },
                             true,
                             new NativeAdmissionBlocker("command_interrupted", false)
@@ -749,14 +773,25 @@ namespace MCPForUnity.Editor.Services.Transport
                         RemovePending(id, pending);
                         return;
                     }
-                    result = CommandRegistry.ExecuteCommand(
-                        command.type,
-                        parameters,
-                        new CommandRegistry.AsyncCompletion(pending.CompletionSource),
-                        pending.CancellationToken,
-                        pending.Progress,
-                        McpLogRecord.IsEnabled ? outcome => pending.Outcome = outcome : null
-                    );
+                    var previousGuard = ActiveGuard.Value;
+                    if (pending.DeadlineExpired != null || pending.AdmissionCancellation.CanBeCanceled || pending.RequestCancellation.CanBeCanceled)
+                        pending.Guard = new HandlerGuard(pending.Interrupted);
+                    ActiveGuard.Value = pending.Guard;
+                    try
+                    {
+                        result = CommandRegistry.ExecuteCommand(
+                            command.type,
+                            parameters,
+                            new CommandRegistry.AsyncCompletion(pending.CompletionSource),
+                            pending.CancellationToken,
+                            pending.Progress,
+                            McpLogRecord.IsEnabled ? outcome => pending.Outcome = outcome : null
+                        );
+                    }
+                    finally
+                    {
+                        ActiveGuard.Value = previousGuard;
+                    }
                 }
 
                 if (result == null)
@@ -830,11 +865,7 @@ namespace MCPForUnity.Editor.Services.Transport
                     McpLogRecord.Log(logName, null, logType, OutcomeStatus(CommandOutcomeMetadata.FromResult(result)), sw?.ElapsedMilliseconds ?? 0);
                 RemovePending(id, pending);
             }
-            catch (OperationCanceledException)
-                when (pending.CancellationToken.IsCancellationRequested
-                    || pending.AdmissionCancellation.IsCancellationRequested
-                    || pending.RequestCancellation.IsCancellationRequested
-                )
+            catch (OperationCanceledException) when (pending.Interrupted())
             {
                 pending.Timing?.Stop(CommandPhaseTiming.Phase.Handler);
                 pending.TrySetCanceled();

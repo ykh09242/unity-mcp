@@ -297,6 +297,57 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public async System.Threading.Tasks.Task TimedCompileRechecksWireBeforeLoading(bool batch, bool requestCancel)
+        {
+            using var consent = new Services.ScopedConsentTestState(ToolName, "batch_execute");
+            CommandRegistry.Initialize();
+            var cache = MCPForUnity.Runtime.Helpers.DynamicCompilationCache.Shared;
+            int before = cache.Count;
+            using var cancel = new System.Threading.CancellationTokenSource();
+            bool expired = false;
+            var probe = ThreadProbe();
+            string key = "mcp_probe_" + Guid.NewGuid().ToString("N");
+            probe["code"] = "System.AppDomain.CurrentDomain.SetData(\"" + key + "\",true); return 123;";
+            var command = new MCPForUnity.Editor.Models.Command
+            {
+                type = batch ? "batch_execute" : ToolName,
+                @params = batch ? new JObject { ["commands"] = new JArray(new JObject { ["tool"] = ToolName, ["params"] = probe }) } : probe,
+            };
+            try
+            {
+                var operation = MCPForUnity.Editor.Services.Transport.TransportCommandDispatcher.ExecuteTimedCommandAsync(
+                    command,
+                    System.Threading.CancellationToken.None,
+                    null,
+                    null,
+                    null,
+                    System.Threading.CancellationToken.None,
+                    requestCancellation: cancel.Token,
+                    deadlineExpired: () => expired
+                );
+                Assert.IsFalse(operation.Completion.IsCompleted);
+                if (requestCancel)
+                    cancel.Cancel();
+                else
+                    expired = true;
+                await operation.Completion;
+                Assert.IsTrue(operation.Response.IsCanceled, "A delayed timer must still be reported as cancellation.");
+                Assert.IsNull(AppDomain.CurrentDomain.GetData(key));
+                Assert.AreEqual(before, cache.Count);
+                Assert.AreEqual(0, GetHistoryTotal());
+                var next = ToJObject(await CommandRegistry.InvokeCommandAsync(ToolName, ThreadProbe()));
+                Assert.IsTrue((bool)next["success"], next.ToString());
+            }
+            finally
+            {
+                AppDomain.CurrentDomain.SetData(key, null);
+            }
+        }
+
         [Test]
         public async System.Threading.Tasks.Task RegisteredCompileRechecksCancellationAndConsentBeforeLoad()
         {
