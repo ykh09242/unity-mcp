@@ -1220,9 +1220,77 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
-        [TestCase(false)]
         [TestCase(true)]
-        public async Task DeadlineCallback_RetainsDrainAndSourceAfterActualHandlerSettlement(bool callbackFirst)
+        [TestCase(false)]
+        public async Task FullQueueDistinguishesFreshResumeAdmissionFromExistingRequests(bool arbitration)
+        {
+            RequireOwnedProgressEditor();
+            using var peer = new ProgressWirePeer();
+            using var client = peer.CreateClient();
+            var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                Assert.IsTrue(await client.StartAsync());
+                await peer.Negotiate(false, resume: true, arbitration: arbitration);
+                var work = (ConnectionCommandWork)GetField(client, "_commandWork");
+                for (int i = 0; i < 32; i++)
+                    Assert.IsNull(work.TryStart("hold-" + i, _ => release.Task));
+                foreach (var action in new[] { "new", "status", "resume" })
+                {
+                    string id = Guid.NewGuid().ToString("D");
+                    string invocation = Guid.NewGuid().ToString("N");
+                    var resume = new JObject
+                    {
+                        ["version"] = 1,
+                        ["action"] = action,
+                        ["invocation_id"] = invocation,
+                        ["editor_session_id"] = CommandResumeState.SessionId,
+                        ["deadline_unix_ms"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 60000,
+                    };
+                    peer.Send(
+                        new JObject
+                        {
+                            ["type"] = "execute",
+                            ["id"] = id,
+                            ["name"] = "manage_scene",
+                            ["resume"] = resume,
+                            ["arbitration"] = new JObject
+                            {
+                                ["version"] = 1,
+                                ["request_nonce"] = invocation,
+                                ["instance_generation"] = NativeCommandArbitrator.Shared.Generation,
+                            },
+                        }
+                    );
+                    var result = (await peer.Result(id))["result"];
+                    Assert.AreEqual(invocation, (string)result.SelectToken("command_resume.invocation_id"));
+                    Assert.AreEqual(action == "new" ? "unavailable" : "unknown", (string)result.SelectToken("command_resume.state"));
+                    if (arbitration)
+                    {
+                        result = result["payload"];
+                        Assert.AreEqual(invocation, (string)result.SelectToken("native_arbitration.request_nonce"));
+                        Assert.AreEqual("not_started", (string)result.SelectToken("native_arbitration.disposition"));
+                        Assert.AreEqual("command_queue_capacity", (string)result.SelectToken("native_arbitration.reason"));
+                    }
+                    Assert.AreEqual("command_queue_capacity", (string)result.SelectToken("payload.code"));
+                    Assert.AreEqual(action == "new" ? "not_dispatched" : null, (string)result.SelectToken("payload.data.dispatch"));
+                }
+                release.TrySetResult(true);
+                await NativeProgressProbe.AwaitOwned(work.DrainAsync());
+                await peer.Barrier();
+                peer.AssertHealthy();
+            }
+            finally
+            {
+                release.TrySetResult(true);
+                await StopOwnedProgressClient(client);
+            }
+        }
+
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public async Task DeadlineCallback_RetainsDrainAndSourceAfterActualHandlerSettlement(bool callbackFirst, bool direct)
         {
             RequireOwnedProgressEditor();
             using var handlers = new ProgressHandlerScope();
@@ -1242,6 +1310,7 @@ namespace MCPForUnityTests.Editor.Services
             using var contenderPeer = new ProgressWirePeer();
             using var contenderClient = contenderPeer.CreateClient();
             CancellationTokenRegistration callback = default;
+            var samples = new System.Collections.Concurrent.ConcurrentQueue<JObject>();
             try
             {
                 Assert.IsTrue(await client.StartAsync());
@@ -1254,8 +1323,8 @@ namespace MCPForUnityTests.Editor.Services
                     {
                         ["type"] = "execute",
                         ["id"] = id,
-                        ["name"] = "batch_execute",
-                        ["params"] = new JObject { ["commands"] = new JArray(new JObject { ["tool"] = child }) },
+                        ["name"] = direct ? child : "batch_execute",
+                        ["params"] = direct ? new JObject() : new JObject { ["commands"] = new JArray(new JObject { ["tool"] = child }) },
                         ["timeout"] = 30,
                     }
                 );
@@ -1266,6 +1335,10 @@ namespace MCPForUnityTests.Editor.Services
                         typeof(ConnectionCommandWork).GetField("_cancellations", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(work);
                 object request = cancellations[id].Target;
                 var source = (CancellationTokenSource)request.GetType().GetField("Deadline").GetValue(request);
+                request
+                    .GetType()
+                    .GetField("Timing")
+                    .SetValue(request, new CommandPhaseTiming(() => 10, 1000, samples.Enqueue, CommandPhaseTiming.Transport.WebSocket));
                 callback = source.Token.Register(() =>
                 {
                     callbackEntered.TrySetResult(true);
@@ -1280,7 +1353,8 @@ namespace MCPForUnityTests.Editor.Services
                 else
                 {
                     releaseHandler.TrySetResult(new { complete = true });
-                    await peer.Result(id);
+                    var interrupted = await peer.Result(id);
+                    StringAssert.Contains("timed out", (string)interrupted.SelectToken("result.error"));
                 }
                 peer.Send(new JObject { ["type"] = "cancel", ["id"] = id });
                 await peer.Barrier();
@@ -1293,6 +1367,8 @@ namespace MCPForUnityTests.Editor.Services
                 releaseHandler.TrySetResult(new { complete = true });
                 await NativeProgressProbe.AwaitOwned(work.DrainAsync());
                 Assert.Throws<ObjectDisposedException>(() => _ = source.Token);
+                Assert.AreEqual("canceled", samples.Single().Value<string>("delivery"));
+                Assert.IsNull(samples.Single()["send_ms"]);
                 await AssertContenderAdmissionAsync(false);
                 await StdioBridgeLifecycleTests.AssertIndependentAdmissionAsync(false, TransportMode.Stdio);
                 peer.AssertHealthy();

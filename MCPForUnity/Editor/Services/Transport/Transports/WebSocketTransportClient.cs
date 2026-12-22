@@ -1747,9 +1747,10 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 request.Timing?.ExecutionDone();
                 try
                 {
-                    var response = TransportCommandResponse.FromObject(new { status = "error", error = rejection });
-                    if (rejection == "Command queue is full")
-                        response.WithAdmission(command.arbitration, true, new NativeAdmissionBlocker("operation_busy", true));
+                    var response =
+                        rejection == "Command queue is full" && (command.resume != null || command.arbitration != null)
+                            ? TransportCommandResponse.QueueCapacity(command.arbitration, command.resume)
+                            : TransportCommandResponse.FromObject(new { status = "error", error = rejection });
                     await SendTimedCommandResultAsync(commandId, response, token, request.Timing).ConfigureAwait(false);
                     request.Timing?.DeliveryDone(CommandPhaseTiming.Delivery.Sent);
                 }
@@ -1844,14 +1845,15 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 }
             }
 
-            public CancellationToken BeginDelivery(CancellationToken ownerToken)
+            public CancellationToken BeginDelivery(CancellationToken ownerToken, out bool interrupted)
             {
                 lock (cancellationGate)
                 {
                     delivery = CancellationTokenSource.CreateLinkedTokenSource(ownerToken);
                     // Healthy delivery shares the timer armed at admission. Only an
                     // already interrupted request needs a fresh chance to send its reply.
-                    if (RequestCancellation.IsCancellationRequested)
+                    interrupted = RequestCancellation.IsCancellationRequested;
+                    if (interrupted)
                         delivery.CancelAfter(FinalResultDeliveryTimeout);
                     return delivery.Token;
                 }
@@ -1896,9 +1898,11 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             {
                 object response;
                 CommandPhaseTiming deliveryTiming;
+                bool normalDelivery = false;
                 try
                 {
                     response = await RunCommandAsync().ConfigureAwait(false);
+                    normalDelivery = true;
                     deliveryTiming = request.Timing;
                 }
                 catch (OperationCanceledException)
@@ -1908,13 +1912,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     // result was canceled. Keep it outside the result send timings.
                     request.Timing?.DeliveryDone(CommandPhaseTiming.Delivery.Canceled);
                     deliveryTiming = null;
-                    response = TransportCommandResponse.Interrupted(
-                        request.Command,
-                        request.CancelRequested
-                            ? $"Command '{request.Command.type}' canceled"
-                            : $"Command '{request.Command.type}' timed out after {request.TimeoutClock.ElapsedMilliseconds} ms",
-                        operation != null
-                    );
+                    response = Interrupted();
                 }
                 catch (Exception ex)
                 {
@@ -1931,8 +1929,27 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     await progressTask.ConfigureAwait(false);
                     progressStop?.Dispose();
                 }
-                await SendOwnedCommandResultAsync(request.Id, response, token, request.BeginDelivery(token), deliveryTiming).ConfigureAwait(false);
+                // Take the cancellation snapshot under the same lock that arms the
+                // writer. A delayed cancellation callback must never give a late
+                // successful result the diagnostic's extra delivery budget.
+                var delivery = request.BeginDelivery(token, out bool interrupted);
+                if (interrupted && normalDelivery)
+                {
+                    request.Timing?.DeliveryDone(CommandPhaseTiming.Delivery.Canceled);
+                    deliveryTiming = null;
+                    response = Interrupted();
+                }
+                await SendOwnedCommandResultAsync(request.Id, response, token, delivery, deliveryTiming).ConfigureAwait(false);
                 deliveryTiming?.DeliveryDone(CommandPhaseTiming.Delivery.Sent);
+
+                TransportCommandResponse Interrupted() =>
+                    TransportCommandResponse.Interrupted(
+                        request.Command,
+                        request.CancelRequested
+                            ? $"Command '{request.Command.type}' canceled"
+                            : $"Command '{request.Command.type}' timed out after {request.TimeoutClock.ElapsedMilliseconds} ms",
+                        operation != null
+                    );
 
                 async Task<object> RunCommandAsync()
                 {
