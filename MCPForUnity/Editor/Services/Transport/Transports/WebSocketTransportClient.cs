@@ -1953,7 +1953,11 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 }
                 // Recheck after serialization and each writer wait. The admission
                 // timer may itself still be waiting for a worker thread.
-                Func<bool> expired = interrupted ? null : request.DeadlineElapsed;
+                bool DeliveryStopped() =>
+                    request.RequestCancellation.IsCancellationRequested
+                    || request.Admission?.Token.IsCancellationRequested == true
+                    || request.DeadlineElapsed();
+                Func<bool> expired = interrupted ? null : DeliveryStopped;
                 await SendOwnedCommandResultCoreAsync(request.Id, response, token, delivery, deliveryTiming, (buffer, type, sendToken) =>
                         SendOwnedFrameAsync(buffer, type, token, sendToken, expired)
                     )

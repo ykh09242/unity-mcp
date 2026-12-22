@@ -985,6 +985,8 @@ namespace MCPForUnityTests.Editor.Services
         [TestCase("expire")]
         [TestCase("cancel")]
         [TestCase("timer_lag")]
+        [TestCase("cancel_lag")]
+        [TestCase("retired")]
         public async Task CompletedCommandDeliveryUsesOriginalDeadlineAcrossWriterWait(string transition)
         {
             RequireOwnedProgressEditor();
@@ -1027,13 +1029,28 @@ namespace MCPForUnityTests.Editor.Services
                 await AwaitControlCondition(() => calls == 1 && (int)GetField(client, "_activeSends") > 0);
                 var work = (ConnectionCommandWork)GetField(client, "_commandWork");
                 Task drained = work.DrainAsync();
-                if (transition == "timer_lag")
+                if (transition is "timer_lag" or "cancel_lag" or "retired")
                 {
                     var callbacks =
                         (Dictionary<string, Func<Task>>)
                             typeof(ConnectionCommandWork).GetField("_cancellations", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(work);
                     var queued = callbacks[id].Target;
-                    queued.GetType().GetField("deadlineAtMilliseconds", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(queued, 0d);
+                    // Retire only this request's admission. The peer uses
+                    // the connection's live admission to send its barrier.
+                    var field = queued.GetType().GetField("Admission");
+                    using var retired = transition == "retired" ? (IDisposable)Activator.CreateInstance(field.FieldType, true) : null;
+                    if (retired != null)
+                        field.SetValue(queued, retired);
+                    if (transition == "timer_lag")
+                        queued.GetType().GetField("deadlineAtMilliseconds", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(queued, 0d);
+                    else
+                    {
+                        var marker =
+                            transition == "retired"
+                                ? queued.GetType().GetField("Admission").GetValue(queued)
+                                : queued.GetType().GetField("cancellation", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(queued);
+                        marker.GetType().GetMethod("Retire", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(marker, null);
+                    }
                     writer.Release();
                     held = false;
                     await NativeProgressProbe.AwaitOwned(drained);
