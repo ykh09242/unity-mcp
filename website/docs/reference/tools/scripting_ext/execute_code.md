@@ -27,6 +27,7 @@ Execute arbitrary C# code inside the Unity Editor. The code runs as a method bod
 | `limit` | `int` | — | Number of history entries to return (for 'get_history' action, 1-50). Default: 10. |
 | `compiler` | `Literal['auto', 'roslyn', 'codedom']` | — | Compiler backend for 'execute' action. 'auto' uses Roslyn if Microsoft.CodeAnalysis is installed, else falls back to CodeDom. 'roslyn' forces Roslyn; supported language features depend on the installed Microsoft.CodeAnalysis version. 'codedom' forces legacy CSharpCodeProvider; language support depends on the Unity installation. Default: auto. |
 | `response_mode` | `Literal['auto', 'inline']` | — | Auto pages results above 56 KiB including MCP text and structured copies. Inline uses the standard server limit for clients accepting large responses. |
+| `history_id` | `str \| None` | — | Stable ID from get_history for replay. Prefer this to a positional index, which can shift after eviction. Supply exactly one selector. |
 | `unity_instance` | `str \| int \| None` | — | Target Unity instance for this call: Name@hash or hash prefix; an integer selects only that exact port over stdio and is rejected over HTTP. Read mcpforunity://instances for available targets. Omit to use the legacy active selection or the sole available instance. |
 
 ## Returns

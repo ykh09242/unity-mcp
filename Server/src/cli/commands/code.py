@@ -105,18 +105,24 @@ def history(limit: int):
 
 
 @code.command("replay")
-@click.argument("index", type=int)
+@click.argument("index", type=int, required=False)
+@click.option("--history-id", help="Stable ID from code history. Use without an index.")
 @handle_unity_errors
-def replay(index: int):
-    """Replay a history entry by index.
+def replay(index: int | None, history_id: str | None):
+    """Replay a history entry by stable ID or positional index.
 
     \b
     Examples:
         unity-mcp code replay 0
-        unity-mcp code replay 3
+        unity-mcp code replay --history-id 1234567890abcdef1234567890abcdef
     """
     config = get_config()
-    result = run_command("execute_code", {"action": "replay", "index": index}, config)
+    if (index is None) == (history_id is None):
+        raise click.UsageError("Provide either an index or --history-id.")
+    if history_id is not None and re.fullmatch(r"[a-f0-9]{32}", history_id) is None:
+        raise click.UsageError("Invalid --history-id. Read code history again.")
+    selector = {"history_id": history_id} if history_id is not None else {"index": index}
+    result = run_command("execute_code", {"action": "replay", **selector}, config)
     click.echo(format_output(result, config.format, show_success_message=True))
     _print_execution_result(result)
 

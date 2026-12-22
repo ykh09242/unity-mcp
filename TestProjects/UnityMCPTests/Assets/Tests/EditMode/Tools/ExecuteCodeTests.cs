@@ -700,6 +700,40 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(42, result["data"]["result"].Value<int>());
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReplayByIdentitySurvivesEvictionAndRefusesExpiredEntries(bool bySize)
+        {
+            var add = typeof(ExecuteCode).GetMethod("AddToHistory", BindingFlags.Static | BindingFlags.NonPublic);
+            void Append(string text) => add.Invoke(null, new object[] { text, null, 0d, true, "auto" });
+            JArray Entries() => (JArray)ToJObject(ExecuteCode.HandleCommand(new JObject { ["action"] = "get_history", ["limit"] = 50 }))["data"]["entries"];
+            JObject Replay(string key) => ToJObject(ExecuteCode.HandleCommand(new JObject { ["action"] = "replay", ["history_id"] = key }));
+            var filler = bySize ? new string('x', 512 * 1024) : "return 0;";
+            for (int i = 0; i < (bySize ? 16 : 49); i++)
+                Append(filler);
+            var removed = (string)Entries().First["history_id"];
+            Append("return 49;");
+            var selected = (string)Entries().Last["history_id"];
+            Append(filler);
+            Assert.IsFalse((bool)Replay(removed)["success"]);
+            Assert.AreEqual(49, (int)Replay(selected)["data"]["result"]);
+            ExecuteCode.HandleCommand(new JObject { ["action"] = "clear_history" });
+            Append("return 1;");
+            Assert.IsFalse((bool)Replay(selected)["success"]);
+            Assert.AreEqual(1, GetHistoryTotal());
+        }
+
+        [Test]
+        public void HistoryPreviewKeepsSupplementaryCharactersIntact()
+        {
+            var add = typeof(ExecuteCode).GetMethod("AddToHistory", BindingFlags.Static | BindingFlags.NonPublic);
+            var failure = new MCPForUnity.Editor.Helpers.ErrorResponse(new string('e', 199) + "\U0001f600");
+            add.Invoke(null, new object[] { new string('a', 499) + "\U0001f600", failure, 1d, true, "auto" });
+            var entry = ToJObject(ExecuteCode.HandleCommand(new JObject { ["action"] = "get_history" }))["data"]["entries"][0];
+            Assert.AreEqual(new string('a', 499) + "...", (string)entry["codePreview"]);
+            Assert.AreEqual(new string('e', 199) + "...", (string)entry["resultPreview"]);
+        }
+
         [Test]
         public void Replay_InvalidIndex_ReturnsError()
         {

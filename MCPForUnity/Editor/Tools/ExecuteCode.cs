@@ -202,7 +202,8 @@ namespace MCPForUnity.Editor.Tools
                                 new
                                 {
                                     index = _history.Count - entries.Count + i,
-                                    codePreview = e.code.Length > MaxHistoryCodePreview ? e.code.Substring(0, MaxHistoryCodePreview) + "..." : e.code,
+                                    history_id = e.historyId,
+                                    codePreview = Preview(e.code, MaxHistoryCodePreview),
                                     e.success,
                                     e.resultPreview,
                                     e.elapsedMs,
@@ -229,12 +230,26 @@ namespace MCPForUnity.Editor.Tools
             if (_history.Count == 0)
                 return new ErrorResponse("No execution history to replay.");
 
-            if (!TryReadOptionalValue<int>(@params, "index", out int? index, out ErrorResponse inputError))
-                return inputError;
-            if (index == null || index < 0 || index >= _history.Count)
-                return new ErrorResponse($"Invalid history index. Valid range: 0-{_history.Count - 1}");
-
-            var entry = _history[index.Value];
+            HistoryEntry entry;
+            var identifier = @params["history_id"];
+            if (identifier != null && identifier.Type != JTokenType.Null)
+            {
+                if (@params["index"] != null && @params["index"].Type != JTokenType.Null)
+                    return new ErrorResponse("Use either history_id or index for replay.");
+                if (identifier.Type != JTokenType.String || !Guid.TryParseExact((string)identifier, "N", out _))
+                    return new ErrorResponse("Invalid history_id.");
+                entry = _history.FirstOrDefault(item => item.historyId == (string)identifier);
+                if (entry == null)
+                    return new ErrorResponse("History entry no longer available. Read get_history before retrying.");
+            }
+            else
+            {
+                if (!TryReadOptionalValue<int>(@params, "index", out int? index, out ErrorResponse inputError))
+                    return inputError;
+                if (index == null || index < 0 || index >= _history.Count)
+                    return new ErrorResponse($"Invalid history index. Valid range: 0-{_history.Count - 1}");
+                entry = _history[index.Value];
+            }
             var replayParams = JObject.FromObject(
                 new
                 {
@@ -863,6 +878,9 @@ namespace MCPForUnity.Editor.Tools
             return null;
         }
 
+        private static string Preview(string value, int limit) =>
+            value != null && value.Length > limit ? value.Substring(0, char.IsHighSurrogate(value[limit - 1]) ? limit - 1 : limit) + "..." : value;
+
         private static void AddToHistory(string code, object result, double elapsedMs, bool safetyChecks, string compiler = "auto")
         {
             string preview;
@@ -873,12 +891,12 @@ namespace MCPForUnity.Editor.Tools
             else
                 preview = result?.GetType().Name ?? "null";
 
-            if (preview != null && preview.Length > 200)
-                preview = preview.Substring(0, 200) + "...";
+            preview = Preview(preview, 200);
 
             _history.Add(
                 new HistoryEntry
                 {
+                    historyId = Guid.NewGuid().ToString("N"),
                     code = code,
                     success = result is SuccessResponse,
                     resultPreview = preview,
@@ -1060,6 +1078,7 @@ namespace MCPForUnity.Editor.Tools
 
         private class HistoryEntry
         {
+            public string historyId;
             public string code;
             public bool success;
             public string resultPreview;

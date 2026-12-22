@@ -113,6 +113,38 @@ def test_replay_forwards_index(mock_unity):
     assert mock_unity["params"]["index"] == 3
 
 
+def test_replay_by_id_never_falls_back_to_a_shifted_index(mock_unity):
+    value = "a" * 32
+    asyncio.run(execute_code(SimpleNamespace(), action="replay", history_id=value))
+    assert mock_unity["params"] == {"action": "replay", "history_id": value}
+    mock_unity.clear()
+    for arguments in ({"history_id": value, "index": 1}, {"history_id": " "}, {"history_id": 12}):
+        assert not asyncio.run(execute_code(SimpleNamespace(), action="replay", **arguments))[
+            "success"
+        ]
+    assert not mock_unity
+
+
+def test_cli_replay_uses_exactly_one_selector(monkeypatch):
+    import importlib
+    from click.testing import CliRunner
+
+    module = importlib.import_module("cli.commands.code")
+    params = []
+    monkeypatch.setattr(
+        module, "run_command", lambda _, data, config: params.append(data) or {"success": True}
+    )
+    monkeypatch.setattr(module, "get_config", lambda: SimpleNamespace(format="json"))
+    runner = CliRunner()
+    key = "b" * 32
+    for args in (["replay", "--history-id", key], ["replay", "0"]):
+        result = runner.invoke(module.code, args)
+        assert result.exit_code == 0, (result.output, result.exception)
+    for args in (["replay"], ["replay", "1", "--history-id", key]):
+        assert runner.invoke(module.code, args).exit_code != 0
+    assert params == [{"action": "replay", "history_id": key}, {"action": "replay", "index": 0}]
+
+
 def test_replay_requires_index():
     result = asyncio.run(execute_code(SimpleNamespace(), action="replay", index=None))
     assert result["success"] is False
@@ -261,6 +293,7 @@ def test_sdk_rejects_scalar_coercion_before_unity_dispatch():
                             print(error)
                     for payload in (
                         {"action": "replay", "index": 0},
+                        {"action": "replay", "history_id": "b"*32},
                         {"action": "execute", "code": "return 1;", "safety_checks": False},
                         {"action": "get_history", "limit": 5},
                     ):

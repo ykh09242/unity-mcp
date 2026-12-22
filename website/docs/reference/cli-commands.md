@@ -1286,11 +1286,12 @@ Read a source file. Examples: unity-mcp code read "Assets/Scripts/Player.cs" uni
 
 ## `unity-mcp code replay`
 
-Replay a history entry by index. Examples: unity-mcp code replay 0 unity-mcp code replay 3
+Replay a history entry by stable ID or positional index. Examples: unity-mcp code replay 0 unity-mcp code replay --history-id 1234567890abcdef1234567890abcdef
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
-| index | integer | required | nargs=1 | — | — |  |
+| index | integer | optional | nargs=1 | — | — |  |
+| --history-id | text | optional | nargs=1 | — | — | Stable ID from code history. Use without an index. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp code search`

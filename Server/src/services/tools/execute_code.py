@@ -8,6 +8,7 @@ WARNING: This tool runs arbitrary code in the Unity Editor process.
 Safety checks block known dangerous patterns but are NOT a security sandbox.
 """
 
+import re
 from typing import Annotated, Any, Literal
 
 from fastmcp import Context
@@ -93,6 +94,14 @@ async def execute_code(
         "Auto pages results above 56 KiB including MCP text and structured copies. "
         "Inline uses the standard server limit for clients accepting large responses.",
     ] = "auto",
+    history_id: Annotated[
+        str | None,
+        Field(
+            strict=True,
+            pattern=r"^[a-f0-9]{32}$",
+            description="Stable ID from get_history for replay. Prefer this to a positional index, which can shift after eviction. Supply exactly one selector.",
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     params_dict: dict[str, Any] = {"action": action}
 
@@ -106,12 +115,17 @@ async def execute_code(
         params_dict["safety_checks"] = safety_checks
         params_dict["compiler"] = compiler
     elif action == "replay":
-        if index is None:
+        if (history_id is None) == (index is None):
             return {
                 "success": False,
-                "message": "Parameter 'index' is required for 'replay' action.",
+                "message": "Use exactly one of 'history_id' or 'index' for replay.",
             }
-        params_dict["index"] = index
+        if history_id is not None:
+            if not isinstance(history_id, str) or re.fullmatch(r"[a-f0-9]{32}", history_id) is None:
+                return {"success": False, "message": "Invalid history_id. Read get_history again."}
+            params_dict["history_id"] = history_id
+        else:
+            params_dict["index"] = index
     elif action == "get_history":
         params_dict["limit"] = max(1, min(limit, 50))
 
