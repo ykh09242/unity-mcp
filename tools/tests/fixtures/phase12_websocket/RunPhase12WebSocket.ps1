@@ -32,6 +32,7 @@ $sources = @(
     'MCPForUnity/Editor/Services/ToolOperationPolicy.generated.cs',
     'MCPForUnity/Editor/Services/ToolSettingsState.cs',
     'MCPForUnity/Editor/Services/ToolSettingsRegistration.cs',
+    'MCPForUnity/Editor/Services/StrictJson.cs',
     'MCPForUnity/Editor/Services/Transport/BoundedResponseJson.cs',
     'MCPForUnity/Editor/Services/Transport/CommandPhaseTiming.cs',
     'MCPForUnity/Editor/Services/Transport/CommandProgress.cs',

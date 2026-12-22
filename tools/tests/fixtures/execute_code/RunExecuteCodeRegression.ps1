@@ -61,6 +61,7 @@ try {
     $arguments += $references | ForEach-Object { '/reference:' + $_ }
     $arguments += @($source, (Join-Path $PSScriptRoot 'ExecuteCodeRegressionHarness.cs'),
         (Join-Path $root 'TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/ExecuteCodeResultSafetyTests.cs'),
+        (Join-Path $root 'MCPForUnity/Editor/Services/StrictJson.cs'),
         (Join-Path $root 'MCPForUnity/Editor/Services/Transport/BoundedResponseJson.cs'),
         (Join-Path $root 'MCPForUnity/Editor/Services/Transport/PlainObjectJsonWriter.cs'),
         (Join-Path $root 'MCPForUnity/Editor/Services/Transport/LargeResultWriter.cs'),

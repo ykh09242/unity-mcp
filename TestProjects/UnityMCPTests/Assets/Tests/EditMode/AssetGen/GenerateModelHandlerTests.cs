@@ -407,6 +407,8 @@ namespace MCPForUnityTests.Editor.AssetGen
                 bytes[8]++;
             if (bytesKind == "json")
                 bytes[20] = (byte)'!';
+            const string pollUrl = "https://openapi.tripo3d.ai/v3/tasks/fixture";
+            string downloadUrl = "https://tripo-data.rg1.data.tripo3d.com/" + path;
             var http = new FakeHttpTransport
             {
                 Handler = spec =>
@@ -418,7 +420,7 @@ namespace MCPForUnityTests.Editor.AssetGen
                             IsSuccess = true,
                             Text = "{\"code\":0,\"data\":{\"task_id\":\"fixture\"}}",
                         };
-                    if (spec.Url.Contains("/v2/openapi/task/"))
+                    if (spec.Url == pollUrl)
                         return new HttpResult
                         {
                             Status = 200,
@@ -429,7 +431,7 @@ namespace MCPForUnityTests.Editor.AssetGen
                                 ["data"] = new JObject
                                 {
                                     ["status"] = "success",
-                                    ["output"] = new JObject { ["model"] = "https://tripo-data.rg1.data.tripo3d.com/" + path },
+                                    ["output"] = new JObject { ["model"] = downloadUrl },
                                 },
                             }.ToString(),
                         };
@@ -457,6 +459,13 @@ namespace MCPForUnityTests.Editor.AssetGen
             for (int i = 0; i < 30 && !AssetGenJobManager.TryAdvanceForTests(id); i++) { }
             AssetGenJob result = AssetGenJobManager.GetJob(id);
             Assert.AreEqual(valid ? AssetGenJobState.Done : AssetGenJobState.Failed, result.State, result.Error);
+            // A rejected artifact must reach the intended validation boundary.
+            // An unsupported advertised format stops before the download.
+            Assert.AreEqual(pollUrl, http.RecordedRequests[1].Url);
+            if (path == "model.fbx")
+                Assert.AreEqual(2, http.RecordedRequests.Count);
+            else
+                Assert.AreEqual(downloadUrl, http.RecordedRequests[2].Url);
             CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, File.ReadAllBytes(Path.Combine(ProjectRoot(), source)));
             string output = Path.Combine(ProjectRoot(), (string)request["output_folder"]);
             if (valid)

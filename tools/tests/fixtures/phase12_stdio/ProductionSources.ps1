@@ -3,6 +3,7 @@ function Get-StdioProductionSources([string]$Root) {
         'MCPForUnity/Editor/Constants/ProductInfo.cs',
         'MCPForUnity/Editor/Helpers/OperationTimeouts.cs',
         'MCPForUnity/Editor/Models/Command.cs',
+        'MCPForUnity/Editor/Services/StrictJson.cs',
         'MCPForUnity/Editor/Services/Transport/BoundedResponseJson.cs',
         'MCPForUnity/Editor/Services/Transport/CommandPhaseTiming.cs',
         'MCPForUnity/Editor/Services/Transport/CommandProgress.cs',
