@@ -1091,6 +1091,41 @@ class TestTerminalJUnit:
             },
         }
 
+    @pytest.mark.parametrize(
+        "evidence",
+        [
+            {"status": "inconclusive"},
+            {"progress": {"failures_capped": True}},
+            {"progress": {"completed": 1, "total": 2}},
+            {"completion_kind": "interrupted_by_reload"},
+            {"resultState": "Failed(Child)"},
+            {"resultState": "Inconclusive"},
+        ],
+    )
+    def test_legacy_green_rows_do_not_mask_run_evidence(self, evidence):
+        terminal = self.terminal([{"state": "Passed"}], 1)
+        if "resultState" in evidence:
+            terminal["data"]["result"]["summary"].update(evidence)
+        else:
+            terminal["data"].update(evidence)
+        outcome = lh._outcome_from_terminal("editmode", "EditMode", terminal, True)
+        assert outcome.exit_code == 1 and outcome.status == "fail"
+        root = lh.merge_junit([outcome.junit_suite]).getroot()
+        assert root.get("failures") == "1" and root.find(".//failure") is not None
+
+    def test_unity_output_with_xml_control_bytes_round_trips(self):
+        text = "실패\x1b[31m value \x01 & <> 😀"
+        terminal = self.terminal(
+            [{"state": "Failed", "fullName": text, "message": text}], 0, failed=1, status="failed"
+        )
+        failed = lh._outcome_from_terminal("editmode", "EditMode", terminal, True)
+        suite = lh.JUnitSuite(name=text)
+        suite.cases.append(lh.JUnitCase(name=text, classname=text, error=text))
+        for suites in ([failed.junit_suite], [failed.junit_suite, suite]):
+            root = ET.fromstring(ET.tostring(lh.merge_junit(suites).getroot(), encoding="utf-8"))
+            assert root.get("failures") == "1"
+            assert root.find(".//failure").text == "실패\ufffd[31m value \ufffd & <> 😀"
+
     def test_complete_ci_result_keeps_passes_and_qualified_ignored_tests(self):
         rows = [
             {"fullName": f"Suite.Pass{i}", "state": "Passed", "durationSeconds": 0.01}

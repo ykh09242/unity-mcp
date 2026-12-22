@@ -615,6 +615,13 @@ def _dig(resp: Any, key: str) -> Any:
 # ===========================================================================
 # Pure helpers: JUnit merge + exit aggregation
 # ===========================================================================
+_INVALID_XML = re.compile(r"[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\U00010000-\U0010FFFF]")
+
+
+def _xml_text(value: str) -> str:
+    return _INVALID_XML.sub("\ufffd", str(value))
+
+
 def merge_junit(suites: list[JUnitSuite]) -> ET.ElementTree:
     """Merge JUnitSuites into a single <testsuites> ElementTree."""
     root = ET.Element("testsuites")
@@ -636,7 +643,7 @@ def merge_junit(suites: list[JUnitSuite]) -> ET.ElementTree:
             root,
             "testsuite",
             {
-                "name": suite.name,
+                "name": _xml_text(suite.name),
                 "tests": str(len(suite.cases)),
                 "failures": str(s_failures),
                 "skipped": str(s_skipped),
@@ -649,19 +656,21 @@ def merge_junit(suites: list[JUnitSuite]) -> ET.ElementTree:
                 suite_el,
                 "testcase",
                 {
-                    "name": case.name,
-                    "classname": case.classname or suite.name,
+                    "name": _xml_text(case.name),
+                    "classname": _xml_text(case.classname or suite.name),
                     "time": f"{case.time_s:.3f}",
                 },
             )
             if case.skipped:
                 ET.SubElement(case_el, "skipped")
             if case.failure is not None:
-                fail_el = ET.SubElement(case_el, "failure", {"message": case.failure[:200]})
-                fail_el.text = case.failure
+                message = _xml_text(case.failure)
+                fail_el = ET.SubElement(case_el, "failure", {"message": message[:200]})
+                fail_el.text = message
             if case.error is not None:
-                error_el = ET.SubElement(case_el, "error", {"message": case.error[:200]})
-                error_el.text = case.error
+                message = _xml_text(case.error)
+                error_el = ET.SubElement(case_el, "error", {"message": message[:200]})
+                error_el.text = message
     root.set("tests", str(total_tests))
     root.set("failures", str(total_failures))
     root.set("skipped", str(total_skipped))
@@ -2002,6 +2011,8 @@ def _outcome_from_terminal(
                     return invalid_results("invalid Unity test result row")
                 rname = str(r.get("fullName") or r.get("name") or f"{mode}.test")
                 rtime = float(r.get("durationSeconds", 0.0) or 0.0)
+                if not math.isfinite(rtime) or rtime < 0:
+                    return invalid_results("invalid Unity test duration")
                 # NUnit ResultState can include a label/site, e.g. Skipped:Ignored.
                 state = str(r.get("state") or "").lower().split(":", 1)[0].split("(", 1)[0]
                 if state in ("failed", "error"):
@@ -2037,7 +2048,27 @@ def _outcome_from_terminal(
             )
         if status == "failed":
             return invalid_results(str(data.get("error") or "test job failed"))
-        if counts["inconclusive"] or status == "inconclusive":
+        # Older Editors can report succeeded even when suite, progress or
+        # cancellation evidence contradicts the captured passing leaves.
+        progress = data.get("progress") or {}
+        if not isinstance(progress, dict) or any(
+            progress.get(field) is not None
+            and (type(progress[field]) is not int or progress[field] != total)
+            for field in ("completed", "total")
+        ):
+            return invalid_results("Unity test progress disagrees with the terminal count")
+        if data.get("completion_kind") not in (None, "completed"):
+            return invalid_results("Unity test execution did not complete")
+        if progress.get("failures_so_far") or progress.get("failures_capped"):
+            return invalid_results("Unity reported failure evidence missing from the final rows")
+        state = str(summary.get("resultState") or "").lower().split(":", 1)[0].split("(", 1)[0]
+        if state in ("failed", "error", "partial", "cancelled", "canceled"):
+            return invalid_results("Unity suite did not complete successfully")
+        if not counts["inconclusive"] and (status == "inconclusive" or state == "inconclusive"):
+            return invalid_results(
+                "Unity reported an inconclusive run without corresponding leaf results"
+            )
+        if counts["inconclusive"]:
             return LegOutcome(
                 name,
                 "fail",
