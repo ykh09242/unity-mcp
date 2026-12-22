@@ -19,6 +19,78 @@ namespace MCPForUnityTests.Editor.Services
     public class TestRunnerServiceDiscoveryTests
     {
         [Test]
+        public void ExactGroupListsPreserveTerminalLineFeedAndLiteralMetacharacters()
+        {
+            var groups = new[] { @"^Suite\.Case\(12\)$", @"\AWith\ spaces\.\[A]\z", @"^Suite\.Case\(12\)$" };
+            var options = new TestFilterOptions
+            {
+                GroupNames = groups,
+                CategoryNames = new[] { "Category" },
+                AssemblyNames = new[] { "Asm" },
+            };
+            var selection = TestRunnerService.ExecutionFilter(TestMode.EditMode, options);
+            CollectionAssert.AreEqual(new[] { "Suite.Case(12)", "Suite.Case(12)\n", "With spaces.[A]" }, selection.testNames);
+            Assert.IsNull(selection.groupNames);
+            CollectionAssert.AreEqual(options.AssemblyNames, selection.assemblyNames);
+            CollectionAssert.AreEqual(options.CategoryNames, selection.categoryNames);
+            Assert.AreEqual(3, options.GroupNames.Length);
+            foreach (
+                string candidate in new[]
+                {
+                    "Suite.Case(12)",
+                    "Suite.Case(12)\n",
+                    "Suite.Case(12)\n\n",
+                    "SuiteXCase(12)",
+                    "With spaces.[A]",
+                    "With spaces.[A]\n",
+                    "suite.case(12)",
+                }
+            )
+                Assert.AreEqual(
+                    groups.Any(g => System.Text.RegularExpressions.Regex.IsMatch(candidate, g)),
+                    selection.testNames.Contains(candidate),
+                    candidate
+                );
+        }
+
+        [TestCase(@"^Suite.Case$")]
+        [TestCase(@"^Suite\..*$")]
+        [TestCase(@"^Suite\.Case")]
+        [TestCase(@"!^Suite\.Case$")]
+        [TestCase(@"^!Suite\.Case$")]
+        [TestCase(@"^Suite\.[abc]$")]
+        [TestCase(@"^Plain$")]
+        [TestCase(@"^Suite\.Case\$")]
+        [TestCase(@"^Suite\.Case\Z")]
+        [TestCase(@"^Suite\.Case$|^Other\.Case$")]
+        public void AmbiguousGroupsPreserveNativeRegularExpressions(string pattern)
+        {
+            var groups = new[] { @"^Suite\.Safe$", pattern };
+            var selection = TestRunnerService.ExecutionFilter(TestMode.PlayMode, new TestFilterOptions { GroupNames = groups });
+            Assert.IsNull(selection.testNames);
+            CollectionAssert.AreEqual(groups, selection.groupNames);
+            Assert.AreEqual(TestMode.PlayMode, selection.testMode);
+        }
+
+        [Test]
+        public void MixedSelectorClausesKeepTheirIntersectionAndCase()
+        {
+            var options = new TestFilterOptions
+            {
+                TestNames = new[] { "T", "T", "t", "!X", "!X" },
+                GroupNames = new[] { @"^Suite\.A$", @"^Suite\.B$", @"^Suite\.A$" },
+                CategoryNames = new[] { "Cat", "Cat", "!Skip" },
+                AssemblyNames = new[] { "a", "b", "a" },
+            };
+            var selection = TestRunnerService.ExecutionFilter(TestMode.EditMode, options);
+            CollectionAssert.AreEqual(new[] { "T", "t", "!X" }, selection.testNames);
+            CollectionAssert.AreEqual(new[] { @"^Suite\.A$", @"^Suite\.B$" }, selection.groupNames);
+            CollectionAssert.AreEqual(new[] { "Cat", "!Skip" }, selection.categoryNames);
+            CollectionAssert.AreEqual(new[] { "a", "b" }, selection.assemblyNames);
+            Assert.AreEqual(5, options.TestNames.Length);
+        }
+
+        [Test]
         public async System.Threading.Tasks.Task QueuedDiscoveryExpiresWithoutConsumingTheActiveRetrieval()
         {
             Action<ITestAdaptor> callback = null;

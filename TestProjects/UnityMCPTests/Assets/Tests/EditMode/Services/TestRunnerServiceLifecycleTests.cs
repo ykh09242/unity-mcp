@@ -1643,6 +1643,41 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public async Task DirectCaseSelectionKeepsAnIndependentGroupClause()
+        {
+            SetDiscovery((_, done) => done(new DiscoveryNode()));
+            var page = await _service.GetTestPageAsync(
+                TestMode.EditMode,
+                TimeSpan.FromSeconds(10),
+                new MCPForUnity.Editor.Helpers.PaginationRequest { PageSize = 50 },
+                null
+            );
+            var options = new TestFilterOptions
+            {
+                CaseId = page.Items.Single()["case_id"],
+                DiscoverySnapshot = page.Snapshot,
+                GroupNames = new[] { @"^Other\.First$", @"^Other\.Second$" },
+            };
+            Filter scheduled = null;
+            SetSchedule(settings =>
+            {
+                scheduled = settings.filters.Single();
+                return "case-group-fixture";
+            });
+            var run = _service.RunTestsAsync(TestMode.EditMode, options);
+            try
+            {
+                CollectionAssert.AreEqual(new[] { "discovered-test" }, scheduled.testNames);
+                CollectionAssert.AreEqual(options.GroupNames, scheduled.groupNames);
+            }
+            finally
+            {
+                _service.RunFinished(null);
+                await run;
+            }
+        }
+
+        [Test]
         public async Task UniqueCaseUsesOnlyItsDiscoveredNativeFullName()
         {
             SetDiscovery((_, done) => done(new DiscoveryNode()));

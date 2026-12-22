@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
@@ -309,6 +310,80 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
+        // UTF evaluates each group regex across the test tree. Only translate
+        // an entire OR-list of canonical whole-name literals. testNames and
+        // groupNames are separate AND clauses when both are present.
+        internal static Filter ExecutionFilter(TestMode mode, TestFilterOptions options)
+        {
+            string[] names = UniqueSelectors(options?.TestNames);
+            string[] groups = UniqueSelectors(options?.GroupNames);
+            if (options?.CaseId == null && (names == null || names.Length == 0) && groups != null && groups.Length > 1)
+            {
+                var exact = new List<string>(groups.Length);
+                foreach (string pattern in groups)
+                {
+                    if (!TryAddExactGroup(pattern, exact))
+                    {
+                        exact.Clear();
+                        break;
+                    }
+                }
+                if (exact.Count != 0)
+                {
+                    names = exact.Distinct(StringComparer.Ordinal).ToArray();
+                    groups = null;
+                }
+            }
+            return new Filter
+            {
+                testMode = mode,
+                testNames = names,
+                groupNames = groups,
+                categoryNames = UniqueSelectors(options?.CategoryNames),
+                assemblyNames = UniqueSelectors(options?.AssemblyNames),
+            };
+        }
+
+        private static string[] UniqueSelectors(string[] values) =>
+            values == null || values.Length < 2 ? values : values.Distinct(StringComparer.Ordinal).ToArray();
+
+        private static bool TryAddExactGroup(string pattern, List<string> names)
+        {
+            if (string.IsNullOrEmpty(pattern))
+                return false;
+            int start =
+                pattern.StartsWith("^", StringComparison.Ordinal) ? 1
+                : pattern.StartsWith(@"\A", StringComparison.Ordinal) ? 2
+                : 0;
+            int end =
+                pattern.EndsWith("$", StringComparison.Ordinal) ? 1
+                : pattern.EndsWith(@"\z", StringComparison.Ordinal) ? 2
+                : 0;
+            if (start == 0 || end == 0 || pattern.Length <= start + end)
+                return false;
+            string body = pattern.Substring(start, pattern.Length - start - end);
+            // Some UTF versions already treat ^PlainName$ as an exact selector.
+            // Keep that version-dependent case on the native path.
+            if (start == 1 && end == 1 && body.IndexOf('\\') < 0)
+                return false;
+            string literal;
+            try
+            {
+                literal = Regex.Unescape(body);
+            }
+            catch (ArgumentException)
+            {
+                return false;
+            }
+            if (literal.StartsWith("!") || Regex.Escape(literal) != body)
+                return false;
+            names.Add(literal);
+            // .NET $ also matches immediately before a single final LF.
+            if (end == 1)
+                names.Add(literal + "\n");
+            return true;
+        }
+
         public async Task<TestRunResult> RunTestsAsync(TestMode mode, TestFilterOptions filterOptions = null)
         {
             ThrowIfDisposed();
@@ -399,14 +474,7 @@ namespace MCPForUnity.Editor.Services
                     throw new InvalidOperationException("A Unity test run is already in progress.");
                 }
 
-                var filter = new Filter
-                {
-                    testMode = mode,
-                    testNames = filterOptions?.TestNames,
-                    groupNames = filterOptions?.GroupNames,
-                    categoryNames = filterOptions?.CategoryNames,
-                    assemblyNames = filterOptions?.AssemblyNames,
-                };
+                var filter = ExecutionFilter(mode, filterOptions);
                 var settings = new ExecutionSettings(filter);
 
                 async Task CheckSourceAsync()
