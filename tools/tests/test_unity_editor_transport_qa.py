@@ -211,6 +211,75 @@ class UnityEditorTransportRunnerTests(unittest.TestCase):
         self.assertEqual(selection["executionFilter"], command[command.index("-testFilter") + 1])
         self.assertEqual(command, popen.call_args.args[0])
 
+    def prepare_multi(self, include_runner):
+        if include_runner:
+            runner = self.project / "Assets/Tests/EditMode/Services/OwnedEditModeRun.cs"
+            runner.parent.mkdir(parents=True)
+            runner.write_text("class OwnedEditModeRun {}")
+            self.prep["inputs"] = qa.capture_inputs(self.output, self.prep, self.editor)
+            (self.output / "preparation.json").write_text(json.dumps(self.prep))
+        data = json.loads(self.groups.read_text())
+        data["groups"]["owned"]["methods"] = ["OwnedFixture.First", "OwnedFixture.FirstLong"]
+        self.groups.write_text(json.dumps(data))
+        self.xml = (
+            '<test-run result="Passed" total="2" passed="2" failed="0" skipped="0" inconclusive="0">'
+            '<test-case fullname="OwnedFixture.First(3)" result="Passed"/>'
+            '<test-case fullname="OwnedFixture.FirstLong" result="Passed"/></test-run>'
+        )
+
+    def test_bulk_selection_uses_test_api_only_when_prepared_and_checks_membership(self):
+        self.prepare_multi(True)
+        self.assertEqual(0, self.run_fake(OwnedFakeProcess([0])))
+        command = self.record()["command"]
+        self.assertNotIn("-runTests", command)
+        self.assertNotIn("-testFilter", command)
+        self.assertIn("-executeMethod", command)
+        path = Path(command[command.index("-mcpMethods") + 1])
+        self.assertEqual(self.record()["selection"]["required"], path.read_text().splitlines())
+        self.assertEqual(qa.digest(path), command[command.index("-mcpMethodsSha256") + 1])
+
+    def test_bulk_inventory_uses_nunit_method_for_named_cases_without_accepting_aliases(self):
+        self.prepare_multi(True)
+        self.xml = self.xml.replace(
+            'fullname="OwnedFixture.First(3)"',
+            'fullname="OwnedFixture.Shown" classname="OwnedFixture" methodname="First"',
+        )
+        self.assertEqual(0, self.run_fake(OwnedFakeProcess([0])))
+
+    def test_invalid_timeout_does_not_claim_the_method_inventory(self):
+        self.prepare_multi(True)
+        self.args.stdio_command_timeout_ms = 0
+        with self.assertRaisesRegex(ValueError, "timeout must be positive"):
+            qa._launch(self.args)
+        self.assertFalse((self.output / "fake-methods.txt").exists())
+        self.args.stdio_command_timeout_ms = 1000
+        self.assertEqual(0, self.run_fake(OwnedFakeProcess([0])))
+
+    def test_misleading_display_name_cannot_claim_selected_method(self):
+        self.prepare_multi(True)
+        self.xml = self.xml.replace(
+            'fullname="OwnedFixture.First(3)"',
+            'fullname="OwnedFixture.First(3)" classname="OwnedFixture" methodname="Unrelated"',
+        )
+        self.assertEqual(2, self.run_fake(OwnedFakeProcess([0])))
+
+    def test_historical_snapshots_keep_exact_legacy_filter(self):
+        self.prepare_multi(False)
+        self.assertEqual(0, self.run_fake(OwnedFakeProcess([0])))
+        command = self.record()["command"]
+        self.assertIn("-runTests", command)
+        self.assertEqual(
+            self.record()["selection"]["executionFilter"], command[command.index("-testFilter") + 1]
+        )
+
+    def test_unselected_child_cannot_pass_even_with_every_requested_method(self):
+        self.prepare_multi(True)
+        self.xml = self.xml.replace('total="2" passed="2"', 'total="3" passed="3"').replace(
+            "</test-run>",
+            '<test-case fullname="OwnedFixture.FirstLonger" result="Passed"/></test-run>',
+        )
+        self.assertEqual(2, self.run_fake(OwnedFakeProcess([0])))
+
     def test_nonzero_exit_cannot_pass_even_with_passed_xml(self):
         self.passed_xml()
         process = OwnedFakeProcess([2])

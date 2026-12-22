@@ -196,6 +196,30 @@ def _launch(args):
     record_path = checked_path(output / f"{args.label}-launch.json")
     if any(path.exists() for path in (record_path, result_path, log_path)):
         raise ValueError("Launch evidence already exists; use a fresh label")
+    # UTF groupNames constructs a Regex for each match. Prepared test projects
+    # can dispatch exact leaf names instead. Keep historical snapshots and
+    # single-method probes on the standard command-line runner.
+    runner = project / "Assets/Tests/EditMode/Services/OwnedEditModeRun.cs"
+    use_api = len(selection["required"]) > 1 and runner.is_file()
+    if use_api:
+        methods_path = checked_path(output / f"{args.label}-methods.txt")
+        methods = ("\n".join(selection["required"]) + "\n").encode()
+        run = [
+            "-executeMethod",
+            "MCPForUnityTests.Editor.Services.OwnedEditModeRun.Run",
+            "-mcpMethods",
+            str(methods_path),
+            "-mcpMethodsSha256",
+            hashlib.sha256(methods).hexdigest(),
+        ]
+    else:
+        run = [
+            "-runTests",
+            "-testPlatform",
+            "EditMode",
+            "-testFilter",
+            selection["executionFilter"],
+        ]
     command = [
         str(args.editor),
         "-batchmode",
@@ -203,11 +227,7 @@ def _launch(args):
         "-forgetProjectPath",
         "-projectPath",
         str(project),
-        "-runTests",
-        "-testPlatform",
-        "EditMode",
-        "-testFilter",
-        selection["executionFilter"],
+        *run,
         "-testResults",
         str(result_path),
         "-logFile",
@@ -232,6 +252,9 @@ def _launch(args):
         tree_files(project / "ProjectSettings") if (project / "ProjectSettings").is_dir() else {}
     )
     cache_reused = (project / "Library").is_dir()
+    if use_api:
+        with methods_path.open("xb") as stream:
+            stream.write(methods)
     started = time.time()
     process = subprocess.Popen(
         command,
@@ -302,6 +325,7 @@ def _launch(args):
                         result_path,
                         "success" if record.get("exitCode") == 0 else "failure",
                         selection["required"],
+                        exact_inventory=True,
                     )
                     == 0
                 )

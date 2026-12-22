@@ -17,7 +17,11 @@ def escape_property(value: str) -> str:
 
 
 def check_results(
-    path: Path, runner_outcome: str, required_tests: Sequence[str] | None = None
+    path: Path,
+    runner_outcome: str,
+    required_tests: Sequence[str] | None = None,
+    *,
+    exact_inventory: bool = False,
 ) -> int:
     runner_failed = runner_outcome != "success"
     if runner_failed:
@@ -51,13 +55,25 @@ def check_results(
         f"Results: {passed} passed, {failed} failed, {inconclusive} inconclusive, {skipped} skipped (total: {total})"
     )
     requirements_failed = False
+    # Index once. Ordinary gates assert a subset of the run. Owned method
+    # launches also reject extras, including aliases with a different method.
+    recorded = {}
+    for case in root.iter("test-case"):
+        fullname = case.get("fullname", "")
+        name, suffix, _ = fullname.partition("(")
+        if exact_inventory and case.get("classname") and case.get("methodname"):
+            name = case.get("classname") + "." + case.get("methodname")
+        elif exact_inventory and suffix and not fullname.endswith(")"):
+            name = ""
+        recorded.setdefault(name, []).append(case)
+        if not exact_inventory and suffix:
+            recorded.setdefault(fullname, []).append(case)
+    if exact_inventory:
+        for extra in recorded.keys() - set(required_tests or ()):
+            print(f"::error::Unexpected test method: {escape_data(extra)}")
+            requirements_failed = True
     for required in required_tests or ():
-        matching = [
-            case
-            for case in root.iter("test-case")
-            if case.get("fullname", "") == required
-            or case.get("fullname", "").startswith(required + "(")
-        ]
+        matching = recorded.get(required, ())
         if not matching:
             print(f"::error::Required test was not recorded: {escape_data(required)}")
             requirements_failed = True
