@@ -779,6 +779,29 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void MatchingSuccessfulResultsAreCapturedOnce()
+        {
+            const int amount = 256;
+            var job = AddJob();
+            job.TotalTests = amount;
+            var runner = RestoreCallbacks();
+            var leaves = Enumerable.Range(0, amount).Select(i => new ResultStub("Fixture.Pass" + i, "Passed", new string('a', 1024))).ToArray();
+            foreach (var leaf in leaves)
+                runner.TestFinished(leaf);
+            var suite = ResultStub.Suite(leaves);
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            runner.RunFinished(suite);
+            watch.Stop();
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+            UnityEngine.Debug.Log($"CaptureCost {watch.Elapsed.TotalMilliseconds:F2} ms {allocated} bytes");
+            Assert.AreEqual(TestJobStatus.Succeeded, job.Status, job.Error);
+            Assert.AreEqual(amount, job.Result.Results.Count);
+            Assert.AreEqual(25.6, job.Result.Summary.DurationSeconds, 0.001);
+            Assert.AreEqual(amount, leaves.Sum(leaf => leaf.NameReads));
+        }
+
+        [Test]
         public void BeforeReload_FlushesProgressDespitePersistenceThrottle()
         {
             var job = AddJob();

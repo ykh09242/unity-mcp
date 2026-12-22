@@ -616,8 +616,22 @@ namespace MCPForUnity.Editor.Services
             // This handles domain reload scenarios (e.g., PlayMode tests) where the TestRunnerService
             // is recreated and _runCompletionSource is lost, but TestJobManager state persists via
             // SessionState and the Test Runner still delivers the RunFinished callback.
-            // Materialize the checkpoint before another immutable generation can evict it.
-            var previous = IsTrackingCurrentJob ? TestJobManager.SnapshotResultsForCapture(_trackedJobId) : null;
+            TestRunResult previous = null;
+            bool prepared = false;
+            void PrepareCheckpoint()
+            {
+                if (!prepared && IsTrackingCurrentJob)
+                {
+                    prepared = true;
+                    previous = TestJobManager.SnapshotResultsForCapture(_trackedJobId);
+                }
+            }
+
+            // Decide before writing the incoming artifact. Publishing a checkpoint
+            // afterwards could collect a generation that is not yet referenced.
+            bool defer = IsTrackingCurrentJob && TestJobManager.CanCaptureOnce(_trackedJobId, _leafResults.Count);
+            if (!defer)
+                PrepareCheckpoint();
             var payload =
                 _runCompletionSource != null || IsTrackingCurrentJob
                     ? TestRunResult.Create(
@@ -626,9 +640,12 @@ namespace MCPForUnity.Editor.Services
                         () => TestJobManager.ResultStore,
                         _trackedJobId,
                         TestJobManager.ModeForCapture(_trackedJobId),
-                        TestJobManager.ReloadGenerationForCapture(_trackedJobId)
+                        TestJobManager.ReloadGenerationForCapture(_trackedJobId),
+                        defer ? (Action)PrepareCheckpoint : null
                     )
                     : null;
+            if (defer && payload?.Artifact == null)
+                PrepareCheckpoint();
             CompleteRun(payload, null, previous);
         }
 
@@ -1243,7 +1260,8 @@ namespace MCPForUnity.Editor.Services
             Func<TestJobResultStore> storeFactory = null,
             string jobId = null,
             string mode = null,
-            int identityGeneration = 0
+            int identityGeneration = 0,
+            Action requireCheckpoint = null
         )
         {
             var authoritative =
@@ -1261,7 +1279,19 @@ namespace MCPForUnity.Editor.Services
             try
             {
                 var store = storeFactory?.Invoke();
-                var rows = CaptureLeaves(summary, tests, identityGeneration);
+                var leaves = CaptureLeaves(summary, tests);
+                if (requireCheckpoint != null)
+                {
+                    // The traversal already caps this list at 10,000 adaptor references.
+                    // Never enumerate Unity's child sequences twice.
+                    var final = leaves.ToList();
+                    leaves = final;
+                    if (MatchesSuccessfulRun(authoritative, tests, final, out double duration))
+                        authoritative = new TestRunSummary(final.Count, final.Count, 0, 0, Math.Max(authoritative.DurationSeconds, duration), "Passed");
+                    else
+                        requireCheckpoint();
+                }
+                var rows = leaves.Select(leaf => TestRunTestResult.FromAdaptor(leaf, identityGeneration));
                 if (store != null && jobId != null && authoritative != null)
                 {
                     var descriptor = store.SaveCapture(jobId, mode, authoritative, rows, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -1296,11 +1326,39 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
-        private static IEnumerable<TestRunTestResult> CaptureLeaves(
-            ITestResultAdaptor summary,
-            IReadOnlyList<ITestResultAdaptor> fallback,
-            int identityGeneration
+        private static bool MatchesSuccessfulRun(
+            TestRunSummary summary,
+            IReadOnlyList<ITestResultAdaptor> observed,
+            IReadOnlyList<ITestResultAdaptor> final,
+            out double duration
         )
+        {
+            duration = 0;
+            if (summary?.ResultState != "Passed" || summary.Total != final.Count || summary.Passed != final.Count || observed.Count != final.Count)
+                return false;
+
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < final.Count; i++)
+            {
+                var leaf = final[i];
+                string id = leaf.Test?.Id;
+                if (
+                    string.IsNullOrEmpty(id)
+                    || id != observed[i].Test?.Id
+                    || !ids.Add(id)
+                    || leaf.ResultState != "Passed"
+                    || observed[i].ResultState != "Passed"
+                )
+                    return false;
+                double seconds = leaf.Duration;
+                if (seconds < 0 || double.IsNaN(seconds) || double.IsInfinity(seconds))
+                    return false;
+                duration += seconds;
+            }
+            return !double.IsInfinity(duration);
+        }
+
+        private static IEnumerable<ITestResultAdaptor> CaptureLeaves(ITestResultAdaptor summary, IReadOnlyList<ITestResultAdaptor> fallback)
         {
             // Managed visit/depth limits do not preempt work inside Unity/native getters.
             var stack = new Stack<(IEnumerator<ITestResultAdaptor> Nodes, int Depth)>();
@@ -1334,7 +1392,7 @@ namespace MCPForUnity.Editor.Services
                     {
                         if (++leaves > 10000)
                             throw new System.IO.InvalidDataException("quota_exceeded");
-                        yield return TestRunTestResult.FromAdaptor(node, identityGeneration);
+                        yield return node;
                     }
                 }
             }

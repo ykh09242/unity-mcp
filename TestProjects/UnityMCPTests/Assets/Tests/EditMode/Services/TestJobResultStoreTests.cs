@@ -211,18 +211,28 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void TextBoundsPreserveScalarBoundariesAndRepairInvalidUtf16()
+        {
+            const string text = "A\u00e9\uac00\U0001f4a1";
+            Assert.AreSame(text, TestJobResultStore.BoundedText(text, 10, out int original));
+            Assert.AreEqual(10, original);
+            Assert.AreEqual(text.Substring(0, 3), TestJobResultStore.BoundedText(text, 9, out original));
+            Assert.AreEqual(10, original);
+            Assert.AreEqual("x\ufffdy", TestJobResultStore.BoundedText("x\ud800y\udc00", 5, out original));
+            Assert.AreEqual(8, original);
+        }
+
+        [Test]
         public void JobQuotaIncludesManifestAndOwnershipBytes()
         {
             store = NewStore(root);
             var row = new TestRunTestResult("Test", "Fixture.Test", "Passed", 0.01, new string('x', 12000), new string('x', 12000), new string('x', 12000));
             var empty = new TestRunTestResult("Test", "Fixture.Test", "Passed", 0.01, "", "", "");
-            var encode = store.GetType().GetMethod("Row", BindingFlags.Static | BindingFlags.NonPublic);
-            int size = System.Text.Encoding.UTF8.GetByteCount(
-                ((JObject)encode.Invoke(null, new object[] { row })).ToString(Newtonsoft.Json.Formatting.None) + "\n"
-            );
-            int baseSize = System.Text.Encoding.UTF8.GetByteCount(
-                ((JObject)encode.Invoke(null, new object[] { empty })).ToString(Newtonsoft.Json.Formatting.None) + "\n"
-            );
+            var encoded = TestJobResultStore.Row(row, out var line);
+            Assert.AreEqual(encoded.ToString(Newtonsoft.Json.Formatting.None) + "\n", System.Text.Encoding.UTF8.GetString(line));
+            TestJobResultStore.Row(empty, out var emptyLine);
+            int size = line.Length;
+            int baseSize = emptyLine.Length;
             int count = (32 * 1024 * 1024 - 512) / size;
             int remaining = 32 * 1024 * 1024 - 512 - count * size;
             var rows = Enumerable.Repeat(row, count).ToList();

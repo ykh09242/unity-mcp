@@ -1904,6 +1904,21 @@ namespace MCPForUnity.Editor.Services
             return new TestRunResult(job.RetainedSummary, ResultStore.Results(job.JobId, job.ResultArtifact));
         }
 
+        internal static bool CanCaptureOnce(string jobId, int count) =>
+            count > 0
+            && count <= 10000
+            && Jobs.TryGetValue(jobId, out var job)
+            && job.ReloadGeneration == 0
+            && job.CompletedTests == count
+            && job.TotalTests.GetValueOrDefault(count) == count
+            && job.Result == null
+            && job.ResultArtifact == null
+            && job.RetainedSummary == null
+            && job.ResultAvailability == null
+            && job.Control?.Requested != true
+            && job.OmittedFailurePreviews == 0
+            && !(job.FailuresSoFar?.Count > 0);
+
         internal static TestRunResult SnapshotResultsForCapture(string jobId)
         {
             TestRunnerService.CheckpointObservedResults(jobId);

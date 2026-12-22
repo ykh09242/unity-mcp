@@ -193,26 +193,33 @@ namespace MCPForUnity.Editor.Services
         {
             text ??= string.Empty;
             originalBytes = Encoding.UTF8.GetByteCount(text);
-            var output = new StringBuilder();
-            int bytes = 0;
-            for (int index = 0; index < text.Length; index++)
+            if (originalBytes <= maximum && originalBytes == text.Length)
+                return text;
+
+            int length = 0,
+                bytes = 0;
+            bool repair = false;
+            while (length < text.Length)
             {
-                char character = text[index];
-                string unit;
-                if (char.IsHighSurrogate(character) && index + 1 < text.Length && char.IsLowSurrogate(text[index + 1]))
-                    unit = new string(new[] { character, text[++index] });
-                else
-                    unit = char.IsSurrogate(character) ? "\uFFFD" : character.ToString();
-                int size = Utf8.GetByteCount(unit);
+                char c = text[length];
+                bool pair = char.IsSurrogatePair(text, length);
+                int size =
+                    pair ? 4
+                    : c <= 0x7f ? 1
+                    : c <= 0x7ff ? 2
+                    : 3;
                 if (bytes + size > maximum)
                     break;
-                output.Append(unit);
+                repair |= !pair && char.IsSurrogate(c);
+                length += pair ? 2 : 1;
                 bytes += size;
             }
-            return output.ToString();
+            string prefix = length == text.Length ? text : text.Substring(0, length);
+            // Preserve replacement of unpaired surrogates before strict JSONL encoding.
+            return repair ? Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(prefix)) : prefix;
         }
 
-        private static JObject Row(TestRunTestResult result)
+        internal static JObject Row(TestRunTestResult result, out byte[] line)
         {
             var row = JObject.FromObject(result.ToSerializable());
             var truncated = (JArray)row["truncated_fields"];
@@ -240,7 +247,8 @@ namespace MCPForUnity.Editor.Services
             }
             // A control character may take six UTF-8 bytes on the wire. Bound the actual
             // JSON before publishing the row and preserve the original, unescaped sizes.
-            while (Utf8.GetByteCount(row.ToString(Formatting.None)) + 1 > 65536)
+            string json;
+            while (Utf8.GetByteCount(json = row.ToString(Formatting.None)) + 1 > 65536)
             {
                 string largest = null;
                 int size = 0;
@@ -267,6 +275,7 @@ namespace MCPForUnity.Editor.Services
                     truncated.Add(largest);
                 }
             }
+            line = Utf8.GetBytes(json + "\n");
             return row;
         }
 
@@ -337,7 +346,7 @@ namespace MCPForUnity.Editor.Services
                     {
                         if (++count > 10000)
                             throw new InvalidDataException("quota_exceeded");
-                        JObject row = Row(result);
+                        JObject row = Row(result, out byte[] line);
                         if (((JArray)row["truncated_fields"]).Count > 0)
                             truncatedCount++;
                         string state = ((string)row["state"] ?? "").ToLowerInvariant();
@@ -347,7 +356,6 @@ namespace MCPForUnity.Editor.Services
                             : state == "skipped" || state == "ignored" || state == "inconclusive" ? "skipped"
                             : "error";
                         states[category] = (int)states[category] + 1;
-                        byte[] line = Utf8.GetBytes(row.ToString(Formatting.None) + "\n");
                         if (line.Length > 65536 || bytes + line.Length > JobLimit)
                             throw new InvalidDataException("quota_exceeded");
                         if (shardCount == 100 || buffer.Length + line.Length > ShardLimit)
