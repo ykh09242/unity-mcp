@@ -42,6 +42,66 @@ async def test_assembly_checks_full_digest_before_field_selection(selector):
 
 
 @pytest.mark.asyncio
+async def test_immediately_ready_pages_yield_before_reading_the_next_page():
+    import asyncio
+
+    expected, handle, call = fixture_payload()
+    observed = []
+
+    async def immediate(name, options):
+        response = await call(name, options)
+        if not options["offset"]:
+            asyncio.get_running_loop().call_soon(lambda: observed.append(call.await_count))
+        return response
+
+    assert await assemble_response(immediate, handle) == expected
+    assert observed == [1]
+
+
+@pytest.mark.asyncio
+async def test_repeated_task_cancellation_cannot_recycle_an_active_decode_slot(monkeypatch):
+    import asyncio
+    import threading
+    import utils.retained_response as retained
+
+    expected, handle, call = fixture_payload()
+    decode = retained._decode_payload
+    started = [asyncio.Event() for _ in range(3)]
+    loop = asyncio.get_running_loop()
+    release = threading.Event()
+    lock = threading.Lock()
+    count = 0
+
+    def blocked(payload, fields):
+        nonlocal count
+        with lock:
+            index = count
+            count += 1
+        loop.call_soon_threadsafe(started[index].set)
+        assert release.wait(10)
+        return decode(payload, fields)
+
+    monkeypatch.setattr(retained, "_decode_payload", blocked)
+    tasks = []
+    try:
+        for i in range(3):
+            tasks.append(asyncio.create_task(assemble_response(call, handle)))
+            if i < 2:
+                await asyncio.wait_for(started[i].wait(), 5)
+        for _ in range(3):
+            tasks[0].cancel()
+            await asyncio.sleep(0)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(started[2].wait(), 0.1)
+    finally:
+        release.set()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert isinstance(results[0], asyncio.CancelledError)
+    assert results[1:] == [expected, expected]
+    assert count == 3
+
+
+@pytest.mark.asyncio
 async def test_large_decode_runs_off_loop_and_cannot_report_late_success(monkeypatch):
     import threading
     import utils.retained_response as retained

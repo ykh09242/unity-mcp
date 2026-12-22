@@ -1,5 +1,6 @@
 """Explicit bounded assembly on the same connected MCP client that owns a handle."""
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -21,6 +22,24 @@ def _decode_payload(payload, fields):
     if not isinstance(value, dict) or any(field not in value for field in fields):
         raise ValueError("response_field_unavailable")
     return {field: value[field] for field in fields}
+
+
+async def _decode_large(payload, fields):
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        # Non-asyncio backends support AnyIO's default shielded wait.
+        limiter = _decode_slots.get()
+        if limiter is None:
+            limiter = anyio.CapacityLimiter(2)
+            _decode_slots.set(limiter)
+        return await anyio.to_thread.run_sync(_decode_payload, payload, fields, limiter=limiter)
+
+    # Raw Task.cancel() bypasses AnyIO shielding. Join actual workers before
+    # releasing their slots even across repeated cancellation.
+    from services.tools.response_work import response_work
+
+    return await response_work(lambda: _decode_payload(payload, fields), large=True)
 
 
 async def assemble_response(
@@ -127,6 +146,8 @@ async def assemble_response(
             payload.extend(chunk)
             if end == total:
                 break
+            # In-process clients can have every page ready without yielding.
+            await anyio.lowlevel.checkpoint()
         if len(payload) != total or verifier.hexdigest() != digest:
             raise ValueError("response_digest_mismatch")
         if anyio.current_time() >= scope.deadline:
@@ -134,13 +155,7 @@ async def assemble_response(
         if total < 64 * 1024:
             value = _decode_payload(payload, fields)
         else:
-            limiter = _decode_slots.get()
-            if limiter is None:
-                limiter = anyio.CapacityLimiter(2)
-                _decode_slots.set(limiter)
-            value = await anyio.to_thread.run_sync(
-                _decode_payload, payload, fields, limiter=limiter
-            )
+            value = await _decode_large(payload, fields)
         # A shielded worker or an immediately-ready page can finish after
         # the deadline without giving the event loop a cancellation turn.
         if anyio.current_time() >= scope.deadline:
