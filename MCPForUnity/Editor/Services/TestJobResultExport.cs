@@ -24,6 +24,7 @@ namespace MCPForUnity.Editor.Services
             internal readonly string Sha256;
             internal readonly byte[][] Blocks;
             internal readonly long TotalBytes;
+            internal bool VerifiedInconclusiveProjection;
 
             internal BlockIndex(string identity, string sha256, byte[][] blocks, long totalBytes)
             {
@@ -66,7 +67,13 @@ namespace MCPForUnity.Editor.Services
                 {
                     if (evidenceRevision == 4 && (string)descriptor["status"] == "inconclusive")
                         revision = 4;
-                    else if (evidenceRevision == 3 && (string)descriptor["status"] != "inconclusive")
+                    else if (
+                        evidenceRevision == 3
+                        && (
+                            (string)descriptor["status"] != "inconclusive"
+                            || store.ExportIndexes.TryGetValue(evidence, out var cached) && cached.VerifiedInconclusiveProjection
+                        )
+                    )
                         revision = 3;
                     else if (evidenceRevision == 3 || evidence == null || !store.ExportIndexes.TryGetValue(evidence, out _))
                     {
@@ -164,6 +171,10 @@ namespace MCPForUnity.Editor.Services
                 }
                 if (index.Identity != indexIdentity || index.Sha256 != (string)evidence["sha256"] || index.TotalBytes != length)
                     throw new InvalidDataException("Cached export integrity mismatch.");
+                // A v3 export bound under another status still needs its first
+                // inconclusive projection check. Never reuse it across cold binds.
+                if (revision == 3 && (string)descriptor["status"] == "inconclusive")
+                    index.VerifiedInconclusiveProjection = true;
                 int count = (int)Math.Min(ChunkBytes, length - offset);
                 int withinBlock = (int)(offset % BlockBytes);
                 // Authenticate every overlapping block, including any UTF-8 suffix trimmed below.

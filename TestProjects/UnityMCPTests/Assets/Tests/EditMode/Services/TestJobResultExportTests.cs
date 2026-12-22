@@ -516,6 +516,63 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
+        [Test]
+        public void InconclusiveSetupRechecksProjectionOnlyOnColdBind()
+        {
+            const string jobId = TestJobResultStoreTests.JobId;
+            string root = Path.Combine(Path.GetTempPath(), "mcp-junit-setup-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var rows = Enumerable
+                    .Range(0, 128)
+                    .Select(i => new TestRunTestResult(
+                        "Case" + i,
+                        "Suite.Case" + i,
+                        i == 0 ? "Inconclusive(SetUp)" : "Passed",
+                        0.1,
+                        null,
+                        null,
+                        new string('x', 4096)
+                    ))
+                    .ToArray();
+                var summary = new TestRunSummary(rows.Length, rows.Length - 1, 0, 0, 12.8, "Inconclusive", 1);
+                var store = (TestJobResultStore)TestJobResultStoreTests.NewStore(root);
+                var descriptor = store.Save(jobId, "EditMode", new TestRunResult(summary, rows), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                long warm = 0;
+                foreach (bool cold in new[] { false, true })
+                {
+                    if (cold)
+                        store = (TestJobResultStore)TestJobResultStoreTests.NewStore(root);
+                    var first = TestJobResultExport.Read(store, jobId, descriptor, summary, "junit", null);
+                    Assert.IsTrue((bool)first["has_more"]);
+                    Assert.AreEqual(3, (int)descriptor["exports"]["junit"]["revision"]);
+                    Assert.Greater(store.ShardReadBytes, 0);
+                    long start = store.ShardReadBytes;
+                    var timer = System.Diagnostics.Stopwatch.StartNew();
+                    var page = first;
+                    int count = 0;
+                    while ((bool)page["has_more"])
+                    {
+                        page = TestJobResultExport.Read(store, jobId, descriptor, summary, "junit", (string)page["next_cursor"]);
+                        Assert.AreEqual((string)first["sha256"], (string)page["sha256"]);
+                        count++;
+                    }
+                    timer.Stop();
+                    long bytes = store.ShardReadBytes - start;
+                    UnityEngine.Debug.Log(
+                        $"JUnit setup projection: cold={cold}, {count} continuations, {bytes} shard bytes, {timer.Elapsed.TotalMilliseconds:F2} ms."
+                    );
+                    warm += bytes;
+                }
+                Assert.AreEqual(0, warm);
+            }
+            finally
+            {
+                Directory.Delete(root, true);
+            }
+        }
+
         [TestCase(1)]
         [TestCase(2)]
         public void JUnitProjectsNUnitLabelsAndRejectsTheLegacyByteCursor(int legacyRevision)

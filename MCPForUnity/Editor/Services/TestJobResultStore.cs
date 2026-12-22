@@ -25,6 +25,7 @@ namespace MCPForUnity.Editor.Services
         private readonly object gate = new();
         internal readonly ConditionalWeakTable<JObject, TestJobResultExport.BlockIndex> ExportIndexes = new();
         internal long ExportHashBytes { get; set; }
+        internal long ShardReadBytes { get; private set; }
         public long MaximumReadBytes { get; private set; }
         public long MaximumExportTemporaryBytes { get; private set; }
 
@@ -581,6 +582,7 @@ namespace MCPForUnity.Editor.Services
             if (name == null || !Regex.IsMatch(name, "\\A[0-9]{4}\\.jsonl\\z"))
                 throw new InvalidDataException("corrupt");
             byte[] bytes = ReadBytes(Checked(Path.Combine(DirectoryFor(id, (string)descriptor["generation"]), name)), ShardLimit);
+            ShardReadBytes += bytes.Length;
             if (bytes.Length != (int)shard["bytes"] || Hash(bytes) != (string)shard["sha256"])
                 throw new InvalidDataException("corrupt");
             var rows = new List<JObject>();
