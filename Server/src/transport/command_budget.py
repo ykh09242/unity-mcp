@@ -110,6 +110,15 @@ class _CommandBudget:
     test_target: str | None = None
     status_read: dict | None = None
 
+    cleanup_deadline: float | None = None
+
+    def cleanup_remaining(self, allowance: float) -> float:
+        """All send and cancellation stages share one grace period."""
+        now = asyncio.get_running_loop().time()
+        if self.cleanup_deadline is None:
+            self.cleanup_deadline = min(now, self.expires_at) + allowance
+        return max(0.0, self.cleanup_deadline - now)
+
     def execution_evidence(self) -> _CommandBudget:
         current = self.active.execution_evidence() if self.active is not None else self
         return current if current.dispatched else self.prior_dispatch or current

@@ -216,6 +216,100 @@ async def test_timeout_cleanup_has_only_its_existing_bounded_grace(command_hub, 
 
 
 @pytest.mark.asyncio
+async def test_slow_send_cleanup_does_not_renew_or_spin_the_grace(command_hub, monkeypatch):
+    monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 0.05)
+    monkeypatch.setattr(PluginHub, "CANCEL_TIMEOUT", 0.05)
+    release = asyncio.Event()
+    retired = asyncio.Event()
+    cancels = []
+
+    async def send_json(message):
+        if message["type"] != "execute":
+            return
+        try:
+            while not release.is_set():
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    cancels.append(1)
+        finally:
+            retired.set()
+
+    command_hub.websocket.send_json = send_json
+    loop = asyncio.get_running_loop()
+    guard = loop.call_later(1.5, release.set)
+    try:
+        result = await dispatch()
+        assert result["data"]["reason"] == "outcome_unknown"
+        assert not release.is_set()
+        assert len(cancels) == 1
+        assert not retired.is_set()
+        assert len(PluginHub._active_sends) == 1
+        monkeypatch.setattr(PluginHub, "MAX_PENDING_COMMANDS", 1)
+        count, _, _, size, _, _ = PluginHub._pending_usage("other-project", None)
+        assert count == 1 and size > 0
+        assert PluginHub._pending_reservation("other-project", None) is None
+        assert not PluginHub._pending
+    finally:
+        guard.cancel()
+        release.set()
+        await await_signal(retired, "retired send")
+        await asyncio.sleep(0)
+    assert not PluginHub._active_sends
+    assert PluginHub._pending_reservation("other-project", None) is False
+
+
+@pytest.mark.asyncio
+async def test_shutdown_owns_writer_before_pending_disconnect(command_hub, monkeypatch):
+    started, release, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def hold(message):
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            await release.wait()
+
+    command_hub.websocket.send_json = hold
+    monkeypatch.setattr(PluginHub, "CANCEL_TIMEOUT", 0.05)
+    request = asyncio.create_task(dispatch())
+    await await_signal(started, "active send")
+    shutdown = asyncio.create_task(PluginHub.shutdown())
+    try:
+        await await_signal(cancelled, "shutdown stops writer")
+        await asyncio.wait_for(asyncio.shield(request), watchdog_timeout())
+        assert not shutdown.done()
+    finally:
+        release.set()
+        await asyncio.wait_for(
+            asyncio.gather(shutdown, request, return_exceptions=True), watchdog_timeout()
+        )
+    assert not PluginHub._active_sends
+
+
+@pytest.mark.asyncio
+async def test_successful_wire_attempt_does_not_start_final_grace(command_hub):
+    from transport.command_budget import _CommandBudget
+
+    budget = _CommandBudget(asyncio.get_running_loop().time() + 2)
+    reply = await PluginHub.send_command("session", "manage_scene", {}, _budget=budget)
+    assert reply["success"] and budget.cleanup_deadline is None
+
+
+@pytest.mark.asyncio
+async def test_resumable_cleanup_shares_one_absolute_grace():
+    from transport.command_budget import _CommandBudget
+
+    loop = asyncio.get_running_loop()
+    budget = _CommandBudget(loop.time() - 0.1)
+    assert budget.cleanup_remaining(0.2) <= 0.1
+    cutoff = budget.cleanup_deadline
+    assert budget.cleanup_remaining(1.0) <= 0.1
+    assert budget.cleanup_deadline == cutoff
+
+
+@pytest.mark.asyncio
 async def test_socket_write_and_response_share_the_remaining_budget(command_hub, monkeypatch):
     monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 0.12)
     response = None

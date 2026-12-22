@@ -23,6 +23,7 @@ async def isolated_plugin_hub(state):
         "_result_tasks",
         "_control_reservations",
         "_outbound_payloads",
+        "_active_sends",
     ):
         state.setattr(PluginHub, name, {})
     for name in (

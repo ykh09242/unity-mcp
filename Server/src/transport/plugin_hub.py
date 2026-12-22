@@ -453,6 +453,7 @@ class PluginHub(WebSocketEndpoint):
     # Recovery callers may expire before eviction finishes. Keep one owned task
     # per registry/session/socket until completion, and drain it during shutdown.
     _eviction_tasks: ClassVar[dict[tuple[int, str, int], asyncio.Task]] = {}
+    _active_sends: ClassVar[dict[asyncio.Task, tuple[str, dict[str, Any]]]] = {}
     # Accepted results outlive socket/caller cancellation. Keep their actual
     # owners across configure(), with both task counts and byte reservations.
     _result_tasks: ClassVar[dict[asyncio.Task, _ResultWork]] = {}
@@ -1019,7 +1020,7 @@ class PluginHub(WebSocketEndpoint):
         records = (
             cls._control_reservations.values()
             if reserve is True
-            else (cls._outbound_payloads | cls._pending).values()
+            else (cls._outbound_payloads | dict(cls._active_sends.values()) | cls._pending).values()
         )
         for entry in records:
             if reserve is not None and (entry.get("control_reserve") is True) != reserve:
@@ -1179,7 +1180,7 @@ class PluginHub(WebSocketEndpoint):
         ping_tasks = list(cls._ping_tasks.values())
         pending = list(cls._pending.values())
         eviction_tasks = list(cls._eviction_tasks.values())
-        result_tasks = list(cls._result_tasks)
+        result_tasks = [*cls._result_tasks, *cls._active_sends]
         for websocket in connections:
             cls._discard_socket_state(websocket)
         cls._editor_states = EditorStateStore()
@@ -2414,7 +2415,9 @@ class PluginHub(WebSocketEndpoint):
             ):
                 resume.cancel()
                 if original_session is not None:
-                    with anyio.move_on_after(cls.CANCEL_TIMEOUT, shield=True):
+                    with anyio.move_on_after(
+                        budget.cleanup_remaining(cls.CANCEL_TIMEOUT), shield=True
+                    ):
                         with suppress(
                             OSError, RuntimeError, OperationPermissionError, CredentialLeaseError
                         ):
@@ -2882,6 +2885,10 @@ class PluginHub(WebSocketEndpoint):
                 receipt_pin = receipt.acquire_worker() if receipt is not None else None
                 try:
                     send_task = operation_task(dispatch.send())
+                    # Shutdown must see an in-flight send even before the pending
+                    # future is disconnected. Keep its charge until the task exits.
+                    cls._active_sends[send_task] = (command_id, entry)
+                    send_task.add_done_callback(cls._send_done)
                     if control_owner is not None:
                         send_task.add_done_callback(
                             lambda _, release=control_owner.retain(): release()
@@ -3041,11 +3048,23 @@ class PluginHub(WebSocketEndpoint):
             try:
                 # Resource cleanup may use at most CANCEL_TIMEOUT beyond the
                 # execution deadline; it never grants more execution time.
-                with anyio.move_on_after(cls.CANCEL_TIMEOUT, shield=True):
-                    if send_task is not None:
-                        if not send_task.done():
+                sending = send_task is not None and not send_task.done()
+                if sending or canceled and _resume is None:
+                    # A retryable disconnect still uses execution time. Don't
+                    # spend the final cancellation grace on that earlier attempt.
+                    grace = (
+                        budget.cleanup_remaining(cls.CANCEL_TIMEOUT)
+                        if canceled
+                        or asyncio.current_task().cancelling()
+                        or budget.remaining() == 0
+                        else min(cls.CANCEL_TIMEOUT, budget.remaining())
+                    )
+                    with anyio.move_on_after(grace, shield=True):
+                        if sending:
                             send_task.cancel()
-                        await asyncio.gather(send_task, return_exceptions=True)
+                            # A committed journal write may outlive this waiter.
+                            # Never propagate level cancellation into that child.
+                            await asyncio.wait({send_task})
                         if canceled and _resume is None:
                             await cls._cancel_command_on_owner(
                                 websocket, session_id, generation, command_id
@@ -3057,6 +3076,12 @@ class PluginHub(WebSocketEndpoint):
                     result_ledger.pop(command_id, None)
                 if control_owner is not None:
                     control_owner.close()
+
+    @classmethod
+    def _send_done(cls, task: asyncio.Task) -> None:
+        cls._active_sends.pop(task, None)
+        if not task.cancelled():
+            task.exception()
 
     @classmethod
     async def _cancel_command_on_owner(
