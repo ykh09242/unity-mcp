@@ -4,6 +4,10 @@ Changes in the ykh09242 fork of Unity MCP. Open a version heading for its instal
 
 ## Unreleased
 
+- **Faster test selection.** `run_tests` sends groups of escaped whole-name literals to Unity's exact matcher when the selection is equivalent. Wildcards, exclusions and independent group conditions keep their meaning. On one Windows Editor with 1,500 generated cases, four such expressions reached the first case in a median 14.24 seconds, down from 128.00 seconds across two runs per version.
+- **Large test jobs.** A queued selection can now survive a domain reload even when the names exceed the 4 KiB job record. The active job can store up to 16,384 selectors and 1 MiB of filter data. Missing or damaged selections block replay. An isolated EditMode project ran all 1,024 requested names and returned the same set through paged results.
+- **Source verification.** Directory scans reuse entry types while preserving both source reads and exclusion checks. Median scan time fell from 3.45 to 2.72 seconds over 6,898 files in one Windows Editor.
+- **Verification and CI.** Owned MCP samples identify the current Editor listener after reload. Simulated focus tests run without a local PowerShell dependency. SDK tests preserve the original outcome when an oversized JSON mirror cannot be retained and reject oversized independent text.
 - **Bulk EditMode verification.** The isolated QA launcher resolves selected methods once, checks the exact NUnit case inventory and waits for test cleanup before exiting. In one warm Windows project the first of 225 cases started in about 38 seconds, down from 386 seconds with the same inputs. This comparison covers the QA launcher only.
 - **Test selection and recovery.** Mapped checks reject names that expand into exclusions or lists. A filtered discovery snapshot can no longer hide a conflicting case ID. Repeated callbacks and final results count once across reloads, preserve failure details and apply the storage quota to distinct results. Separate tests with identical display names stay distinct.
 - **Large responses and retries.** When a generated JSON text copy would exceed the response budget, the complete data remains available in the retained result's `structuredContent`. Read the initial `delivery` handle before it expires. The execution receipt has a separate replay limit. A broken stdio resume handshake preserves the original command's dispatch evidence.
@@ -164,7 +168,7 @@ The ZIP measurement covers the cancellation call. Cleanup finished after 332 ms 
 
 ## Detailed changes since 2.7.0
 
-The groups below cover all 1,253 commits from the 2.7.0 tag through `e3cd3a1bb`, in chronological order within each group. The 2.8.0 tag ends at `660049c14`. Later entries describe unreleased changes on beta. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
+The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`, in chronological order within each group. The 2.8.0 tag ends at `660049c14`. Later entries describe unreleased changes on beta. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
 
 <details>
 <summary>Tool discovery, permissions and resources (43)</summary>
@@ -264,7 +268,7 @@ The groups below cover all 1,253 commits from the 2.7.0 tag through `e3cd3a1bb`,
 </details>
 
 <details>
-<summary>Transport, batching and recovery (136)</summary>
+<summary>Transport, batching and recovery (137)</summary>
 
 - `6ccd96774` · Fix · transport — honor request deadlines during WebSocket result delivery
 - `57ebf201d` · Fix · transport — hand off cancelled stdio inventory refreshes
@@ -402,11 +406,12 @@ The groups below cover all 1,253 commits from the 2.7.0 tag through `e3cd3a1bb`,
 - `2362c33d6` · Fix · stdio — preserve dispatch evidence across interrupted resume headers
 - `b0ac7d55c` · Fix · focus — respect intervening Windows input during editor activation and restore
 - `750c1b672` · Fix · transport — retain oversized mirrored results through receipt delivery
+- `d08197ac8` · Test · transport — distinguish SDK mirrors from independent oversized text
 
 </details>
 
 <details>
-<summary>Editor refresh, compilation and test execution (103)</summary>
+<summary>Editor refresh, compilation and test execution (107)</summary>
 
 - `de8b63784` · Fix · testing — preserve NUnit suite failures in job results
 - `8c3c1357e` · Fix · testing — recover uninvoked test jobs after admission write failures
@@ -511,6 +516,10 @@ The groups below cover all 1,253 commits from the 2.7.0 tag through `e3cd3a1bb`,
 - `5d78b33b4` · Performance · qa — resolve bulk EditMode selections once and verify exact native results
 - `3d6e813fc` · Fix · tests — refuse ambiguous native case ids across filtered discovery
 - `542cd56d6` · Fix · tests — reconcile repeated callbacks before charging result quotas
+- `cf9ddccee` · Performance · tests — run anchored literal groups through exact Unity filters
+- `ec71a7cfd` · Fix · tests — preserve bounded bulk selections across queued job reloads
+- `534296038` · Performance · source — reuse directory entry types during freshness scans
+- `298f5050d` · Test · focus — isolate desktop availability and observe activation tasks
 
 </details>
 
@@ -755,7 +764,7 @@ The groups below cover all 1,253 commits from the 2.7.0 tag through `e3cd3a1bb`,
 </details>
 
 <details>
-<summary>Verification, selection and evidence (39)</summary>
+<summary>Verification, selection and evidence (40)</summary>
 
 - `5f61b4348` · Fix · verification — release slots after pre-dispatch hub capacity refusals
 - `baf08b858` · Fix · verification — keep dependency checkpoints consistent through export
@@ -796,6 +805,7 @@ The groups below cover all 1,253 commits from the 2.7.0 tag through `e3cd3a1bb`,
 - `321a99f21` · Fix · evidence — require execution of each mapped NUnit case
 - `c699aaa33` · Fix · qa — verify warm project refreshes against pinned inputs and planned changes
 - `a59df7f30` · Fix · verification — refuse mapped case names that expand into filters
+- `53b80f1de` · Fix · qa — bind owned MCP samples to the running Editor listener
 
 </details>
 
@@ -1406,7 +1416,7 @@ The groups below cover all 1,253 commits from the 2.7.0 tag through `e3cd3a1bb`,
 </details>
 
 <details>
-<summary>Diagnostics, documentation and maintenance (110)</summary>
+<summary>Diagnostics, documentation and maintenance (112)</summary>
 
 - `402e02b5e` · Docs · reference — regenerate scene, graph, and resource contracts
 - `f1cd086d7` · Test · bench — measure sealed resource reads across editor reconnects
@@ -1577,6 +1587,8 @@ The groups below cover all 1,253 commits from the 2.7.0 tag through `e3cd3a1bb`,
 - `7392c5396` · Docs · improvements — record editor delivery and test recovery evidence
 - `34c19e451` · Docs · changelog — cover editor delivery and test result reliability
 - `e3cd3a1bb` · Docs · improvements — record bulk test timings and recovery checks
+- `9f87e2fdb` · Docs · changelog — cover bulk test startup and recoverable tool results
+- `fb56c307a` · Docs · improvements — record live MCP timings and beta CI reproductions
 
 </details>
 
