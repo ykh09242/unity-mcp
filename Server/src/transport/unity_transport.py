@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import asyncio
+from contextvars import ContextVar
 from typing import Any, Awaitable, Callable, TypeVar
 
 from transport.plugin_hub import (
@@ -26,6 +27,32 @@ from models.unity_response import normalize_unity_response
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
+
+
+active_focus_poll = ContextVar("active_focus_poll", default=False)
+
+
+def capture_focus_observer(instance, user_id, command, params):
+    if (
+        config.http_remote_hosted
+        or not isinstance(instance, str)
+        or not instance
+        or not isinstance(command, str)
+        or not isinstance(params, dict)
+        or active_focus_poll.get()
+    ):
+        return None
+    command = command.lower()
+    if command not in (
+        "get_test_job",
+        "cancel_test_job",
+        "batch_execute",
+        "batch_apply_preview",
+    ) and not (command == "run_tests" and params.get("clear_stuck") is True):
+        return None
+    from services.tools.run_tests import _passive_job_observer
+
+    return _passive_job_observer(instance, user_id, command, params)
 
 
 async def send_job_observation(send_fn, unity_instance, command, params, **kwargs):
@@ -157,6 +184,12 @@ async def send_with_unity_instance(
     _preserve_local_response: bool = False,
     **kwargs,
 ) -> T:
+    observer = capture_focus_observer(
+        unity_instance,
+        user_id,
+        args[0] if args else None,
+        args[1] if len(args) > 1 else kwargs.get("params"),
+    )
     if _is_http_transport():
         if not args:
             raise ValueError("HTTP transport requires command arguments")
@@ -220,6 +253,8 @@ async def send_with_unity_instance(
             from services.tools.response_work import needs_response_worker, response_work
 
             raw = _public_response_value(raw)
+            if observer is not None:
+                observer(raw)
             observe_native_result(raw)
             adapt = _response_adapter or normalize_unity_response
             return await response_work(lambda: adapt(raw), large=needs_response_worker(raw))
@@ -288,6 +323,8 @@ async def send_with_unity_instance(
 
         params = args[1] if len(args) > 1 else kwargs.get("params", {})
         public = normalize_requested_job(public, params)
+    if observer is not None:
+        observer(public)
     observe_native_result(public)
     # Internal mutation recovery needs the in-process preflight type as proof
     # of zero dispatch. Public callers still receive the normalized dictionary.

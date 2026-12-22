@@ -557,11 +557,18 @@ def install_http_routes(
                 mode = params.get("mode")
                 requested_test_id = mode.get("job_id") if isinstance(mode, dict) else None
                 budget.test_job_id = requested_test_id
+            from transport.unity_transport import capture_focus_observer
+
+            observer = capture_focus_observer(
+                getattr(session_details, "hash", None), None, command_type, params
+            )
             # Send command to Unity
             try:
                 result = await PluginHub.send_command(
                     session_id, command_type, params, _budget=budget
                 )
+                if observer is not None:
+                    observer(result)
             except CommandNotDispatchedError as exc:
                 return JSONResponse(
                     bound_response(

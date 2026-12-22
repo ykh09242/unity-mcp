@@ -86,6 +86,7 @@ class _Attempt:
     unity_pid: int | None = None
     target_window: str | None = None
     restoring: bool = False
+    revoke_restore: Event | None = None
 
 
 _attempt: ContextVar[_Attempt | None] = ContextVar("focus_attempt", default=None)
@@ -93,6 +94,13 @@ _attempt: ContextVar[_Attempt | None] = ContextVar("focus_attempt", default=None
 
 def _run_process(*args, **options):
     attempt = _attempt.get()
+    if (
+        attempt is not None
+        and attempt.restoring
+        and attempt.revoke_restore is not None
+        and attempt.revoke_restore.is_set()
+    ):
+        raise TimeoutError("Focus restore retired")
     if attempt is not None and not attempt.restoring:
         deadline = wait_deadline.get()
         if attempt.stop.is_set() or (deadline is not None and deadline <= time.monotonic()):
@@ -247,17 +255,21 @@ def _get_frontmost_app_macos() -> _FrontmostAppInfo | None:
 
 
 def _find_unity_pid_by_project_path(project_path: str) -> int | None:
-    """Find Unity Editor PID by matching project path in command line args.
-
-    Args:
-        project_path: Full path to Unity project root, OR just the project name.
-            - Full path: "/Users/name/Projects/MyGame"
-            - Project name: "MyGame" (will match any path ending with this)
-
-    Returns:
-        PID of matching Unity process, or None if not found
-    """
+    """Require the Editor's project record as well as a matching process."""
     try:
+        if not posixpath.isabs(project_path):
+            return None
+        project_path = project_path.rstrip("/")
+        # ps flattens argv. A suffix such as " -Preview" can be part of
+        # the directory name. Never infer the intended PID from ps alone.
+        with open(posixpath.join(project_path, "Library", "EditorInstance.json"), "rb") as stream:
+            payload = stream.read(16385)
+        if len(payload) > 16384:
+            return None
+        record = json.loads(payload)
+        expected = record.get("process_id") if isinstance(record, dict) else None
+        if type(expected) is not int or expected <= 0:
+            return None
         # Use ps to find Unity processes with -projectpath argument
         result = _run_process(
             ["ps", "aux"],
@@ -268,24 +280,19 @@ def _find_unity_pid_by_project_path(project_path: str) -> int | None:
         if result.returncode != 0:
             return None
 
-        # ps flattens argv. Require one complete project argument and one
-        # matching process. A prefix could address another checkout.
         matches = set()
         for line in result.stdout.splitlines():
             if "Unity.app/Contents/MacOS/Unity" not in line:
                 continue
-            projects = re.findall(r"(?:^|\s)-projectpath\s+(.+?)(?=\s+-[A-Za-z]|$)", line, re.I)
-            if len(projects) != 1:
-                continue
-            value = projects[0].strip().strip('"').rstrip("/")
-            if "/" not in project_path:
-                value = value.rsplit("/", 1)[-1]
-            if value != project_path.rstrip("/"):
+            args = re.split(r"(?:^|\s)-projectpath\s+", line, flags=re.I)
+            if len(args) != 2 or not re.match(
+                r'"?' + re.escape(project_path) + r'/?"?(?:\s+-[A-Za-z]|$)', args[1]
+            ):
                 continue
             parts = line.split(None, 2)
-            if len(parts) >= 2 and parts[1].isdigit() and int(parts[1]) > 0:
+            if len(parts) >= 2 and parts[1].isdigit():
                 matches.add(int(parts[1]))
-        return next(iter(matches)) if len(matches) == 1 else None
+        return expected if matches == {expected} else None
     except Exception as e:
         logger.debug(f"Failed to find Unity PID: {e}")
         return None
@@ -803,6 +810,7 @@ async def nudge_unity_focus(
     unity_project_path: str | None = None,
     *,
     retired: Event | None = None,
+    revoke_restore: Event | None = None,
 ) -> bool:
     """
     Temporarily focus Unity to allow it to process, then return focus.
@@ -855,7 +863,7 @@ async def nudge_unity_focus(
     _nudge_in_flight = True
     original_app = None
     activation_attempted = False
-    attempt = _Attempt(retired if retired is not None else Event())
+    attempt = _Attempt(retired if retired is not None else Event(), revoke_restore=revoke_restore)
     token = _attempt.set(attempt)
     try:
         original_app = await _desktop_call(_get_frontmost_app)
@@ -904,7 +912,11 @@ async def nudge_unity_focus(
         await asyncio.sleep(focus_duration_s)
     finally:
         try:
-            if activation_attempted and original_app is not None:
+            if (
+                activation_attempted
+                and original_app is not None
+                and not (revoke_restore is not None and revoke_restore.is_set())
+            ):
                 attempt.restoring = True
                 if await _desktop_call(_focus_app, original_app):
                     logger.info(f"Returned focus to {original_app}")

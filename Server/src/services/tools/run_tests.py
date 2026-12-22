@@ -53,6 +53,7 @@ _MAX_JOB_NUDGES = 3
 _NUDGE_STATE_TTL_S = 3600.0
 _MAX_NUDGE_STATES = 256
 _poll_observation_order = count()
+_pending_focus_reads: dict[tuple[str, str, str, str], int] = {}
 
 
 # Unity job responses are parsed at the public tool boundary below. Preserve
@@ -79,6 +80,8 @@ class _JobNudgeState:
     last_attempt: float | None = None
     task: asyncio.Task | None = None
     retire_nudge: Event | None = None
+    revoke_restore: Event | None = None
+    saw_focus: bool = False
     run_in_background: bool = False
     editor_is_focused: bool = True
     requires_inspection: bool = False
@@ -150,21 +153,13 @@ async def _get_unity_project_path(
         return None
 
 
-async def _update_job_nudge(
-    unity_instance: str | None,
-    user_id: str | None,
-    job_id: str,
-    data: dict[str, Any],
-    *,
-    wait: bool,
-    deadline: float | None = None,
-    observation_order: int | None = None,
-) -> None:
-    """Share a bounded, monotonic no-progress budget across every poll of a job."""
-    global _active_nudge_task
+def _observe_nudge(unity_instance, user_id, job_id, data, observation_order, *, passive=False):
+    """Consume ordered evidence without ever starting desktop work."""
     if config.http_remote_hosted or not unity_instance:
         return
     if type(job_id) is not str or len(job_id) > 1024 or not isinstance(data, dict):
+        return
+    if not isinstance(data.get("status"), str):
         return
     updated = data.get("last_update_unix_ms")
     if updated is not None and (type(updated) is not int or not 0 <= updated < 2**63):
@@ -196,6 +191,8 @@ async def _update_job_nudge(
             old_state.task and not old_state.task.done()
         ):
             del _nudge_states[old_key]
+    if passive and key not in _nudge_states and key not in _pending_focus_reads:
+        return
     if data.get("status") in TERMINAL_TEST_STATUSES:
         _terminal_nudge_jobs[key] = now
         _terminal_nudge_jobs.move_to_end(key)
@@ -210,7 +207,10 @@ async def _update_job_nudge(
     if data.get("status") != "running":
         return
     inspection = native_test_settlement(data).requires_inspection
-    data["progress"] = progress
+    if passive:
+        progress = dict(progress)
+    else:
+        data["progress"] = progress
     if key in _terminal_nudge_jobs:
         progress["focus_nudge_status"] = "terminal_already_observed"
         return
@@ -241,11 +241,19 @@ async def _update_job_nudge(
     # their polls started, not by test timestamps or by reply arrival order.
     if observation_order > state.latest_observation:
         state.latest_observation = observation_order
+        if state.revoke_restore is not None:
+            if progress.get("editor_is_focused") is True:
+                state.saw_focus = True
+            elif state.saw_focus and progress.get("editor_is_focused") is False:
+                # Once the user leaves Unity during a hold, a return to the same
+                # window does not grant us ownership of the desktop again.
+                state.revoke_restore.set()
         state.requires_inspection = inspection
         state.run_in_background = progress.get("run_in_background") is True
         state.editor_is_focused = progress.get("editor_is_focused") is not False
-        if state.run_in_background or state.editor_is_focused or inspection:
-            state.retired_through = observation_order
+        if passive or state.run_in_background or state.editor_is_focused or inspection:
+            # A later passive observation can retire older polls, never authorize them.
+            state.retired_through = max(state.retired_through, observation_order)
     # The desktop worker may still be resolving the original window or PID.
     # Retire only pending activation. A guarded restore must still run if the
     # activation has already started.
@@ -255,6 +263,105 @@ async def _update_job_nudge(
         state.retire_nudge.set()
     if inspection or state.requires_inspection or observation_order < state.retired_through:
         return
+    return state, key, now, observation_order, progress
+
+
+def _passive_job_observer(instance, user_id, command, params):
+    """Bind a passive read before dispatch. Do not add focus fields to its reply."""
+    from services.test_selectors import normalize_requested_job, normalize_job_probe
+
+    commands = (
+        params.get("commands") if command in ("batch_execute", "batch_apply_preview") else None
+    )
+    # Reserve member order before I/O. A late batch must not supersede a newer poll.
+    orders = (
+        [next(_poll_observation_order) for _ in commands]
+        if isinstance(commands, list)
+        else [next(_poll_observation_order)]
+    )
+    owner = (config.transport_mode, user_id or "", instance.rpartition("@")[2])
+
+    def observe(tool, arguments, raw, order):
+        if not isinstance(arguments, dict) or not isinstance(raw, dict):
+            return
+        if tool == "run_tests" and arguments.get("clear_stuck") is True:
+            reply = normalize_job_probe(raw)
+            data = reply.get("data")
+            if (
+                reply.get("success") is True
+                and isinstance(data, dict)
+                and data.get("cleared") is True
+            ):
+                # Legacy cleanup receipts have no job ID. Retire older attempts
+                # on this Editor without declaring any particular job terminal.
+                for key in _pending_focus_reads:
+                    if key[:3] == owner and len(_nudge_states) < _MAX_NUDGE_STATES:
+                        _nudge_states.setdefault(key, _JobNudgeState(last_seen=time.monotonic()))
+                for key, state in _nudge_states.items():
+                    if key[:3] == owner and state.latest_observation < order:
+                        state.retired_through = max(order, state.retired_through)
+                        if state.retire_nudge is not None:
+                            state.retire_nudge.set()
+            return
+        if tool not in ("get_test_job", "cancel_test_job"):
+            return
+        reply = normalize_requested_job(raw, arguments)
+        if reply.get("success") is True:
+            data = reply["data"]
+            _observe_nudge(instance, user_id, data["job_id"], dict(data), order, passive=True)
+
+    def finish(raw):
+        if config.transport_mode != owner[0] or config.http_remote_hosted:
+            return
+        if command not in ("batch_execute", "batch_apply_preview"):
+            observe(command, params, raw, orders[0])
+            return
+        if not isinstance(raw, dict):
+            return
+        envelope = raw.get("result") if raw.get("status") == "success" else raw
+        data = envelope.get("data") if isinstance(envelope, dict) else None
+        members = data.get("results") if isinstance(data, dict) else None
+        if not isinstance(members, list) or not isinstance(commands, list):
+            return
+        outcomes = data.get("outcomes")
+        for index, (request, member, order) in enumerate(zip(commands, members, orders)):
+            if not isinstance(request, dict) or not isinstance(member, dict):
+                continue
+            tool = request.get("tool")
+            if (
+                tool != member.get("tool")
+                or member.get("callSucceeded") is not True
+                or member.get("notExecuted") is True
+            ):
+                continue
+            if outcomes is not None and not (
+                isinstance(outcomes, list)
+                and index < len(outcomes)
+                and isinstance(outcomes[index], dict)
+                and outcomes[index].get("index") == index
+            ):
+                continue
+            observe(tool, request.get("params"), member.get("result"), order)
+
+    return finish
+
+
+async def _update_job_nudge(
+    unity_instance: str | None,
+    user_id: str | None,
+    job_id: str,
+    data: dict[str, Any],
+    *,
+    wait: bool,
+    deadline: float | None = None,
+    observation_order: int | None = None,
+) -> None:
+    """Share a bounded, monotonic no-progress budget across every poll of a job."""
+    global _active_nudge_task
+    observed = _observe_nudge(unity_instance, user_id, job_id, data, observation_order)
+    if observed is None:
+        return
+    state, key, now, observation_order, progress = observed
     progress["focus_nudge_attempts"] = state.attempts
     progress["focus_nudge_limit"] = _MAX_JOB_NUDGES
     if focus_nudge._is_disabled():
@@ -310,6 +417,7 @@ async def _update_job_nudge(
     ):
         return
     retired = Event()
+    revoke_restore = Event()
     progress["focus_nudge_attempts"] = state.attempts + 1
     progress["focus_nudge_status"] = "scheduled"
 
@@ -321,6 +429,7 @@ async def _update_job_nudge(
             state.last_attempt = time.monotonic()
             await nudge_unity_focus(
                 retired=retired,
+                revoke_restore=revoke_restore,
                 unity_project_path=project_path,
                 force=True,
                 focus_duration_s=focus_nudge._DEFAULT_FOCUS_DURATION_S,
@@ -346,6 +455,8 @@ async def _update_job_nudge(
         own_future(task, receipt_pin)
     state.task = task
     state.retire_nudge = retired
+    state.saw_focus = False
+    state.revoke_restore = revoke_restore
     _active_nudge_task = task
     _background_tasks.add(task)
 
@@ -357,6 +468,7 @@ async def _update_job_nudge(
         if state.task is done:
             state.task = None
             state.retire_nudge = None
+            state.revoke_restore = None
         if not done.cancelled() and done.exception() is not None:
             logger.warning("Test job focus nudge failed: %s", done.exception())
 
@@ -874,13 +986,30 @@ async def get_test_job(
 
     async def _fetch_status() -> tuple[Any, int]:
         observation_order = next(_poll_observation_order)
-        response = await unity_transport.send_job_observation(
-            async_send_command_with_retry,
-            unity_instance,
-            "get_test_job",
-            params,
-            **({"user_id": user_id} if config.http_remote_hosted else {}),
-        )
+        key = None
+        if (
+            not config.http_remote_hosted
+            and isinstance(unity_instance, str)
+            and unity_instance
+            and isinstance(job_id, str)
+        ):
+            key = (config.transport_mode, user_id or "", unity_instance.rpartition("@")[2], job_id)
+            _pending_focus_reads[key] = _pending_focus_reads.get(key, 0) + 1
+        token = unity_transport.active_focus_poll.set(True)
+        try:
+            response = await unity_transport.send_job_observation(
+                async_send_command_with_retry,
+                unity_instance,
+                "get_test_job",
+                params,
+                **({"user_id": user_id} if config.http_remote_hosted else {}),
+            )
+        finally:
+            unity_transport.active_focus_poll.reset(token)
+            if key is not None:
+                _pending_focus_reads[key] -= 1
+                if not _pending_focus_reads[key]:
+                    del _pending_focus_reads[key]
         if isinstance(response, MCPResponse):
             response = response.model_dump()
         if isinstance(response, dict):

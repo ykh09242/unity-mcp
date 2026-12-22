@@ -257,6 +257,9 @@ async def fetch_observation(
     target: ObservationTarget, command: str, params: dict, *, deadline: float | None = None
 ):
     """Send one declared read against the captured authenticated generation."""
+    from transport.unity_transport import capture_focus_observer
+
+    observer = capture_focus_observer(target.instance, target.user_id, command, params)
     if deadline is None:
         deadline = _status_read_deadline.get()
     if target.session_id is not None:
@@ -276,17 +279,21 @@ async def fetch_observation(
             if budget.remaining() <= 0:
                 raise CommandNotDispatchedError("Status observation expired before dispatch")
         options = {"_budget": budget} if budget is not None else {}
-        return await PluginHub.send_command(
+        raw = await PluginHub.send_command(
             target.session_id, command, params, _expected_generation=target.generation, **options
         )
-    return await async_send_command_with_retry(
-        command,
-        params,
-        instance_id=target.instance,
-        retry_on_reload=False,
-        _expected_generation=target.generation,
-        **({"_deadline": deadline} if deadline is not None else {}),
-    )
+    else:
+        raw = await async_send_command_with_retry(
+            command,
+            params,
+            instance_id=target.instance,
+            retry_on_reload=False,
+            _expected_generation=target.generation,
+            **({"_deadline": deadline} if deadline is not None else {}),
+        )
+    if observer is not None:
+        observer(raw.model_dump() if isinstance(raw, MCPResponse) else raw)
+    return raw
 
 
 def project_observation(kind: JobKind, job_id: str, response) -> dict:

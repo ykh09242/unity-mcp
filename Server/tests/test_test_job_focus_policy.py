@@ -51,6 +51,218 @@ async def poll(
     return data
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "route",
+    [
+        "cancel_test_job",
+        "get_test_job",
+        "wait",
+        "batch_execute",
+        "clear",
+        "other",
+        "mismatch",
+        "inspection",
+        "background",
+    ],
+)
+async def test_passive_observation_retires_only_the_same_activation(policy, monkeypatch, route):
+    import services.tools.wait_for_operation as wait
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold(**kwargs):
+        started.set()
+        await release.wait()
+
+    policy.side_effect = hold
+    await poll(wait=False)
+    await await_signal(started, "pending activation")
+    retired = policy.await_args.kwargs["retired"]
+    instance = "Other@second" if route == "other" else "hash"
+    command = "cancel_test_job" if route == "cancel_test_job" else "get_test_job"
+    params = {"job_id": "job"}
+    data = snapshot(editor_is_focused=True)
+    if route == "inspection":
+        data = snapshot()
+        data.update(
+            native_control={"released": False},
+            recovery={
+                "source": "tests",
+                "mode": "restart_required",
+                "job_id": "job",
+                "phase": "native_cleanup",
+                "reason": "test_ownership_evidence_lost",
+                "message": "Native recovery evidence.",
+            },
+        )
+        assert mod.native_test_settlement(data).requires_inspection
+    elif route == "background":
+        data = snapshot(run_in_background=True)
+    elif route not in ("wait", "get_test_job"):
+        data.update(status="cancelled", job_id="other" if route == "mismatch" else "job")
+    reply = {"success": True, "data": data}
+    if route == "batch_execute":
+        params = {"commands": [{"tool": command, "params": params}]}
+        reply = {
+            "success": True,
+            "data": {
+                "results": [{"tool": command, "callSucceeded": True, "result": reply}],
+                "outcomes": [{"index": 0}],
+            },
+        }
+        command = route
+    elif route == "clear":
+        command, params, reply = (
+            "run_tests",
+            {"clear_stuck": True},
+            {"success": True, "data": {"cleared": True}},
+        )
+    try:
+        if route == "wait":
+            monkeypatch.setattr(
+                wait, "async_send_command_with_retry", AsyncMock(return_value=reply)
+            )
+            await wait.fetch_status(
+                wait.ObservationTarget(instance, None, "generation", None), "test", "job"
+            )
+        else:
+            await mod.unity_transport.send_with_unity_instance(
+                AsyncMock(return_value=reply), instance, command, params
+            )
+        assert retired.is_set() == (route not in {"other", "mismatch"})
+        assert "focus_nudge_attempts" not in data["progress"]
+        policy.assert_awaited_once()
+    finally:
+        release.set()
+        await drain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["none", "older", "away", "terminal"])
+async def test_focus_loss_during_hold_permanently_revokes_restore(policy, monkeypatch, change):
+    focus = mod.focus_nudge
+    monkeypatch.setattr(mod, "nudge_unity_focus", focus.nudge_unity_focus)
+    monkeypatch.setattr(focus.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(
+        focus, "_get_frontmost_app", lambda: focus._FrontmostAppInfo(name="Other", window_handle=10)
+    )
+    calls = []
+
+    def activate(*args):
+        calls.append(args[0])
+        return True
+
+    monkeypatch.setattr(focus, "_focus_app", activate)
+    holding, release = asyncio.Event(), asyncio.Event()
+    original_sleep = asyncio.sleep
+
+    async def sleep(seconds):
+        if seconds == focus._DEFAULT_FOCUS_DURATION_S:
+            holding.set()
+            await release.wait()
+        else:
+            await original_sleep(0)
+
+    monkeypatch.setattr(focus.asyncio, "sleep", sleep)
+    await poll(wait=False)
+    try:
+        await await_signal(holding, "focus hold")
+        await poll(snapshot(editor_is_focused=True), wait=False, observation_order=10)
+        if change in {"older", "away"}:
+            await poll(snapshot(), wait=False, observation_order=9 if change == "older" else 11)
+            await poll(snapshot(editor_is_focused=True), wait=False, observation_order=12)
+        if change == "terminal":
+            await poll({"status": "succeeded"}, wait=False)
+    finally:
+        release.set()
+        await drain()
+    assert calls[0] == "Unity"
+    assert len(calls) == (1 if change == "away" else 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["focus", "background", "clear", "newer_unfocused"])
+async def test_passive_read_blocks_an_older_first_request(policy, monkeypatch, route):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return {"success": True, "data": snapshot(editor_is_focused=route == "newer_unfocused")}
+
+    monkeypatch.setattr(mod, "get_unity_instance_from_context", AsyncMock(return_value="Game@hash"))
+    monkeypatch.setattr(mod.unity_transport, "send_job_observation", delayed)
+    pending = asyncio.create_task(mod.get_test_job(SimpleNamespace(), "job"))
+    try:
+        await await_signal(started, "first active read")
+        if route == "clear":
+            command, params, data = "run_tests", {"clear_stuck": True}, {"cleared": True}
+        else:
+            command, params, data = (
+                "get_test_job",
+                {"job_id": "job"},
+                snapshot(
+                    editor_is_focused=route == "focus", run_in_background=route == "background"
+                ),
+            )
+        await mod.unity_transport.send_with_unity_instance(
+            AsyncMock(return_value={"success": True, "data": data}), "hash", command, params
+        )
+    finally:
+        release.set()
+        await pending
+        await drain()
+    assert not mod._pending_focus_reads
+    policy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_passive_batch_preserves_member_order_and_ignores_malformed_status(policy):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def hold(**kwargs):
+        started.set()
+        await release.wait()
+
+    policy.side_effect = hold
+    await poll(wait=False)
+    await await_signal(started, "activation")
+    try:
+        for flags in [[False, True], [True, False, True]]:
+            jobs = [dict(snapshot(), status=[]), dict(snapshot(), status={})] + [
+                snapshot(editor_is_focused=flag) for flag in flags
+            ]
+            reply = {
+                "success": True,
+                "data": {
+                    "results": [
+                        {
+                            "tool": "get_test_job",
+                            "result": {"success": True, "data": job},
+                            "callSucceeded": True,
+                        }
+                        for job in jobs
+                    ]
+                },
+            }
+            params = {
+                "commands": [{"tool": "get_test_job", "params": {"job_id": "job"}} for _ in jobs]
+            }
+            assert (
+                await mod.unity_transport.send_with_unity_instance(
+                    AsyncMock(return_value=reply), "hash", "batch_execute", params
+                )
+                == reply
+            )
+            assert policy.await_args.kwargs["retired"].is_set()
+            assert policy.await_args.kwargs["revoke_restore"].is_set() == (len(flags) == 3)
+    finally:
+        release.set()
+        await drain()
+
+
 async def drain():
     if mod._background_tasks:
         await asyncio.gather(*mod._background_tasks, return_exceptions=True)

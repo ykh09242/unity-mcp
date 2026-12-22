@@ -893,6 +893,45 @@ def test_mac_switch_and_restore_target_specific_pids(monkeypatch):
     ],
 )
 def test_mac_lookup_requires_one_complete_project_argument(paths, selected):
+    from unittest.mock import mock_open
+
+    with patch("builtins.open", mock_open(read_data=b'{"process_id":2}')):
+        check_mac_project_argument(paths, selected)
+
+
+@pytest.mark.parametrize(
+    "record,expected",
+    [
+        (b'{"process_id":88}', 88),
+        (b'{"process_id":89}', None),
+        (b"{}", None),
+        (b"{", None),
+        (b'{"process_id":true}', None),
+    ],
+)
+def test_mac_flattened_path_requires_independent_editor_record(record, expected):
+    from unittest.mock import mock_open
+
+    rows = "user 88 /Unity.app/Contents/MacOS/Unity -projectPath /Demo -Preview -logFile file"
+    with (
+        patch("builtins.open", mock_open(read_data=record)),
+        patch(
+            "utils.focus_nudge.subprocess.run",
+            return_value=subprocess.CompletedProcess([], 0, rows),
+        ),
+    ):
+        assert focus_nudge._find_unity_pid_by_project_path("/Demo -Preview") == expected
+    with (
+        patch("builtins.open", mock_open(read_data=b'{"process_id":77}')),
+        patch(
+            "utils.focus_nudge.subprocess.run",
+            return_value=subprocess.CompletedProcess([], 0, rows),
+        ),
+    ):
+        assert focus_nudge._find_unity_pid_by_project_path("/Demo") is None
+
+
+def check_mac_project_argument(paths, selected):
     rows = "\n".join(
         f"user {i} /Unity.app/Contents/MacOS/Unity -projectPath {path} -logFile file"
         for i, path in enumerate(paths, 1)
