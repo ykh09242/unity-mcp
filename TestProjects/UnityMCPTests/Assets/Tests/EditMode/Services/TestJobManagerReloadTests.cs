@@ -894,11 +894,20 @@ namespace MCPForUnityTests.Editor.Services
         [TestCase(true)]
         [TestCase(true, "Failed")]
         [TestCase(true, "Skipped")]
-        public void ResultIdentityFailureKeepsTheAvailableIdentity(bool missingId, string state = "Passed")
+        [TestCase(true, "Passed", true)]
+        [TestCase(false, "Passed", true)]
+        [TestCase(true, "Failed", true)]
+        [TestCase(true, "Skipped", true)]
+        public void ResultIdentityFailureKeepsTheAvailableIdentity(bool missingId, string state = "Passed", bool reload = false)
         {
             var job = AddJob();
             job.TotalTests = 1;
             var runner = RestoreCallbacks();
+            if (reload)
+            {
+                runner = ReloadOwner(runner);
+                job = _jobs[job.JobId];
+            }
             var leaf = new ResultStub("Fixture.Pass", state) { ThrowOnUniqueName = !missingId, ThrowOnId = missingId };
             runner.TestFinished(leaf);
             runner.RunFinished(ResultStub.Suite(leaf));
@@ -966,6 +975,48 @@ namespace MCPForUnityTests.Editor.Services
             _jobs.Clear();
             InvokeManager("TryRestoreFromSessionState");
             CheckResult(_jobs[job.JobId]);
+        }
+
+        [TestCase("Passed")]
+        [TestCase("Inconclusive")]
+        [TestCase("Skipped")]
+        [TestCase("Failed")]
+        public void FinalCountsOverridePassingCallbacksWithoutExtraLeaves(string final)
+        {
+            var job = AddJob();
+            job.TotalTests = 2;
+            var runner = RestoreCallbacks();
+            runner.TestFinished(new ResultStub("A", "Passed"));
+            runner.TestFinished(new ResultStub("B", "Passed"));
+            runner.RunFinished(new ResultStub("Suite", "Passed") { IsSuite = true, SummaryOnlySecond = final });
+            void Check()
+            {
+                var completed = _jobs[job.JobId];
+                var summary = completed.RetainedSummary;
+                Assert.AreEqual(2, summary.Total);
+                Assert.AreEqual(final == "Passed" ? 2 : 1, summary.Passed);
+                Assert.AreEqual(final == "Inconclusive" ? 1 : 0, summary.Inconclusive);
+                Assert.AreEqual(final == "Skipped" ? 1 : 0, summary.Skipped);
+                Assert.AreEqual(final == "Failed" ? 1 : 0, summary.Failed);
+                Assert.AreEqual(
+                    final == "Inconclusive" ? TestJobStatus.Inconclusive
+                        : final == "Failed" ? TestJobStatus.Failed
+                        : TestJobStatus.Succeeded,
+                    completed.Status
+                );
+                var export = JObject.FromObject(
+                    MCPForUnity.Editor.Tools.ExportTestJob.HandleCommand(new JObject { ["job_id"] = job.JobId, ["format"] = "junit" })
+                );
+                Assert.IsTrue((bool)export["success"], export.ToString());
+                var xml = new System.Xml.XmlDocument();
+                xml.LoadXml((string)export["data"]["content"]);
+                var alerts = xml.SelectNodes("//failure|//error|//skipped");
+                Assert.AreEqual(final == "Inconclusive" || final == "Failed" ? 1 : 0, alerts.Count);
+            }
+            Check();
+            _jobs.Clear();
+            InvokeManager("TryRestoreFromSessionState");
+            Check();
         }
 
         [Test]
@@ -2319,20 +2370,25 @@ namespace MCPForUnityTests.Editor.Services
             public string Message { get; }
             public string StackTrace => "Fixture.cs:12";
             public int AssertCount => 1;
+            internal string SummaryOnlySecond { get; set; }
             public int FailCount =>
-                HasChildren ? _children.Sum(c => c.FailCount)
+                SummaryOnlySecond == "Failed" ? 1
+                : HasChildren ? _children.Sum(c => c.FailCount)
                 : ResultState == "Failed" ? 1
                 : 0;
             public int PassCount =>
-                HasChildren ? _children.Sum(c => c.PassCount)
+                SummaryOnlySecond == "Passed" ? 2
+                : HasChildren ? _children.Sum(c => c.PassCount)
                 : ResultState == "Passed" ? 1
                 : 0;
             public int SkipCount =>
-                HasChildren ? _children.Sum(c => c.SkipCount)
+                SummaryOnlySecond == "Skipped" ? 1
+                : HasChildren ? _children.Sum(c => c.SkipCount)
                 : ResultState == "Skipped" ? 1
                 : 0;
             public int InconclusiveCount =>
-                HasChildren ? _children.Sum(c => c.InconclusiveCount)
+                SummaryOnlySecond == "Inconclusive" ? 1
+                : HasChildren ? _children.Sum(c => c.InconclusiveCount)
                 : ResultState == "Inconclusive" ? 1
                 : 0;
             public bool HasChildren => _children.Length > 0;

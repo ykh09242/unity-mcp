@@ -1339,7 +1339,16 @@ namespace MCPForUnity.Editor.Services
                             int total = Math.Max(rows.Count, Math.Max(resultPayload.Total, previous?.Total ?? 0));
                             var (passed, failed, skipped, inconclusive) = CountOutcomes(rows);
                             int unrepresented = total - passed - failed - skipped - inconclusive;
-                            if (unrepresented > 0 || (previous?.Total ?? 0) > priorRows.Count || resultPayload.Total > incomingRows.Count)
+                            // A childless final suite can reuse the live callbacks while
+                            // reporting a new outcome. Equal row counts do not prove agreement.
+                            if (
+                                unrepresented > 0
+                                || (previous?.Total ?? 0) > priorRows.Count
+                                || resultPayload.Total > incomingRows.Count
+                                || Math.Max(resultPayload.Failed, previous?.Failed ?? 0) > failed
+                                || Math.Max(resultPayload.Inconclusive, previous?.Inconclusive ?? 0) > inconclusive
+                                || Math.Max(resultPayload.Skipped, previous?.Skipped ?? 0) > skipped
+                            )
                             {
                                 // Count only the portion of each summary that has no matching detail in its own callback.
                                 // Merged rows already account for replayed leaves, even when the replay changed outcomes.
@@ -2043,7 +2052,6 @@ namespace MCPForUnity.Editor.Services
             count > 0
             && count <= 10000
             && Jobs.TryGetValue(jobId, out var job)
-            && job.ReloadGeneration == 0
             && job.CompletedTests == count
             && job.TotalTests.GetValueOrDefault(count) == count
             && job.Result == null
@@ -2053,9 +2061,10 @@ namespace MCPForUnity.Editor.Services
             && job.Control?.Requested != true
             && job.OmittedFailurePreviews == 0;
 
-        internal static TestRunResult SnapshotResultsForCapture(string jobId)
+        internal static TestRunResult SnapshotResultsForCapture(string jobId, bool includeLive = true)
         {
-            TestRunnerService.CheckpointObservedResults(jobId);
+            if (includeLive)
+                TestRunnerService.CheckpointObservedResults(jobId);
             if (jobId == null || !Jobs.TryGetValue(jobId, out var job))
                 return null;
             try

@@ -630,6 +630,14 @@ namespace MCPForUnity.Editor.Services
             // Decide before writing the incoming artifact. Publishing a checkpoint
             // afterwards could collect a generation that is not yet referenced.
             bool defer = IsTrackingCurrentJob && TestJobManager.CanCaptureOnce(_trackedJobId, _leafResults.Count);
+            if (!defer && IsTrackingCurrentJob && _leafResults.Count is > 0 and <= 10000 && TestJobManager.ReloadGenerationForCapture(_trackedJobId) > 0)
+            {
+                // Retain prior domains before a save can collect their shards. Only
+                // checkpoint this domain if its live callbacks differ from the final
+                // tree. The very same ID-less adaptor cannot be merged after capture.
+                previous = TestJobManager.SnapshotResultsForCapture(_trackedJobId, includeLive: false);
+                defer = true;
+            }
             if (!defer)
                 PrepareCheckpoint();
             var payload =
