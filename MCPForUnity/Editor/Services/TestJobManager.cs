@@ -51,6 +51,8 @@ namespace MCPForUnity.Editor.Services
                     // ends with the callbacks, even if cancellation is pending.
                     ResumedIds = null;
                     ResumedCount = null;
+                    if ((string)RunAdmission?["phase"] == "queued")
+                        RunAdmission = null;
                 }
             }
         }
@@ -277,6 +279,9 @@ namespace MCPForUnity.Editor.Services
             public int version { get; set; } = 2;
             public string current_job_id { get; set; }
             public List<PersistedJob> jobs { get; set; }
+
+            [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+            public JObject queued_filters { get; set; }
         }
 
         private sealed class PersistedJob
@@ -404,9 +409,37 @@ namespace MCPForUnity.Editor.Services
             return supportedDuration && Field("resultState")?.Type == JTokenType.String && Encoding.UTF8.GetByteCount((string)Field("resultState")) <= 256;
         }
 
+        // Keep the historical row and history limits. Only one active, uninvoked
+        // job may attach a larger selection to the same atomic SessionState value.
+        private const int RowBytes = 4096;
+        private const int HistoryBytes = 48 * 1024;
+        private const int SelectionBytes = 1024 * 1024;
+        private const int SelectionCount = 16384;
+        private static readonly string[] SelectorFields = { "TestNames", "GroupNames", "CategoryNames", "AssemblyNames" };
+
+        private static string SelectionDigest(string id, string mode, JObject filters, out int size)
+        {
+            int count = 0;
+            foreach (string field in SelectorFields)
+            {
+                if (filters[field] is not JArray names)
+                    continue;
+                count += names.Count;
+                if (count > SelectionCount || names.Any(name => name.Type != JTokenType.String || Encoding.UTF8.GetByteCount((string)name) > RowBytes))
+                    throw new InvalidDataException("Test selection exceeds its limits.");
+            }
+            string json = filters.ToString(Formatting.None);
+            size = Encoding.UTF8.GetByteCount(json);
+            if (count == 0 || size > SelectionBytes)
+                throw new InvalidDataException("Test selection exceeds its byte limit.");
+            using var hash = System.Security.Cryptography.SHA256.Create();
+            return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(id + "\n" + mode + "\n" + json)));
+        }
+
         private static PersistedState ReadHistory(string json)
         {
-            if (Encoding.UTF8.GetByteCount(json) > 48 * 1024)
+            int historySize = Encoding.UTF8.GetByteCount(json);
+            if (historySize > HistoryBytes + SelectionBytes)
                 throw new InvalidDataException("history byte limit");
             using var reader = new JsonTextReader(new StringReader(json)) { MaxDepth = 32, DateParseHandling = DateParseHandling.None };
             var envelope = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
@@ -419,6 +452,10 @@ namespace MCPForUnity.Editor.Services
                 current_job_id = envelope["current_job_id"]?.Type == JTokenType.String ? (string)envelope["current_job_id"] : null,
                 jobs = new List<PersistedJob>(),
             };
+            var payload = envelope["queued_filters"];
+            var selection = payload as JObject;
+            if (historySize > HistoryBytes && (payload == null || historySize > HistoryBytes + Encoding.UTF8.GetByteCount(payload.ToString(Formatting.None))))
+                throw new InvalidDataException("history byte limit");
             foreach (var token in rows)
             {
                 if (token is not JObject source)
@@ -464,7 +501,18 @@ namespace MCPForUnity.Editor.Services
                         row["native_control"] = NativeTestRunControl.CorruptState(id);
                         corrupt = true;
                     }
-                    if (row["run_admission"] != null && row["run_admission"].Type != JTokenType.Null && !ValidRunAdmission(row["run_admission"]))
+                    var phase = (row["run_admission"] as JObject)?["phase"];
+                    bool linked =
+                        phase?.Type == JTokenType.String
+                        && (string)phase == "queued_selection"
+                        && ((JObject)row["run_admission"]).Count == 2
+                        && row["run_admission"]["digest"]?.Type == JTokenType.String
+                        && ((string)row["run_admission"]["digest"]).Length == 44;
+                    bool conflicts = id == state.current_job_id && envelope.ContainsKey("queued_filters") && !linked;
+                    if (
+                        conflicts
+                        || (!linked && row["run_admission"] != null && row["run_admission"].Type != JTokenType.Null && !ValidRunAdmission(row["run_admission"]))
+                    )
                     {
                         // An invalid admission record can never authorize a replay.
                         row["run_admission"] = new JObject { ["phase"] = "invalid" };
@@ -481,7 +529,7 @@ namespace MCPForUnity.Editor.Services
                         // Earlier versions persisted transient read errors. The stored descriptor
                         // is checked anew on every page, summary and export.
                         row["result_availability"] = "available";
-                    if (Encoding.UTF8.GetByteCount(row.ToString(Formatting.None)) > 4096)
+                    if (Encoding.UTF8.GetByteCount(row.ToString(Formatting.None)) > RowBytes)
                     {
                         row["artifact"] = null;
                         row["failures_so_far"] = new JArray();
@@ -490,9 +538,33 @@ namespace MCPForUnity.Editor.Services
                         row["last_finished_test_full_name"] = null;
                         row["result_availability"] = "corrupt";
                     }
-                    if (Encoding.UTF8.GetByteCount(row.ToString(Formatting.None)) > 4096)
+                    if (Encoding.UTF8.GetByteCount(row.ToString(Formatting.None)) > RowBytes)
                         continue;
-                    state.jobs.Add(row.ToObject<PersistedJob>());
+                    var job = row.ToObject<PersistedJob>();
+                    if (linked)
+                    {
+                        // Missing or changed lists must not become an unfiltered run.
+                        var link = job.run_admission;
+                        job.run_admission = new JObject { ["phase"] = "invalid" };
+                        if (!corrupt && id == state.current_job_id && status == "running" && selection != null)
+                        {
+                            try
+                            {
+                                if ((string)link["digest"] == SelectionDigest(id, job.mode, selection, out _))
+                                {
+                                    envelope["queued_filters"] = null;
+                                    var restored = new JObject { ["phase"] = "queued", ["filters"] = selection };
+                                    if (ValidRunAdmission(restored))
+                                        job.run_admission = restored;
+                                }
+                            }
+                            catch (InvalidDataException) { }
+                            selection = null;
+                        }
+                        if ((string)job.run_admission["phase"] != "queued")
+                            job.result_availability = "corrupt";
+                    }
+                    state.jobs.Add(job);
                 }
                 catch (Exception error)
                     when (error is JsonException || error is ArgumentException || error is OverflowException || error is InvalidCastException) { }
@@ -597,9 +669,9 @@ namespace MCPForUnity.Editor.Services
 
         private static string Preview(string text) => text == null ? null : TestJobResultStore.BoundedText(text, 256, out _);
 
-        private static bool PersistToSessionState(bool force = false) => PersistToSessionStateCore(force, validateOnly: false);
+        private static bool PersistToSessionState(bool force = false) => PersistToSessionStateCore(force, null);
 
-        private static bool PersistToSessionStateCore(bool force, bool validateOnly)
+        private static bool PersistToSessionStateCore(bool force, Func<bool> beforeWrite)
         {
             OperationActivity.Invalidate();
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -613,6 +685,7 @@ namespace MCPForUnity.Editor.Services
             try
             {
                 PersistedState snapshot;
+                int selectionSize = 0;
                 HashSet<string> expiredIds;
                 lock (LockObj)
                 {
@@ -662,31 +735,50 @@ namespace MCPForUnity.Editor.Services
                         })
                         .ToList();
 
+                    snapshot = new PersistedState { current_job_id = _currentJobId, jobs = jobs };
                     foreach (var persisted in jobs)
                     {
-                        while (Encoding.UTF8.GetByteCount(JsonConvert.SerializeObject(persisted)) > 4096 && persisted.failures_so_far.Count > 0)
+                        int Size() => Encoding.UTF8.GetByteCount(JsonConvert.SerializeObject(persisted));
+                        int size = Size();
+                        if (size <= RowBytes)
+                            continue;
+                        if (
+                            persisted.job_id == _currentJobId
+                            && (string)persisted.run_admission?["phase"] == "queued"
+                            && persisted.run_admission["filters"] is JObject filters
+                        )
+                        {
+                            snapshot.queued_filters = filters;
+                            persisted.run_admission = new JObject
+                            {
+                                ["phase"] = "queued_selection",
+                                ["digest"] = SelectionDigest(persisted.job_id, persisted.mode, filters, out selectionSize),
+                            };
+                            size = Size();
+                        }
+                        while (size > RowBytes && persisted.failures_so_far.Count > 0)
                         {
                             persisted.failures_so_far.RemoveAt(persisted.failures_so_far.Count - 1);
                             if (persisted.omitted_failure_previews < int.MaxValue)
                                 persisted.omitted_failure_previews++;
+                            size = Size();
                         }
-                        if (Encoding.UTF8.GetByteCount(JsonConvert.SerializeObject(persisted)) > 4096)
+                        if (size > RowBytes)
                         {
                             persisted.current_test_full_name = null;
                             persisted.last_finished_test_full_name = null;
                             persisted.error = null;
+                            if (Size() > RowBytes)
+                                throw new InvalidDataException("Test job row exceeds its byte limit.");
                         }
                     }
-                    if (jobs.Any(row => Encoding.UTF8.GetByteCount(JsonConvert.SerializeObject(row)) > 4096))
-                        throw new InvalidDataException("Test job row exceeds its byte limit.");
-                    snapshot = new PersistedState { current_job_id = _currentJobId, jobs = jobs };
                 }
 
                 string encoded = JsonConvert.SerializeObject(snapshot);
-                if (Encoding.UTF8.GetByteCount(encoded) > 48 * 1024)
+                if (Encoding.UTF8.GetByteCount(encoded) > HistoryBytes + selectionSize)
                     throw new InvalidDataException("Test job metadata exceeds its byte limit.");
-                if (validateOnly)
-                    return true;
+                if (beforeWrite != null && !beforeWrite())
+                    return false;
                 string current = snapshot.current_job_id ?? string.Empty;
                 SessionState.SetString(SessionKeyCurrentJobId, current);
                 // Record a conservative floor before dropping any owned receipt, including across reload.
@@ -981,7 +1073,29 @@ namespace MCPForUnity.Editor.Services
                 throw new ArgumentException("runTimeoutMs must be 1..86400000 when supplied.");
             if (runTimeoutMs > 0 && !NativeTestRunControl.Available)
                 throw new NotSupportedException("unsupported_native_test_control");
+            // Cap allocation before materializing the JSON request and its identity.
+            if (filterOptions != null)
+            {
+                int count = 0;
+                long bytes = 0;
+                foreach (var names in new[] { filterOptions.TestNames, filterOptions.GroupNames, filterOptions.CategoryNames, filterOptions.AssemblyNames })
+                {
+                    if (names == null)
+                        continue;
+                    if (names.Length > SelectionCount - count)
+                        throw new InvalidOperationException("Test job admission exceeds bounded metadata limits.");
+                    count += names.Length;
+                    foreach (string name in names)
+                    {
+                        int size = name == null ? 0 : Encoding.UTF8.GetByteCount(name);
+                        bytes += size;
+                        if (size > RowBytes || bytes > SelectionBytes)
+                            throw new InvalidOperationException("Test job admission exceeds bounded metadata limits.");
+                    }
+                }
+            }
             string digest = null;
+            JToken frozenFilters = filterOptions == null ? JValue.CreateNull() : JObject.FromObject(filterOptions);
             if (requestedId != null)
             {
                 if (
@@ -993,13 +1107,15 @@ namespace MCPForUnity.Editor.Services
                 var identity = new JObject
                 {
                     ["mode"] = mode.ToString(),
-                    ["filters"] = filterOptions == null ? JValue.CreateNull() : JObject.FromObject(filterOptions),
+                    ["filters"] = frozenFilters,
                     ["init"] = Math.Min(Math.Max(initTimeoutMs, 0), MaxInitializationTimeoutMs),
                     ["timeout"] = runTimeoutMs,
                     ["console"] = consoleWindowId,
                 };
                 using var hasher = System.Security.Cryptography.SHA256.Create();
                 digest = Convert.ToBase64String(hasher.ComputeHash(Encoding.UTF8.GetBytes(identity.ToString(Formatting.None))));
+                // Detach the immutable snapshot so admission need not clone the entire list.
+                identity["filters"] = null;
                 if (Jobs.TryGetValue(requestedId, out var retained))
                 {
                     if (retained.RequestDigest != digest)
@@ -1045,11 +1161,7 @@ namespace MCPForUnity.Editor.Services
                 Error = null,
                 Result = null,
                 InitTimeoutMs = initTimeoutMs,
-                RunAdmission = new JObject
-                {
-                    ["phase"] = "queued",
-                    ["filters"] = filterOptions == null ? JValue.CreateNull() : JObject.FromObject(filterOptions),
-                },
+                RunAdmission = new JObject { ["phase"] = "queued", ["filters"] = frozenFilters },
             };
 
             var runner = MCPServiceLocator.Tests;
@@ -1081,22 +1193,22 @@ namespace MCPForUnity.Editor.Services
             }
             // A deterministic serialization or size rejection has not made the
             // initial admission uncertain, so it must not leave the write marker set.
-            if (!PersistToSessionStateCore(force: true, validateOnly: true))
+            bool validated = false;
+            bool published = PersistToSessionStateCore(true, () =>
+            {
+                validated = true;
+                return BeginAdmissionWrite(jobId, false);
+            });
+            if (!published || !FinishAdmissionWrite())
             {
                 job.Control?.Dispose();
                 Jobs.Remove(jobId);
                 _currentJobId = null;
-                admission = TestJobAdmission.NotCreated;
-                throw new InvalidOperationException("Test job admission exceeds bounded metadata limits.");
-            }
-            if (!PersistAdmissionTransition(jobId))
-            {
-                job.Control?.Dispose();
-                Jobs.Remove(jobId);
-                _currentJobId = null;
-                if (PersistAdmissionTransition(jobId, retryUninvokedWrite: true))
+                if (!validated || PersistAdmissionTransition(jobId, retryUninvokedWrite: true))
                     admission = TestJobAdmission.NotCreated;
-                throw new InvalidOperationException("Test job admission could not be persisted.");
+                throw new InvalidOperationException(
+                    validated ? "Test job admission could not be persisted." : "Test job admission exceeds bounded metadata limits."
+                );
             }
             if (job.Control != null)
                 BindControl(job);
@@ -1125,16 +1237,31 @@ namespace MCPForUnity.Editor.Services
 
         private static bool PersistAdmissionTransition(string id, bool retryUninvokedWrite = false)
         {
-            // If the snapshot write fails after the marker, a later domain cannot
-            // interpret an older queued snapshot as permission to run.
+            // Unlike initial admission, transitions must fence the old queued
+            // entry even if encoding its replacement fails.
+            return BeginAdmissionWrite(id, retryUninvokedWrite) && PersistToSessionState(force: true) && FinishAdmissionWrite();
+        }
+
+        private static bool BeginAdmissionWrite(string id, bool retryUninvokedWrite)
+        {
             try
             {
                 string pending = SessionState.GetString(SessionKeyAdmissionWrite, "");
                 if (pending != "" && (!retryUninvokedWrite || pending != id))
                     return false;
                 SessionState.SetString(SessionKeyAdmissionWrite, id);
-                if (SessionState.GetString(SessionKeyAdmissionWrite, "") != id || !PersistToSessionState(force: true))
-                    return false;
+                return SessionState.GetString(SessionKeyAdmissionWrite, "") == id;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static bool FinishAdmissionWrite()
+        {
+            try
+            {
                 SessionState.SetString(SessionKeyAdmissionWrite, "");
                 return SessionState.GetString(SessionKeyAdmissionWrite, "") == "";
             }
@@ -1185,7 +1312,7 @@ namespace MCPForUnity.Editor.Services
                 if ((bool)options["RequireSourceFreshness"] ? !validSource : source?.Type != JTokenType.Null && !validSource)
                     return false;
             }
-            foreach (string key in new[] { "TestNames", "GroupNames", "CategoryNames", "AssemblyNames" })
+            foreach (string key in SelectorFields)
             {
                 var value = options[key];
                 if (value?.Type == JTokenType.Null)

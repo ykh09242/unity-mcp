@@ -577,6 +577,7 @@ namespace MCPForUnityTests.Editor.Services
         [TestCase("legacy")]
         [TestCase("executing")]
         [TestCase("invalid")]
+        [TestCase("array")]
         public void ControlLessOldRunRetainsOwnershipAcrossReloadUntilItsTerminalCallback(string admission)
         {
             var job = AddJob();
@@ -586,10 +587,10 @@ namespace MCPForUnityTests.Editor.Services
             if (admission != "legacy")
                 job.RunAdmission = new JObject { ["phase"] = "executing", ["filters"] = JValue.CreateNull() };
             InvokeManager("PersistToSessionState", true);
-            if (admission == "invalid")
+            if (admission == "invalid" || admission == "array")
             {
                 var history = JObject.Parse(SessionState.GetString(JobsKey, ""));
-                history["jobs"][0]["run_admission"] = new JObject { ["phase"] = "unrecognized" };
+                history["jobs"][0]["run_admission"] = new JObject { ["phase"] = admission == "array" ? new JArray() : new JValue("unrecognized") };
                 SessionState.SetString(JobsKey, history.ToString());
             }
             _jobs.Clear();

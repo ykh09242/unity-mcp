@@ -1094,6 +1094,111 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void BulkSelectionRejectsUnboundedOrOversizedEntriesBeforeAdmission()
+        {
+            foreach (
+                string[] names in new[]
+                {
+                    Enumerable.Repeat("X", 16385).ToArray(),
+                    Enumerable.Repeat(new string('x', 4096), 256).ToArray(),
+                    new[] { "Valid", new string('x', 4097) },
+                }
+            )
+            {
+                var failure = Assert.Throws<InvalidOperationException>(() =>
+                    TestJobManager.StartJob(TestMode.EditMode, new TestFilterOptions { TestNames = names })
+                );
+                StringAssert.Contains("bounded metadata", failure.Message);
+                Assert.IsNull(TestJobManager.CurrentJobId);
+                Assert.IsFalse(TestJobManager.NativeAdmissionBlocked);
+                Assert.IsEmpty(SessionState.GetString("MCPForUnity.TestAdmissionWriteV1", ""));
+            }
+        }
+
+        [TestCase("missing")]
+        [TestCase("changed")]
+        [TestCase("otherMode")]
+        [TestCase("invalid")]
+        [TestCase("oversizedArray")]
+        [TestCase("digestObject")]
+        [TestCase("inline")]
+        public void BrokenQueuedSelectionNeverRunsEveryTest(string kind)
+        {
+            var gate = (SemaphoreSlim)typeof(TestRunnerService).GetField("_operationLock", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(_service);
+            gate.Wait();
+            string id = TestJobManager.StartJob(
+                TestMode.EditMode,
+                new TestFilterOptions { CategoryNames = Enumerable.Range(0, 1500).Select(i => "Category" + i).ToArray() }
+            );
+            InvokeJobManager("BeforeAssemblyReload");
+            const string history = "MCPForUnity.TestJobsV1";
+            var state = JObject.Parse(SessionState.GetString(history, ""));
+            var row = state["jobs"].Single(item => (string)item["job_id"] == id);
+            Assert.AreEqual("queued_selection", (string)row["run_admission"]["phase"]);
+            Assert.LessOrEqual(System.Text.Encoding.UTF8.GetByteCount(row.ToString(Newtonsoft.Json.Formatting.None)), 4096);
+            if (kind == "missing")
+                state.Remove("queued_filters");
+            else if (kind == "oversizedArray")
+            {
+                state["queued_filters"] = new JArray(new string('x', 65536));
+                var completed = (JObject)row.DeepClone();
+                completed["job_id"] = "older";
+                completed["status"] = "succeeded";
+                completed["run_admission"] = null;
+                ((JArray)state["jobs"]).Add(completed);
+            }
+            else if (kind == "changed")
+                state["queued_filters"]["CategoryNames"][0] = "Other";
+            else if (kind == "digestObject")
+                row["run_admission"]["digest"] = new JObject { ["bad"] = new string('x', 4096) };
+            else if (kind == "inline")
+                row["run_admission"] = new JObject { ["phase"] = "queued", ["filters"] = JValue.CreateNull() };
+            else if (kind == "otherMode")
+                row["mode"] = "PlayMode";
+            else
+                state["queued_filters"]["CategoryNames"] = new JArray();
+            SessionState.SetString(history, state.ToString(Newtonsoft.Json.Formatting.None));
+            Jobs.Clear();
+            SetCurrent(null);
+            _service.Dispose();
+            InvokeJobManager("TryRestoreFromSessionState");
+            _service = new TestRunnerService();
+            _api = (TestRunnerApi)typeof(TestRunnerService).GetField("_testRunnerApi", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(_service);
+            MCPServiceLocator.Register<ITestRunnerService>(_service);
+            int calls = 0;
+            SetSchedule(_ =>
+            {
+                calls++;
+                return "unexpected";
+            });
+            InvokeJobManager("ResumeQueuedJobsAfterReload");
+            Assert.Zero(calls);
+            Assert.AreEqual(id, TestJobManager.CurrentJobId);
+            if (kind == "oversizedArray")
+                Assert.AreEqual(TestJobStatus.Succeeded, Jobs["older"].Status);
+            Assert.AreEqual("invalid", (string)Jobs[id].RunAdmission["phase"]);
+            Assert.AreEqual("corrupt", Jobs[id].ResultAvailability);
+        }
+
+        [Test]
+        public async Task CancelledBulkSelectionReleasesFiltersAndDoesNotBlockNextRun()
+        {
+            var gate = (SemaphoreSlim)typeof(TestRunnerService).GetField("_operationLock", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(_service);
+            gate.Wait();
+            string id = TestJobManager.StartJob(
+                TestMode.EditMode,
+                new TestFilterOptions { AssemblyNames = Enumerable.Range(0, 4096).Select(i => "Selected.Assembly." + i).ToArray() }
+            );
+            var queued = JObject.Parse(SessionState.GetString("MCPForUnity.TestJobsV1", ""));
+            Assert.AreEqual(4096, queued["queued_filters"]["AssemblyNames"].Count());
+            TestJobManager.CancelJob(id);
+            await ExpectFailure(_runner.LastRun, "cancelled before native execution");
+            Assert.IsNull(Jobs[id].RunAdmission);
+            Assert.IsNull(JObject.Parse(SessionState.GetString("MCPForUnity.TestJobsV1", ""))["queued_filters"]);
+            Assert.IsNotEmpty(TestJobManager.StartJob(TestMode.EditMode, new TestFilterOptions { TestNames = new[] { "Suite.Valid" } }));
+        }
+
+        [Test]
         public async Task OrdinaryAdmissionBudgetsNativeControlWithFiltersBeforeDispatch()
         {
             var gate = (SemaphoreSlim)typeof(TestRunnerService).GetField("_operationLock", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(_service);
@@ -1132,20 +1237,16 @@ namespace MCPForUnityTests.Editor.Services
                 SetSchedule(settings =>
                 {
                     dispatches++;
-                    CollectionAssert.AreEqual(new[] { "Suite.Valid" }, settings.filters.Single().testNames);
+                    CollectionAssert.AreEqual(options.TestNames, settings.filters.Single().testNames);
                     running = true;
                     scheduled.TrySetResult(true);
                     return guid;
                 });
-                var failure = Assert.Throws<InvalidOperationException>(() => TestJobManager.StartJob(TestMode.EditMode, options));
-                StringAssert.Contains("bounded metadata", failure.Message);
-                Assert.IsNull(TestJobManager.CurrentJobId);
-                Assert.IsFalse(TestJobManager.NativeAdmissionBlocked);
-                Assert.IsEmpty(SessionState.GetString("MCPForUnity.TestAdmissionWriteV1", ""));
-                Assert.Zero(dispatches);
-                string next = TestJobManager.StartJob(TestMode.EditMode, new TestFilterOptions { TestNames = new[] { "Suite.Valid" } });
+                // The old row-only limit rejected the identical list when native control was present.
+                string next = TestJobManager.StartJob(TestMode.EditMode, options);
                 await Task.WhenAny(scheduled.Task, Task.Delay(TimeSpan.FromSeconds(TestUtilities.TaskWaitSeconds)));
-                Assert.IsTrue(scheduled.Task.IsCompleted, Jobs[next].Error ?? "The follow-up did not reach the native scheduler.");
+                Assert.IsTrue(scheduled.Task.IsCompleted, Jobs[next].Error ?? "The bounded selection did not reach the native scheduler.");
+                Assert.IsNull(JObject.Parse(SessionState.GetString("MCPForUnity.TestJobsV1", ""))["queued_filters"]);
                 Assert.AreEqual(1, dispatches);
                 _service.RunFinished(null);
                 Assert.AreEqual(TestJobStatus.Succeeded, Jobs[next].Status);

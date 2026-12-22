@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
 using MCPForUnity.Editor.Services;
@@ -190,7 +191,10 @@ namespace MCPForUnityTests.Editor.Services
             JObject.FromObject(
                 new TestFilterOptions
                 {
-                    TestNames = new[] { "OwnedProbe.NeverActuallyExecuted" },
+                    TestNames =
+                        SessionState.GetString(Prefix + "scenario", "") == "normal"
+                            ? Enumerable.Range(0, 2048).Select(i => $"OwnedProbe.NeverActuallyExecuted({i})").ToArray()
+                            : new[] { "OwnedProbe.NeverActuallyExecuted" },
                     GroupNames = new[] { "OwnedProbe.*" },
                     CategoryNames = new[] { "OwnedReload" },
                     AssemblyNames = new[] { "OwnedProbeAssembly" },

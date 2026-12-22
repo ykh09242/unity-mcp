@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
@@ -58,8 +59,11 @@ namespace MCPForUnityTests.Editor.Tools
             SessionState.SetString("MCPForUnity.CurrentTestJobIdV1", originalCurrentSession);
         }
 
-        [Test]
-        public void OwnedStartReplaysAcrossRestoreAndRefusesConflictingForeignAndEvictedIds()
+        [TestCase(1, false)]
+        [TestCase(9, false)]
+        [TestCase(2048, false)]
+        [TestCase(1, true)]
+        public void OwnedStartReplaysAcrossRestoreAndRefusesConflictingForeignAndEvictedIds(int count, bool longName)
         {
             const string floorKey = "MCPForUnity.TestJobRetiredThroughV1";
             string oldFloor = SessionState.GetString(floorKey, "0");
@@ -73,20 +77,27 @@ namespace MCPForUnityTests.Editor.Tools
                 ["job_id"] = id,
                 ["job_session"] = CompilationJobTracker.Ledger.SessionId,
             };
+            string first = longName ? new string('s', 3500) : "First";
             var request = new JObject
             {
                 ["source_token"] = new string('a', 64),
                 ["mode"] = options,
-                ["testNames"] = "First",
+                ["testNames"] =
+                    count == 1
+                        ? new JValue(first)
+                        : new JArray(
+                            Enumerable.Range(0, count).Select(i => count == 9 ? new string((char)('a' + i), 500) : "Selected.Long.Name.For.Queued.Test" + i)
+                        ),
             };
             try
             {
                 SessionState.SetString(floorKey, "0");
                 Assert.AreEqual(id, (string)Start(request)["data"]["job_id"]);
                 Assert.AreEqual(id, (string)Start(request)["data"]["job_id"]);
+                var original = request["testNames"];
                 request["testNames"] = new JArray("Second");
                 StringAssert.Contains("test_request_conflict", Start(request).ToString());
-                request["testNames"] = new JArray("First");
+                request["testNames"] = count == 1 ? new JArray(first) : original;
                 options["job_id"] = Allocate(now + 1);
                 StringAssert.Contains("tests_running", Start(request).ToString());
                 options["job_id"] = id;
@@ -96,6 +107,8 @@ namespace MCPForUnityTests.Editor.Tools
                 typeof(TestJobManager).GetMethod("TryRestoreFromSessionState", StaticPrivate).Invoke(null, null);
                 Assert.AreEqual(id, (string)Start(request)["data"]["job_id"]);
                 Assert.AreEqual(1, service.Calls);
+                Assert.AreEqual(count, Jobs[id].RunAdmission["filters"]["TestNames"].Count());
+                Assert.AreEqual(new string('a', 64), (string)Jobs[id].RunAdmission["filters"]["SourceToken"]);
 
                 Jobs[id].Status = TestJobStatus.Succeeded;
                 Jobs[id].LastUpdateUnixMs = 1;
@@ -348,10 +361,8 @@ namespace MCPForUnityTests.Editor.Tools
                     SessionState.SetString(marker, "previous-write-outcome-unknown");
                 else
                 {
-                    var names = new JArray();
-                    for (int i = 0; i < 9; i++)
-                        names.Add(new string((char)('a' + i), 500));
-                    request["testNames"] = names;
+                    // The former 9 x 500-byte list now fits the queued selection budget.
+                    request["testNames"] = new JArray("Other", new string('x', 4097));
                 }
                 var reply = JObject.FromObject(MCPForUnity.Editor.Tools.RunTests.HandleCommand(request).GetAwaiter().GetResult());
                 Assert.AreEqual(false, (bool?)reply["success"]);
