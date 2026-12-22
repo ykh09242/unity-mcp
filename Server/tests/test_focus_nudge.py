@@ -189,21 +189,23 @@ class TestNudgeUnityFocus:
 
     @pytest.mark.asyncio
     async def test_rate_limited_by_backoff(self):
-        import utils.focus_nudge as fn
-        from utils.focus_nudge import _FrontmostAppInfo
-
-        # Simulate a very recent nudge
-        fn._last_nudge_time = time.monotonic()
-        fn._consecutive_nudges = 0
+        focus_nudge._last_nudge_time = 100.0
         with (
             patch("utils.focus_nudge._is_available", return_value=True),
-            patch(
-                "utils.focus_nudge._get_frontmost_app",
-                return_value=_FrontmostAppInfo(name="Terminal"),
-            ),
+            patch("utils.focus_nudge._BASE_NUDGE_INTERVAL_S", 1.0),
+            patch("utils.focus_nudge.time") as clock,
+            patch("utils.focus_nudge._get_frontmost_app", return_value=None) as lookup,
+            patch("utils.focus_nudge._focus_app") as activate,
         ):
-            result = await nudge_unity_focus(force=False)
-            assert result is False
+            clock.monotonic.return_value = 100.5
+            assert not await nudge_unity_focus(force=False)
+            lookup.assert_not_called()
+
+            # At the boundary the same request may reach the simulated desktop.
+            clock.monotonic.return_value = 101.0
+            assert not await nudge_unity_focus(force=False)
+            lookup.assert_called_once()
+            activate.assert_not_called()
 
 
 @pytest.mark.parametrize("value", [None, "", "0", "false", "off", "invalid"])
@@ -519,7 +521,7 @@ async def test_overlapping_nudge_does_not_capture_or_restore_unity_as_original(o
     ):
         first = asyncio.create_task(nudge_unity_focus(force=True, unity_project_path=r"C:\Project"))
         try:
-            await await_signal(first_wait_started, "first_wait_started")
+            await await_signal(first_wait_started, "first_wait_started", producers=(first,))
             assert not await nudge_unity_focus(force=True, unity_project_path=other_project)
             capture.assert_called_once()
             assert focus.call_count == 1

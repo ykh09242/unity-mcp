@@ -80,7 +80,7 @@ async def test_passive_observation_retires_only_the_same_activation(policy, monk
 
     policy.side_effect = hold
     await poll(wait=False)
-    await await_signal(started, "pending activation")
+    await await_activation(started, "pending activation")
     retired = policy.await_args.kwargs["retired"]
     instance = "Other@second" if route == "other" else "hash"
     command = "cancel_test_job" if route == "cancel_test_job" else "get_test_job"
@@ -143,6 +143,18 @@ async def test_passive_observation_retires_only_the_same_activation(policy, monk
         await drain()
 
 
+@pytest.fixture
+def available_desktop(policy, monkeypatch):
+    """Run the real activation logic with desktop availability independent of PATH."""
+    focus = mod.focus_nudge
+    monkeypatch.setattr(mod, "nudge_unity_focus", focus.nudge_unity_focus)
+    monkeypatch.setattr(focus, "_is_available", lambda: True)
+    monkeypatch.setattr(focus, "_nudge_in_flight", False)
+    for name in ("_last_nudge_time", "_consecutive_nudges", "_last_progress_time"):
+        monkeypatch.setattr(focus, name, 0)
+    return focus
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "change",
@@ -164,10 +176,13 @@ async def test_passive_observation_retires_only_the_same_activation(policy, monk
         "passive",
     ],
 )
-async def test_focus_loss_during_hold_permanently_revokes_restore(policy, monkeypatch, change):
-    focus = mod.focus_nudge
-    monkeypatch.setattr(mod, "nudge_unity_focus", focus.nudge_unity_focus)
-    monkeypatch.setattr(focus.platform, "system", lambda: "Windows")
+async def test_focus_loss_during_hold_permanently_revokes_restore(
+    available_desktop, monkeypatch, change
+):
+    focus = available_desktop
+    monkeypatch.setattr(focus, "platform", SimpleNamespace(system=lambda: "Windows"))
+    # Keep the hold distinct from the 0.5 s activation delay on any host.
+    monkeypatch.setattr(focus, "_DEFAULT_FOCUS_DURATION_S", 3.0)
     monkeypatch.setattr(
         focus, "_get_frontmost_app", lambda: focus._FrontmostAppInfo(name="Other", window_handle=10)
     )
@@ -193,7 +208,7 @@ async def test_focus_loss_during_hold_permanently_revokes_restore(policy, monkey
     before_activation = next(mod._poll_observation_order)
     second_before_activation = next(mod._poll_observation_order)
     try:
-        await await_signal(holding, "focus hold")
+        await await_activation(holding, "focus hold")
         if change == "before_pair":
             await poll(
                 snapshot(editor_is_focused=True), wait=False, observation_order=before_activation
@@ -315,7 +330,7 @@ async def test_passive_read_blocks_an_older_first_request(policy, monkeypatch, r
     monkeypatch.setattr(mod.unity_transport, "send_job_observation", delayed)
     pending = asyncio.create_task(mod.get_test_job(SimpleNamespace(), "job"))
     try:
-        await await_signal(started, "first active read")
+        await await_signal(started, "first active read", producers=(pending,))
         if route == "clear":
             command, params, data = "run_tests", {"clear_stuck": True}, {"cleared": True}
         else:
@@ -347,7 +362,7 @@ async def test_passive_batch_preserves_member_order_and_ignores_malformed_status
 
     policy.side_effect = hold
     await poll(wait=False)
-    await await_signal(started, "activation")
+    await await_activation(started, "activation")
     try:
         for flags in [[False, True], [True, False, True]]:
             jobs = [dict(snapshot(), status=[]), dict(snapshot(), status={})] + [
@@ -380,6 +395,13 @@ async def test_passive_batch_preserves_member_order_and_ignores_malformed_status
     finally:
         release.set()
         await drain()
+
+
+async def await_activation(event, phase):
+    activation = mod._active_nudge_task
+    assert activation is not None, f"No active nudge before {phase}"
+    await await_signal(event, phase, producers=(activation,))
+    return activation
 
 
 async def drain():
@@ -433,10 +455,12 @@ async def test_recovered_editor_is_not_reported_stuck_by_the_attempt_limit(polic
 
 
 @pytest.mark.asyncio
-async def test_new_focus_during_desktop_lookup_skips_activation_and_restore(policy, monkeypatch):
+async def test_new_focus_during_desktop_lookup_skips_activation_and_restore(
+    available_desktop, monkeypatch
+):
     import threading
 
-    focus = mod.focus_nudge
+    focus = available_desktop
     loop = asyncio.get_running_loop()
     started, release = asyncio.Event(), threading.Event()
     calls = []
@@ -446,13 +470,11 @@ async def test_new_focus_during_desktop_lookup_skips_activation_and_restore(poli
         assert release.wait(watchdog_timeout())
         return focus._FrontmostAppInfo("Original")
 
-    monkeypatch.setattr(mod, "nudge_unity_focus", focus.nudge_unity_focus)
-    monkeypatch.setattr(focus, "_is_available", lambda: True)
     monkeypatch.setattr(focus, "_get_frontmost_app", lookup)
     monkeypatch.setattr(focus, "_focus_app", lambda *args: calls.append(args))
     pending = asyncio.create_task(poll())
     try:
-        await await_signal(started, "desktop lookup")
+        await await_signal(started, "desktop lookup", producers=(pending,))
         await poll(snapshot(editor_is_focused=True), wait=False)
     finally:
         release.set()
@@ -575,7 +597,7 @@ async def test_one_active_task_does_not_spend_other_pollers_budgets(policy):
 
     policy.side_effect = wait_for_release
     await poll(wait=False)
-    await await_signal(started, "started")
+    await await_activation(started, "activation")
     try:
         same = await poll(wait=False)
         other = await poll(instance="Other@other", wait=False)
@@ -600,7 +622,7 @@ async def test_desktop_worker_retires_before_child_receives_cancellation(policy,
 
     policy.side_effect = wait_for_cancel
     waiter = asyncio.create_task(poll())
-    await await_signal(started, "desktop worker")
+    await await_signal(started, "desktop worker", producers=(waiter,))
     retired = policy.await_args.kwargs["retired"]
     assert not retired.is_set()
     if terminal:
@@ -625,8 +647,7 @@ async def test_terminal_status_cancels_active_nudge_and_removes_state(policy):
 
     policy.side_effect = wait_forever
     await poll(wait=False)
-    await await_signal(started, "started")
-    task = mod._active_nudge_task
+    task = await await_activation(started, "activation")
     await poll({"status": "succeeded"})
     await drain()
     assert task.cancelled()
@@ -643,7 +664,7 @@ async def test_terminal_poll_does_not_cancel_another_waiting_poll(policy):
 
     policy.side_effect = wait_forever
     waiting_poll = asyncio.create_task(poll(wait=True))
-    await await_signal(started, "started")
+    await await_signal(started, "activation", producers=(waiting_poll,))
     await poll({"status": "succeeded"})
     await waiting_poll
     assert not waiting_poll.cancelled()
@@ -660,7 +681,7 @@ async def test_caller_cancellation_still_cancels_nudge(policy):
 
     policy.side_effect = wait_forever
     waiting_poll = asyncio.create_task(poll(wait=True))
-    await await_signal(started, "started")
+    await await_signal(started, "activation", producers=(waiting_poll,))
     child = mod._active_nudge_task
     waiting_poll.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -778,7 +799,7 @@ async def test_actual_fetch_order_preserves_newer_flags_when_older_request_repli
     context = SimpleNamespace()
     older_request = asyncio.create_task(mod.get_test_job(context, "job"))
     try:
-        await await_signal(started, "started")
+        await await_signal(started, "first fetch", producers=(older_request,))
         await mod.get_test_job(context, "job")
     finally:
         release.set()
@@ -804,7 +825,7 @@ async def test_inspection_retires_resolving_and_stale_polls(policy):
     mod._get_unity_project_path.side_effect = resolve
     pending = asyncio.create_task(poll(observation_order=0))
     try:
-        await await_signal(started, "resolving")
+        await await_signal(started, "resolving", producers=(pending,))
         recovery = snapshot(editor_is_focused=True)
         recovery.update(
             native_control={"released": False},
@@ -843,7 +864,7 @@ async def test_focus_roundtrip_does_not_revive_an_old_project_lookup(policy):
     mod._get_unity_project_path.side_effect = resolve
     pending = asyncio.create_task(poll())
     try:
-        await await_signal(started, "old project")
+        await await_signal(started, "old project", producers=(pending,))
         await poll(snapshot(editor_is_focused=True))
         await poll()
     finally:
@@ -948,7 +969,7 @@ async def test_resolution_race_with_terminal_status_does_not_schedule(policy):
 
     mod._get_unity_project_path.side_effect = resolve
     task = asyncio.create_task(poll())
-    await await_signal(entered, "entered")
+    await await_signal(entered, "resolving", producers=(task,))
     await poll({"status": "succeeded"})
     release.set()
     await task

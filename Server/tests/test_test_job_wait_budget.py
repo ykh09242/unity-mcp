@@ -249,7 +249,9 @@ async def test_wait_preserves_external_cancellation(job_transport, monkeypatch, 
             monkeypatch.setattr(jobs, "nudge_unity_focus", block)
     task = asyncio.create_task(jobs.get_test_job(AsyncMock(), "job", wait_timeout=10))
     try:
-        await await_signal(entered, f"blocked {stage}", timeout=watchdog_timeout(10))
+        await await_signal(
+            entered, f"blocked {stage}", producers=(task,), timeout=watchdog_timeout(10)
+        )
         # When: the caller cancels the tool.
         task.cancel()
         # Then: cancellation propagates and its owned child is drained.
