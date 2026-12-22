@@ -716,6 +716,61 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(earlier, _jobs[job.JobId].Result.Results.Single().State);
         }
 
+        [TestCase(false, true, false)]
+        [TestCase(true, true, false)]
+        [TestCase(false, false, false)]
+        [TestCase(false, true, true)]
+        [TestCase(false, false, true)]
+        public void ReloadBeforeReplayDoesNotDoubleCountPreviouslyCompletedLeaves(bool replayBeforeReload, bool complete, bool longNames)
+        {
+            var job = AddJob();
+            var service = RestoreCallbacks();
+            TestJobManager.OnRunStarted(null);
+            string alias = longNames ? new string('a', 1025) : "Fixture.A";
+            service.TestFinished(new ResultStub("Fixture.A", "Passed") { StableIdentity = alias });
+            service = ReloadOwner(service);
+            var a = new ResultStub("Fixture.A", "Passed") { TestId = longNames ? new string('r', 1025) : "resumed-a", StableIdentity = alias };
+            var b = new ResultStub("Fixture.B", "Passed") { TestId = "resumed-b" };
+            service.RunStarted(new TestStub("All", true, "suite", "suite") { Children = new[] { a.Test, b.Test } });
+            if (replayBeforeReload)
+                service.TestFinished(a);
+            service = ReloadOwner(service);
+            service.TestFinished(a);
+            if (complete)
+                service.TestFinished(b);
+            service.RunFinished(complete ? ResultStub.Suite(a, b) : ResultStub.Suite(a));
+
+            var restored = _jobs[job.JobId];
+            Assert.AreEqual(complete ? "completed" : "interrupted_by_reload", restored.CompletionKind);
+            if (complete)
+                Assert.AreEqual(2, restored.Result.Results.Count);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void UnavailableResumeAliasDoesNotEraseKnownMembership(bool complete)
+        {
+            var job = AddJob();
+            var service = RestoreCallbacks();
+            TestJobManager.OnRunStarted(null);
+            var a = new ResultStub("Fixture.A", "Passed");
+            var b = new ResultStub("Fixture.B", "Passed");
+            service.TestFinished(a);
+            service = ReloadOwner(service);
+            var resumed = (TestStub)b.Test;
+            resumed.ThrowOnUniqueName = true;
+            service.RunStarted(new TestStub("All", true, "suite", "suite") { Children = new[] { a.Test, resumed } });
+            service.TestFinished(a);
+            if (complete)
+                service.TestFinished(b);
+            service.RunFinished(complete ? ResultStub.Suite(a, b) : ResultStub.Suite(a));
+
+            var restored = _jobs[job.JobId];
+            Assert.AreEqual(complete ? "completed" : "interrupted_by_reload", restored.CompletionKind);
+            Assert.IsNull(restored.ResumedCount);
+            Assert.IsNull(restored.ResumedIds);
+        }
+
         [Test]
         public void ResumedMembershipBelongsToTheCurrentGeneration()
         {
@@ -1055,13 +1110,19 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
-        public void NoThrottle_ErrorBeforeRunStarted_RestoresCapturedPreferences()
+        public void NoThrottle_ErrorBeforeRunStarted_RestoresCapturedPreferences() => CheckNoThrottleRelease(false);
+
+        [Test]
+        public void QueuedAdmissionRefusalKeepsManualTestPreferences() => CheckNoThrottleRelease(true);
+
+        private void CheckNoThrottleRelease(bool manual)
         {
             const string activeKey = "TestRunnerNoThrottle_TestRunActive";
             const string capturedKey = "TestRunnerNoThrottle_SettingsCaptured";
             const string idleKey = "TestRunnerNoThrottle_PrevIdleTime";
             const string modeKey = "TestRunnerNoThrottle_PrevInteractionMode";
             bool active = SessionState.GetBool(activeKey, false);
+            bool pending = SessionState.GetBool("TestRunnerNoThrottle_ReleasePending", false);
             bool captured = SessionState.GetBool(capturedKey, false);
             int previousIdle = SessionState.GetInt(idleKey, 4);
             int previousMode = SessionState.GetInt(modeKey, 0);
@@ -1079,14 +1140,31 @@ namespace MCPForUnityTests.Editor.Services
                 TestRunnerNoThrottle.ReadPreference = (key, fallback) => preferences.TryGetValue(key, out int value) ? value : fallback;
                 TestRunnerNoThrottle.WritePreference = (key, value) => preferences[key] = value;
                 TestRunnerNoThrottle.ApplyInteractionPreferences = () => refreshes++;
-                TestRunnerNoThrottle.ApplyNoThrottlingPreemptive();
-                Assert.AreEqual(0, preferences["ApplicationIdleTime"]);
-                Assert.AreEqual(1, preferences["InteractionMode"]);
-
                 var callbackType = typeof(TestRunnerNoThrottle).GetNestedType("TestCallbacks", BindingFlags.NonPublic);
                 var callback = Activator.CreateInstance(callbackType, true) as IErrorCallbacks;
                 Assert.NotNull(callback, "Initialization errors must be observed even before RunStarted.");
-                callback.OnError("Prebuild setup failed");
+                if (!manual)
+                    TestRunnerNoThrottle.ApplyNoThrottlingPreemptive();
+                else
+                    callback.RunStarted(null);
+                Assert.AreEqual(0, preferences["ApplicationIdleTime"]);
+                Assert.AreEqual(1, preferences["InteractionMode"]);
+
+                if (manual)
+                {
+                    var job = AddJob();
+                    using var control = new NativeTestRunControl(job.JobId, 0, () => 10, () => new JObject(), _ => true);
+                    job.Control = control;
+                    InvokeManager("BindControl", job);
+                    control.RetireQueued();
+                    InvokeManager("TickNativeControls");
+                    Assert.IsTrue(SessionState.GetBool(activeKey, false));
+                    Assert.AreEqual(0, preferences["ApplicationIdleTime"]);
+                    Assert.AreEqual(1, preferences["InteractionMode"]);
+                    callback.RunFinished(null);
+                }
+                else
+                    callback.OnError("Prebuild setup failed");
 
                 Assert.AreEqual(7, preferences["ApplicationIdleTime"]);
                 Assert.AreEqual(0, preferences["InteractionMode"]);
@@ -1102,6 +1180,7 @@ namespace MCPForUnityTests.Editor.Services
                     System.IO.Directory.Delete(ownedLeaseRoot, true);
                 SessionState.SetBool(activeKey, active);
                 SessionState.SetBool(capturedKey, captured);
+                SessionState.SetBool("TestRunnerNoThrottle_ReleasePending", pending);
                 SessionState.SetInt(idleKey, previousIdle);
                 SessionState.SetInt(modeKey, previousMode);
                 TestRunnerNoThrottle.ReadPreference = read;
@@ -1330,6 +1409,73 @@ namespace MCPForUnityTests.Editor.Services
             var page = JObject.FromObject(TestJobManager.Page(restored, 100, null, false));
             CollectionAssert.AreEquivalent(new[] { "Fixture.A", "Fixture.B" }, page["items"].Select(row => (string)row["fullName"]));
             Assert.AreEqual(0, RetainedResults(service).Count);
+        }
+
+        [Test]
+        public void PendingNativeDisposalDoesNotCountResumedTestsAgain()
+        {
+            var job = AddJob();
+            var service = RestoreCallbacks();
+            TestJobManager.OnRunStarted(null);
+            var a = new ResultStub("Fixture.A", "Passed");
+            var b = new ResultStub("Fixture.B", "Passed");
+            service.TestFinished(a);
+            service = ReloadOwner(service);
+            service.RunStarted(b.Test);
+            service.TestFinished(b);
+            job = _jobs[job.JobId];
+            const string nativeGuid = "fedcba0987654321fedcba0987654321";
+            var snapshot = new JObject
+            {
+                ["registered"] = new JArray(nativeGuid),
+                ["active"] = new JArray(nativeGuid),
+                ["serialized_active"] = new JArray(nativeGuid),
+                ["global_active"] = true,
+            };
+            using var control = new NativeTestRunControl(job.JobId, 0, () => 10, () => snapshot, _ => true);
+            job.Control = control;
+            job.NativeControl = control.State;
+            control.BindGuid(nativeGuid);
+            control.Request("user");
+            service.RunFinished(ResultStub.Suite(a, b));
+            Assert.AreEqual("cancellation_pending", job.CompletionKind);
+            Assert.IsNull(job.ResumedIds);
+            Assert.IsNull(job.ResumedCount);
+            InvokeManager("BeforeAssemblyReload");
+            Assert.AreEqual(2, job.CompletedTests);
+            Assert.AreEqual(2, job.TotalTests);
+            var factory = NativeTestRunControl.FactoryOverride;
+            try
+            {
+                NativeTestRunControl.DisableForTests = false;
+                NativeTestRunControl.FactoryOverride = (id, timeout) => new NativeTestRunControl(id, timeout, () => 10, () => snapshot, _ => true);
+                _jobs.Clear();
+                InvokeManager("TryRestoreFromSessionState");
+                job = _jobs[job.JobId];
+            }
+            finally
+            {
+                NativeTestRunControl.FactoryOverride = factory;
+                NativeTestRunControl.DisableForTests = true;
+            }
+            var resumed = job.Control;
+            Assert.NotNull(resumed);
+            resumed.ObserveFinal(nativeGuid);
+            snapshot = new JObject
+            {
+                ["registered"] = new JArray(),
+                ["active"] = new JArray(),
+                ["serialized_active"] = new JArray(),
+                ["global_active"] = false,
+            };
+            resumed.NoteEditorUpdate();
+            resumed.TickFromEditorUpdate();
+            InvokeManager("TickNativeControls");
+            Assert.AreEqual("completed", job.CompletionKind);
+            _jobs.Clear();
+            InvokeManager("TryRestoreFromSessionState");
+            Assert.AreEqual(TestJobStatus.Succeeded, _jobs[job.JobId].Status);
+            Assert.AreEqual(2, _jobs[job.JobId].TotalTests);
         }
 
         [Test]
@@ -1957,7 +2103,7 @@ namespace MCPForUnityTests.Editor.Services
                 Name = name;
                 IsSuite = isSuite;
                 Id = id;
-                UniqueName = uniqueName;
+                _uniqueName = uniqueName;
             }
 
             public string Id { get; }
@@ -1987,7 +2133,9 @@ namespace MCPForUnityTests.Editor.Services
             public string SkipReason => null;
             public string ParentId => null;
             public string ParentFullName => null;
-            public string UniqueName { get; }
+            private readonly string _uniqueName;
+            public bool ThrowOnUniqueName { get; set; }
+            public string UniqueName => ThrowOnUniqueName ? throw new InvalidOperationException("No structural alias.") : _uniqueName;
             public string ParentUniqueName => null;
             public int ChildIndex => 0;
             public TestMode TestMode => TestMode.EditMode;

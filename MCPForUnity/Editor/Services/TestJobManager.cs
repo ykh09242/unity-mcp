@@ -38,7 +38,22 @@ namespace MCPForUnity.Editor.Services
     internal sealed class TestJob
     {
         public string JobId { get; set; }
-        public TestJobStatus Status { get; set; }
+        private TestJobStatus status;
+        public TestJobStatus Status
+        {
+            get => status;
+            set
+            {
+                status = value;
+                if (value != TestJobStatus.Running)
+                {
+                    // RunFinished can still await native disposal. Membership
+                    // ends with the callbacks, even if cancellation is pending.
+                    ResumedIds = null;
+                    ResumedCount = null;
+                }
+            }
+        }
         public string Mode { get; set; }
         public long StartedUnixMs { get; set; }
         public long? FinishedUnixMs { get; set; }
@@ -48,7 +63,7 @@ namespace MCPForUnity.Editor.Services
         public bool ResumedTotalIsLowerBound { get; set; }
 
         // Native IDs are only meaningful in the current generation.
-        internal HashSet<string> ResumedIds;
+        internal Dictionary<string, string> ResumedIds;
         internal int? ResumedCount;
         public int OmittedFailurePreviews { get; set; }
         public int CompletedTests { get; set; }
@@ -151,7 +166,7 @@ namespace MCPForUnity.Editor.Services
                 // subtree. Carry forward a minimum including unfinished callbacks.
                 if (job.ResumedCount.HasValue)
                 {
-                    int outstanding = job.ResumedIds?.Count ?? job.ResumedCount.Value;
+                    int outstanding = OutstandingAfterReload(job);
                     job.TotalTests = Math.Max(job.TotalTests.GetValueOrDefault(), job.CompletedTests + outstanding);
                 }
                 job.AwaitingReloadResume = true;
@@ -870,6 +885,7 @@ namespace MCPForUnity.Editor.Services
 
         private static void TickNativeControlsCore(bool fromEditorUpdate)
         {
+            bool releasedNativeRun = false;
             foreach (var job in Jobs.Values.ToArray())
             {
                 var control = job.Control;
@@ -923,6 +939,7 @@ namespace MCPForUnity.Editor.Services
                     TestRunStatus.MarkFinished();
                     PersistToSessionState(force: true);
                 }
+                releasedNativeRun |= control.NativeGuid != null;
                 TestRunnerService.ConfirmNativeTermination(job.JobId);
                 control.State["settled"] = true;
                 job.ConsoleWindow?.Stop("settled");
@@ -933,7 +950,7 @@ namespace MCPForUnity.Editor.Services
             {
                 EditorApplication.update -= OnNativeControlEditorUpdate;
                 _controlMonitor = false;
-                TestRunnerNoThrottle.RestoreAfterRun();
+                TestRunnerNoThrottle.OnControlMonitorStopped(releasedNativeRun);
             }
         }
 
@@ -1394,7 +1411,6 @@ namespace MCPForUnity.Editor.Services
                         }
                     }
                 }
-                job.ResumedIds = null;
                 job.Status = interrupted ? TestJobStatus.Failed : ClassifyObserved(job, resultPayload?.Summary);
                 job.Error = interrupted ? "Test execution ended without a complete result." : null;
                 if (resultPayload != null)
@@ -1452,7 +1468,37 @@ namespace MCPForUnity.Editor.Services
             && job.ReloadGeneration > 0
             && (job.ResumedTotalIsLowerBound || !job.TotalTests.HasValue && job.CompletedTests > 0);
 
-        public static void OnRunStarted(int? totalTests, HashSet<string> resumedIds = null)
+        private static int OutstandingAfterReload(TestJob job)
+        {
+            if (job.ResumedIds == null)
+                return job.ResumedCount.Value;
+            int outstanding = job.ResumedIds.Count;
+            if (outstanding == 0 || job.CompletedTests == 0)
+                return outstanding;
+            // A resumed suite can include a completed leaf from an older generation.
+            // Match only unambiguous structural aliases, as in MergeResults. Do
+            // not consume the live ID: its callback is still required in this run.
+            try
+            {
+                var aliases = job.ResumedIds.Values.Where(a => a != null).ToHashSet();
+                if (aliases.Count == 0)
+                    return outstanding;
+                var rows = RestoreResult(job)?.Results;
+                if (rows == null)
+                    return outstanding;
+                return outstanding
+                    - rows.Where(r => r.ReloadIdentity != null && aliases.Contains(r.ReloadIdentity))
+                        .GroupBy(r => r.ReloadIdentity)
+                        .Count(g => g.Count() == 1 && g.First().IdentityGeneration != job.ReloadGeneration && g.First().TestId != null);
+            }
+            catch (Exception)
+            {
+                // A missing or unreadable checkpoint cannot establish overlap.
+                return outstanding;
+            }
+        }
+
+        public static void OnRunStarted(int? totalTests, Dictionary<string, string> resumedIds = null)
         {
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             lock (LockObj)
@@ -1476,7 +1522,20 @@ namespace MCPForUnity.Editor.Services
                     if (job.ResumedTotalIsLowerBound && totalTests.Value >= job.ResumedCount.GetValueOrDefault())
                     {
                         job.ResumedCount = totalTests;
-                        job.ResumedIds = resumedIds?.Count == totalTests.Value ? resumedIds.Select(TestRunTestResult.Identity).ToHashSet() : null;
+                        job.ResumedIds = null;
+                        if (resumedIds?.Count == totalTests.Value)
+                        {
+                            var unique = resumedIds
+                                .Values.Where(v => !string.IsNullOrEmpty(v))
+                                .GroupBy(v => v)
+                                .Where(g => g.Count() == 1)
+                                .Select(g => g.Key)
+                                .ToHashSet();
+                            job.ResumedIds = resumedIds.ToDictionary(
+                                p => TestRunTestResult.Identity(p.Key),
+                                p => unique.Contains(p.Value) ? TestRunTestResult.Identity(p.Value) : null
+                            );
+                        }
                     }
                 }
                 job.AwaitingReloadResume = false;
@@ -1815,7 +1874,7 @@ namespace MCPForUnity.Editor.Services
             {
                 // A replay can settle its current ID even if an older failure
                 // wins the result merge. Observe membership before choosing a row.
-                if (job.ResumedIds != null && row.IdentityGeneration == job.ReloadGeneration)
+                if (job.ResumedIds != null && row.TestId != null && row.IdentityGeneration == job.ReloadGeneration)
                     job.ResumedIds.Remove(row.TestId);
                 var key = (row.IdentityGeneration, row.TestId);
                 int index = -1;

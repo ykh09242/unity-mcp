@@ -590,7 +590,7 @@ namespace MCPForUnity.Editor.Services
             {
                 // Best-effort progress info for async polling (avoid heavy payloads).
                 int? total = null;
-                var resumed = TestJobManager.NeedsResumedMembership(_trackedJobId) ? new HashSet<string>(StringComparer.Ordinal) : null;
+                var resumed = TestJobManager.NeedsResumedMembership(_trackedJobId) ? new Dictionary<string, string>(StringComparer.Ordinal) : null;
                 if (testsToRun != null)
                 {
                     total = CountLeafTests(testsToRun, resumed);
@@ -783,7 +783,7 @@ namespace MCPForUnity.Editor.Services
 
         #endregion
 
-        private static int? CountLeafTests(ITestAdaptor node, HashSet<string> resumed)
+        private static int? CountLeafTests(ITestAdaptor node, Dictionary<string, string> resumed)
         {
             if (node == null)
                 return null;
@@ -793,6 +793,8 @@ namespace MCPForUnity.Editor.Services
                 steps = 0,
                 depth = 0;
             int total = 0;
+            int remainingIdChars = ProgressVisitLimit * 1024;
+            int remainingAliasChars = ProgressVisitLimit * 1024;
             // Keep one enumerator per depth; never materialize an unbounded child sequence.
             var pending = new Stack<(IEnumerator<ITestAdaptor> Children, int Depth)>();
             try
@@ -819,9 +821,28 @@ namespace MCPForUnity.Editor.Services
                             total++;
                             if (resumed != null)
                             {
-                                var id = node.Id;
-                                if (!string.IsNullOrEmpty(id) && id.Length <= 1024)
-                                    resumed.Add(id);
+                                // Preserve the count even if a particular adaptor cannot
+                                // provide identity. An unavailable alias never erases an ID.
+                                string id = null,
+                                    alias = null;
+                                try
+                                {
+                                    id = node.Id;
+                                }
+                                catch (Exception) { }
+                                if (!string.IsNullOrEmpty(id) && id.Length <= remainingIdChars)
+                                {
+                                    remainingIdChars -= id.Length;
+                                    try
+                                    {
+                                        alias = node.UniqueName;
+                                    }
+                                    catch (Exception) { }
+                                    if (alias != null && alias.Length > remainingAliasChars)
+                                        alias = null;
+                                    remainingAliasChars -= alias?.Length ?? 0;
+                                    resumed.TryAdd(id, alias);
+                                }
                             }
                         }
                         node = null;

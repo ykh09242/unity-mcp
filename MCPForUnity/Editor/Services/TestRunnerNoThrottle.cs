@@ -325,6 +325,14 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
+        internal static void OnControlMonitorStopped(bool releasedNativeRun)
+        {
+            // A queued MCP request can lose admission to a manual UTF run
+            // while awaiting source checks. It owns no preferences in that case.
+            if (releasedNativeRun || (!IsTestRunActive() && (AreSettingsCaptured() || ReleasePending)))
+                RestoreAfterRun();
+        }
+
         internal static void RestoreAfterRun()
         {
             SetTestRunActive(false);
