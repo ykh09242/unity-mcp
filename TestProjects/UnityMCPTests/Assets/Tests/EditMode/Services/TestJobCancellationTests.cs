@@ -317,6 +317,49 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void NativeCallbackAndEditorTickObserveFreshRowsWithoutJsonGraphs()
+        {
+            RunnerApi.m_testJobDataHolder = new Holder();
+            try
+            {
+                using var binding = new NativeTestRunControl.Binding(typeof(RunnerApi));
+                using var owner = new NativeTestRunControl(Job, 0, () => 10, binding.Snapshot, binding.Cancel);
+                owner.BindGuid(Guid);
+                const int pairs = 64;
+                int acceptedCount = 0;
+                void Sample()
+                {
+                    for (int i = 0; i < pairs; i++)
+                    {
+                        if (owner.AcceptsCallback())
+                            acceptedCount++;
+                        owner.TickFromEditorUpdate();
+                    }
+                }
+                Sample();
+                int allocations = ManagedAllocation.Count(Sample);
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                for (int i = 0; i < 20; i++)
+                    Sample();
+                timer.Stop();
+                UnityEngine.Debug.Log(
+                    $"Native test monitor: {allocations} allocations for {pairs} callback/tick pairs, {timer.Elapsed.TotalMilliseconds:F2} ms for {20 * pairs} pairs."
+                );
+                Assert.AreEqual(22 * pairs, acceptedCount);
+                var changed = new Holder();
+                changed.TestRuns[0].guid = Job;
+                RunnerApi.m_testJobDataHolder = changed;
+                Assert.IsFalse(owner.AcceptsCallback(), "A replacement holder must be observed on the very next callback.");
+                Assert.IsTrue((bool)owner.State["ambiguous"]);
+                Assert.Less(allocations, 64 * pairs, "Repeated native reads must not build JSON arrays and objects.");
+            }
+            finally
+            {
+                RunnerApi.m_testJobDataHolder = null;
+            }
+        }
+
+        [Test]
         public void BindingChecksRowContractsEvenWhenNoRunnersAreRegistered()
         {
             try
@@ -325,7 +368,7 @@ namespace MCPForUnityTests.Editor.Services
                 Assert.Throws<NotSupportedException>(() => new NativeTestRunControl.Binding(typeof(RunnerApi)));
                 RunnerApi.m_testJobDataHolder = new Holder();
                 using var binding = new NativeTestRunControl.Binding(typeof(RunnerApi));
-                Assert.IsTrue(JToken.DeepEquals(Native(true), binding.Snapshot()));
+                Assert.IsTrue(binding.Snapshot().Coherent(Guid));
                 string witness = null;
                 binding.Subscribe(id => witness = id);
                 RunnerApi.runProgressChanged.Invoke(new Progress { HasFinished = false });

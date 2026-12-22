@@ -17,7 +17,7 @@ namespace MCPForUnity.Editor.Services
         internal static bool DisableForTests = false;
         internal static Func<string, long, NativeTestRunControl> FactoryOverride = null;
         private readonly Func<double> clock;
-        private readonly Func<JObject> snapshot;
+        private readonly Func<RunnerSnapshot> snapshot;
         private readonly Func<string, bool> cancel;
         private Binding binding;
         private long tick;
@@ -49,6 +49,9 @@ namespace MCPForUnity.Editor.Services
 
         // Injected snapshots never invoke Unity's runner or change Editor preferences/settings.
         internal NativeTestRunControl(string jobId, double timeoutMs, Func<double> clock, Func<JObject> snapshot, Func<string, bool> cancel)
+            : this(jobId, timeoutMs, clock, () => RunnerSnapshot.FromJson(snapshot()), cancel) { }
+
+        internal NativeTestRunControl(string jobId, double timeoutMs, Func<double> clock, Func<RunnerSnapshot> snapshot, Func<string, bool> cancel)
         {
             this.clock = clock;
             this.snapshot = snapshot;
@@ -319,8 +322,7 @@ namespace MCPForUnity.Editor.Services
                 throw new InvalidOperationException("Native ownership is already executing or unknown.");
             if (NativeGuid == null)
             {
-                JObject value = View();
-                if ((bool)value["global_active"] || new[] { "registered", "active", "serialized_active" }.Any(key => ((JArray)value[key]).Count > 0))
+                if (!snapshot().Idle)
                     throw new InvalidOperationException("A foreign Unity test run is already in progress.");
             }
         }
@@ -530,15 +532,54 @@ namespace MCPForUnity.Editor.Services
             lastEditorUpdateUptime = clock();
         }
 
-        private JObject View()
+        // Re-read all three sources on every observation. Ownership needs their
+        // separate counts and whether all rows share one ID, not a JSON graph.
+        internal struct RunnerSnapshot
         {
-            JObject value = snapshot();
-            if (value == null || value["global_active"]?.Type != JTokenType.Boolean)
-                throw new InvalidOperationException();
-            foreach (string key in new[] { "registered", "active", "serialized_active" })
-                if (value[key] is not JArray list || list.Count > 32 || list.Any(item => item.Type != JTokenType.String || ((string)item).Length > 64))
+            internal int Registered,
+                Active,
+                SerializedActive;
+            internal bool GlobalActive;
+            private string first;
+            private bool mixed;
+
+            internal bool Idle => !GlobalActive && Registered == 0 && Active == 0 && SerializedActive == 0;
+
+            internal bool HasForeign(string owner) => mixed || (first != null && first != owner);
+
+            internal bool Coherent(string owner) => GlobalActive && Registered == 1 && Active == 1 && SerializedActive == 1 && !HasForeign(owner);
+
+            internal void Observe(string id)
+            {
+                if (id == null || id.Length > 64)
                     throw new InvalidOperationException();
-            return value;
+                first ??= id;
+                mixed |= first != id;
+            }
+
+            private int ReadIds(JToken token)
+            {
+                if (token is not JArray rows || rows.Count > 32)
+                    throw new InvalidOperationException();
+                foreach (var row in rows)
+                {
+                    if (row.Type != JTokenType.String)
+                        throw new InvalidOperationException();
+                    Observe((string)row);
+                }
+                return rows.Count;
+            }
+
+            internal static RunnerSnapshot FromJson(JObject value)
+            {
+                if (value?["global_active"]?.Type != JTokenType.Boolean)
+                    throw new InvalidOperationException();
+                var state = new RunnerSnapshot { GlobalActive = (bool)value["global_active"] };
+                state.Registered = state.ReadIds(value["registered"]);
+                state.Active = state.ReadIds(value["active"]);
+                state.SerializedActive = state.ReadIds(value["serialized_active"]);
+                return state;
+            }
         }
 
         internal bool AcceptsCallback()
@@ -547,10 +588,7 @@ namespace MCPForUnity.Editor.Services
                 return false;
             try
             {
-                JObject value = View();
-                bool coherent =
-                    new[] { "registered", "active", "serialized_active" }.All(key => ((JArray)value[key]).Count == 1 && (string)value[key][0] == NativeGuid)
-                    && (bool)value["global_active"];
+                bool coherent = snapshot().Coherent(NativeGuid);
                 if (!coherent)
                 {
                     State["ambiguous"] = true;
@@ -586,17 +624,16 @@ namespace MCPForUnity.Editor.Services
                 return;
             try
             {
-                JObject value = View();
+                var value = snapshot();
                 lastSnapshotUptime = clock();
-                registeredCount = ((JArray)value["registered"]).Count;
-                activeCount = ((JArray)value["active"]).Count;
-                serializedActiveCount = ((JArray)value["serialized_active"]).Count;
-                globalActive = (bool)value["global_active"];
+                registeredCount = value.Registered;
+                activeCount = value.Active;
+                serializedActiveCount = value.SerializedActive;
+                globalActive = value.GlobalActive;
                 lastSnapshotError = null;
-                bool foreign = new[] { "registered", "active", "serialized_active" }.Any(key => ((JArray)value[key]).Any(id => (string)id != NativeGuid));
-                if (foreign)
+                if (value.HasForeign(NativeGuid))
                     State["ambiguous"] = true;
-                bool idle = !(bool)value["global_active"] && new[] { "registered", "active", "serialized_active" }.All(key => ((JArray)value[key]).Count == 0);
+                bool idle = value.Idle;
                 if ((bool?)State["ambiguous"] == true || (bool?)State["observation_lost"] == true || idle && (bool?)State["final_witness"] != true)
                 {
                     State["termination"] = "unknown";
@@ -604,9 +641,7 @@ namespace MCPForUnity.Editor.Services
                 }
                 // A temporary failed read does not destroy GUID ownership. Restore only
                 // an exact coherent running observation; partial snapshots remain unknown.
-                bool coherentOwned =
-                    (bool)value["global_active"]
-                    && new[] { "registered", "active", "serialized_active" }.All(key => ((JArray)value[key]).Count == 1 && (string)value[key][0] == NativeGuid);
+                bool coherentOwned = value.Coherent(NativeGuid);
                 if (coherentOwned && (string)State["termination"] == "unknown")
                     State["termination"] = Requested || (bool?)State["final_witness"] == true ? "cleanup_pending" : "running";
                 if (idle && (bool?)State["final_witness"] == true && laterTurn && fromEditorUpdate && editorUpdates > finalEditorUpdates && tick > finalTick)
@@ -744,23 +779,22 @@ namespace MCPForUnity.Editor.Services
                 subscribed = true;
             }
 
-            internal JObject Snapshot()
+            internal RunnerSnapshot Snapshot()
             {
                 object holder = holderProperty.GetValue(null);
                 var runners = (Array)allRunners.Invoke(holder, null);
                 var data = (IEnumerable)testRuns.GetValue(holder);
-                var registered = new JArray();
-                var active = new JArray();
-                var serialized = new JArray();
+                var state = new RunnerSnapshot();
                 if (runners.Length > 32)
                     throw new NotSupportedException();
                 foreach (object runner in runners)
                 {
                     object row = getData.Invoke(runner, null);
                     string id = (string)rowGuid.GetValue(row);
-                    registered.Add(id);
+                    state.Observe(id);
+                    state.Registered++;
                     if ((bool)rowRunning.GetValue(row))
-                        active.Add(id);
+                        state.Active++;
                 }
                 int count = 0;
                 foreach (object row in data)
@@ -768,15 +802,13 @@ namespace MCPForUnity.Editor.Services
                     if (++count > 32)
                         throw new NotSupportedException();
                     if ((bool)rowRunning.GetValue(row))
-                        serialized.Add((string)rowGuid.GetValue(row));
+                    {
+                        state.Observe((string)rowGuid.GetValue(row));
+                        state.SerializedActive++;
+                    }
                 }
-                return new JObject
-                {
-                    ["registered"] = registered,
-                    ["active"] = active,
-                    ["serialized_active"] = serialized,
-                    ["global_active"] = (bool)globalActive.Invoke(null, null),
-                };
+                state.GlobalActive = (bool)globalActive.Invoke(null, null);
+                return state;
             }
 
             public void Dispose()
