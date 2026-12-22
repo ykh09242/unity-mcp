@@ -4,7 +4,16 @@ Changes in the ykh09242 fork of Unity MCP. Open a version heading for its instal
 
 ## Unreleased
 
-Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.7.0) on the beta branch. The **2.8.0** candidate pairs the Unity package with the server at [`0ab11eb82`](https://github.com/ykh09242/unity-mcp/commit/0ab11eb82f7d913f7f4614f18482b484faba383b). The stable install links stay on the last verified release until publication. See [source pin updates](docs/source-pin-updates.md) for the delivery check.
+- **Editor refresh and test startup.** Test requests can wait for a progressing source scan. A refresh must still cover the requested changes before a run starts. Source recovery and compilation status now explain when another observation is needed and which job to check.
+- **Large projects.** Source checks compare two reads of the same files, sort the manifest once and compute its digest incrementally. Large command arguments and resource responses use bounded server workers so unrelated calls can make progress. A request bound to a retired stdio connection releases its slot without sending the command to a replacement.
+- **Code execution.** Registered `execute_code` calls compile on a worker and reuse reference metadata and the snippet digest. Unity object access and invocation stay on the Editor thread. Compilation checks for cancellation between references and before starting CodeDom. Nested invocation errors include the underlying cause.
+- **Response delivery.** Large automatic `execute_code` replies and execution batches containing that tool can return a project-bound `read_response` handle. Read all pages to recover the result without running the command again. Direct calls still accept `response_mode="inline"`. Prepared results avoid redundant JSON conversion, and retained decimal results preserve their precision across journal reload.
+- **Test history.** Successful runs with matching test IDs can write one result set. Interrupted and replayed runs keep their checkpoints. Reload recovery distinguishes remaining tests from the full run, retains failure omission flags and prevents incomplete evidence from passing verification.
+- **Diagnostics.** Editor transports report effective deadlines. WebSocket cancellation diagnostics no longer count as delivery of the original result. Targeted Editor and console reads use bounded recovery.
+
+## [2.8.0 — Editor verification and large-project tooling](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.8.0)
+
+Changes since [2.7.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.7.0). The tagged Unity package pairs with the server at [`0ab11eb82`](https://github.com/ykh09242/unity-mcp/commit/0ab11eb82f7d913f7f4614f18482b484faba383b). See [source pin updates](docs/source-pin-updates.md) for the delivery check.
 
 ### Before you update
 
@@ -137,9 +146,9 @@ The VFX measurement covers response trimming only. The discovery measurement inc
 
 The ZIP measurement covers the cancellation call. Cleanup finished after 332 ms in that run. In a separate SQLite test with 20 Editors' policies, extra validation increased the latest-first median from 67.65 to 77.28 ms. With a rebuilt ledger in oldest-first order, peak Python allocations fell from 20.22 to 1.89 MB.
 
-### Detailed changes since 2.7.0
+## Detailed changes since 2.7.0
 
-The groups below cover all 1,163 commits from the 2.7.0 tag through `2db3f1200`, in chronological order within each group. Read the overview for current behavior. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
+The groups below cover all 1,183 commits from the 2.7.0 tag through `438e5b602`, in chronological order within each group. The 2.8.0 tag ends at `660049c14`. Later entries describe unreleased changes on beta. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
 
 <details>
 <summary>Tool discovery, permissions and resources (43)</summary>
@@ -239,7 +248,7 @@ The groups below cover all 1,163 commits from the 2.7.0 tag through `2db3f1200`,
 </details>
 
 <details>
-<summary>Transport, batching and recovery (102)</summary>
+<summary>Transport, batching and recovery (109)</summary>
 
 - `6ccd96774` · Fix · transport — honor request deadlines during WebSocket result delivery
 - `57ebf201d` · Fix · transport — hand off cancelled stdio inventory refreshes
@@ -343,11 +352,18 @@ The groups below cover all 1,163 commits from the 2.7.0 tag through `2db3f1200`,
 - `ec1e74117` · Test · stdio — expire job polling after the replacement read starts
 - `82fbab17c` · Refactor · server — separate validated REST commands from input failures
 - `1194401c7` · Fix · transport — preserve tool and handoff errors across MCP protocol versions
+- `9f86f58ef` · Fix · transport — report effective deadlines and retain interrupted delivery
+- `71cdc0896` · Test · transport — align standalone fixtures with current command boundaries
+- `104058eec` · Fix · server — retain large execute_code replies for project-bound paging
+- `8d9330997` · Fix · transport — separate interrupted WebSocket diagnostics from result delivery
+- `7cd61d2ac` · Performance · transport — freeze opted-in execution results and preserve decimal receipts
+- `be10f12ea` · Performance · server — budget command accounting and release retired stdio targets
+- `12db9a8fe` · Performance · server — check resources off loop and page large execution batches
 
 </details>
 
 <details>
-<summary>Editor refresh, compilation and test execution (76)</summary>
+<summary>Editor refresh, compilation and test execution (82)</summary>
 
 - `de8b63784` · Fix · testing — preserve NUnit suite failures in job results
 - `8c3c1357e` · Fix · testing — recover uninvoked test jobs after admission write failures
@@ -425,11 +441,17 @@ The groups below cover all 1,163 commits from the 2.7.0 tag through `2db3f1200`,
 - `f3d76a535` · Fix · tests — respect Unity object lifetime in focus and fixture probes
 - `f813f40e0` · Performance · tests — defer case identity strings until a discovery row is emitted
 - `ae2425761` · Fix · tests — preserve live Editor transports and pending connection recovery
+- `f308fbe00` · Fix · server — recover targeted editor and console observations within budget
+- `9bf3d0d1f` · Fix · editor — preserve compilation evidence and guide source recovery
+- `b169c7496` · Fix · testing — wait for progressing scans and require post-import coverage
+- `a83027417` · Performance · editor — stream canonical source digests and sort one snapshot pass
+- `8df386fb6` · Fix · testing — reconcile resumed test identities and retain omitted failures
+- `2763da074` · Performance · testing — store matching successful runs once and reuse encoded result rows
 
 </details>
 
 <details>
-<summary>Project analysis and script edits (55)</summary>
+<summary>Project analysis and script edits (58)</summary>
 
 - `c3299bf3c` · Fix · diagnostics — capture connection state before opening editor panels
 - `a60135c2a` · Test · diagnostics — run preview interaction checks in headless editors
@@ -486,6 +508,9 @@ The groups below cover all 1,163 commits from the 2.7.0 tag through `2db3f1200`,
 - `1bd4e5dc9` · Fix · roslyn — preserve earlier assemblies and history exports on repeated saves
 - `a07e44b65` · Build · diagnostics — align Roslyn analyzers and reported versions on 5.13.0
 - `a04afc4a4` · Fix · diagnostics — keep Unity runtime analyzers out of the host compiler
+- `93b1b3457` · Fix · scripting — surface nested invocation errors in execute_code
+- `422da975c` · Performance · scripting — compile snippets off the editor thread and reuse Roslyn references
+- `b0a0397a6` · Performance · scripting — reuse snippet digests and stop canceled reference preparation
 
 </details>
 
@@ -931,7 +956,7 @@ The groups below cover all 1,163 commits from the 2.7.0 tag through `2db3f1200`,
 </details>
 
 <details>
-<summary>UI, graphics and effects (68)</summary>
+<summary>UI, graphics and effects (69)</summary>
 
 - `4c7731f77` · Fix · material — preserve pending edits before saving material properties
 - `968dcb4d1` · Fix · material — isolate generated renderer colors on change
@@ -1001,6 +1026,7 @@ The groups below cover all 1,163 commits from the 2.7.0 tag through `2db3f1200`,
 - `3502c0e15` · Fix · graphics — retain skybox verification when all properties are refused
 - `18c91c5e7` · Fix · materials — protect exposed and animated consumers during reuse and rollback
 - `b433b40e2` · Test · materials — classify the color range alias for batch dispatch
+- `d4a88f7a2` · Test · materials — verify saved shader edits before render state changes
 
 </details>
 
@@ -1304,7 +1330,7 @@ The groups below cover all 1,163 commits from the 2.7.0 tag through `2db3f1200`,
 </details>
 
 <details>
-<summary>Diagnostics, documentation and maintenance (97)</summary>
+<summary>Diagnostics, documentation and maintenance (100)</summary>
 
 - `402e02b5e` · Docs · reference — regenerate scene, graph, and resource contracts
 - `f1cd086d7` · Test · bench — measure sealed resource reads across editor reconnects
@@ -1462,6 +1488,9 @@ The groups below cover all 1,163 commits from the 2.7.0 tag through `2db3f1200`,
 - `b58cb3486` · Docs · improvements — record CI timing and SDK release checks
 - `78b366e22` · Docs · changelog — cover the 2.8.0 package and CI updates
 - `2db3f1200` · Docs · improvements — trace SDK schema and analyzer CI failures
+- `660049c14` · Docs · changelog — include SDK contract and diagnostics build fixes
+- `2dd7d3199` · Docs · improvements — record post-release tool behavior and validation
+- `438e5b602` · Docs · improvements — record transport, execution and test recovery evidence
 
 </details>
 
