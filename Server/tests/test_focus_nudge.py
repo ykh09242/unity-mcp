@@ -255,7 +255,7 @@ class TestWindowsFocus:
     def test_capture_preserves_hwnd_and_title_as_separate_values(self):
         from utils.focus_nudge import _get_frontmost_app_windows
 
-        payload = {"window_handle": 54321, "name": "Terminal: Unity notes"}
+        payload = {"window_handle": 54321, "name": "Terminal: Unity notes", "input_tick": 0}
         with patch(
             "utils.focus_nudge.subprocess.run",
             return_value=subprocess.CompletedProcess(
@@ -268,13 +268,24 @@ class TestWindowsFocus:
             info = _get_frontmost_app_windows()
         assert info.name == payload["name"]
         assert info.window_handle == 54321
+        assert info.input_tick == 0
         assert "[void][Win32]::GetWindowText" in run.call_args.args[0][-1]
         assert run.call_args.kwargs["encoding"] == "utf-8"
         assert run.call_args.kwargs["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
         assert run.call_args.kwargs["timeout"] == 5
 
     @pytest.mark.parametrize(
-        "output", ["27\nTerminal", "{}", '{"window_handle": 0}', '{"window_handle": true}']
+        "output",
+        [
+            "27\nTerminal",
+            "{}",
+            '{"window_handle": 0}',
+            '{"window_handle": true}',
+            '{"window_handle": 1}',
+            '{"window_handle": 1, "input_tick":true}',
+            '{"window_handle": 1, "input_tick": -1}',
+            '{"window_handle": 1, "input_tick":4294967296}',
+        ],
     )
     def test_bad_foreground_capture_cannot_be_restored_by_title(self, output):
         from utils.focus_nudge import _get_frontmost_app_windows
@@ -535,7 +546,11 @@ using System;
 using System.Text;
 public class Win32 {
     static string Title { get { return Environment.GetEnvironmentVariable("NUDGE_TEST_TITLE") ?? ""; } }
+    public static uint LastInputTime() {
+        return UInt32.Parse(Environment.GetEnvironmentVariable("NUDGE_TEST_INPUT") ?? "4294967295");
+    }
     public static IntPtr GetForegroundWindow() {
+        if (Activated) return new IntPtr(123456);
         return Environment.GetEnvironmentVariable("NUDGE_TEST_NO_FOREGROUND") == "1"
             ? IntPtr.Zero : new IntPtr(
                 Environment.GetEnvironmentVariable("NUDGE_TEST_FOREGROUND_MISMATCH") == "1"
@@ -563,7 +578,9 @@ public class Win32 {
         Restored = true;
         return true;
     }
+    static bool Activated;
     public static bool SetForegroundWindow(IntPtr hwnd) {
+        Activated = Environment.GetEnvironmentVariable("NUDGE_TEST_SWITCH") == "1";
         return IsWindow(hwnd) && (!IsIconic(hwnd) || Restored)
             && Environment.GetEnvironmentVariable("NUDGE_TEST_DENY") != "1";
     }
@@ -596,6 +613,8 @@ function Get-Process {
         return real_run([*args[:-1], bootstrap + args[-1]], **kwargs)
 
     for key in (
+        "NUDGE_TEST_INPUT",
+        "NUDGE_TEST_SWITCH",
         "NUDGE_TEST_NO_FOREGROUND",
         "NUDGE_TEST_CLOSED",
         "NUDGE_TEST_MINIMIZED",
@@ -619,6 +638,34 @@ class TestWindowsFocusScripts:
         assert app is not None
         assert app.name == title
         assert app.window_handle == 123456
+
+    @pytest.mark.parametrize("restore", [False, True])
+    @pytest.mark.parametrize("changed", [False, True])
+    def test_user_input_revokes_switch_even_if_foreground_returns(
+        self, monkeypatch, restore, changed
+    ):
+        from threading import Event
+
+        monkeypatch.setenv("NUDGE_TEST_FOREGROUND_MISMATCH", "1" if not restore else "0")
+        monkeypatch.setenv("NUDGE_TEST_SWITCH", "1")
+        original = focus_nudge._FrontmostAppInfo(
+            "First", window_handle=654321 if not restore else 123456, input_tick=4294967295
+        )
+        attempt = focus_nudge._Attempt(
+            Event(), original, unity_pid=321 if restore else None, restoring=restore
+        )
+        monkeypatch.setattr(focus_nudge, "_find_unity_pid_by_project_path_windows", lambda _: 321)
+        token = focus_nudge._attempt.set(attempt)
+        try:
+            if changed:
+                monkeypatch.setenv("NUDGE_TEST_INPUT", "0")
+            if restore:
+                outcome = focus_nudge._focus_app_windows("First", window_handle=123456)
+            else:
+                outcome = focus_nudge._focus_app_windows("Unity", r"C:\Project")
+            assert outcome is (not changed)
+        finally:
+            focus_nudge._attempt.reset(token)
 
     def test_no_foreground_window(self, monkeypatch):
         monkeypatch.setenv("NUDGE_TEST_NO_FOREGROUND", "1")
@@ -667,7 +714,10 @@ class TestWindowsFocusRestore:
     )
     def test_captures_window_handle_and_title(self, title):
         result = subprocess.CompletedProcess(
-            [], 0, json.dumps({"name": title, "window_handle": 123456}), ""
+            [],
+            0,
+            json.dumps({"name": title, "window_handle": 123456, "input_tick": 4294967295}),
+            "",
         )
         with patch("utils.focus_nudge.subprocess.run", return_value=result):
             app = focus_nudge._get_frontmost_app_windows()
@@ -717,7 +767,7 @@ def test_desktop_attempt_guards_both_foreground_transitions(monkeypatch):
     from threading import Event
 
     attempt = focus_nudge._Attempt(
-        Event(), focus_nudge._FrontmostAppInfo(name="Browser", window_handle=123)
+        Event(), focus_nudge._FrontmostAppInfo(name="Browser", window_handle=123, input_tick=12)
     )
     token = focus_nudge._attempt.set(attempt)
     try:
@@ -833,7 +883,7 @@ def test_refused_activation_cannot_restore_over_user_selected_editor(monkeypatch
     from threading import Event
 
     attempt = focus_nudge._Attempt(
-        Event(), focus_nudge._FrontmostAppInfo(name="Original", window_handle=123)
+        Event(), focus_nudge._FrontmostAppInfo(name="Original", window_handle=123, input_tick=1)
     )
     token = focus_nudge._attempt.set(attempt)
     try:
@@ -946,7 +996,7 @@ def test_partial_minimized_activation_keeps_guarded_restore(monkeypatch):
     from threading import Event
 
     attempt = focus_nudge._Attempt(
-        Event(), focus_nudge._FrontmostAppInfo(name="Original", window_handle=123)
+        Event(), focus_nudge._FrontmostAppInfo(name="Original", window_handle=123, input_tick=1)
     )
     token = focus_nudge._attempt.set(attempt)
     try:

@@ -71,6 +71,7 @@ class _FrontmostAppInfo:
     bundle_id: str | None = None  # macOS only: bundle identifier for precise activation
     process_id: int | None = None
     window_handle: int | None = None  # Windows only: stable identity for focus restore
+    input_tick: int | None = None  # Windows session activity before activation
 
     def __str__(self) -> str:
         return self.name
@@ -418,16 +419,40 @@ end tell
         return False
 
 
+# A foreground HWND can be the same again after a user switches away
+# and back during a long hold. Compare the last input tick for equality
+# inside each existing native operation, without polling or recording input.
+_WINDOWS_INPUT_CLOCK = """
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInput {
+        public uint cbSize;
+        public uint dwTime;
+    }
+    [DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LastInput info);
+    public static uint LastInputTime() {
+        var info = new LastInput();
+        info.cbSize = (uint)Marshal.SizeOf(typeof(LastInput));
+        if (!GetLastInputInfo(ref info)) throw new InvalidOperationException();
+        return info.dwTime;
+    }
+"""
+
+
 def _get_frontmost_app_windows() -> _FrontmostAppInfo | None:
     """Capture the foreground HWND and title without mixing native return values."""
     try:
-        script = """
+        script = (
+            """
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $ErrorActionPreference = 'Stop'
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public class Win32 {
+"""
+            + _WINDOWS_INPUT_CLOCK
+            + """
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -436,13 +461,15 @@ public class Win32 {
     public static extern int GetWindowTextLengthW(IntPtr hWnd);
 }
 "@
+$inputTick = [Win32]::LastInputTime()
 $hwnd = [Win32]::GetForegroundWindow()
 if ($hwnd -eq [IntPtr]::Zero) { exit 1 }
 $length = [Win32]::GetWindowTextLengthW($hwnd) + 1
 $sb = New-Object System.Text.StringBuilder $length
 [void][Win32]::GetWindowTextW($hwnd, $sb, $length)
-@{ name = $sb.ToString(); window_handle = $hwnd.ToInt64() } | ConvertTo-Json -Compress
+@{ name = $sb.ToString(); window_handle = $hwnd.ToInt64(); input_tick = $inputTick } | ConvertTo-Json -Compress
 """
+        )
         result = _run_process(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
             capture_output=True,
@@ -454,8 +481,11 @@ $sb = New-Object System.Text.StringBuilder $length
         if result.returncode == 0:
             info = json.loads(result.stdout)
             hwnd = info.get("window_handle")
-            if isinstance(hwnd, int) and not isinstance(hwnd, bool) and hwnd > 0:
-                return _FrontmostAppInfo(name=str(info.get("name", "")), window_handle=hwnd)
+            tick = info.get("input_tick")
+            if type(hwnd) is int and hwnd > 0 and type(tick) is int and 0 <= tick <= 0xFFFFFFFF:
+                return _FrontmostAppInfo(
+                    name=str(info.get("name", "")), window_handle=hwnd, input_tick=tick
+                )
     except Exception as e:
         logger.debug(f"Failed to get frontmost window: {e}")
     return None
@@ -595,6 +625,11 @@ if ([Win32]::GetForegroundWindow() -ne [IntPtr]{original} -or $targetHwnd -eq [I
             )
         else:
             return False
+        if attempt is not None:
+            tick = attempt.original.input_tick if attempt.original else None
+            if type(tick) is not int or not 0 <= tick <= 0xFFFFFFFF:
+                return False
+            guard += f"\nif ([Win32]::LastInputTime() -ne [uint32]{tick}) {{ exit 3 }}\n"
         script = (
             """
 $ErrorActionPreference = 'Stop'
@@ -602,6 +637,9 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public class Win32 {
+"""
+            + _WINDOWS_INPUT_CLOCK
+            + """
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")]
