@@ -1353,7 +1353,7 @@ namespace MCPForUnity.Editor.Services
                                 // Count only the portion of each summary that has no matching detail in its own callback.
                                 // Merged rows already account for replayed leaves, even when the replay changed outcomes.
                                 var priorCounts = CountOutcomes(priorRows);
-                                var incomingCounts = CountOutcomes(incomingRows);
+                                var incomingCounts = resultPayload.FinalDetailCounts ?? CountOutcomes(incomingRows);
                                 var detailed = (Failed: failed, Skipped: skipped, Inconclusive: inconclusive);
                                 int progressFailure = failed == 0 && (job.FailuresSoFar?.Count > 0 || job.OmittedFailurePreviews > 0) ? 1 : 0;
                                 failed += TakeUnrepresented(
@@ -1917,7 +1917,7 @@ namespace MCPForUnity.Editor.Services
             return rows.ToArray();
         }
 
-        private static (int Passed, int Failed, int Skipped, int Inconclusive) CountOutcomes(IReadOnlyList<TestRunTestResult> rows)
+        internal static (int Passed, int Failed, int Skipped, int Inconclusive) CountOutcomes(IReadOnlyList<TestRunTestResult> rows)
         {
             int passed = 0,
                 failed = 0,
@@ -1983,12 +1983,7 @@ namespace MCPForUnity.Editor.Services
                 }
                 if (found)
                 {
-                    // Preserve failures and inconclusive outcomes when a checkpointed leaf replays.
-                    var earlier = rows[index];
-                    var chosen = row.IsFailure || !earlier.IsFailure && (!earlier.IsInconclusive || row.IsInconclusive) ? row : earlier;
-                    // Keep the winning evidence and the current domain's identity.
-                    // The next merge may have only that ID, not the structural alias.
-                    rows[index] = chosen.WithIdentity(row.TestId, row.ReloadIdentity ?? earlier.ReloadIdentity, row.IdentityGeneration);
+                    rows[index] = rows[index].MergeOutcome(row);
                     if (row.TestId != null)
                         identities[key] = index;
                 }

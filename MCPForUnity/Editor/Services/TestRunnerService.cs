@@ -630,11 +630,10 @@ namespace MCPForUnity.Editor.Services
             // Decide before writing the incoming artifact. Publishing a checkpoint
             // afterwards could collect a generation that is not yet referenced.
             bool defer = IsTrackingCurrentJob && TestJobManager.CanCaptureOnce(_trackedJobId, _leafResults.Count);
-            if (!defer && IsTrackingCurrentJob && _leafResults.Count is > 0 and <= 10000)
+            if (!defer && IsTrackingCurrentJob && _leafResults.Count <= 10000)
             {
-                // Retain prior domains before a save can collect their shards. Only
-                // checkpoint this domain if its live callbacks differ from the final
-                // tree. The very same ID-less adaptor cannot be merged after capture.
+                // Retain prior domains before a save can collect their shards.
+                // Reconcile live and final callbacks while references still exist.
                 previous = TestJobManager.SnapshotResultsForCapture(_trackedJobId, includeLive: false);
                 defer = true;
             }
@@ -649,7 +648,7 @@ namespace MCPForUnity.Editor.Services
                         _trackedJobId,
                         TestJobManager.ModeForCapture(_trackedJobId),
                         TestJobManager.ReloadGenerationForCapture(_trackedJobId),
-                        defer ? (Action)PrepareCheckpoint : null
+                        mergeLive: defer
                     )
                     : null;
             if (defer && payload?.Artifact == null)
@@ -975,7 +974,7 @@ namespace MCPForUnity.Editor.Services
             {
                 foreach (var value in row.Values)
                     _characters += value.Length;
-                if (Rows.Count >= 8192 || _characters > 1024 * 1024)
+                if (Rows.Count >= MaxEntries || _characters > 1024 * 1024)
                     Rows = null;
                 else
                     Rows.Add(row);
@@ -988,7 +987,7 @@ namespace MCPForUnity.Editor.Services
                 var key = (mode, name);
                 if (_selectableNames.ContainsKey(key))
                     _selectableNames[key] = false;
-                else if (_selectableNames.Count >= 8192 || (_nameCharacters += name.Length) > 1024 * 1024)
+                else if (_selectableNames.Count >= MaxEntries || (_nameCharacters += name.Length) > 1024 * 1024)
                     _selectableNames = null;
                 else
                     _selectableNames.Add(key, selectable);
@@ -1093,7 +1092,7 @@ namespace MCPForUnity.Editor.Services
         {
             // Keep the three native identity spaces separate. Most leaves never
             // reach a returned page, so borrow the existing strings until then.
-            var ids = new HashSet<string>(StringComparer.Ordinal);
+            var ids = new Dictionary<string, ITestAdaptor>(StringComparer.Ordinal);
             var uniqueNames = new HashSet<string>(StringComparer.Ordinal);
             var fallbackNames = new HashSet<string>(StringComparer.Ordinal);
             var path = new List<string>();
@@ -1165,24 +1164,34 @@ namespace MCPForUnity.Editor.Services
                         continue;
                     string id = current.Id;
                     string uniqueName = string.IsNullOrEmpty(id) ? current.UniqueName : null;
+                    bool verifyId = candidate?.Rows != null && ids.Count < DiscoverySnapshot.MaxEntries;
                     bool first =
-                        !string.IsNullOrEmpty(id) ? ids.Add(id)
+                        !string.IsNullOrEmpty(id) ? ids.TryAdd(id, verifyId ? current : null)
                         : !string.IsNullOrEmpty(uniqueName) ? uniqueNames.Add(uniqueName)
                         : fallbackNames.Add(fullName);
-                    if (!first)
-                        continue;
                     if (candidate?.Rows != null)
                     {
+                        // Row deduplication cannot hide a different native target
+                        // matching the name we will give to TestRunnerApi.
+                        if (!first && !string.IsNullOrEmpty(id))
+                        {
+                            var original = ids[id];
+                            if (ReferenceEquals(original, current))
+                                continue;
+                            candidate.NoteNativeName(mode, original?.FullName, false);
+                        }
                         // UTF decorates generated child display names but its runtime
                         // FullNameFilter compares NUnit's underlying undecorated name.
                         const string marker = " GeneratedTestCase";
                         int start = fullName.LastIndexOf(marker, StringComparison.Ordinal);
                         int end = fullName.EndsWith(")", StringComparison.Ordinal) ? fullName.Length - 1 : fullName.Length;
                         bool decorated = start >= 0 && current.ChildIndex >= 0 && fullName.Substring(start, end - start) == marker + current.ChildIndex;
-                        candidate.NoteNativeName(mode, fullName, hasFullName && !decorated);
+                        candidate.NoteNativeName(mode, fullName, first && verifyId && hasFullName && !decorated);
                         if (decorated)
                             candidate.NoteNativeName(mode, fullName.Remove(start, end - start), false);
                     }
+                    if (!first)
+                        continue;
                     if (
                         !string.IsNullOrEmpty(filter)
                         && (name ?? "").IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0
@@ -1240,6 +1249,7 @@ namespace MCPForUnity.Editor.Services
         internal Newtonsoft.Json.Linq.JObject Artifact { get; set; }
         internal string Availability { get; set; }
         internal bool ReconcileLiveOutcomes { get; set; }
+        internal (int Passed, int Failed, int Skipped, int Inconclusive)? FinalDetailCounts { get; set; }
 
         public int Total => Summary.Total;
         public int Passed => Summary.Passed;
@@ -1282,7 +1292,7 @@ namespace MCPForUnity.Editor.Services
             string jobId = null,
             string mode = null,
             int identityGeneration = 0,
-            Action requireCheckpoint = null
+            bool mergeLive = false
         )
         {
             var authoritative =
@@ -1300,9 +1310,15 @@ namespace MCPForUnity.Editor.Services
             try
             {
                 var store = storeFactory?.Invoke();
-                var leaves = CaptureLeaves(summary, tests);
+                bool hasFinalTree = summary?.HasChildren == true;
+                var leaves = CaptureLeaves(hasFinalTree ? new[] { summary } : tests);
                 bool reconcile = false;
-                if (requireCheckpoint != null)
+                (int Passed, int Failed, int Skipped, int Inconclusive)? finalCounts = null;
+                IEnumerable<TestRunTestResult> rows = null;
+                TestRunTestResult Read(ITestResultAdaptor leaf) => TestRunTestResult.FromAdaptor(leaf, identityGeneration);
+                if (summary == null)
+                    rows = MergeCurrentDomain(leaves.Distinct(AdaptorIdentity.Instance).Select(Read));
+                if (mergeLive)
                 {
                     // The traversal already caps this list at 10,000 adaptor references.
                     // Never enumerate Unity's child sequences twice.
@@ -1313,9 +1329,56 @@ namespace MCPForUnity.Editor.Services
                     if (identityGeneration == 0 && MatchesSuccessfulRun(authoritative, tests, final, out double duration))
                         authoritative = new TestRunSummary(final.Count, final.Count, 0, 0, Math.Max(authoritative.DurationSeconds, duration), "Passed");
                     else if (!SameLiveResults(authoritative, tests, final, out reconcile))
-                        requireCheckpoint();
+                    {
+                        // Count the actual final evidence before a stronger
+                        // live outcome replaces a replayed skip or failure.
+                        // Reference identity is available only in this domain.
+                        var byReference = new Dictionary<ITestResultAdaptor, TestRunTestResult>(AdaptorIdentity.Instance);
+                        TestRunTestResult ReadFinal(ITestResultAdaptor leaf)
+                        {
+                            var row = Read(leaf);
+                            byReference.Add(leaf, row);
+                            return row;
+                        }
+                        var terminal = MergeCurrentDomain(final.Distinct(AdaptorIdentity.Instance).Select(ReadFinal));
+                        finalCounts = TestJobManager.CountOutcomes(terminal);
+                        // Fallback callbacks are not evidence for reducing
+                        // the independently reported terminal summary.
+                        if (
+                            hasFinalTree
+                            && terminal.Count != final.Count
+                            && authoritative.Total == final.Count
+                            && TestJobManager.CountOutcomes(final.Select(leaf => byReference[leaf]).ToArray())
+                                == (authoritative.Passed, authoritative.Failed, authoritative.Skipped, authoritative.Inconclusive)
+                        )
+                        {
+                            // A fully enumerated tree containing a repeated
+                            // leaf cannot fill an otherwise missing slot.
+                            var counts = finalCounts.Value;
+                            authoritative = new TestRunSummary(
+                                terminal.Count,
+                                counts.Passed,
+                                counts.Failed,
+                                counts.Skipped,
+                                authoritative.DurationSeconds,
+                                authoritative.ResultState,
+                                counts.Inconclusive
+                            );
+                        }
+                        reconcile = tests.Count != 0;
+                        // Preserve callback order in result pages, including a
+                        // shared ID-less leaf preceding a replay with an ID.
+                        rows = reconcile
+                            ? MergeCurrentDomain(
+                                tests
+                                    .Concat(final)
+                                    .Distinct(AdaptorIdentity.Instance)
+                                    .Select(leaf => byReference.TryGetValue(leaf, out var row) ? row : Read(leaf))
+                            )
+                            : terminal;
+                    }
                 }
-                var rows = leaves.Select(leaf => TestRunTestResult.FromAdaptor(leaf, identityGeneration));
+                rows ??= leaves.Select(Read);
                 if (store != null && jobId != null && authoritative != null)
                 {
                     var descriptor = store.SaveCapture(jobId, mode, authoritative, rows, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -1324,6 +1387,7 @@ namespace MCPForUnity.Editor.Services
                         Artifact = descriptor,
                         Availability = "available",
                         ReconcileLiveOutcomes = reconcile,
+                        FinalDetailCounts = finalCounts,
                     };
                 }
                 var materialized = rows.ToList();
@@ -1355,6 +1419,37 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
+        // Collapse duplicates before applying the artifact quota and before
+        // matching structural aliases against prior domains. Either callback
+        // can be the only one still exposing the alias for a native ID.
+        private static List<TestRunTestResult> MergeCurrentDomain(IEnumerable<TestRunTestResult> source)
+        {
+            var rows = new List<TestRunTestResult>();
+            var ids = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var row in source)
+            {
+                if (row.TestId != null && !ids.TryAdd(row.TestId, rows.Count))
+                {
+                    int i = ids[row.TestId];
+                    rows[i] = rows[i].MergeOutcome(row);
+                    continue;
+                }
+                if (rows.Count >= 10000)
+                    throw new System.IO.InvalidDataException("quota_exceeded");
+                rows.Add(row);
+            }
+            return rows;
+        }
+
+        private sealed class AdaptorIdentity : IEqualityComparer<ITestResultAdaptor>
+        {
+            internal static readonly AdaptorIdentity Instance = new();
+
+            public bool Equals(ITestResultAdaptor a, ITestResultAdaptor b) => ReferenceEquals(a, b);
+
+            public int GetHashCode(ITestResultAdaptor value) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value);
+        }
+
         private static bool SameLiveResults(
             TestRunSummary summary,
             IReadOnlyList<ITestResultAdaptor> observed,
@@ -1367,7 +1462,8 @@ namespace MCPForUnity.Editor.Services
                 return false;
             // Only skip the duplicate checkpoint for the very same live objects.
             // Distinct legacy rows without IDs must remain distinct.
-            var seen = new HashSet<ITestResultAdaptor>();
+            var seen = new HashSet<ITestResultAdaptor>(AdaptorIdentity.Instance);
+            var ids = new HashSet<string>(StringComparer.Ordinal);
             int passed = 0,
                 failed = 0,
                 skipped = 0,
@@ -1375,6 +1471,9 @@ namespace MCPForUnity.Editor.Services
             for (int i = 0; i < final.Count; i++)
             {
                 if (!ReferenceEquals(observed[i], final[i]) || !seen.Add(final[i]))
+                    return false;
+                string id = TestRunTestResult.OptionalId(final[i].Test);
+                if (!string.IsNullOrEmpty(id) && !ids.Add(id))
                     return false;
                 string state = final[i].ResultState;
                 if (TestRunTestResult.HasStatus(state, "Passed"))
@@ -1425,13 +1524,12 @@ namespace MCPForUnity.Editor.Services
             return !double.IsInfinity(duration);
         }
 
-        private static IEnumerable<ITestResultAdaptor> CaptureLeaves(ITestResultAdaptor summary, IReadOnlyList<ITestResultAdaptor> fallback)
+        private static IEnumerable<ITestResultAdaptor> CaptureLeaves(IEnumerable<ITestResultAdaptor> initial)
         {
             // Managed visit/depth limits do not preempt work inside Unity/native getters.
             var stack = new Stack<(IEnumerator<ITestResultAdaptor> Nodes, int Depth)>();
             int visited = 0,
                 leaves = 0;
-            IEnumerable<ITestResultAdaptor> initial = summary != null && summary.HasChildren ? new[] { summary } : fallback;
             stack.Push((initial.GetEnumerator(), 0));
             try
             {
@@ -1566,6 +1664,14 @@ namespace MCPForUnity.Editor.Services
         public string Message { get; }
         public string StackTrace { get; }
         public string Output { get; }
+
+        internal TestRunTestResult MergeOutcome(TestRunTestResult later)
+        {
+            // Preserve failures and inconclusive outcomes on replay, but
+            // keep the current ID and the most recent available alias.
+            var chosen = later.IsFailure || !IsFailure && (!IsInconclusive || later.IsInconclusive) ? later : this;
+            return chosen.WithIdentity(later.TestId, later.ReloadIdentity ?? ReloadIdentity, later.IdentityGeneration);
+        }
 
         internal TestRunTestResult WithIdentity(string id, string alias, int generation) =>
             TestId == id && ReloadIdentity == alias && IdentityGeneration == generation

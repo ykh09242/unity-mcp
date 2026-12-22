@@ -996,6 +996,191 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreNotEqual("completed", completed.CompletionKind);
         }
 
+        [TestCase(false, false, 3)]
+        [TestCase(true, false, 3)]
+        [TestCase(false, true, 2)]
+        [TestCase(true, true, 2)]
+        [TestCase(true, false, 2, "Failed")]
+        [TestCase(false, false, 2, "Inconclusive")]
+        public void OverlappingIdlessCallbackIsRetainedOnce(bool reload, bool reorder, int expected, string state = "Passed")
+        {
+            var job = AddJob();
+            job.TotalTests = expected;
+            var service = RestoreCallbacks();
+            if (reload)
+                service = ReloadOwner(service);
+            var a = new ResultStub("A", "Passed") { ThrowOnId = true };
+            var b = new ResultStub("B", state);
+            service.TestFinished(a);
+            service.TestFinished(b);
+            service.RunFinished(reorder ? ResultStub.Suite(b, a) : ResultStub.Suite(a));
+
+            void Check(TestJob completed)
+            {
+                Assert.AreEqual(2, completed.RetainedSummary.Total);
+                Assert.AreEqual(
+                    expected == 2 ? "completed"
+                        : reload ? "interrupted_by_reload"
+                        : "interrupted",
+                    completed.CompletionKind
+                );
+                Assert.AreEqual(
+                    expected > 2 || state == "Failed" ? TestJobStatus.Failed
+                        : state == "Passed" ? TestJobStatus.Succeeded
+                        : TestJobStatus.Inconclusive,
+                    completed.Status
+                );
+                var stored = (TestRunResult)typeof(TestJobManager).GetMethod("RestoreResult", PrivateStatic).Invoke(null, new object[] { completed });
+                CollectionAssert.AreEquivalent(new[] { "A", "B" }, stored.Results.Select(x => x.FullName));
+                Assert.AreEqual(state, stored.Results.Single(x => x.FullName == "B").State);
+            }
+            Check(_jobs[job.JobId]);
+            _jobs.Clear();
+            InvokeManager("TryRestoreFromSessionState");
+            Check(_jobs[job.JobId]);
+        }
+
+        [TestCase("Passed")]
+        [TestCase("Failed")]
+        [TestCase("Inconclusive")]
+        [TestCase("Skipped")]
+        public void RepeatedLiveCallbacksCannotReplaceAChildlessSummary(string outcome)
+        {
+            var job = AddJob();
+            job.TotalTests = 2;
+            var service = RestoreCallbacks();
+            service.TestFinished(new ResultStub("B", "Passed"));
+            service = ReloadOwner(service);
+            var a = new ResultStub("A", "Passed") { ThrowOnId = true };
+            service.TestFinished(a);
+            service.TestFinished(a);
+            service.RunFinished(new ResultStub("Suite", "Passed") { IsSuite = true, SummaryOnlySecond = outcome });
+            _jobs.Clear();
+            InvokeManager("TryRestoreFromSessionState");
+            var completed = _jobs[job.JobId];
+            Assert.AreEqual(2, completed.RetainedSummary.Total);
+            Assert.AreEqual(outcome == "Passed" ? 2 : 1, completed.RetainedSummary.Passed);
+            Assert.AreEqual(outcome == "Failed" ? 1 : 0, completed.RetainedSummary.Failed);
+            Assert.AreEqual(outcome == "Skipped" ? 1 : 0, completed.RetainedSummary.Skipped);
+            Assert.AreEqual(outcome == "Inconclusive" ? 1 : 0, completed.RetainedSummary.Inconclusive);
+        }
+
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        public void FinalTreeCannotCountTheSameIdlessObjectTwice(bool repeated, bool live)
+        {
+            var job = AddJob();
+            job.TotalTests = 2;
+            var runner = RestoreCallbacks();
+            var a = new ResultStub("A", "Passed") { ThrowOnId = true };
+            if (live)
+                runner.TestFinished(a);
+            runner.RunFinished(ResultStub.Suite(a, repeated ? a : new ResultStub("A", "Passed") { ThrowOnId = true }));
+            var completed = _jobs[job.JobId];
+            Assert.AreEqual(repeated ? "interrupted" : "completed", completed.CompletionKind);
+            Assert.AreEqual(repeated ? 1 : 2, completed.Result.Results.Count);
+            Assert.AreEqual(completed.Result.Results.Count, completed.RetainedSummary.Total);
+        }
+
+        [TestCase("Skipped")]
+        [TestCase("Inconclusive")]
+        public void LiveFailureReplayDoesNotConsumeAPassingSibling(string outcome)
+        {
+            var job = AddJob();
+            job.TotalTests = 2;
+            var service = RestoreCallbacks();
+            var sibling = new ResultStub("B", "Passed");
+            service.TestFinished(new ResultStub("A", "Failed"));
+            service.TestFinished(sibling);
+            service.RunFinished(ResultStub.Suite(new ResultStub("A", outcome), sibling));
+
+            void CheckSummary()
+            {
+                var summary = _jobs[job.JobId].RetainedSummary;
+                Assert.AreEqual(1, summary.Failed);
+                Assert.AreEqual(1, summary.Passed);
+                Assert.AreEqual(0, summary.Skipped);
+                Assert.AreEqual(0, summary.Inconclusive);
+            }
+            CheckSummary();
+            _jobs.Clear();
+            InvokeManager("TryRestoreFromSessionState");
+            CheckSummary();
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        [TestCase(false, true)]
+        public void FinalIdentityCanRecoverAnAliasMissingFromLiveCallbacks(bool shared, bool secondReload = false)
+        {
+            var job = AddJob();
+            job.TotalTests = 3;
+            var service = RestoreCallbacks();
+            service.TestFinished(new ResultStub("A", "Failed") { TestId = "old" });
+            service = ReloadOwner(service);
+            service.TestFinished(new ResultStub("A", "Passed") { TestId = "new", ThrowOnUniqueName = true });
+            var b = new ResultStub("B", "Passed");
+            service.TestFinished(b);
+            var replay = new ResultStub("A", "Passed") { TestId = "new" };
+            if (secondReload)
+            {
+                service.TestFinished(replay);
+                service = ReloadOwner(service);
+                service.RunFinished(ResultStub.Suite(new ResultStub("B", "Passed")));
+            }
+            else
+                service.RunFinished(ResultStub.Suite(replay, shared ? b : new ResultStub("B", "Passed")));
+            var completed = _jobs[job.JobId];
+            Assert.AreEqual("interrupted_by_reload", completed.CompletionKind);
+            Assert.AreEqual(2, completed.Result.Results.Count);
+            var row = completed.Result.Results.Single(x => x.FullName == "A");
+            Assert.AreEqual("Failed", row.State);
+            Assert.AreEqual(TestRunTestResult.Identity("new"), row.TestId);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void CheckpointCountsIdlessObjectsOncePerInstance(bool repeat)
+        {
+            var job = AddJob();
+            job.TotalTests = 3;
+            var service = RestoreCallbacks();
+            var a = new ResultStub("A", "Passed") { ThrowOnId = true };
+            service.TestFinished(a);
+            service.TestFinished(repeat ? a : new ResultStub("A", "Passed") { ThrowOnId = true });
+            service = ReloadOwner(service);
+            var b = new ResultStub("B", "Passed");
+            service.TestFinished(b);
+            service.RunFinished(ResultStub.Suite(b));
+            var completed = _jobs[job.JobId];
+            Assert.AreEqual(repeat ? "interrupted_by_reload" : "completed", completed.CompletionKind);
+            Assert.AreEqual(repeat ? 2 : 3, completed.Result.Results.Count);
+        }
+
+        [Test]
+        public void CaptureQuotaAppliesToUniqueResultsWhenOnlyOneAdaptorIsShared()
+        {
+            const int count = 5001;
+            var job = AddJob();
+            job.TotalTests = count;
+            var service = RestoreCallbacks();
+            var final = new ResultStub[count];
+            for (int i = 0; i < count; i++)
+            {
+                string name = "Case" + i;
+                var live = new ResultStub(name, "Passed") { ThrowOnId = i == 0 };
+                service.TestFinished(live);
+                final[i] = i == 0 ? live : new ResultStub(name, i == count - 1 ? "Failed" : "Passed", "final");
+            }
+            service.RunFinished(ResultStub.Suite(final));
+            var completed = _jobs[job.JobId];
+            Assert.AreEqual("available", completed.ResultAvailability);
+            Assert.AreEqual(count, completed.Result.Results.Count);
+            Assert.AreEqual("Failed", completed.Result.Results.Last().State);
+        }
+
         [TestCase(1)]
         [TestCase(2)]
         [TestCase(1, "Failed", false)]
