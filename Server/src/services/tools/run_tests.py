@@ -219,8 +219,10 @@ def _observe_nudge(unity_instance, user_id, job_id, data, observation_order, *, 
                 state.retire_nudge.set()
             if not state.task.cancelling():
                 state.task.cancel()
-        else:
-            _nudge_states.pop(key, None)
+            if state.revoke_restore is not None:
+                return
+        # Only a live guarded restoration still needs observations.
+        _nudge_states.pop(key, None)
         return
     if data.get("status") != "running":
         return
