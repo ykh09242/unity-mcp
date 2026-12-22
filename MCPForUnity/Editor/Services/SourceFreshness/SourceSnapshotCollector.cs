@@ -2,9 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using MCPForUnity.Editor.Services.AssetGen;
 
 namespace MCPForUnity.Editor.Services.SourceFreshness
 {
@@ -17,7 +18,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
         {
             cancellation.ThrowIfCancellationRequested();
             var reasons = new HashSet<string>(scope.Reasons, StringComparer.Ordinal);
-            string source = string.Empty;
+            string sourceDigest = null;
             int fileCount = 0;
             long size = 0;
             // A metadata-limited scope has no compiler input list. A file scan cannot complete it.
@@ -26,15 +27,18 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 var first = Sample(scope, cancellation, reasons, out size);
                 // Two content scans also check membership. File timestamps alone are not evidence.
                 var second = Sample(scope, cancellation, reasons, out _);
-                if (first.Count != second.Count || first.Any(pair => !second.TryGetValue(pair.Key, out string hash) || hash != pair.Value))
+                if (
+                    first.Count != second.Count
+                    || first.Any(pair => !second.TryGetValue(pair.Key, out byte[] hash) || !pair.Value.AsSpan().SequenceEqual(hash))
+                )
                     reasons.Add("inputs_changed_during_scan");
-                source = string.Join("\n", first.Select(p => p.Key + "\0" + p.Value));
+                sourceDigest = DigestInputs(first, cancellation);
                 fileCount = first.Count;
             }
             return new SourceSnapshot(
                 SourceSnapshot.Hash(scope.ProjectRoot.Replace('\\', '/')),
                 scope.SessionId,
-                SourceSnapshot.Hash(source),
+                sourceDigest ?? SourceSnapshot.Hash(string.Empty),
                 SourceSnapshot.Hash(scope.Context),
                 reasons.Count == 0,
                 reasons.OrderBy(r => r).ToArray(),
@@ -44,10 +48,48 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
             );
         }
 
-        private static SortedDictionary<string, string> Sample(SourceScope scope, CancellationToken cancellation, HashSet<string> reasons, out long bytes)
+        // Keep the exact v1 manifest bytes (ordinal name, NUL, lower-case
+        // digest, LF between records). Sort only the first pass and avoid a
+        // project-sized joined string and its UTF-8 copy.
+        private static string DigestInputs(Dictionary<string, byte[]> files, CancellationToken cancellation)
         {
-            var files = new SortedDictionary<string, string>(StringComparer.Ordinal);
-            var content = new Dictionary<string, string>(Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            const string hex = "0123456789abcdef";
+            var names = files.Keys.ToArray();
+            Array.Sort(names, StringComparer.Ordinal);
+            using var digest = new ArtifactDigest();
+            byte[] buffer = new byte[65536];
+            int offset = 0;
+            for (int i = 0; i < names.Length; i++)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                string name = names[i];
+                byte[] hash = files[name];
+                int capacity = Encoding.UTF8.GetMaxByteCount(name.Length) + 2 + hash.Length * 2;
+                if (capacity > buffer.Length - offset)
+                {
+                    digest.Append(buffer, offset);
+                    offset = 0;
+                    if (capacity > buffer.Length)
+                        buffer = new byte[capacity];
+                }
+                if (i != 0)
+                    buffer[offset++] = (byte)'\n';
+                offset += Encoding.UTF8.GetBytes(name, 0, name.Length, buffer, offset);
+                buffer[offset++] = 0;
+                foreach (byte b in hash)
+                {
+                    buffer[offset++] = (byte)hex[b >> 4];
+                    buffer[offset++] = (byte)hex[b & 15];
+                }
+            }
+            digest.Append(buffer, offset);
+            return digest.FinishHex();
+        }
+
+        private static Dictionary<string, byte[]> Sample(SourceScope scope, CancellationToken cancellation, HashSet<string> reasons, out long bytes)
+        {
+            var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            var content = new Dictionary<string, byte[]>(Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             var directories = new HashSet<string>(content.Comparer);
             var buffer = new byte[65536];
 
@@ -102,7 +144,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 try
                 {
                     string absolute = Path.GetFullPath(path);
-                    if (content.TryGetValue(absolute, out string existing))
+                    if (content.TryGetValue(absolute, out byte[] existing))
                     {
                         if (!FileBudgetExceeded())
                             files[name] = existing;
@@ -115,7 +157,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                     // Explicit compiler inputs are always hashed, regardless of extension or header.
                     if (possibleNative && (NativePlugin(input, buffer) || FileBudgetExceeded()))
                         return;
-                    using var hash = SHA256.Create();
+                    using var hash = new ArtifactDigest();
                     while (true)
                     {
                         long remaining = scope.MaxBytes - total;
@@ -131,11 +173,9 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                             return;
                         }
                         total += read;
-                        hash.TransformBlock(buffer, 0, read, buffer, 0);
+                        hash.Append(buffer, read);
                     }
-                    hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-                    files[name] = SourceSnapshot.Hex(hash.Hash);
-                    content[absolute] = files[name];
+                    content[absolute] = files[name] = hash.Finish();
                 }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is System.Security.SecurityException)
                 {

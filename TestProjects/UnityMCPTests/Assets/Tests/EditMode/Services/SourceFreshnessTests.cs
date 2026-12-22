@@ -12,6 +12,37 @@ namespace MCPForUnityTests.Editor.Services
 {
     public class SourceFreshnessTests
     {
+        [Test]
+        public void TwoPassDigestMatchesCanonicalManifestAcrossBufferBoundaries()
+        {
+            var scope = new SourceScope("synthetic-source-root", "session", "context");
+            scope.Roots.Clear();
+            int reads = 0;
+            scope.FileSystem = new SourceFileSystem
+            {
+                FileExists = _ => false,
+                Attributes = _ => FileAttributes.Normal,
+                Open = path =>
+                {
+                    reads++;
+                    return new MemoryStream(Encoding.UTF8.GetBytes(Path.GetFileName(path)));
+                },
+            };
+            SourceSnapshot Capture() => SourceSnapshotCollector.CaptureAsync(scope, CancellationToken.None).GetAwaiter().GetResult();
+            Assert.AreEqual(SourceSnapshot.Hash(""), Capture().SourceDigest);
+
+            string[] names = { "A", "a", new string('b', 68000), "스크립트/📦.cs", "한글" };
+            for (int i = names.Length - 1; i >= 0; i--)
+                scope.Inputs[names[i]] = Path.Combine(scope.ProjectRoot, i % 2 == 0 ? "Shared.cs" : "Other.cs");
+            Array.Sort(names, StringComparer.Ordinal);
+            string[] rows = Array.ConvertAll(names, name => name + "\0" + SourceSnapshot.Hash(Path.GetFileName(scope.Inputs[name])));
+            var sample = Capture();
+            Assert.IsTrue(sample.Complete);
+            Assert.AreEqual(4, reads, "Each distinct file must be reopened on the second pass.");
+            Assert.AreEqual(names.Length, sample.FileCount);
+            Assert.AreEqual(SourceSnapshot.Hash(string.Join("\n", rows)), sample.SourceDigest);
+        }
+
         [TestCase("Temp")]
         [TestCase("Library")]
         [TestCase("obj")]
