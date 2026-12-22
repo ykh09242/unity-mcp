@@ -364,6 +364,18 @@ internal static class ExecuteCodeRegressionHarness
         Require(Result(Execute(warm, "roslyn")).Value<string>() == settled, "Warm cache did not settle");
         var paths = AssemblyPaths();
         Require(!paths.Contains(path), "Hidden assembly entered warm references");
+        var delayed = Path.Combine(work, "restore-" + type + ".dll");
+        var incomplete = new SimulatedUnity7Assembly(inner, delayed);
+        UnityEngine.Assemblies.CurrentAssemblies.Published.Add(incomplete);
+        NotifyAssemblyLoaded(incomplete);
+        var partial = AssemblyPaths();
+        Require(!partial.Contains(delayed), "Absent reference was admitted");
+        Require(ReferenceEquals(partial, AssemblyPaths()), "Unchanged incomplete reference set was rebuilt");
+        var prior = Result(Execute(warm, "roslyn")).Value<string>();
+        File.Copy(path, delayed);
+        Require(AssemblyPaths().Contains(delayed), "Restored DLL not detected without a second load event");
+        Require(Result(Execute(warm, "roslyn")).Value<string>() != prior, "Restoration reused the old snippet generation");
+        UnityEngine.Assemblies.CurrentAssemblies.Published.Remove(incomplete);
         UnityEngine.Assemblies.CurrentAssemblies.Published.Add(wrapped);
         NotifyAssemblyLoaded(wrapped);
         Require(AssemblyPaths().Contains(path), "Tracked Unity path missing after late load notification");

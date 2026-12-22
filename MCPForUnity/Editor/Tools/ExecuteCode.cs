@@ -37,6 +37,7 @@ namespace MCPForUnity.Editor.Tools
         private static readonly List<HistoryEntry> _history = new List<HistoryEntry>();
         private static int _historyCodeCharacters;
         private static string[] _cachedAssemblyPaths;
+        private static string[] _missingAssemblyPaths = Array.Empty<string>();
         private static string[] _cachedCodeDomAssemblyPaths;
         private static int _assemblyGeneration;
         private static int _cachedAssemblyGeneration = -1;
@@ -66,6 +67,7 @@ namespace MCPForUnity.Editor.Tools
         private static void OnDomainReload()
         {
             _cachedAssemblyPaths = null;
+            _missingAssemblyPaths = Array.Empty<string>();
             _cachedCodeDomAssemblyPaths = null;
             _cachedAssemblyGeneration = -1;
             RoslynCompiler.ResetCache();
@@ -286,6 +288,8 @@ namespace MCPForUnity.Editor.Tools
             private string usedCompiler;
             private DynamicCompilationCache.Snippet snippet;
             private string[] paths;
+            private string[] codeDomPaths;
+            private Assembly[] loadedAssemblies;
             private List<string> errors;
 
             internal Execution(string code, string compiler, bool safetyChecks)
@@ -319,7 +323,13 @@ namespace MCPForUnity.Editor.Tools
                         return Record(InvokeCompiled(hit, usedCompiler));
 
                     if (usedCompiler == "codedom")
-                        paths = FilterAssemblyPathsForCodeDom(paths);
+                    {
+                        codeDomPaths = _cachedCodeDomAssemblyPaths;
+                        // The Unity assembly API stays on the command thread. The
+                        // worker can inspect files and managed reference metadata.
+                        if (codeDomPaths == null)
+                            loadedAssemblies = UnityAssembliesCompat.GetLoadedAssemblies();
+                    }
 #if UNITY_EDITOR
                     if (cancellationToken.HasValue)
                         return CompileAsync(cancellationToken.Value);
@@ -341,7 +351,10 @@ namespace MCPForUnity.Editor.Tools
             private byte[] Emit(CancellationToken token = default)
             {
                 string source = WrapUserCode(code);
-                return usedCompiler == "roslyn" ? RoslynCompiler.Emit(source, paths, token, out errors) : CodeDomEmit(source, paths, token, out errors);
+                if (usedCompiler == "roslyn")
+                    return RoslynCompiler.Emit(source, paths, token, out errors);
+                codeDomPaths ??= PrepareCodeDomPaths(paths, loadedAssemblies, token);
+                return CodeDomEmit(source, codeDomPaths, token, out errors);
             }
 
 #if UNITY_EDITOR
@@ -425,6 +438,8 @@ namespace MCPForUnity.Editor.Tools
 
             private object LoadAndExecute(byte[] image, CancellationToken cancellationToken)
             {
+                if (codeDomPaths != null && ReferenceEquals(paths, _cachedAssemblyPaths))
+                    _cachedCodeDomAssemblyPaths = codeDomPaths;
                 if (image == null)
                     return new ErrorResponse(
                         "Compilation failed",
@@ -663,25 +678,27 @@ namespace MCPForUnity.Editor.Tools
             if (useCache && _cachedCodeDomAssemblyPaths != null)
                 return _cachedCodeDomAssemblyPaths;
 
+            var result = PrepareCodeDomPaths(allPaths, null, CancellationToken.None);
+            if (useCache)
+                _cachedCodeDomAssemblyPaths = result;
+            return result;
+        }
+
+        private static string[] PrepareCodeDomPaths(string[] allPaths, Assembly[] assemblies, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
             var hasNetstandard = allPaths.Any(p => string.Equals(Path.GetFileNameWithoutExtension(p), "netstandard", StringComparison.OrdinalIgnoreCase));
 
             var filtered = hasNetstandard
                 ? allPaths.Where(p => !_codedomDuplicateAssemblies.Contains(Path.GetFileNameWithoutExtension(p))).ToArray()
                 : allPaths;
 
-            var result = DeduplicateAssemblyPathsForCodeDom(filtered);
-            if (useCache)
-                _cachedCodeDomAssemblyPaths = result;
-            return result;
-        }
-
-        private static string[] DeduplicateAssemblyPathsForCodeDom(string[] paths)
-        {
             var candidates = new List<CodeDomAssemblyCandidate>();
             var unresolvedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var path in paths)
+            foreach (var path in filtered)
             {
+                token.ThrowIfCancellationRequested();
                 try
                 {
                     candidates.Add(new CodeDomAssemblyCandidate(path, AssemblyName.GetAssemblyName(path)));
@@ -695,9 +712,9 @@ namespace MCPForUnity.Editor.Tools
             var groups = candidates.GroupBy(candidate => candidate.AssemblyName.Name, StringComparer.OrdinalIgnoreCase).ToArray();
 
             if (groups.All(group => group.Count() == 1))
-                return paths;
+                return filtered;
 
-            var referenceCounts = GetLoadedAssemblyReferenceCounts();
+            var referenceCounts = GetLoadedAssemblyReferenceCounts(assemblies ?? UnityAssembliesCompat.GetLoadedAssemblies(), token);
             var selectedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var group in groups)
@@ -710,15 +727,16 @@ namespace MCPForUnity.Editor.Tools
                 selectedPaths.Add(selected.Path);
             }
 
-            return paths.Where(path => unresolvedPaths.Contains(path) || selectedPaths.Contains(path)).ToArray();
+            return filtered.Where(path => unresolvedPaths.Contains(path) || selectedPaths.Contains(path)).ToArray();
         }
 
-        private static Dictionary<string, int> GetLoadedAssemblyReferenceCounts()
+        private static Dictionary<string, int> GetLoadedAssemblyReferenceCounts(Assembly[] assemblies, CancellationToken token)
         {
             var referenceCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var assembly in UnityAssembliesCompat.GetLoadedAssemblies())
+            foreach (var assembly in assemblies)
             {
+                token.ThrowIfCancellationRequested();
                 if (assembly.IsDynamic)
                     continue;
 
@@ -787,6 +805,10 @@ namespace MCPForUnity.Editor.Tools
         private static string[] GetAssemblyPaths()
         {
             int generation = Volatile.Read(ref _assemblyGeneration);
+            // Restoring an already loaded DLL on disk does not raise AssemblyLoad.
+            // Probe only absent paths and retire both snippet and reference caches.
+            if (generation == _cachedAssemblyGeneration && _missingAssemblyPaths.Length != 0 && _missingAssemblyPaths.Any(File.Exists))
+                generation = Interlocked.Increment(ref _assemblyGeneration);
             if (_cachedAssemblyPaths == null || _cachedAssemblyGeneration != generation)
             {
                 _cachedCodeDomAssemblyPaths = null;
@@ -801,6 +823,7 @@ namespace MCPForUnity.Editor.Tools
         private static string[] ResolveAssemblyPaths()
         {
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var missing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var assembly in UnityAssembliesCompat.GetLoadedAssemblies())
             {
@@ -812,7 +835,10 @@ namespace MCPForUnity.Editor.Tools
                     if (string.IsNullOrEmpty(location))
                         continue;
                     if (!File.Exists(location))
+                    {
+                        missing.Add(location);
                         continue;
+                    }
                     paths.Add(location);
                 }
                 catch (NotSupportedException)
@@ -821,6 +847,7 @@ namespace MCPForUnity.Editor.Tools
                 }
             }
 
+            _missingAssemblyPaths = missing.Count == 0 ? Array.Empty<string>() : missing.ToArray();
             var result = new string[paths.Count];
             paths.CopyTo(result);
             return result;

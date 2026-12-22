@@ -159,6 +159,17 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(mainThread, control["data"]["result"].Value<int>());
             double synchronousMs = timer.Elapsed.TotalMilliseconds;
 
+            // Include cold metadata selection on both sides, even when other tests
+            // warmed the process. Do not time a cache hit as worker preparation.
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var getPaths = typeof(ExecuteCode).GetMethod("GetAssemblyPaths", flags);
+            var filtered = typeof(ExecuteCode).GetField("_cachedCodeDomAssemblyPaths", flags);
+            var paths = (string[])getPaths.Invoke(null, null);
+            filtered.SetValue(null, null);
+            timer.Restart();
+            ExecuteCode.FilterAssemblyPathsForCodeDom(paths);
+            double filterMs = timer.Elapsed.TotalMilliseconds;
+            filtered.SetValue(null, null);
             UnityEditor.EditorApplication.update += Tick;
             try
             {
@@ -167,11 +178,13 @@ namespace MCPForUnityTests.Editor.Tools
                 var command = CommandRegistry.InvokeCommandAsync(ToolName, request);
                 double startMs = timer.Elapsed.TotalMilliseconds;
                 Assert.IsFalse(command.IsCompleted, "A new snippet should yield while compiling.");
+                Assert.IsNull(filtered.GetValue(null), "The worker result must be published only on return to the Editor.");
                 var result = ToJObject(await command);
                 double elapsedMs = timer.Elapsed.TotalMilliseconds;
                 Assert.IsTrue(result.Value<bool>("success"), result.ToString());
                 Assert.AreEqual(mainThread, result["data"]["result"].Value<int>());
                 Assert.Greater(updates, 0, "The Editor did not tick during compilation.");
+                Assert.NotNull(filtered.GetValue(null));
                 timer.Restart();
                 var replay = ToJObject(await CommandRegistry.InvokeCommandAsync(ToolName, new JObject { ["action"] = "replay", ["index"] = 1 }));
                 double replayMs = timer.Elapsed.TotalMilliseconds;
@@ -179,7 +192,7 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.AreEqual(mainThread, replay["data"]["result"].Value<int>());
                 Assert.AreEqual(3, GetHistoryTotal());
                 UnityEngine.Debug.Log(
-                    $"ExecuteCode timing: sync={synchronousMs:F1} admit={startMs:F1} total={elapsedMs:F1} replay={replayMs:F1} updates={updates}"
+                    $"ExecuteCode timing: sync={synchronousMs:F1} filter={filterMs:F1} refs={paths.Length} admit={startMs:F1} total={elapsedMs:F1} replay={replayMs:F1} updates={updates}"
                 );
             }
             finally
