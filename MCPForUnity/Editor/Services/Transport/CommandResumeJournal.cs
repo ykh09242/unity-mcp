@@ -148,6 +148,15 @@ namespace MCPForUnity.Editor.Services.Transport
                         throw new JsonException("Invalid checkpoint");
                     // The authenticated rows are already in the v1 representation.
                     // Persist invalidates this cache before every phase change.
+                    if (row["result_json"] != null)
+                    {
+                        if (row["result_json"].Type != JTokenType.String || row["result"] != null)
+                            throw new JsonException("Invalid retained result");
+                        var raw = new JRaw((string)row["result_json"]);
+                        if (RetainedResult(raw) == null)
+                            throw new JsonException("Invalid retained result");
+                        entry.result = raw;
+                    }
                     entry.encoded = row.ToString(Formatting.None);
                     entries.Add(entry.id, entry);
                 }
@@ -177,7 +186,18 @@ namespace MCPForUnity.Editor.Services.Transport
                 {
                     if (encoded.Length > 1)
                         encoded.Append(',');
-                    item.encoded ??= JObject.FromObject(item).ToString(Formatting.None);
+                    if (item.encoded == null)
+                    {
+                        var row = JObject.FromObject(item);
+                        if (item.result is JRaw raw)
+                        {
+                            // Keep exact numeric text out of the double-normalized
+                            // checkpoint graph used to verify the version-one digest.
+                            row.Remove("result");
+                            row["result_json"] = (string)raw.Value;
+                        }
+                        item.encoded = row.ToString(Formatting.None);
+                    }
                     encoded.Append(item.encoded);
                 }
                 string rows = encoded.Append(']').ToString();
@@ -422,7 +442,11 @@ namespace MCPForUnity.Editor.Services.Transport
                 if (input.Read())
                     return null;
                 // The compact form can grow (for example, raw 1e9 becomes 1000000000.0).
-                BoundedResponseJson.Serialize(retained, MaxResultBytes);
+                var normalized = BoundedResponseJson.Serialize(retained, MaxResultBytes);
+                // JsonTextReader uses double for fractional numbers. Only retain
+                // alternate text for validated results whose decimals would change.
+                if (text != normalized && HasDecimal(result))
+                    return new JRaw(text);
                 return retained;
             }
             catch (JsonException)
@@ -430,6 +454,8 @@ namespace MCPForUnity.Editor.Services.Transport
                 return null;
             }
         }
+
+        private static bool HasDecimal(JToken token) => token is JValue leaf ? leaf.Value is decimal : token.Children().Any(HasDecimal);
 
         private static JToken RetainedCancellation(JToken result)
         {

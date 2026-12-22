@@ -311,6 +311,23 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual("unavailable", journal.Admit(Request("resume"), "test", new JObject()).State);
         }
 
+        [Test]
+        public void ExactDecimalAndExponentReplaySurvivesSnapshotReload()
+        {
+            var result = new JObject { ["result"] = new JArray(0.1234567890123456789012345678m, 1.0e-80, "date") };
+            var admission = journal.Admit(Request(), "test", new JObject());
+            Assert.IsTrue(journal.TryStart(admission.Ticket));
+            var first = journal.Complete(admission.Ticket, result);
+            string expected = result.ToString(Formatting.None);
+            StringAssert.Contains(expected, first.Response(null).ToJson());
+            journal.Release(admission.Ticket);
+            journal = Open();
+            var restored = journal.Admit(Request("resume"), "test", new JObject());
+            Assert.AreEqual("completed", restored.State);
+            Assert.IsNull(restored.Ticket);
+            StringAssert.Contains(expected, restored.Response(null).ToJson());
+        }
+
         [TestCase(0, true)]
         [TestCase(1, false)]
         public void RetentionLimitCountsSerializedUtf8Bytes(int extraBytes, bool retained)

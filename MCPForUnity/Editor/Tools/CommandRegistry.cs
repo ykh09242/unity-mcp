@@ -462,12 +462,50 @@ namespace MCPForUnity.Editor.Tools
             TaskCompletionSource<string> tcs,
             CancellationToken cancellationToken,
             ICommandProgress progress
-        ) => ExecuteCommand(commandName, @params, tcs, cancellationToken, progress, null);
+        ) => ExecuteCommand(commandName, @params, new AsyncCompletion(tcs), cancellationToken, progress, null);
+
+        // The public registry still completes a string TCS. Native transports can
+        // freeze the handler result once on its original synchronization context.
+        internal readonly struct AsyncCompletion
+        {
+            private readonly TaskCompletionSource<string> json;
+            private readonly TaskCompletionSource<(TransportCommandResponse Response, string Json)> transport;
+
+            internal AsyncCompletion(TaskCompletionSource<string> source) => (json, transport) = (source, null);
+
+            internal AsyncCompletion(TaskCompletionSource<(TransportCommandResponse Response, string Json)> source) => (json, transport) = (null, source);
+
+            public void TrySetCanceled(CancellationToken token)
+            {
+                if (transport != null)
+                    transport.TrySetCanceled(token);
+                else
+                    json.TrySetCanceled(token);
+            }
+
+            public bool TrySetResult(object response, Action<CommandOutcome> outcome, CommandOutcome status, bool frozen = false)
+            {
+                // Only known, already converted results can skip the text writer.
+                // Arbitrary handlers can provide converters that write JSON in fragments.
+                if (transport != null && frozen && Newtonsoft.Json.JsonConvert.DefaultSettings == null)
+                {
+                    var prepared = TransportCommandResponse.FromObject(response);
+                    outcome?.Invoke(status);
+                    return transport.TrySetResult((prepared, null));
+                }
+
+                string text = SerializeAsyncResponse(response);
+                outcome?.Invoke(status);
+                return TrySetText(text);
+            }
+
+            public bool TrySetText(string text) => transport != null ? transport.TrySetResult((null, text)) : json.TrySetResult(text);
+        }
 
         internal static object ExecuteCommand(
             string commandName,
             JObject @params,
-            TaskCompletionSource<string> tcs,
+            AsyncCompletion tcs,
             CancellationToken cancellationToken,
             ICommandProgress progress,
             Action<CommandOutcome> outcome
@@ -680,7 +718,7 @@ namespace MCPForUnity.Editor.Tools
         private static void ExecuteAsyncHandler(
             HandlerInfo handlerInfo,
             JObject parameters,
-            TaskCompletionSource<string> tcs,
+            AsyncCompletion tcs,
             CancellationToken cancellationToken,
             ICommandProgress progress,
             Action<CommandOutcome> outcome
@@ -751,15 +789,13 @@ namespace MCPForUnity.Editor.Tools
         /// <param name="commandName"></param>
         /// <param name="tcs"></param>
         /// <param name="result"></param>
-        private static void CompleteAsyncCommand(string commandName, TaskCompletionSource<string> tcs, object result, Action<CommandOutcome> outcome)
+        private static void CompleteAsyncCommand(string commandName, AsyncCompletion tcs, object result, Action<CommandOutcome> outcome)
         {
             try
             {
                 var response = new { status = "success", result };
-                string json = SerializeAsyncResponse(response);
-                outcome?.Invoke(CommandOutcomeMetadata.FromResult(result));
-
-                if (!tcs.TrySetResult(json))
+                bool frozen = result is SuccessResponse { HasFrozenData: true };
+                if (!tcs.TrySetResult(response, outcome, CommandOutcomeMetadata.FromResult(result), frozen))
                 {
                     McpLog.Warn($"TCS for async command '{commandName}' was already completed");
                 }
@@ -792,7 +828,7 @@ namespace MCPForUnity.Editor.Tools
         /// <param name="commandName"></param>
         /// <param name="tcs"></param>
         /// <param name="ex"></param>
-        private static void ReportAsyncFailure(string commandName, TaskCompletionSource<string> tcs, Exception ex, Action<CommandOutcome> outcome)
+        private static void ReportAsyncFailure(string commandName, AsyncCompletion tcs, Exception ex, Action<CommandOutcome> outcome)
         {
             McpLog.Error($"Error in async command '{commandName}': {ex.Message}\n{ex.StackTrace}");
 
@@ -804,19 +840,19 @@ namespace MCPForUnity.Editor.Tools
                 stackTrace = ex.StackTrace,
             };
 
-            string json;
+            bool completed;
             try
             {
-                json = SerializeAsyncResponse(errorResponse);
+                completed = tcs.TrySetResult(errorResponse, outcome, CommandOutcome.Error);
             }
             catch (Exception serializationEx)
             {
                 McpLog.Error($"Failed to serialize error response for '{commandName}': {serializationEx.Message}");
-                json = "{\"status\":\"error\",\"error\":\"Failed to complete command\"}";
+                outcome?.Invoke(CommandOutcome.Error);
+                completed = tcs.TrySetText("{\"status\":\"error\",\"error\":\"Failed to complete command\"}");
             }
 
-            outcome?.Invoke(CommandOutcome.Error);
-            if (!tcs.TrySetResult(json))
+            if (!completed)
             {
                 McpLog.Warn($"TCS for async command '{commandName}' was already completed when trying to report error");
             }

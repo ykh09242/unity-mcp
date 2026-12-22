@@ -63,7 +63,8 @@ namespace MCPForUnity.Editor.Services.Transport
             public CommandPhaseTiming Timing { get; }
             public bool OwnsTiming { get; }
             public ICommandProgress Progress { get; }
-            public TaskCompletionSource<string> CompletionSource { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource<(TransportCommandResponse Response, string Json)> CompletionSource { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
             public TaskCompletionSource<TransportCommandResponse> ResponseSource { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
             public TaskCompletionSource<bool> ExecutionSource { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
             public TaskCompletionSource<string> JsonResponseSource { get; }
@@ -91,13 +92,16 @@ namespace MCPForUnity.Editor.Services.Transport
                 CancellationRegistration.Dispose();
             }
 
-            public void TrySetResult(object payload, bool notStarted = false, NativeAdmissionBlocker blocker = default)
+            public void TrySetResult(object payload, bool notStarted = false, NativeAdmissionBlocker blocker = default, string json = null)
             {
                 Timing?.Start(CommandPhaseTiming.Phase.Prepare);
                 TransportCommandResponse response;
                 try
                 {
-                    response = TransportCommandResponse.FromObject(payload).WithAdmission(Arbitration, notStarted, blocker);
+                    response =
+                        json != null
+                            ? TransportCommandResponse.FromJson(json)
+                            : payload as TransportCommandResponse ?? TransportCommandResponse.FromObject(payload);
                     if (Command?.ResumeTicket != null)
                     {
                         var receipt =
@@ -120,39 +124,13 @@ namespace MCPForUnity.Editor.Services.Transport
                     Timing?.Start(CommandPhaseTiming.Phase.Serialization);
                     try
                     {
-                        JsonResponseSource.TrySetResult(response.ToJson());
+                        JsonResponseSource.TrySetResult(json != null && Arbitration == null && Command?.ResumeTicket == null ? json : response.ToJson());
                     }
                     finally
                     {
                         Timing?.Stop(CommandPhaseTiming.Phase.Serialization);
                     }
                 }
-                if (OwnsTiming)
-                    Timing?.DeliveryDone(CommandPhaseTiming.Delivery.Unobserved);
-            }
-
-            public void TrySetJsonResult(string payload)
-            {
-                Timing?.Start(CommandPhaseTiming.Phase.Prepare);
-                TransportCommandResponse response;
-                try
-                {
-                    response = TransportCommandResponse.FromJson(payload);
-                    if (Command?.ResumeTicket != null)
-                    {
-                        var receipt = Command.ResumeTicket.Owner.Complete(Command.ResumeTicket, response.BusinessPayload);
-                        if (receipt.State == "unavailable" || receipt.State == "canceled")
-                            response = receipt.Response(null);
-                        response.WithResume(receipt.Receipt);
-                    }
-                    response.WithAdmission(Arbitration);
-                }
-                finally
-                {
-                    Timing?.Stop(CommandPhaseTiming.Phase.Prepare);
-                }
-                ResponseSource.TrySetResult(response);
-                JsonResponseSource?.TrySetResult(Arbitration == null ? payload : response.ToJson());
                 if (OwnsTiming)
                     Timing?.DeliveryDone(CommandPhaseTiming.Delivery.Unobserved);
             }
@@ -729,7 +707,7 @@ namespace MCPForUnity.Editor.Services.Transport
                     result = CommandRegistry.ExecuteCommand(
                         command.type,
                         parameters,
-                        pending.CompletionSource,
+                        new CommandRegistry.AsyncCompletion(pending.CompletionSource),
                         pending.CancellationToken,
                         pending.Progress,
                         McpLogRecord.IsEnabled ? outcome => pending.Outcome = outcome : null
@@ -741,7 +719,7 @@ namespace MCPForUnity.Editor.Services.Transport
                     // Async cleanup only touches locked managed state; no editor frame is needed.
                     var capturedType = logName;
                     var capturedLogType = logType;
-                    void CompleteOnMain(Task<string> t)
+                    void CompleteOnMain(Task<(TransportCommandResponse Response, string Json)> t)
                     {
                         pending.Timing?.Stop(CommandPhaseTiming.Phase.Handler);
                         if (t.IsCanceled)
@@ -764,7 +742,7 @@ namespace MCPForUnity.Editor.Services.Transport
                             }
                         }
                         else
-                            pending.TrySetJsonResult(t.Result);
+                            pending.TrySetResult(t.Result.Response, json: t.Result.Json);
                         sw?.Stop();
                         if (McpLogRecord.IsEnabled)
                         {
@@ -777,7 +755,7 @@ namespace MCPForUnity.Editor.Services.Transport
                         RemovePending(id, pending);
                     }
                     var task = pending.CompletionSource.Task;
-                    void Complete(Task<string> t)
+                    void Complete(Task<(TransportCommandResponse Response, string Json)> t)
                     {
                         if (command.ResumeTicket != null && Thread.CurrentThread.ManagedThreadId != _mainThreadId)
                             _ = RunOnMainThreadAsync(

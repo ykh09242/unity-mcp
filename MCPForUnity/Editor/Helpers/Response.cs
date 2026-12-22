@@ -25,6 +25,13 @@ namespace MCPForUnity.Editor.Helpers
         [JsonIgnore]
         public object data => Data;
 
+        // Opt in only when the producer has already converted arbitrary user
+        // values into bounded JSON tokens and the surrounding DTO is immutable.
+        [JsonIgnore]
+        internal bool HasFrozenData { get; private set; }
+
+        internal static SuccessResponse FromFrozenData(string message, object data) => new SuccessResponse(message, data) { HasFrozenData = true };
+
         public SuccessResponse(string message, object data = null)
         {
             Message = message;

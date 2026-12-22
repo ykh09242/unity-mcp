@@ -506,7 +506,7 @@ namespace MCPForUnity.Editor.Tools
             {
                 try
                 {
-                    return new SuccessResponse("Code executed successfully.", new { result = SerializeResult(result), compiler = compilerUsed });
+                    return SuccessResponse.FromFrozenData("Code executed successfully.", new { result = SerializeResult(result), compiler = compilerUsed });
                 }
                 catch (Exception exception) when (exception is ResponseLimitException || exception is UnsupportedAwaitableResultException)
                 {

@@ -96,8 +96,12 @@ namespace MCPForUnity.Editor.Services.Transport
         private static void Validate(JsonReader reader, Budget budget = null, int depthOffset = 0)
         {
             budget = budget ?? new Budget();
+            bool complete = false;
             while (reader.Read())
             {
+                if (reader.Depth == 0 && reader.TokenType != JsonToken.Comment)
+                    complete =
+                        reader.TokenType != JsonToken.StartArray && reader.TokenType != JsonToken.StartObject && reader.TokenType != JsonToken.StartConstructor;
                 if (reader.Depth + depthOffset > MaxDepth)
                     budget.Fail();
                 switch (reader.TokenType)
@@ -113,6 +117,8 @@ namespace MCPForUnity.Editor.Services.Transport
                 else
                     budget.Value(reader.Value);
             }
+            if (!complete)
+                throw new JsonReaderException("Incomplete JSON value");
         }
 
         private static void ValidateRaw(string json, Budget budget, int depthOffset)
@@ -261,7 +267,15 @@ namespace MCPForUnity.Editor.Services.Transport
             {
                 ValidateRaw(json, budget, Top);
                 base.WriteValue(0); // Update this writer's value state; only target owns the token.
-                target.WriteRawValue(json);
+                if (target is JTokenWriter)
+                {
+                    // JsonTextReader accepts extensions such as trailing commas.
+                    // Normalize raw handler fragments before putting them on the wire.
+                    using var reader = new JsonTextReader(new StringReader(json ?? "null")) { DateParseHandling = DateParseHandling.None, MaxDepth = MaxDepth };
+                    target.WriteToken(reader);
+                }
+                else
+                    target.WriteRawValue(json);
             }
 
             public override void WriteValue(object value)
@@ -402,7 +416,7 @@ namespace MCPForUnity.Editor.Services.Transport
                 }
                 budget.Value(value);
                 base.WriteValue(value);
-                target.WriteValue(value);
+                target.WriteValue(target is JTokenWriter ? (byte[])value.Clone() : value);
             }
 
             public override void WriteValue(TimeSpan value)

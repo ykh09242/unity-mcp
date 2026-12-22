@@ -151,6 +151,20 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
+        [Test]
+        public void FrozenBytesAndRawValuesStayValidUntilDelivery()
+        {
+            var bytes = new byte[] { 1, 2, 3 };
+            var response = TransportCommandResponse.FromObject(new { result = bytes });
+            bytes[0] = 5;
+            Assert.AreEqual("AQID", (string)JObject.Parse(response.ToJson())["result"]);
+            Assert.Throws<JsonReaderException>(() => TransportCommandResponse.FromObject(new { result = new JRaw("[") }));
+            var valid = TransportCommandResponse.FromObject(new { result = new JRaw("[1,2]") });
+            Assert.AreEqual(2, (int)JObject.Parse(valid.ToJson())["result"][1]);
+            var loose = TransportCommandResponse.FromObject(new { result = new JRaw("{'x':[1,]}") });
+            Assert.AreEqual("{\"result\":{\"x\":[1]}}", loose.ToJson());
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void AsyncAdmission_PreservesSerializerSettingsAndAcceptedWireValues(bool customSettings)
@@ -175,6 +189,8 @@ namespace MCPForUnityTests.Editor.Services
                 object[] results =
                 {
                     null,
+                    new AdmissionFragmentedValue(),
+                    new JRaw("["),
                     new { text = new string('x', 4 * 1024 * 1024), complete = true },
                     new
                     {
@@ -216,6 +232,7 @@ namespace MCPForUnityTests.Editor.Services
             public int Value => 7;
         }
 
+        [JsonConverter(typeof(AdmissionConverter))]
         private sealed class AdmissionFragmentedValue { }
 
         private sealed class AdmissionConverter : JsonConverter

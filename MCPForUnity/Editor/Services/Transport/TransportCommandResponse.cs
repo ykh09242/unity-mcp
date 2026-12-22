@@ -206,7 +206,7 @@ namespace MCPForUnity.Editor.Services.Transport
             }
         }
 
-        // Existing asynchronous handlers complete a string TCS. Parse only that compatibility path.
+        // Compatibility path for serializers that require the original text writer.
         public static TransportCommandResponse FromJson(string json)
         {
             try

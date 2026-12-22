@@ -121,6 +121,29 @@ namespace MCPForUnityTests.Editor.Tools
             };
 
         [Test]
+        public async System.Threading.Tasks.Task RegisteredTransportPreservesDecimalResults()
+        {
+            using var consent = new Services.ScopedConsentTestState(ToolName);
+            CommandRegistry.Initialize();
+            const string value = "0.1234567890123456789012345678";
+            var parameters = ThreadProbe();
+            parameters["code"] = "return " + value + "m;";
+            var command = new MCPForUnity.Editor.Models.Command { type = ToolName, @params = parameters };
+            var operation = MCPForUnity.Editor.Services.Transport.TransportCommandDispatcher.ExecuteCommandAsync(
+                command,
+                System.Threading.CancellationToken.None
+            );
+            var json = (await operation.Response).ToJson();
+            await operation.Completion;
+            StringAssert.Contains(value, json);
+            parameters["code"] = "return new Newtonsoft.Json.Linq.JRaw(\"{'x':[1,]}\");";
+            var raw = MCPForUnity.Editor.Services.Transport.TransportCommandDispatcher.ExecuteCommandAsync(command, System.Threading.CancellationToken.None);
+            string normalized = (await raw.Response).ToJson();
+            await raw.Completion;
+            StringAssert.Contains("\"x\":[1]", normalized);
+        }
+
+        [Test]
         public async System.Threading.Tasks.Task RegisteredCompileYieldsAndInvokesOnMainThread()
         {
             using var consent = new Services.ScopedConsentTestState(ToolName);
