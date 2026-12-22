@@ -433,10 +433,12 @@ async def test_local_public_job_nudges_only_when_opted_in(monkeypatch, tmp_path,
         return str(tmp_path)
 
     nudges = []
+    entered = asyncio.Event()
     release = asyncio.Event()
 
     async def focus(**kwargs):
         nudges.append(kwargs)
+        entered.set()
         await release.wait()
         return True
 
@@ -448,22 +450,25 @@ async def test_local_public_job_nudges_only_when_opted_in(monkeypatch, tmp_path,
     monkeypatch.setattr(run_tests, "nudge_unity_focus", focus)
     app = FastMCP("local-focus-contract")
     app.tool(name="get_test_job")(run_tests.get_test_job)
-    async with Client(app) as client:
-        result = await client.call_tool("get_test_job", {"job_id": "fixture-job"})
-        assert json.loads(result.content[0].text)["success"] is True
-        result = await client.call_tool("get_test_job", {"job_id": "fixture-job"})
-        assert json.loads(result.content[0].text)["success"] is True
-        if opt_in:
-            assert len(nudges) == 1
-            (state,) = run_tests._nudge_states.values()
-            assert nudges[0].pop("retired") is state.retire_nudge
-            assert nudges[0].pop("revoke_restore") is state.revoke_restore
-            assert state.retire_nudge is not state.revoke_restore
-            assert not state.retire_nudge.is_set()
-            assert not state.revoke_restore.is_set()
-    release.set()
-    if run_tests._background_tasks:
-        await asyncio.gather(*run_tests._background_tasks)
+    try:
+        async with Client(app) as client:
+            result = await client.call_tool("get_test_job", {"job_id": "fixture-job"})
+            assert json.loads(result.content[0].text)["success"] is True
+            result = await client.call_tool("get_test_job", {"job_id": "fixture-job"})
+            assert json.loads(result.content[0].text)["success"] is True
+            if opt_in:
+                await asyncio.wait_for(entered.wait(), timeout=5)
+                assert len(nudges) == 1
+                (state,) = run_tests._nudge_states.values()
+                assert nudges[0].pop("retired") is state.retire_nudge
+                assert nudges[0].pop("revoke_restore") is state.revoke_restore
+                assert state.retire_nudge is not state.revoke_restore
+                assert not state.retire_nudge.is_set()
+                assert not state.revoke_restore.is_set()
+    finally:
+        release.set()
+        if run_tests._background_tasks:
+            await asyncio.gather(*run_tests._background_tasks)
     expected_nudges = [
         {
             "unity_project_path": str(tmp_path),
