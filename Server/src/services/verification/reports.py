@@ -134,6 +134,7 @@ def test_verdict(data):
             )
         )
         or progress.get("failures_so_far")
+        or progress.get("failures_capped") is True
         or any(
             not isinstance(row, dict) or row.get("state") != "Passed"
             for group in (rows, page.get("items") or [])

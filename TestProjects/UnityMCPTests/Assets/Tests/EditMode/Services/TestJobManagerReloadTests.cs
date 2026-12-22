@@ -648,6 +648,137 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void ResumingUnknownTotalDoesNotShrinkTheRunToItsLastLeaf()
+        {
+            var job = AddJob();
+            var service = RestoreCallbacks();
+            var first = new ResultStub("Fixture.First", "Passed");
+            var last = new ResultStub("Fixture.Last", "Passed");
+            TestJobManager.OnRunStarted(null);
+            service.TestFinished(first);
+            service = ReloadOwner(service);
+            service.RunStarted(last.Test);
+            service.TestFinished(last);
+            service.RunFinished(ResultStub.Suite(first, last));
+
+            var restored = _jobs[job.JobId];
+            Assert.AreEqual(TestJobStatus.Succeeded, restored.Status, restored.Error);
+            Assert.AreEqual(2, restored.Result.Summary.Total);
+            Assert.AreEqual(2, restored.Result.Results.Count);
+        }
+
+        [TestCase(true, true, false)]
+        [TestCase(true, false, false)]
+        [TestCase(false, true, false)]
+        [TestCase(false, false, false)]
+        [TestCase(false, true, true)]
+        [TestCase(true, true, true)]
+        public void EarlierLeavesCannotFillAShortResumedSubtree(bool complete, bool fullTree, bool secondReload)
+        {
+            var job = AddJob();
+            var service = RestoreCallbacks();
+            TestJobManager.OnRunStarted(null);
+            var a = new ResultStub("Fixture.A", "Passed");
+            var b = new ResultStub("Fixture.B", "Passed");
+            service.TestFinished(a);
+            service.TestFinished(b);
+            service = ReloadOwner(service);
+            var c = new ResultStub("Fixture.C", "Passed");
+            var d = new ResultStub("Fixture.D", "Passed") { TestId = new string('d', 257) };
+            service.RunStarted(new TestStub("Remaining", true, "suite", "suite") { Children = new[] { c.Test, d.Test } });
+            service.TestFinished(c);
+            if (secondReload)
+                service = ReloadOwner(service);
+            if (complete)
+                service.TestFinished(d);
+            service.RunFinished(
+                fullTree ? (complete ? ResultStub.Suite(a, b, c, d) : ResultStub.Suite(a, b, c)) : (complete ? ResultStub.Suite(c, d) : ResultStub.Suite(c))
+            );
+            var restored = _jobs[job.JobId];
+            Assert.AreEqual(complete ? TestJobStatus.Succeeded : TestJobStatus.Failed, restored.Status);
+            Assert.AreEqual(complete ? "completed" : "interrupted_by_reload", restored.CompletionKind);
+        }
+
+        [TestCase("Failed")]
+        [TestCase("Inconclusive")]
+        public void CompletedReplayStillCountsWhenTheEarlierOutcomeWins(string earlier)
+        {
+            var job = AddJob();
+            var service = RestoreCallbacks();
+            TestJobManager.OnRunStarted(null);
+            service.TestFinished(new ResultStub("Fixture.A", earlier));
+            service = ReloadOwner(service);
+            var replay = new ResultStub("Fixture.A", "Passed") { TestId = "after-reload" };
+            service.RunStarted(replay.Test);
+            service.TestFinished(replay);
+            service.RunFinished(ResultStub.Suite(replay));
+            Assert.AreEqual("completed", _jobs[job.JobId].CompletionKind);
+            Assert.AreEqual(earlier, _jobs[job.JobId].Result.Results.Single().State);
+        }
+
+        [Test]
+        public void ResumedMembershipBelongsToTheCurrentGeneration()
+        {
+            var job = AddJob();
+            var service = RestoreCallbacks();
+            TestJobManager.OnRunStarted(null);
+            service.TestFinished(new ResultStub("Fixture.A", "Passed"));
+            service = ReloadOwner(service);
+            var b = new ResultStub("Fixture.B", "Passed");
+            var c = new ResultStub("Fixture.C", "Passed");
+            service.RunStarted(new TestStub("Remaining", true, "suite", "suite") { Children = new[] { b.Test, c.Test } });
+            service.TestFinished(b);
+            service = ReloadOwner(service);
+            service.RunStarted(c.Test);
+            service.TestFinished(c);
+            service.RunFinished(ResultStub.Suite(c));
+            Assert.AreEqual(TestJobStatus.Succeeded, _jobs[job.JobId].Status);
+            Assert.AreEqual(3, _jobs[job.JobId].Result.Results.Count);
+        }
+
+        [Test]
+        public void ReloadKeepsTheFailurePreviewOmissionAcrossCheckpoints()
+        {
+            var job = AddJob();
+            for (int i = 0; i < 25; i++)
+                TestJobManager.OnLeafTestFinished("Fixture." + i + new string('a', 240), true, new string('m', 256));
+
+            int omitted = 0;
+            for (int i = 0; i < 2; i++)
+            {
+                InvokeManager("PersistToSessionState", true);
+                var saved = JObject.Parse(SessionState.GetString(JobsKey, ""))["jobs"][0];
+                int count = (int)saved["omitted_failure_previews"];
+                Assert.Greater(count, 0);
+                if (i > 0)
+                    Assert.AreEqual(omitted, count);
+                omitted = count;
+                _jobs.Clear();
+                InvokeManager("TryRestoreFromSessionState");
+                var progress = JObject.FromObject(TestJobManager.ToSerializable(_jobs[job.JobId], false, false))["progress"];
+                Assert.IsTrue((bool)progress["failures_capped"]);
+                Assert.AreEqual(25, progress["failures_so_far"].Count() + omitted);
+            }
+        }
+
+        [Test]
+        public void MissingFailureDetailsCannotProduceAPassingReplay()
+        {
+            var job = AddJob();
+            job.TotalTests = 1;
+            job.ReloadGeneration = 1;
+            job.OmittedFailurePreviews = 1;
+            var runner = RestoreCallbacks();
+            var leaf = new ResultStub("Fixture.Pass", "Passed");
+            runner.TestFinished(leaf);
+            runner.RunFinished(ResultStub.Suite(leaf));
+            Assert.AreEqual(TestJobStatus.Inconclusive, job.Status);
+            _jobs.Clear();
+            InvokeManager("TryRestoreFromSessionState");
+            Assert.AreEqual(TestJobStatus.Inconclusive, _jobs[job.JobId].Status);
+        }
+
+        [Test]
         public void BeforeReload_FlushesProgressDespitePersistenceThrottle()
         {
             var job = AddJob();

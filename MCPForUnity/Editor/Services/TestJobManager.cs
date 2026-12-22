@@ -45,6 +45,12 @@ namespace MCPForUnity.Editor.Services
         public long LastUpdateUnixMs { get; set; }
         public bool ExecutionStarted { get; set; }
         public int? TotalTests { get; set; }
+        public bool ResumedTotalIsLowerBound { get; set; }
+
+        // Native IDs are only meaningful in the current generation.
+        internal HashSet<string> ResumedIds;
+        internal int? ResumedCount;
+        public int OmittedFailurePreviews { get; set; }
         public int CompletedTests { get; set; }
         public string CurrentTestFullName { get; set; }
         public long? CurrentTestStartedUnixMs { get; set; }
@@ -141,6 +147,13 @@ namespace MCPForUnity.Editor.Services
             TestRunnerService.CheckpointBeforeReload();
             foreach (var job in Jobs.Values.Where(j => j.Status == TestJobStatus.Running))
             {
+                // The next generation can omit RunStarted or describe a smaller
+                // subtree. Carry forward a minimum including unfinished callbacks.
+                if (job.ResumedCount.HasValue)
+                {
+                    int outstanding = job.ResumedIds?.Count ?? job.ResumedCount.Value;
+                    job.TotalTests = Math.Max(job.TotalTests.GetValueOrDefault(), job.CompletedTests + outstanding);
+                }
                 job.AwaitingReloadResume = true;
                 job.ReloadGeneration++;
             }
@@ -261,6 +274,9 @@ namespace MCPForUnity.Editor.Services
             public long last_update_unix_ms { get; set; }
             public bool execution_started { get; set; }
             public int? total_tests { get; set; }
+
+            [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+            public bool resumed_total_is_lower_bound { get; set; }
             public int completed_tests { get; set; }
             public string current_test_full_name { get; set; }
             public long? current_test_started_unix_ms { get; set; }
@@ -513,6 +529,8 @@ namespace MCPForUnity.Editor.Services
                             LastUpdateUnixMs = pj.last_update_unix_ms,
                             ExecutionStarted = pj.execution_started,
                             TotalTests = pj.total_tests,
+                            ResumedTotalIsLowerBound = pj.resumed_total_is_lower_bound,
+                            OmittedFailurePreviews = Math.Max(0, pj.omitted_failure_previews),
                             CompletedTests = pj.completed_tests,
                             CurrentTestFullName = pj.current_test_full_name,
                             CurrentTestStartedUnixMs = pj.current_test_started_unix_ms,
@@ -604,6 +622,8 @@ namespace MCPForUnity.Editor.Services
                             last_update_unix_ms = j.LastUpdateUnixMs,
                             execution_started = HasExecutionStarted(j),
                             total_tests = j.TotalTests,
+                            resumed_total_is_lower_bound = j.ResumedTotalIsLowerBound,
+                            omitted_failure_previews = j.OmittedFailurePreviews,
                             completed_tests = j.CompletedTests,
                             current_test_full_name = Preview(j.CurrentTestFullName),
                             current_test_started_unix_ms = j.CurrentTestStartedUnixMs,
@@ -632,7 +652,8 @@ namespace MCPForUnity.Editor.Services
                         while (Encoding.UTF8.GetByteCount(JsonConvert.SerializeObject(persisted)) > 4096 && persisted.failures_so_far.Count > 0)
                         {
                             persisted.failures_so_far.RemoveAt(persisted.failures_so_far.Count - 1);
-                            persisted.omitted_failure_previews++;
+                            if (persisted.omitted_failure_previews < int.MaxValue)
+                                persisted.omitted_failure_previews++;
                         }
                         if (Encoding.UTF8.GetByteCount(JsonConvert.SerializeObject(persisted)) > 4096)
                         {
@@ -889,7 +910,7 @@ namespace MCPForUnity.Editor.Services
                     }
                     else
                     {
-                        job.Status = summary == null ? TestJobStatus.Failed : ClassifySummary(summary);
+                        job.Status = summary == null ? TestJobStatus.Failed : ClassifyObserved(job, summary);
                         job.CompletionKind =
                             summary != null ? "completed"
                             : job.ReloadGeneration > 0 ? "interrupted_by_reload"
@@ -1295,7 +1316,7 @@ namespace MCPForUnity.Editor.Services
                         previous ??= RestoreResult(job);
                         if (previous != null || job.ReloadGeneration > 0)
                         {
-                            var rows = MergeResults(previous?.Results ?? Array.Empty<TestRunTestResult>(), resultPayload.Results);
+                            var rows = MergeResults(previous?.Results ?? Array.Empty<TestRunTestResult>(), resultPayload.Results, job);
                             int total = Math.Max(rows.Count, Math.Max(resultPayload.Total, previous?.Total ?? 0));
                             var (passed, failed, skipped, inconclusive) = CountOutcomes(rows);
                             int unrepresented = total - passed - failed - skipped - inconclusive;
@@ -1305,7 +1326,7 @@ namespace MCPForUnity.Editor.Services
                                 // Merged rows already account for replayed leaves, even when the replay changed outcomes.
                                 var priorCounts = previous == null ? default : CountOutcomes(previous.Results);
                                 var incomingCounts = CountOutcomes(resultPayload.Results);
-                                int progressFailure = failed == 0 && job.FailuresSoFar?.Count > 0 ? 1 : 0;
+                                int progressFailure = failed == 0 && (job.FailuresSoFar?.Count > 0 || job.OmittedFailurePreviews > 0) ? 1 : 0;
                                 failed += TakeUnrepresented(
                                     Math.Max(progressFailure, (previous?.Failed ?? 0) - priorCounts.Failed),
                                     resultPayload.Failed - incomingCounts.Failed
@@ -1325,12 +1346,15 @@ namespace MCPForUnity.Editor.Services
                                 return count;
                             }
 
-                            bool completeRows = rows.Count == job.TotalTests.GetValueOrDefault(rows.Count);
+                            int expected = job.TotalTests.GetValueOrDefault();
+                            bool completeRows = rows.Count >= expected;
                             interrupted =
                                 !cancelled
                                 && (
-                                    job.TotalTests.HasValue && total != job.TotalTests.Value
-                                    || resultPayload.Total < job.TotalTests.GetValueOrDefault() && !completeRows
+                                    total < expected
+                                    || (job.TotalTests.HasValue && !job.ResumedTotalIsLowerBound && total > expected)
+                                    || resultPayload.Total < expected && !completeRows
+                                    || job.ResumedCount.HasValue && (job.ResumedIds == null || job.ResumedIds.Count != 0)
                                 );
                             var summary = new TestRunSummary(
                                 total,
@@ -1370,7 +1394,8 @@ namespace MCPForUnity.Editor.Services
                         }
                     }
                 }
-                job.Status = interrupted ? TestJobStatus.Failed : ClassifySummary(resultPayload?.Summary);
+                job.ResumedIds = null;
+                job.Status = interrupted ? TestJobStatus.Failed : ClassifyObserved(job, resultPayload?.Summary);
                 job.Error = interrupted ? "Test execution ended without a complete result." : null;
                 if (resultPayload != null)
                 {
@@ -1421,7 +1446,13 @@ namespace MCPForUnity.Editor.Services
             PersistToSessionState(force: true);
         }
 
-        public static void OnRunStarted(int? totalTests)
+        internal static bool NeedsResumedMembership(string jobId) =>
+            jobId != null
+            && Jobs.TryGetValue(jobId, out var job)
+            && job.ReloadGeneration > 0
+            && (job.ResumedTotalIsLowerBound || !job.TotalTests.HasValue && job.CompletedTests > 0);
+
+        public static void OnRunStarted(int? totalTests, HashSet<string> resumedIds = null)
         {
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             lock (LockObj)
@@ -1435,8 +1466,19 @@ namespace MCPForUnity.Editor.Services
                 // Expected run size and evidence survive resumed/repeated RunStarted.
                 // The waiting flag describes liveness only, never membership or reload history.
                 job.ExecutionStarted = true;
+                // After reload Unity may describe only the remaining subtree. Without a
+                // pre-reload count this is a minimum, not a ceiling on the merged run.
+                if (totalTests.HasValue && !job.TotalTests.HasValue && job.ReloadGeneration > 0 && job.CompletedTests > 0)
+                    job.ResumedTotalIsLowerBound = true;
                 if (totalTests.HasValue)
+                {
                     job.TotalTests = Math.Max(job.TotalTests.GetValueOrDefault(), totalTests.Value);
+                    if (job.ResumedTotalIsLowerBound && totalTests.Value >= job.ResumedCount.GetValueOrDefault())
+                    {
+                        job.ResumedCount = totalTests;
+                        job.ResumedIds = resumedIds?.Count == totalTests.Value ? resumedIds.Select(TestRunTestResult.Identity).ToHashSet() : null;
+                    }
+                }
                 job.AwaitingReloadResume = false;
             }
             PersistToSessionState(force: true);
@@ -1496,6 +1538,8 @@ namespace MCPForUnity.Editor.Services
                             }
                         );
                     }
+                    else if (job.OmittedFailurePreviews < int.MaxValue)
+                        job.OmittedFailurePreviews++;
                 }
             }
             PersistToSessionState();
@@ -1656,7 +1700,7 @@ namespace MCPForUnity.Editor.Services
                     run_in_background = UnityEngine.Application.runInBackground,
                     blocked_reason = GetBlockedReason(job),
                     failures_so_far = BuildFailuresPayload(job.FailuresSoFar),
-                    failures_capped = (job.FailuresSoFar != null && job.FailuresSoFar.Count >= FailureCap),
+                    failures_capped = job.OmittedFailurePreviews > 0 || job.FailuresSoFar?.Count >= FailureCap,
                 },
                 error = job.Error,
                 scene_preparation = ReadScenePreparation(job.JobId),
@@ -1712,7 +1756,7 @@ namespace MCPForUnity.Editor.Services
             {
                 var previous = RestoreResult(job)?.Results ?? Array.Empty<TestRunTestResult>();
                 var captured = TestRunResult.Create(null, leaves, identityGeneration: job.ReloadGeneration).Results;
-                var rows = MergeResults(previous, captured);
+                var rows = MergeResults(previous, captured, job);
                 var (passed, failed, skipped, inconclusive) = CountOutcomes(rows);
                 var summary = new TestRunSummary(rows.Count, passed, failed, skipped, rows.Sum(r => r.DurationSeconds), "Partial", inconclusive);
                 var partial = new TestRunResult(summary, rows);
@@ -1749,7 +1793,7 @@ namespace MCPForUnity.Editor.Services
             return (passed, failed, skipped, inconclusive);
         }
 
-        private static List<TestRunTestResult> MergeResults(IReadOnlyList<TestRunTestResult> previous, IReadOnlyList<TestRunTestResult> captured)
+        private static List<TestRunTestResult> MergeResults(IReadOnlyList<TestRunTestResult> previous, IReadOnlyList<TestRunTestResult> captured, TestJob job)
         {
             // Id is scoped to the managed generation. Unity's UniqueName is structural
             // (ancestor path and generated-case index); use it across reload only when
@@ -1769,6 +1813,10 @@ namespace MCPForUnity.Editor.Services
                 .ToHashSet();
             foreach (var row in previous.Concat(captured))
             {
+                // A replay can settle its current ID even if an older failure
+                // wins the result merge. Observe membership before choosing a row.
+                if (job.ResumedIds != null && row.IdentityGeneration == job.ReloadGeneration)
+                    job.ResumedIds.Remove(row.TestId);
                 var key = (row.IdentityGeneration, row.TestId);
                 int index = -1;
                 bool found = row.TestId != null && identities.TryGetValue(key, out index);
@@ -2083,7 +2131,7 @@ namespace MCPForUnity.Editor.Services
                 else
                 {
                     var result = task.Result;
-                    existing.Status = ClassifySummary(result?.Summary);
+                    existing.Status = ClassifyObserved(existing, result?.Summary);
                     existing.Error = null;
                     existing.Result = result;
                     RetainResult(existing, result);
@@ -2098,6 +2146,12 @@ namespace MCPForUnity.Editor.Services
         }
 
         // A suite setup or teardown failure does not increment the failed leaf count.
+        private static TestJobStatus ClassifyObserved(TestJob job, TestRunSummary summary)
+        {
+            var status = ClassifySummary(summary);
+            return status == TestJobStatus.Succeeded && (job.FailuresSoFar?.Count > 0 || job.OmittedFailurePreviews > 0) ? TestJobStatus.Inconclusive : status;
+        }
+
         internal static TestJobStatus ClassifySummary(TestRunSummary summary) =>
             IsCancelledSummary(summary) ? TestJobStatus.Cancelled
             : summary?.Failed > 0 || TestRunTestResult.HasStatus(summary?.ResultState, "Failed") ? TestJobStatus.Failed

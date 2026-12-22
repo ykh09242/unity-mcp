@@ -41,6 +41,12 @@ def test_actual_native_success_settles_without_server_wrapper_fields():
     assert observed_test_verdict(data) == "passed"
 
 
+def test_omitted_failure_previews_prevent_a_passing_verdict():
+    data = native_result()
+    data["progress"] = {"failures_so_far": [], "failures_capped": True}
+    assert observed_test_verdict(data) == "incomplete"
+
+
 @pytest.mark.parametrize(
     "status, counts",
     [

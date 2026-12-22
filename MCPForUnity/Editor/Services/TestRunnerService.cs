@@ -590,11 +590,12 @@ namespace MCPForUnity.Editor.Services
             {
                 // Best-effort progress info for async polling (avoid heavy payloads).
                 int? total = null;
+                var resumed = TestJobManager.NeedsResumedMembership(_trackedJobId) ? new HashSet<string>(StringComparer.Ordinal) : null;
                 if (testsToRun != null)
                 {
-                    total = CountLeafTests(testsToRun);
+                    total = CountLeafTests(testsToRun, resumed);
                 }
-                TestJobManager.OnRunStarted(total);
+                TestJobManager.OnRunStarted(total, resumed);
             }
             catch
             {
@@ -765,7 +766,7 @@ namespace MCPForUnity.Editor.Services
 
         #endregion
 
-        private static int? CountLeafTests(ITestAdaptor node)
+        private static int? CountLeafTests(ITestAdaptor node, HashSet<string> resumed)
         {
             if (node == null)
                 return null;
@@ -797,7 +798,15 @@ namespace MCPForUnity.Editor.Services
                             pending.Push((children.GetEnumerator(), depth + 1));
                         }
                         else if (!node.IsSuite)
+                        {
                             total++;
+                            if (resumed != null)
+                            {
+                                var id = node.Id;
+                                if (!string.IsNullOrEmpty(id) && id.Length <= 1024)
+                                    resumed.Add(id);
+                            }
+                        }
                         node = null;
                     }
                     if (Now() - started >= ProgressSecondsLimit)
@@ -1479,7 +1488,7 @@ namespace MCPForUnity.Editor.Services
             );
         }
 
-        private static string Identity(string value)
+        internal static string Identity(string value)
         {
             if (string.IsNullOrEmpty(value))
                 return null;
