@@ -4,6 +4,10 @@ Changes in the ykh09242 fork of Unity MCP. Open a version heading for its instal
 
 ## Unreleased
 
+- **Background tests.** Returning to the Editor or making progress retires pending focus assistance. A refused MCP start leaves a manual Test Runner's background settings alone. Repeated reloads preserve the expected test count and missing-test evidence. Merges read each stored input once.
+- **Test startup and communication.** A confirmed import can cover the next source check for the same Editor. A disconnect before starting a test preserves its compilation ID when available. Explicit console reads no longer fill the mutation journal. WebSocket queue refusals distinguish new commands from continuations, and expired results no longer count as timely success.
+- **Code execution history.** Prefer the `history_id` from `get_history` for replay, or use `code replay --history-id` in the CLI. A removed ID cannot select different code after eviction. Positional indexes remain available. CodeDom prepares reference metadata on a worker and retries incomplete selections.
+- **Response integrity.** Invalid JSON results return a readable error. Check the target before repeating a command that may have run. `execute_code` returns invariant strings for CLR decimals that change in a double round trip or have magnitude at least 10^15. Receipt delivery and large retained-result decoding use bounded workers. Page assembly now includes verification and decoding in its deadline.
 - **Editor refresh and test startup.** Test requests can wait for a progressing source scan. A refresh must still cover the requested changes before a run starts. Source recovery and compilation status now explain when another observation is needed and which job to check.
 - **Large projects.** Source checks compare two reads of the same files, sort the manifest once and compute its digest incrementally. Large command arguments and resource responses use bounded server workers so unrelated calls can make progress. A request bound to a retired stdio connection releases its slot without sending the command to a replacement.
 - **Code execution.** Registered `execute_code` calls compile on a worker and reuse reference metadata and the snippet digest. Unity object access and invocation stay on the Editor thread. Compilation checks for cancellation between references and before starting CodeDom. Nested invocation errors include the underlying cause.
@@ -148,7 +152,7 @@ The ZIP measurement covers the cancellation call. Cleanup finished after 332 ms 
 
 ## Detailed changes since 2.7.0
 
-The groups below cover all 1,183 commits from the 2.7.0 tag through `438e5b602`, in chronological order within each group. The 2.8.0 tag ends at `660049c14`. Later entries describe unreleased changes on beta. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
+The groups below cover all 1,202 commits from the 2.7.0 tag through `434453513`, in chronological order within each group. The 2.8.0 tag ends at `660049c14`. Later entries describe unreleased changes on beta. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
 
 <details>
 <summary>Tool discovery, permissions and resources (43)</summary>
@@ -248,7 +252,7 @@ The groups below cover all 1,183 commits from the 2.7.0 tag through `438e5b602`,
 </details>
 
 <details>
-<summary>Transport, batching and recovery (109)</summary>
+<summary>Transport, batching and recovery (118)</summary>
 
 - `6ccd96774` · Fix · transport — honor request deadlines during WebSocket result delivery
 - `57ebf201d` · Fix · transport — hand off cancelled stdio inventory refreshes
@@ -359,11 +363,20 @@ The groups below cover all 1,183 commits from the 2.7.0 tag through `438e5b602`,
 - `7cd61d2ac` · Performance · transport — freeze opted-in execution results and preserve decimal receipts
 - `be10f12ea` · Performance · server — budget command accounting and release retired stdio targets
 - `12db9a8fe` · Performance · server — check resources off loop and page large execution batches
+- `f8d694825` · Performance · transport — keep console observations out of the mutation journal
+- `484bcdd13` · Performance · server — move large receipt delivery and recovery checks off the event loop
+- `8dfee5ace` · Fix · client — include retained response decoding in the assembly deadline
+- `922e45bd7` · Fix · transport — preserve queue refusal evidence and retire late WebSocket results
+- `3e39cbdd5` · Fix · transport — check elapsed deadlines before WebSocket delivery
+- `2ece7b985` · Performance · server — materialize large receipt responses on bounded workers
+- `432e72ac8` · Fix · client — join canceled decoders and yield between ready pages
+- `4f51d8eea` · Fix · transport — reject invalid JSON and preserve exact script decimals
+- `6000b9aac` · Test · transport — exercise deadline ownership with the admission clock
 
 </details>
 
 <details>
-<summary>Editor refresh, compilation and test execution (82)</summary>
+<summary>Editor refresh, compilation and test execution (87)</summary>
 
 - `de8b63784` · Fix · testing — preserve NUnit suite failures in job results
 - `8c3c1357e` · Fix · testing — recover uninvoked test jobs after admission write failures
@@ -447,11 +460,16 @@ The groups below cover all 1,183 commits from the 2.7.0 tag through `438e5b602`,
 - `a83027417` · Performance · editor — stream canonical source digests and sort one snapshot pass
 - `8df386fb6` · Fix · testing — reconcile resumed test identities and retain omitted failures
 - `2763da074` · Performance · testing — store matching successful runs once and reuse encoded result rows
+- `c835f5232` · Fix · testing — retire stale focus nudges before desktop activation
+- `ab09f6ab0` · Fix · testing — reuse confirmed imports and preserve test admission evidence
+- `f1094d4b9` · Fix · testing — recheck invalidated coverage and report disconnected starts
+- `f6064ec1f` · Fix · testing — preserve resumed test counts and manual background settings
+- `ba0ca41a7` · Performance · testing — read stored results once per checkpoint and final merge
 
 </details>
 
 <details>
-<summary>Project analysis and script edits (58)</summary>
+<summary>Project analysis and script edits (61)</summary>
 
 - `c3299bf3c` · Fix · diagnostics — capture connection state before opening editor panels
 - `a60135c2a` · Test · diagnostics — run preview interaction checks in headless editors
@@ -511,6 +529,9 @@ The groups below cover all 1,183 commits from the 2.7.0 tag through `438e5b602`,
 - `93b1b3457` · Fix · scripting — surface nested invocation errors in execute_code
 - `422da975c` · Performance · scripting — compile snippets off the editor thread and reuse Roslyn references
 - `b0a0397a6` · Performance · scripting — reuse snippet digests and stop canceled reference preparation
+- `27e139971` · Performance · scripting — prepare CodeDom metadata off thread and rediscover restored references
+- `c66a60c7e` · Fix · scripting — bind execution replay to stable history entries
+- `779e2651d` · Fix · scripting — retry incomplete CodeDom reference selection
 
 </details>
 
@@ -1330,7 +1351,7 @@ The groups below cover all 1,183 commits from the 2.7.0 tag through `438e5b602`,
 </details>
 
 <details>
-<summary>Diagnostics, documentation and maintenance (100)</summary>
+<summary>Diagnostics, documentation and maintenance (102)</summary>
 
 - `402e02b5e` · Docs · reference — regenerate scene, graph, and resource contracts
 - `f1cd086d7` · Test · bench — measure sealed resource reads across editor reconnects
@@ -1491,6 +1512,8 @@ The groups below cover all 1,183 commits from the 2.7.0 tag through `438e5b602`,
 - `660049c14` · Docs · changelog — include SDK contract and diagnostics build fixes
 - `2dd7d3199` · Docs · improvements — record post-release tool behavior and validation
 - `438e5b602` · Docs · improvements — record transport, execution and test recovery evidence
+- `5006a69b7` · Docs · changelog — cover post-release editor and transport improvements
+- `434453513` · Docs · improvements — record background execution and delivery review evidence
 
 </details>
 
