@@ -306,6 +306,8 @@ namespace MCPForUnity.Editor.Tools
             private int pathGeneration;
             private Assembly partialHit;
             private Assembly validatedHit;
+            private CancellationToken executionToken;
+            private bool invoked;
 #if UNITY_EDITOR
             private readonly TransportCommandDispatcher.HandlerGuard guard = TransportCommandDispatcher.CurrentGuard;
             private bool Interrupted => guard?.Interrupted == true;
@@ -359,6 +361,7 @@ namespace MCPForUnity.Editor.Tools
 
             private object StartCore(CancellationToken? cancellationToken, bool probed)
             {
+                executionToken = cancellationToken.GetValueOrDefault();
                 try
                 {
                     // Discovery can load compiler dependencies. Repeat path resolution
@@ -519,6 +522,11 @@ namespace MCPForUnity.Editor.Tools
 
             private object Record(object result)
             {
+                // Path discovery, compiler probing and cache admission can
+                // outlast the command even when they return a diagnostic.
+                // Once user code ran, retain its outcome for safe recovery.
+                if (!invoked)
+                    CheckExecution(executionToken);
                 AddToHistory(code, result, timer.Elapsed.TotalMilliseconds, safetyChecks, compiler);
                 return result;
             }
@@ -591,6 +599,7 @@ namespace MCPForUnity.Editor.Tools
 
                 try
                 {
+                    invoked = true;
                     result = method.Invoke(null, null);
                 }
                 catch (TargetInvocationException tie)

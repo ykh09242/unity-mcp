@@ -502,44 +502,87 @@ namespace MCPForUnityTests.Editor.Tools
 
         // ──────────────────── Execute: success cases ────────────────────
 
+#if UNITY_EDITOR
+        [TestCase(true)]
+        [TestCase(false)]
+        public void BudgetRefusalRechecksCancellationBeforeRecordingHistory(bool canceled)
+        {
+            var type = typeof(ExecuteCode).GetNestedType("Execution", BindingFlags.NonPublic);
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var request = Activator.CreateInstance(type, flags, null, new object[] { "return 23;", "codedom", true }, null);
+            var full = new MCPForUnity.Runtime.Helpers.DynamicCompilationCache(1);
+            Assert.IsTrue(full.TryGetOrCompileSnippet("fixture", "used", () => typeof(ExecuteCode).Assembly, out _));
+            type.GetField("cache", flags).SetValue(request, full);
+            var token = new System.Threading.CancellationToken(canceled);
+            object Start() => type.GetMethod("StartCore", flags).Invoke(request, new object[] { token, false });
+            if (canceled)
+            {
+                var error = Assert.Throws<TargetInvocationException>(() => Start());
+                Assert.IsInstanceOf<OperationCanceledException>(error.InnerException);
+            }
+            else
+                Assert.IsFalse(ToJObject(Start()).Value<bool>("success"));
+            Assert.AreEqual(canceled ? 0 : 1, GetHistoryTotal());
+        }
+#endif
+
         [Test]
         public void CodeDom_LongWindowsReferencesPreserveOriginalsAndCleanCopiesOnSuccessAndFailure()
         {
             if (Path.DirectorySeparatorChar != '\\')
                 Assert.Ignore("Windows Mono compiler path-length regression.");
-            var paths = (string[])typeof(ExecuteCode).GetMethod("GetAssemblyPaths", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, null);
-            string reference = paths.FirstOrDefault(path => path.Length >= 260 && File.Exists(path));
-            if (reference == null)
-                Assert.Ignore("This project has no loaded reference beyond Windows MAX_PATH.");
-            // Embedded Mono's FileStream also rejects this path; File.Copy can read it.
-            string originalCopy = Path.GetTempFileName();
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var type = typeof(ExecuteCode);
+            var tempRoot = CreateTempDirectory();
             try
             {
-                File.Copy(reference, originalCopy, true);
-                byte[] original = File.ReadAllBytes(originalCopy);
+                string marker = "LongReference" + Guid.NewGuid().ToString("N");
+                string source = CompileVersionedAssembly(tempRoot, marker, "1.0.0.0", "public static class " + marker + " { public const int Value = 14; }");
+                byte[] original = File.ReadAllBytes(source);
+                string reference = Path.Combine(tempRoot, new string('x', 210) + ".dll");
+                Assert.GreaterOrEqual(reference.Length, 260);
+                File.Copy(source, reference);
+                string copy = Path.Combine(tempRoot, "checked.dll");
+                var getPaths = type.GetMethod("GetAssemblyPaths", flags);
+                var pathsField = type.GetField("_cachedAssemblyPaths", flags);
+                var filteredField = type.GetField("_cachedCodeDomAssemblyPaths", flags);
                 string[] before = Directory.GetDirectories(Path.GetTempPath(), "mcp-codedom-refs-*");
                 foreach (bool valid in new[] { true, false })
                 {
-                    string code = (valid ? "return 14;" : "return MissingLongReferenceSymbol;") + " // " + Guid.NewGuid().ToString("N");
-                    var response = ToJObject(
-                        ExecuteCode.HandleCommand(
-                            new JObject
-                            {
-                                ["action"] = "execute",
-                                ["compiler"] = "codedom",
-                                ["code"] = code,
-                            }
-                        )
-                    );
+                    var command = new JObject
+                    {
+                        ["action"] = "execute",
+                        ["compiler"] = "codedom",
+                        ["code"] = "return " + marker + (valid ? ".Value;" : ".Missing;"),
+                    };
+                    // Inject the discovery result only. The real filter,
+                    // response file, compiler and history still run.
+                    var paths = (string[])getPaths.Invoke(null, null);
+                    pathsField.SetValue(null, paths.Union(new[] { reference }).ToArray());
+                    filteredField.SetValue(null, null);
+                    var response = ToJObject(ExecuteCode.HandleCommand(command));
                     Assert.AreEqual(valid, response.Value<bool>("success"), response.ToString());
-                    File.Copy(reference, originalCopy, true);
-                    CollectionAssert.AreEqual(original, File.ReadAllBytes(originalCopy));
+                    if (valid)
+                    {
+                        Assert.AreEqual(14, (int)response["data"]["result"]);
+                        var entries = ToJObject(ExecuteCode.HandleCommand(new JObject { ["action"] = "get_history" }))["data"]["entries"];
+                        var replay = ToJObject(
+                            ExecuteCode.HandleCommand(new JObject { ["action"] = "replay", ["history_id"] = (string)entries.Last["history_id"] })
+                        );
+                        Assert.AreEqual(14, (int)replay["data"]["result"], replay.ToString());
+                    }
+                    else
+                        StringAssert.Contains("Missing", response.ToString());
+                    // Embedded Mono FileStream may reject the original path.
+                    File.Copy(reference, copy, true);
+                    CollectionAssert.AreEqual(original, File.ReadAllBytes(copy));
                     CollectionAssert.AreEquivalent(before, Directory.GetDirectories(Path.GetTempPath(), "mcp-codedom-refs-*"));
                 }
             }
             finally
             {
-                File.Delete(originalCopy);
+                type.GetMethod("OnDomainReload", flags).Invoke(null, null);
+                Directory.Delete(tempRoot, true);
             }
         }
 
@@ -1217,12 +1260,17 @@ namespace MCPForUnityTests.Editor.Tools
             return path;
         }
 
-        private static string CompileVersionedAssembly(string tempRoot, string assemblyName, string version)
+        private static string CompileVersionedAssembly(
+            string tempRoot,
+            string assemblyName,
+            string version,
+            string declaration = "public sealed class VersionMarker { }"
+        )
         {
             var outputDirectory = Path.Combine(tempRoot, version);
             Directory.CreateDirectory(outputDirectory);
             var outputPath = Path.Combine(outputDirectory, assemblyName + ".dll");
-            var source = "using System.Reflection;\n" + "[assembly: AssemblyVersion(\"" + version + "\")]\n" + "public sealed class VersionMarker { }";
+            var source = "using System.Reflection;\n" + "[assembly: AssemblyVersion(\"" + version + "\")]\n" + declaration;
 
             using (var provider = new CSharpCodeProvider())
             {
