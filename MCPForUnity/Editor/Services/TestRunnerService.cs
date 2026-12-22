@@ -953,6 +953,7 @@ namespace MCPForUnity.Editor.Services
 
         private sealed class DiscoverySnapshot
         {
+            internal const int MaxEntries = 8192;
             private readonly TestMode? _mode;
             private readonly string _filter;
             private long _characters;

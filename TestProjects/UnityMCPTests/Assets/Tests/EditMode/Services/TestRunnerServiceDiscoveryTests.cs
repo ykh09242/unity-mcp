@@ -197,6 +197,8 @@ namespace MCPForUnityTests.Editor.Services
         [TestCase("duplicate", "test_case_ambiguous")]
         [TestCase("filtered", "test_case_ambiguous")]
         [TestCase("generated", "test_case_ambiguous")]
+        [TestCase("hidden-id", "test_case_ambiguous")]
+        [TestCase("over-limit", "test_case_ambiguous")]
         [TestCase("expired", "test_discovery_snapshot_invalid")]
         public async Task SingleCaseRefusalsDoNotCreateOrDispatchJobs(string scenario, string expected)
         {
@@ -206,14 +208,30 @@ namespace MCPForUnityTests.Editor.Services
             right.Id = "b";
             if (scenario == "generated")
                 left.FullName = "Fixture.Same(value GeneratedTestCase0)";
-            using var service = new TestRunnerService((_, done) => done(Suite("Root", left, right)), TimeSpan.FromMinutes(1));
+            var hidden = Leaf("Else", "Else");
+            hidden.Id = right.Id;
+            var tree = scenario == "hidden-id" ? Suite("Root", left, hidden, right) : Suite("Root", left, right);
+            if (scenario == "over-limit")
+            {
+                hidden.Id = left.Id;
+                var many = Enumerable
+                    .Range(0, 8192)
+                    .Select(i => new TestNode
+                    {
+                        Name = "Other",
+                        FullName = "Other",
+                        Id = i.ToString(),
+                    });
+                tree = Suite("Root", many.Concat(new[] { left, hidden }).ToArray());
+            }
+            using var service = new TestRunnerService((_, done) => done(tree), TimeSpan.FromMinutes(1));
             var first = await service.GetTestPageAsync(
                 TestMode.EditMode,
                 TimeSpan.FromMinutes(1),
                 new PaginationRequest { PageSize = 50 },
-                scenario == "filtered" ? "Match" : null
+                scenario is "filtered" or "over-limit" ? "Match" : null
             );
-            Assert.AreEqual(scenario == "filtered" ? 1 : 2, first.TotalCount);
+            Assert.AreEqual(scenario is "filtered" or "over-limit" ? 1 : 2, first.TotalCount);
             Assert.IsNotNull(first.Snapshot);
             if (scenario == "expired")
             {
@@ -248,6 +266,23 @@ namespace MCPForUnityTests.Editor.Services
             {
                 field.SetValue(null, original);
             }
+        }
+
+        [Test]
+        public async Task RepeatedLeafIsStillSelectableButReusedIdIsNot()
+        {
+            var same = Leaf("Match", "Fixture.Match");
+            same.Id = "a";
+            var first = Leaf("First", "Fixture.First");
+            var second = Leaf("Second", "Fixture.Second");
+            first.Id = second.Id = "b";
+            using var service = new TestRunnerService((_, done) => done(Suite("Root", same, same, first, second)), TimeSpan.FromMinutes(1));
+            var page = await service.GetTestPageAsync(TestMode.EditMode, TimeSpan.FromMinutes(1), new PaginationRequest { PageSize = 10 }, null);
+            Assert.AreEqual(2, page.TotalCount);
+            var options = new TestFilterOptions { DiscoverySnapshot = page.Snapshot, CaseId = "id:a" };
+            Assert.AreEqual("Fixture.Match", service.ResolveCase(TestMode.EditMode, options));
+            options.CaseId = "id:b";
+            Assert.Throws<TestCaseSelectionException>(() => service.ResolveCase(TestMode.EditMode, options));
         }
 
         [Test]
