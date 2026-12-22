@@ -64,9 +64,11 @@ namespace MCPForUnity.Editor.Services
                 int evidenceRevision = (int?)evidence?["revision"] ?? 1;
                 if (format == "junit" && (int)states["error"] > 0)
                 {
-                    if (evidenceRevision == 3)
+                    if (evidenceRevision == 4 && (string)descriptor["status"] == "inconclusive")
+                        revision = 4;
+                    else if (evidenceRevision == 3 && (string)descriptor["status"] != "inconclusive")
                         revision = 3;
-                    else if (evidence == null || !store.ExportIndexes.TryGetValue(evidence, out _))
+                    else if (evidenceRevision == 3 || evidence == null || !store.ExportIndexes.TryGetValue(evidence, out _))
                     {
                         // Older counts group NUnit labels/sites with genuine errors. Reclassify authenticated rows on a cold bind.
                         // Only exports whose projection changes need a new byte stream and cursor.
@@ -80,6 +82,15 @@ namespace MCPForUnity.Editor.Services
                         }
                     }
                 }
+                bool unresolvedEvidence =
+                    format == "junit"
+                    && capturedFailures == 0
+                    && (string)descriptor["status"] == "inconclusive"
+                    && (TestJobManager.ClassifySummary(summary) == TestJobStatus.Succeeded || (int)states["skipped"] == 0);
+                if (unresolvedEvidence)
+                    revision = 4;
+                if (revision == 4)
+                    unresolvedEvidence = true;
                 string identity = jobId + ":" + (string)descriptor["generation"] + ":" + format + ":";
                 if (revision > 1)
                     identity += "v" + revision + ":";
@@ -124,7 +135,8 @@ namespace MCPForUnity.Editor.Services
                         path,
                         indexIdentity,
                         states,
-                        suiteOnlyFailure || summary.Failed > capturedFailures
+                        suiteOnlyFailure || summary.Failed > capturedFailures || unresolvedEvidence,
+                        unresolvedEvidence
                     );
                     evidence = new JObject
                     {
@@ -260,7 +272,8 @@ namespace MCPForUnity.Editor.Services
             string path,
             string indexIdentity,
             JObject states,
-            bool missingFailure
+            bool missingFailure,
+            bool unresolvedEvidence
         )
         {
             // Admit the complete owned generation before creating a new temporary export.
@@ -337,7 +350,11 @@ namespace MCPForUnity.Editor.Services
                             writer.WriteStartElement("testcase");
                             writer.WriteAttributeString("name", "unity_run_evidence");
                             writer.WriteStartElement("error");
-                            writer.WriteString("Authoritative Unity summary reports failures without corresponding captured leaf failure evidence.");
+                            writer.WriteString(
+                                unresolvedEvidence
+                                    ? "Unity run is inconclusive without corresponding captured leaf evidence."
+                                    : "Authoritative Unity summary reports failures without corresponding captured leaf failure evidence."
+                            );
                             writer.WriteEndElement();
                             writer.WriteEndElement();
                         }

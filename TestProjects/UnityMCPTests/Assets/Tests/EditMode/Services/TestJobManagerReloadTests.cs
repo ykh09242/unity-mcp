@@ -818,8 +818,8 @@ namespace MCPForUnityTests.Editor.Services
             var b = new ResultStub("Fixture.B", "Passed");
             service.TestFinished(a);
             service = ReloadOwner(service);
+            b.ThrowOnUniqueName = true;
             var resumed = (TestStub)b.Test;
-            resumed.ThrowOnUniqueName = true;
             service.RunStarted(new TestStub("All", true, "suite", "suite") { Children = new[] { a.Test, resumed } });
             service.TestFinished(a);
             if (complete)
@@ -877,6 +877,84 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        [TestCase(true, "Failed")]
+        [TestCase(true, "Skipped")]
+        public void ResultIdentityFailureKeepsTheAvailableIdentity(bool missingId, string state = "Passed")
+        {
+            var job = AddJob();
+            job.TotalTests = 1;
+            var runner = RestoreCallbacks();
+            var leaf = new ResultStub("Fixture.Pass", state) { ThrowOnUniqueName = !missingId, ThrowOnId = missingId };
+            runner.TestFinished(leaf);
+            runner.RunFinished(ResultStub.Suite(leaf));
+            Assert.AreEqual("available", job.ResultAvailability);
+            var row = job.Result.Results.Single();
+            Assert.AreEqual(missingId, row.TestId == null);
+            Assert.AreEqual(!missingId, row.ReloadIdentity == null);
+            _jobs.Clear();
+            InvokeManager("TryRestoreFromSessionState");
+            var page = JObject.FromObject(
+                MCPForUnity.Editor.Tools.GetTestJob.HandleCommand(
+                    new JObject
+                    {
+                        ["job_id"] = job.JobId,
+                        ["page_size"] = 1,
+                        ["includeDetails"] = true,
+                    }
+                )
+            );
+            Assert.AreEqual("Fixture.Pass", (string)page["data"]["result_page"]["items"][0]["fullName"]);
+            var export = JObject.FromObject(MCPForUnity.Editor.Tools.ExportTestJob.HandleCommand(new JObject { ["job_id"] = job.JobId, ["format"] = "json" }));
+            Assert.IsTrue((bool)export["success"], export.ToString());
+            Assert.AreEqual(1, JObject.Parse((string)export["data"]["content"])["results"].Count());
+        }
+
+        [TestCase("Failed", false)]
+        [TestCase("Inconclusive", false)]
+        [TestCase("Skipped", false)]
+        [TestCase("Passed", false)]
+        [TestCase("Failed", true)]
+        [TestCase("Inconclusive", true)]
+        [TestCase("Skipped", true)]
+        public void SummaryOnlyReplayCannotBeHiddenByPassedCheckpoints(string state, bool partial)
+        {
+            var job = AddJob();
+            job.TotalTests = 2;
+            var runner = RestoreCallbacks();
+            runner.TestFinished(new ResultStub("A", "Passed"));
+            runner.TestFinished(new ResultStub("B", "Passed"));
+            var previous = TestJobManager.SnapshotResultsForCapture(job.JobId);
+            int nonPass = partial ? 2 : 1;
+            var summary = new TestRunSummary(
+                2,
+                state == "Passed" ? 2 : 2 - nonPass,
+                state == "Failed" ? nonPass : 0,
+                state == "Skipped" ? nonPass : 0,
+                0.2,
+                "Passed",
+                state == "Inconclusive" ? nonPass : 0
+            );
+            var rows = partial ? new[] { TestRunTestResult.FromAdaptor(new ResultStub("A", state)) } : Array.Empty<TestRunTestResult>();
+            var terminal = new TestRunResult(summary, rows) { Availability = "quota_exceeded" };
+            TestJobManager.FinalizeCurrentJobFromRunFinished(terminal, previous);
+            void CheckResult(TestJob actual)
+            {
+                Assert.AreEqual(2, actual.RetainedSummary.Total);
+                Assert.AreEqual(summary.Passed, actual.RetainedSummary.Passed);
+                Assert.AreEqual(summary.Failed, actual.RetainedSummary.Failed);
+                Assert.AreEqual(summary.Inconclusive, actual.RetainedSummary.Inconclusive);
+                Assert.AreEqual(summary.Skipped, actual.RetainedSummary.Skipped);
+                Assert.AreEqual(TestJobManager.ClassifySummary(summary), actual.Status);
+                Assert.AreEqual("quota_exceeded", actual.ResultAvailability);
+            }
+            CheckResult(job);
+            _jobs.Clear();
+            InvokeManager("TryRestoreFromSessionState");
+            CheckResult(_jobs[job.JobId]);
+        }
+
         [Test]
         public void MissingFailureDetailsCannotProduceAPassingReplay()
         {
@@ -889,9 +967,49 @@ namespace MCPForUnityTests.Editor.Services
             runner.TestFinished(leaf);
             runner.RunFinished(ResultStub.Suite(leaf));
             Assert.AreEqual(TestJobStatus.Inconclusive, job.Status);
+            void CheckReport()
+            {
+                var receipt = JObject.FromObject(
+                    MCPForUnity.Editor.Tools.ExportTestJob.HandleCommand(new JObject { ["job_id"] = job.JobId, ["format"] = "junit" })
+                );
+                Assert.IsTrue((bool)receipt["success"], receipt.ToString());
+                var document = new System.Xml.XmlDocument { XmlResolver = null };
+                document.LoadXml((string)receipt["data"]["content"]);
+                Assert.AreEqual("1", document.DocumentElement.GetAttribute("errors"));
+                Assert.NotNull(document.SelectSingleNode("//testcase[@name='unity_run_evidence']/error"));
+            }
+            CheckReport();
             _jobs.Clear();
             InvokeManager("TryRestoreFromSessionState");
             Assert.AreEqual(TestJobStatus.Inconclusive, _jobs[job.JobId].Status);
+            CheckReport();
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void SuiteOnlyCompletionChecksInitialCountWithoutLeafCallbacks(bool complete)
+        {
+            var job = AddJob();
+            var runner = RestoreCallbacks();
+            var a = new ResultStub("Fixture.A", "Passed");
+            var b = new ResultStub("Fixture.B", "Passed");
+            runner.RunStarted(new TestStub("All", true, "suite", "suite") { Children = new[] { a.Test, b.Test } });
+            Assert.AreEqual(2, job.TotalTests);
+            runner.RunFinished(complete ? ResultStub.Suite(a, b) : ResultStub.Suite(a));
+            void Check()
+            {
+                var current = _jobs[job.JobId];
+                Assert.AreEqual(complete ? "completed" : "interrupted", current.CompletionKind);
+                Assert.AreEqual(complete ? TestJobStatus.Succeeded : TestJobStatus.Failed, current.Status);
+                var receipt = JObject.FromObject(
+                    MCPForUnity.Editor.Tools.ExportTestJob.HandleCommand(new JObject { ["job_id"] = job.JobId, ["format"] = "junit" })
+                );
+                Assert.AreEqual(complete, (bool)receipt["success"]);
+            }
+            Check();
+            _jobs.Clear();
+            InvokeManager("TryRestoreFromSessionState");
+            Check();
         }
 
         [Test]
@@ -1472,6 +1590,46 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(0, RetainedResults(service).Count);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void PendingNativeDisposalKeepsInitialCount(bool complete)
+        {
+            var job = AddJob();
+            var service = RestoreCallbacks();
+            var a = new ResultStub("Fixture.A", "Passed");
+            var b = new ResultStub("Fixture.B", "Passed");
+            service.RunStarted(new TestStub("All", true, "suite", "suite") { Children = new[] { a.Test, b.Test } });
+            const string guid = "fedcba0987654321fedcba0987654321";
+            var snapshot = new JObject
+            {
+                ["registered"] = new JArray(guid),
+                ["active"] = new JArray(guid),
+                ["serialized_active"] = new JArray(guid),
+                ["global_active"] = true,
+            };
+            using var control = new NativeTestRunControl(job.JobId, 0, () => 10, () => snapshot, _ => true);
+            job.Control = control;
+            job.NativeControl = control.State;
+            control.BindGuid(guid);
+            control.Request("user");
+            service.RunFinished(complete ? ResultStub.Suite(a, b) : ResultStub.Suite(a));
+            Assert.AreEqual("cancellation_pending", job.CompletionKind);
+            control.ObserveFinal(guid);
+            snapshot = new JObject
+            {
+                ["registered"] = new JArray(),
+                ["active"] = new JArray(),
+                ["serialized_active"] = new JArray(),
+                ["global_active"] = false,
+            };
+            control.NoteEditorUpdate();
+            control.TickFromEditorUpdate();
+            InvokeManager("TickNativeControls");
+            Assert.AreEqual(complete, job.Status == TestJobStatus.Succeeded);
+            Assert.AreEqual(complete, job.CompletionKind == "completed");
+            Assert.AreNotEqual(TestJobStatus.Running, job.Status);
+        }
+
         [Test]
         public void PendingNativeDisposalDoesNotCountResumedTestsAgain()
         {
@@ -1872,14 +2030,21 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual("failed", (string)_jobs[job.JobId].ResultArtifact["status"]);
         }
 
-        [TestCase("json")]
-        [TestCase("junit")]
-        public void MigratedSuiteFailureInvalidatesGreenExportAndItsByteCursor(string format)
+        [TestCase("json", false)]
+        [TestCase("junit", false)]
+        [TestCase("junit", true)]
+        [TestCase("junit", true, true)]
+        public void MigratedSuiteFailureInvalidatesGreenExportAndItsByteCursor(string format, bool missingEvidence, bool labeled = false)
         {
             var job = AddJob();
             string output = new string('x', 10000);
-            var rows = Enumerable.Range(0, 8).Select(i => new TestRunTestResult("Pass" + i, "Suite.Pass" + i, "Passed", 0, null, null, output)).ToArray();
-            TestJobManager.FinalizeCurrentJobFromRunFinished(new TestRunResult(new TestRunSummary(8, 8, 0, 0, 0, "Failed(Child)"), rows));
+            var rows = Enumerable
+                .Range(0, 8)
+                .Select(i => new TestRunTestResult("Pass" + i, "Suite.Pass" + i, labeled ? "Passed(SetUp)" : "Passed", 0, null, null, output))
+                .ToArray();
+            TestJobManager.FinalizeCurrentJobFromRunFinished(
+                new TestRunResult(new TestRunSummary(8, 8, 0, 0, 0, missingEvidence ? "Passed" : "Failed(Child)"), rows)
+            );
             var descriptor = job.ResultArtifact;
             var store = TestJobManager.ResultStore;
             string padding = string.Concat(rows.Select(r => r.Output));
@@ -1894,7 +2059,7 @@ namespace MCPForUnityTests.Editor.Services
                     : "<testsuite tests='8' errors='0' failures='0'><system-out>" + padding + "</system-out></testsuite>";
             byte[] bytes = System.Text.Encoding.UTF8.GetBytes(green);
             string oldDigest = TestJobResultStore.Hash(bytes);
-            string path = store.ExportPath(job.JobId, descriptor, format);
+            string path = store.ExportPath(job.JobId, descriptor, labeled ? "v3.junit" : format);
             File.WriteAllBytes(path, bytes);
             descriptor["exports"] = new JObject
             {
@@ -1905,11 +2070,14 @@ namespace MCPForUnityTests.Editor.Services
                     ["total_bytes"] = bytes.Length,
                 },
             };
-            job.Status = TestJobStatus.Succeeded;
-            descriptor["status"] = "succeeded";
+            if (labeled)
+                descriptor["exports"][format]["revision"] = 3;
+            job.Status = missingEvidence ? TestJobStatus.Inconclusive : TestJobStatus.Succeeded;
+            job.OmittedFailurePreviews = missingEvidence ? 1 : 0;
+            descriptor["status"] = missingEvidence ? "inconclusive" : "succeeded";
             InvokeManager("PersistToSessionState", true);
             InvokeManager("TryRestoreFromSessionState");
-            string oldCursor = job.JobId + ":" + (string)descriptor["generation"] + ":" + format + ":65536";
+            string oldCursor = job.JobId + ":" + (string)descriptor["generation"] + ":" + format + (labeled ? ":v3:" : ":") + "65536";
             JObject Export(string cursor = null)
             {
                 var args = new JObject { ["job_id"] = job.JobId, ["format"] = format };
@@ -1925,6 +2093,7 @@ namespace MCPForUnityTests.Editor.Services
             string next = (string)first["data"]["next_cursor"];
             Assert.AreNotEqual(oldCursor, next);
             Assert.AreNotEqual(oldDigest, (string)first["data"]["sha256"]);
+            Assert.IsTrue((bool)Export(next)["success"]);
             Assert.IsFalse((bool)Export(oldCursor)["success"]);
             // Only the persisted receipt may authorize the next chunk after a reload.
             ManagerField("ResultStoreOverride").SetValue(null, TestJobResultStoreTests.NewStore(_resultRoot));
@@ -2112,7 +2281,10 @@ namespace MCPForUnityTests.Editor.Services
             public bool IsSuite { get; set; }
             public string TestId { get; set; }
             public string StableIdentity { get; set; }
-            public ITestAdaptor Test => new TestStub(FullName, IsSuite || HasChildren, TestId, StableIdentity);
+            public bool ThrowOnUniqueName { get; set; }
+            public bool ThrowOnId { get; set; }
+            public ITestAdaptor Test =>
+                new TestStub(FullName, IsSuite || HasChildren, TestId, StableIdentity) { ThrowOnUniqueName = ThrowOnUniqueName, ThrowOnId = ThrowOnId };
             public int NameReads { get; private set; }
             public string Name
             {
@@ -2163,11 +2335,13 @@ namespace MCPForUnityTests.Editor.Services
             {
                 Name = name;
                 IsSuite = isSuite;
-                Id = id;
+                _id = id;
                 _uniqueName = uniqueName;
             }
 
-            public string Id { get; }
+            private readonly string _id;
+            public bool ThrowOnId { get; set; }
+            public string Id => ThrowOnId ? throw new InvalidOperationException("No test id.") : _id;
             public string Name { get; }
             public string FullName => Name;
             public int TestCaseCount => IsSuite ? 0 : 1;

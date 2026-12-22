@@ -1339,12 +1339,13 @@ namespace MCPForUnity.Editor.Services
                             int total = Math.Max(rows.Count, Math.Max(resultPayload.Total, previous?.Total ?? 0));
                             var (passed, failed, skipped, inconclusive) = CountOutcomes(rows);
                             int unrepresented = total - passed - failed - skipped - inconclusive;
-                            if (unrepresented > 0)
+                            if (unrepresented > 0 || (previous?.Total ?? 0) > priorRows.Count || resultPayload.Total > incomingRows.Count)
                             {
                                 // Count only the portion of each summary that has no matching detail in its own callback.
                                 // Merged rows already account for replayed leaves, even when the replay changed outcomes.
                                 var priorCounts = CountOutcomes(priorRows);
                                 var incomingCounts = CountOutcomes(incomingRows);
+                                var detailed = (Failed: failed, Skipped: skipped, Inconclusive: inconclusive);
                                 int progressFailure = failed == 0 && (job.FailuresSoFar?.Count > 0 || job.OmittedFailurePreviews > 0) ? 1 : 0;
                                 failed += TakeUnrepresented(
                                     Math.Max(progressFailure, (previous?.Failed ?? 0) - priorCounts.Failed),
@@ -1356,6 +1357,39 @@ namespace MCPForUnity.Editor.Services
                                     resultPayload.Inconclusive - incomingCounts.Inconclusive
                                 );
                                 passed += TakeUnrepresented((previous?.Passed ?? 0) - priorCounts.Passed, resultPayload.Passed - incomingCounts.Passed);
+
+                                // A full checkpoint can leave zero free slots for a later summary without rows.
+                                // Retain non-pass evidence without inventing another leaf or counting a known replay twice.
+                                int Missing(int prior, int current, int represented) => Math.Max(0, Math.Max(prior, current) - represented);
+                                int missingFailures = Missing(
+                                    (previous?.Failed ?? 0) - Math.Max(0, priorCounts.Failed - detailed.Failed),
+                                    resultPayload.Failed - Math.Max(0, incomingCounts.Failed - detailed.Failed),
+                                    failed
+                                );
+                                Replace(ref passed, ref failed, ref missingFailures);
+                                Replace(ref skipped, ref failed, ref missingFailures);
+                                Replace(ref inconclusive, ref failed, ref missingFailures);
+                                int missingInconclusive = Missing(
+                                    (previous?.Inconclusive ?? 0) - Math.Max(0, priorCounts.Inconclusive - detailed.Inconclusive),
+                                    resultPayload.Inconclusive - Math.Max(0, incomingCounts.Inconclusive - detailed.Inconclusive),
+                                    inconclusive
+                                );
+                                Replace(ref passed, ref inconclusive, ref missingInconclusive);
+                                Replace(ref skipped, ref inconclusive, ref missingInconclusive);
+                                int missingSkipped = Missing(
+                                    (previous?.Skipped ?? 0) - Math.Max(0, priorCounts.Skipped - detailed.Skipped),
+                                    resultPayload.Skipped - Math.Max(0, incomingCounts.Skipped - detailed.Skipped),
+                                    skipped
+                                );
+                                Replace(ref passed, ref skipped, ref missingSkipped);
+
+                                static void Replace(ref int source, ref int target, ref int deficit)
+                                {
+                                    int count = Math.Min(source, deficit);
+                                    source -= count;
+                                    target += count;
+                                    deficit -= count;
+                                }
                             }
 
                             int TakeUnrepresented(int prior, int current)
@@ -1395,6 +1429,29 @@ namespace MCPForUnity.Editor.Services
                                 Availability = captureFailure,
                                 Artifact = captureFailure == null ? null : job.ResultArtifact,
                             };
+                        }
+                        else if (!cancelled && job.TotalTests is int initialTotal)
+                        {
+                            interrupted = resultPayload.Total < initialTotal || !job.ResumedTotalIsLowerBound && resultPayload.Total > initialTotal;
+                            if (interrupted)
+                            {
+                                // Native disposal can settle after this callback or after a reload.
+                                // Preserve the partial verdict separately from the captured leaf bytes.
+                                var partial = new TestRunSummary(
+                                    resultPayload.Total,
+                                    resultPayload.Passed,
+                                    resultPayload.Failed,
+                                    resultPayload.Skipped,
+                                    resultPayload.Summary.DurationSeconds,
+                                    "Partial",
+                                    resultPayload.Inconclusive
+                                );
+                                resultPayload = new TestRunResult(partial, resultPayload.Results)
+                                {
+                                    Availability = resultPayload.Availability,
+                                    Artifact = resultPayload.Artifact,
+                                };
+                            }
                         }
                     }
                     catch (Exception)
@@ -1989,8 +2046,7 @@ namespace MCPForUnity.Editor.Services
             && job.RetainedSummary == null
             && job.ResultAvailability == null
             && job.Control?.Requested != true
-            && job.OmittedFailurePreviews == 0
-            && !(job.FailuresSoFar?.Count > 0);
+            && job.OmittedFailurePreviews == 0;
 
         internal static TestRunResult SnapshotResultsForCapture(string jobId)
         {

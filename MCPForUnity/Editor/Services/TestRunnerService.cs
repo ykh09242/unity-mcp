@@ -823,21 +823,11 @@ namespace MCPForUnity.Editor.Services
                             {
                                 // Preserve the count even if a particular adaptor cannot
                                 // provide identity. An unavailable alias never erases an ID.
-                                string id = null,
-                                    alias = null;
-                                try
-                                {
-                                    id = node.Id;
-                                }
-                                catch (Exception) { }
+                                var id = TestRunTestResult.OptionalId(node);
                                 if (!string.IsNullOrEmpty(id) && id.Length <= remainingIdChars)
                                 {
                                     remainingIdChars -= id.Length;
-                                    try
-                                    {
-                                        alias = node.UniqueName;
-                                    }
-                                    catch (Exception) { }
+                                    var alias = TestRunTestResult.OptionalAlias(node);
                                     if (alias != null && alias.Length > remainingAliasChars)
                                         alias = null;
                                     remainingAliasChars -= alias?.Length ?? 0;
@@ -1309,7 +1299,7 @@ namespace MCPForUnity.Editor.Services
                     leaves = final;
                     if (MatchesSuccessfulRun(authoritative, tests, final, out double duration))
                         authoritative = new TestRunSummary(final.Count, final.Count, 0, 0, Math.Max(authoritative.DurationSeconds, duration), "Passed");
-                    else
+                    else if (!SameLiveResults(authoritative, tests, final))
                         requireCheckpoint();
                 }
                 var rows = leaves.Select(leaf => TestRunTestResult.FromAdaptor(leaf, identityGeneration));
@@ -1347,6 +1337,36 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
+        private static bool SameLiveResults(TestRunSummary summary, IReadOnlyList<ITestResultAdaptor> observed, IReadOnlyList<ITestResultAdaptor> final)
+        {
+            if (summary == null || summary.Total != final.Count || observed.Count != final.Count)
+                return false;
+            // Only skip the duplicate checkpoint for the very same live objects.
+            // Distinct legacy rows without IDs must remain distinct.
+            var seen = new HashSet<ITestResultAdaptor>();
+            int passed = 0,
+                failed = 0,
+                skipped = 0,
+                inconclusive = 0;
+            for (int i = 0; i < final.Count; i++)
+            {
+                if (!ReferenceEquals(observed[i], final[i]) || !seen.Add(final[i]))
+                    return false;
+                string state = final[i].ResultState;
+                if (TestRunTestResult.HasStatus(state, "Passed"))
+                    passed++;
+                else if (TestRunTestResult.HasStatus(state, "Failed"))
+                    failed++;
+                else if (TestRunTestResult.HasStatus(state, "Skipped"))
+                    skipped++;
+                else if (TestRunTestResult.HasStatus(state, "Inconclusive"))
+                    inconclusive++;
+                else
+                    return false;
+            }
+            return summary.Passed == passed && summary.Failed == failed && summary.Skipped == skipped && summary.Inconclusive == inconclusive;
+        }
+
         private static bool MatchesSuccessfulRun(
             TestRunSummary summary,
             IReadOnlyList<ITestResultAdaptor> observed,
@@ -1362,14 +1382,10 @@ namespace MCPForUnity.Editor.Services
             for (int i = 0; i < final.Count; i++)
             {
                 var leaf = final[i];
-                string id = leaf.Test?.Id;
-                if (
-                    string.IsNullOrEmpty(id)
-                    || id != observed[i].Test?.Id
-                    || !ids.Add(id)
-                    || leaf.ResultState != "Passed"
-                    || observed[i].ResultState != "Passed"
-                )
+                string id = TestRunTestResult.OptionalId(leaf.Test);
+                if (leaf.ResultState != "Passed" || observed[i].ResultState != "Passed")
+                    return false;
+                if (string.IsNullOrEmpty(id) || id != TestRunTestResult.OptionalId(observed[i].Test) || !ids.Add(id))
                     return false;
                 double seconds = leaf.Duration;
                 if (seconds < 0 || double.IsNaN(seconds) || double.IsInfinity(seconds))
@@ -1553,6 +1569,7 @@ namespace MCPForUnity.Editor.Services
                 return new TestRunTestResult(string.Empty, string.Empty, "Unknown", 0.0, string.Empty, string.Empty, string.Empty);
             }
 
+            var test = adaptor.Test;
             return new TestRunTestResult(
                 adaptor.Name,
                 adaptor.FullName,
@@ -1561,10 +1578,34 @@ namespace MCPForUnity.Editor.Services
                 adaptor.Message,
                 adaptor.StackTrace,
                 adaptor.Output,
-                Identity(adaptor.Test?.Id),
-                Identity(adaptor.Test?.UniqueName),
+                Identity(OptionalId(test)),
+                Identity(OptionalAlias(test)),
                 identityGeneration
             );
+        }
+
+        internal static string OptionalId(ITestAdaptor test)
+        {
+            try
+            {
+                return test?.Id;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        internal static string OptionalAlias(ITestAdaptor test)
+        {
+            try
+            {
+                return test?.UniqueName;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         internal static string Identity(string value)
