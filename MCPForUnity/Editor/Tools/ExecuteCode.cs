@@ -353,15 +353,28 @@ namespace MCPForUnity.Editor.Tools
             }
 
             if (executionError != null)
-                return new ErrorResponse(
-                    $"Runtime error: {executionError.Message}",
-                    new
-                    {
-                        exceptionType = executionError.GetType().Name,
-                        stackTrace = executionError.StackTrace,
-                        compiler = compilerUsed,
-                    }
-                );
+            {
+                var detail = new JObject
+                {
+                    ["exceptionType"] = executionError.GetType().Name,
+                    ["stackTrace"] = executionError.StackTrace,
+                    ["compiler"] = compilerUsed,
+                };
+                // Reflection inside the snippet can introduce more wrappers.
+                // Preserve the outer error for clients matching its type or code.
+                Exception cause = executionError;
+                for (int depth = 0; depth < 8 && cause is TargetInvocationException && cause.InnerException != null; depth++)
+                    cause = cause.InnerException;
+                if (cause != executionError)
+                {
+                    detail["innerExceptionType"] = cause.GetType().Name;
+                    string message = cause.Message ?? "";
+                    if (message.Length > 1024)
+                        message = message.Substring(0, char.IsHighSurrogate(message[1023]) ? 1023 : 1024) + "…";
+                    detail["innerMessage"] = message;
+                }
+                return new ErrorResponse($"Runtime error: {executionError.Message}", detail);
+            }
 
             if (result != null)
             {

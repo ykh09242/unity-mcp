@@ -271,6 +271,22 @@ namespace MCPForUnityTests.Editor.Tools
 
             Assert.IsFalse(result.Value<bool>("success"), result.ToString());
             StringAssert.Contains("boom", result.Value<string>("error"));
+            Assert.IsNull(result["data"]["innerMessage"]);
+        }
+
+        [Test]
+        public void Execute_NestedInvocationPreservesTheWrapperAndBoundedCause()
+        {
+            var result = Execute("var method = typeof(int).GetMethod(\"Parse\", new[] {typeof(string)}); return method.Invoke(null, new object[] {\"bad\"});");
+            Assert.IsFalse(result.Value<bool>("success"));
+            Assert.AreEqual("TargetInvocationException", (string)result["data"]["exceptionType"]);
+            Assert.AreEqual("FormatException", (string)result["data"]["innerExceptionType"]);
+            Assert.IsNotEmpty((string)result["data"]["innerMessage"]);
+            var longError = Execute("throw new System.Reflection.TargetInvocationException(new InvalidOperationException(new string('x', 2000)));");
+            Assert.AreEqual(new string('x', 1024) + "…", (string)longError["data"]["innerMessage"]);
+            var badCount = Execute("return typeof(int).GetMethod(\"Parse\", new[] {typeof(string)}).Invoke(null, null);");
+            Assert.AreEqual("TargetParameterCountException", (string)badCount["data"]["exceptionType"]);
+            Assert.IsNull(badCount["data"]["innerMessage"]);
         }
 
         [Test]
