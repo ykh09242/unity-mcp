@@ -349,6 +349,109 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public async System.Threading.Tasks.Task ReplayCancelledDuringMissingPathProbePreservesHistory()
+        {
+            using var consent = new Services.ScopedConsentTestState(ToolName);
+            CommandRegistry.Initialize();
+            var request = ThreadProbe();
+            string key = "replay_probe_" + Guid.NewGuid().ToString("N");
+            request["code"] = $"System.AppDomain.CurrentDomain.SetData(\"{key}\",true); return 42;";
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var missing = typeof(ExecuteCode).GetField("_missingAssemblyPaths", flags);
+            var original = missing.GetValue(null);
+            try
+            {
+                for (int i = 0; i < 3; i++)
+                    Assert.IsTrue((bool)ToJObject(await CommandRegistry.InvokeCommandAsync(ToolName, request))["success"]);
+                Assert.AreEqual(true, AppDomain.CurrentDomain.GetData(key));
+                var history = ToJObject(ExecuteCode.HandleCommand(new JObject { ["action"] = "get_history" }));
+                var id = (string)history["data"]["entries"].Last["history_id"];
+                AppDomain.CurrentDomain.SetData(key, null);
+                typeof(ExecuteCode).GetMethod("GetAssemblyPaths", flags).Invoke(null, null);
+                missing.SetValue(null, new[] { Path.Combine(Path.GetTempPath(), key + ".dll") });
+                using var cancel = new System.Threading.CancellationTokenSource();
+                var replay = CommandRegistry.InvokeCommandAsync(ToolName, new JObject { ["action"] = "replay", ["history_id"] = id }, cancel.Token);
+                Assert.IsFalse(replay.IsCompleted);
+                cancel.Cancel();
+                try
+                {
+                    await replay;
+                    Assert.Fail("The canceled replay ran.");
+                }
+                catch (OperationCanceledException) { }
+                Assert.IsNull(AppDomain.CurrentDomain.GetData(key));
+                Assert.AreEqual(3, GetHistoryTotal());
+            }
+            finally
+            {
+                missing.SetValue(null, original);
+                AppDomain.CurrentDomain.SetData(key, null);
+            }
+        }
+
+        [Test]
+        public async System.Threading.Tasks.Task RegisteredWarmHitProbesMissingFilesOffTheEditorThread()
+        {
+            using var consent = new Services.ScopedConsentTestState(ToolName);
+            CommandRegistry.Initialize();
+            var request = ThreadProbe();
+            int mainThread = System.Threading.Thread.CurrentThread.ManagedThreadId;
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var missing = typeof(ExecuteCode).GetField("_missingAssemblyPaths", flags);
+            var generation = typeof(ExecuteCode).GetField("_cachedAssemblyGeneration", flags);
+            var paths = typeof(ExecuteCode).GetMethod("GetAssemblyPaths", flags);
+            for (int i = 0; i < 3; i++)
+                await CommandRegistry.InvokeCommandAsync(ToolName, request);
+            paths.Invoke(null, null);
+            var original = missing.GetValue(null);
+            string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            var absent = Enumerable.Range(0, 500).Select(i => Path.Combine(root, i + ".dll")).ToArray();
+            try
+            {
+                var syncTimes = new double[7];
+                var postedTimes = new double[7];
+                for (int i = 0; i < syncTimes.Length; i++)
+                {
+                    missing.SetValue(null, absent);
+                    var timer = System.Diagnostics.Stopwatch.StartNew();
+                    var control = ExecuteCode.HandleCommand(request);
+                    syncTimes[i] = timer.Elapsed.TotalMilliseconds;
+                    Assert.AreEqual(mainThread, ToJObject(control)["data"]["result"].Value<int>());
+                    missing.SetValue(null, absent);
+                    timer.Restart();
+                    var pending = CommandRegistry.InvokeCommandAsync(ToolName, request);
+                    postedTimes[i] = timer.Elapsed.TotalMilliseconds;
+                    Assert.IsFalse(pending.IsCompleted);
+                    Assert.AreEqual(mainThread, ToJObject(await pending)["data"]["result"].Value<int>());
+                }
+                Array.Sort(syncTimes);
+                Array.Sort(postedTimes);
+                UnityEngine.Debug.Log($"ExecuteCode 500 missing paths median: sync={syncTimes[3]:F2} ms, registered admission={postedTimes[3]:F2} ms.");
+                missing.SetValue(null, absent);
+                using var cancel = new System.Threading.CancellationTokenSource();
+                int history = GetHistoryTotal();
+                var cancelled = CommandRegistry.InvokeCommandAsync(ToolName, request, cancel.Token);
+                cancel.Cancel();
+                try
+                {
+                    await cancelled;
+                    Assert.Fail("The canceled probe executed the snippet.");
+                }
+                catch (OperationCanceledException) { }
+                Assert.AreEqual(history, GetHistoryTotal());
+                int previous = (int)generation.GetValue(null);
+                missing.SetValue(null, new[] { typeof(ExecuteCode).Assembly.Location });
+                var recovered = ToJObject(await CommandRegistry.InvokeCommandAsync(ToolName, request));
+                Assert.AreEqual(mainThread, recovered["data"]["result"].Value<int>());
+                Assert.AreNotEqual(previous, (int)generation.GetValue(null));
+            }
+            finally
+            {
+                missing.SetValue(null, original);
+            }
+        }
+
+        [Test]
         public async System.Threading.Tasks.Task RegisteredCompileRechecksCancellationAndConsentBeforeLoad()
         {
             using var consent = new Services.ScopedConsentTestState(ToolName);

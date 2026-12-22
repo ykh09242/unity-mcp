@@ -335,11 +335,35 @@ namespace MCPForUnity.Editor.Tools
 
             internal object Start(CancellationToken? cancellationToken)
             {
+#if UNITY_EDITOR
+                // A warm hit is normally synchronous. Only a known missing DLL
+                // requires filesystem work before the cache can be trusted.
+                var missing = _missingAssemblyPaths;
+                int generation = _cachedAssemblyGeneration;
+                if (cancellationToken.HasValue && generation == Volatile.Read(ref _assemblyGeneration) && missing.Length != 0)
+                {
+                    return RunWorkerAsync(
+                        cancellationToken.Value,
+                        token => AnyRestored(missing, token),
+                        restored =>
+                        {
+                            if (restored && ReferenceEquals(missing, _missingAssemblyPaths))
+                                Interlocked.CompareExchange(ref _assemblyGeneration, unchecked(generation + 1), generation);
+                            return StartCore(cancellationToken, ReferenceEquals(missing, _missingAssemblyPaths));
+                        }
+                    );
+                }
+#endif
+                return StartCore(cancellationToken, false);
+            }
+
+            private object StartCore(CancellationToken? cancellationToken, bool probed)
+            {
                 try
                 {
                     // Discovery can load compiler dependencies. Repeat path resolution
                     // only if an assembly actually loaded during discovery.
-                    paths = GetAssemblyPaths();
+                    paths = probed ? RefreshAssemblyPaths() : GetAssemblyPaths();
                     usedCompiler = compiler;
                     if (compiler == "auto")
                         usedCompiler = RoslynCompiler.IsAvailable ? "roslyn" : "codedom";
@@ -372,7 +396,7 @@ namespace MCPForUnity.Editor.Tools
                     }
 #if UNITY_EDITOR
                     if (cancellationToken.HasValue)
-                        return CompileAsync(cancellationToken.Value);
+                        return RunWorkerAsync(cancellationToken.Value, Emit, image => Record(LoadAndExecute(image, cancellationToken.Value)));
 #endif
                     return Record(LoadAndExecute(Emit(), CancellationToken.None));
                 }
@@ -438,18 +462,18 @@ namespace MCPForUnity.Editor.Tools
             }
 
 #if UNITY_EDITOR
-            private async Task<object> CompileAsync(CancellationToken cancellationToken)
+            private async Task<object> RunWorkerAsync<T>(CancellationToken cancellationToken, Func<CancellationToken, T> work, Func<T, object> finish)
             {
                 // A round-trip with domain reload disabled can end in the same mode.
                 bool modeChanged = false;
                 void Changed(UnityEditor.PlayModeStateChange state) => modeChanged = true;
                 UnityEditor.EditorApplication.playModeStateChanged += Changed;
                 _compilingSnippet = true;
-                byte[] image = null;
+                T value = default;
                 Exception failure = null;
                 try
                 {
-                    image = await Task.Run(() => Emit(cancellationToken), cancellationToken).ConfigureAwait(false);
+                    value = await Task.Run(() => work(cancellationToken), cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception exception)
                 {
@@ -458,7 +482,7 @@ namespace MCPForUnity.Editor.Tools
 
                 // Always settle on the main thread, even after cancellation. The
                 // command owns its lease until the worker and any file cleanup exit.
-                return await TransportCommandDispatcher
+                object result = await TransportCommandDispatcher
                     .RunOnMainThreadAsync<object>(
                         () =>
                         {
@@ -474,7 +498,7 @@ namespace MCPForUnity.Editor.Tools
                                 return Failed(failure);
                             try
                             {
-                                return Record(LoadAndExecute(image, cancellationToken));
+                                return finish(value);
                             }
                             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || Interrupted)
                             {
@@ -488,6 +512,8 @@ namespace MCPForUnity.Editor.Tools
                         CancellationToken.None
                     )
                     .ConfigureAwait(false);
+                // A recovered reference can turn a cache hit into a new compilation.
+                return result is Task<object> pending ? await pending.ConfigureAwait(false) : result;
             }
 #endif
 
@@ -893,13 +919,28 @@ namespace MCPForUnity.Editor.Tools
             return sb.ToString();
         }
 
+        private static bool AnyRestored(string[] missing, CancellationToken token)
+        {
+            foreach (string path in missing)
+            {
+                token.ThrowIfCancellationRequested();
+                if (File.Exists(path))
+                    return true;
+            }
+            return false;
+        }
+
         private static string[] GetAssemblyPaths()
         {
+            // A restored file need not produce an AssemblyLoad event.
+            if (Volatile.Read(ref _assemblyGeneration) == _cachedAssemblyGeneration && AnyRestored(_missingAssemblyPaths, CancellationToken.None))
+                Interlocked.Increment(ref _assemblyGeneration);
+            return RefreshAssemblyPaths();
+        }
+
+        private static string[] RefreshAssemblyPaths()
+        {
             int generation = Volatile.Read(ref _assemblyGeneration);
-            // Restoring an already loaded DLL on disk does not raise AssemblyLoad.
-            // Probe only absent paths and retire both snippet and reference caches.
-            if (generation == _cachedAssemblyGeneration && _missingAssemblyPaths.Length != 0 && _missingAssemblyPaths.Any(File.Exists))
-                generation = Interlocked.Increment(ref _assemblyGeneration);
             if (_cachedAssemblyPaths == null || _cachedAssemblyGeneration != generation)
             {
                 _cachedCodeDomAssemblyPaths = null;
