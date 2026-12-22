@@ -2860,6 +2860,14 @@
                 "default": 10,
                 "type": "integer"
               },
+              "response_mode": {
+                "default": "auto",
+                "enum": [
+                  "auto",
+                  "inline"
+                ],
+                "type": "string"
+              },
               "safety_checks": {
                 "default": true,
                 "type": "boolean"
@@ -28760,6 +28768,14 @@
           "inputSchema": {
             "additionalProperties": false,
             "properties": {
+              "format": {
+                "default": "base64",
+                "enum": [
+                  "base64",
+                  "text"
+                ],
+                "type": "string"
+              },
               "offset": {
                 "default": 0,
                 "maximum": 67108864,
@@ -35795,6 +35811,14 @@
                 "default": 10,
                 "type": "integer"
               },
+              "response_mode": {
+                "default": "auto",
+                "enum": [
+                  "auto",
+                  "inline"
+                ],
+                "type": "string"
+              },
               "safety_checks": {
                 "default": true,
                 "type": "boolean"
@@ -61695,6 +61719,14 @@
           "inputSchema": {
             "additionalProperties": false,
             "properties": {
+              "format": {
+                "default": "base64",
+                "enum": [
+                  "base64",
+                  "text"
+                ],
+                "type": "string"
+              },
               "offset": {
                 "default": 0,
                 "maximum": 67108864,

@@ -15,9 +15,12 @@ from pydantic import JsonValue
 from models.response_limits import MAX_RESPONSE_BYTES
 
 PAGE_BYTES = 256 * 1024
+COMPACT_PAGE_BYTES = 16 * 1024
+_TEXT_PAGE_BYTES = 8 * 1024
 RETENTION_SECONDS = 600
 _MAX_ENTRIES = 64
 _MAX_OWNER_ENTRIES = 16
+_MAX_COMPACT_ENTRIES = 32
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +46,7 @@ class _Entry:
     authority: ResponseAuthority
     expires: float
     digest: str
+    page_bytes: int
 
 
 class ResponseStore:
@@ -75,19 +79,26 @@ class ResponseStore:
             self._prune()
             return self._bytes
 
-    def put(self, payload: bytes, authority: ResponseAuthority) -> dict[str, JsonValue] | None:
+    def put(
+        self, payload: bytes, authority: ResponseAuthority, *, compact: bool = False
+    ) -> dict[str, JsonValue] | None:
         """Retain only a bounded admitted encoding; charge its actual immutable bytes."""
         from uuid import uuid4
 
         if type(payload) is not bytes or len(payload) > MAX_RESPONSE_BYTES:
             return None
         digest = hashlib.sha256(payload).hexdigest()
+        page_bytes = COMPACT_PAGE_BYTES if compact else PAGE_BYTES
         with self._lock:
             self._prune()
             # Repeated observation of an immutable task result reuses its fixed
             # lifetime instead of consuming the cache once per poll.
             for response_id, entry in self._entries.items():
-                if entry.authority == authority and entry.digest == digest:
+                if (
+                    entry.authority == authority
+                    and entry.digest == digest
+                    and entry.page_bytes == page_bytes
+                ):
                     return self._handle(response_id, entry)
             owned = [
                 entry
@@ -96,7 +107,8 @@ class ResponseStore:
             ]
             if (
                 len(self._entries) >= _MAX_ENTRIES
-                or len(owned) >= _MAX_OWNER_ENTRIES
+                or sum(entry.page_bytes == page_bytes for entry in owned)
+                >= (_MAX_COMPACT_ENTRIES if compact else _MAX_OWNER_ENTRIES)
                 or self._bytes + len(payload) > self._max_bytes
                 or sum(len(entry.payload) for entry in owned) + len(payload)
                 > max(MAX_RESPONSE_BYTES, self._max_bytes // 2)
@@ -104,7 +116,7 @@ class ResponseStore:
                 return None
             response_id = uuid4().hex
             self._entries[response_id] = _Entry(
-                payload, authority, self._clock() + RETENTION_SECONDS, digest
+                payload, authority, self._clock() + RETENTION_SECONDS, digest, page_bytes
             )
             self._bytes += len(payload)
             return self._handle(response_id, self._entries[response_id])
@@ -115,7 +127,7 @@ class ResponseStore:
             "response_id": response_id,
             "total_bytes": len(entry.payload),
             "sha256": entry.digest,
-            "page_bytes": PAGE_BYTES,
+            "page_bytes": entry.page_bytes,
             "expires_in_seconds": max(0, int(entry.expires - self._clock())),
             "read_tool": "read_response",
             "encoding": "base64",
@@ -143,6 +155,7 @@ class ResponseStore:
         *,
         offset: int = 0,
         expected_instance: str | None = None,
+        text: bool = False,
     ) -> dict[str, JsonValue] | None:
         """Copy at most one fixed page; no result graph or file path is accepted."""
         with self._lock:
@@ -151,7 +164,13 @@ class ResponseStore:
                 return None
             if type(offset) is not int or not 0 <= offset <= len(entry.payload):
                 raise ValueError("response offset is outside the retained result")
-            end = min(offset + PAGE_BYTES, len(entry.payload))
+            end = min(offset + (_TEXT_PAGE_BYTES if text else entry.page_bytes), len(entry.payload))
+            if text:
+                # Offsets always refer to original bytes, even in the readable view.
+                if offset < len(entry.payload) and entry.payload[offset] & 0xC0 == 0x80:
+                    raise ValueError("response offset is inside a UTF-8 character")
+                while end < len(entry.payload) and entry.payload[end] & 0xC0 == 0x80:
+                    end -= 1
             page = entry.payload[offset:end]
             result: dict[str, JsonValue] = {
                 "state": "page",
@@ -161,11 +180,14 @@ class ResponseStore:
                 "total_bytes": len(entry.payload),
                 "sha256": entry.digest,
                 "expires_in_seconds": max(0, int(entry.expires - self._clock())),
-                "encoding": "base64",
+                "encoding": "utf-8" if text else "base64",
                 "json_encoding": "utf-8",
             }
         # Release/expiry can reclaim the full result while this small copy is encoded.
-        result["data_base64"] = base64.b64encode(page).decode("ascii")
+        if text:
+            result["text"] = page.decode("utf-8")
+        else:
+            result["data_base64"] = base64.b64encode(page).decode("ascii")
         return result
 
     def release(

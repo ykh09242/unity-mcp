@@ -82,7 +82,7 @@ Essential scene, script, asset, editor & view recording tools (always on by defa
 - **[`manage_tools`](./core/manage_tools.md)** — Find Unity tools and resources.
 - **[`prefab_inspect`](./core/prefab_inspect.md)** — Inspect prefab metadata or a bounded hierarchy page.
 - **[`read_console`](./core/read_console.md)** — Gets messages from or clears the Unity Editor console.
-- **[`read_response`](./core/read_response.md)** — Reads one fixed 256 KiB base64 page of a retained oversized MCP response.
+- **[`read_response`](./core/read_response.md)** — Read a retained MCP response in pages.
 - **[`read_unity_resource`](./core/read_unity_resource.md)** — Read the packaged Unity MCP guide on this connection with no arguments.
 - **[`refresh_unity`](./core/refresh_unity.md)** — Refresh assets and optionally request compilation.
 - **[`scene_inspect`](./core/scene_inspect.md)** — Inspect loaded scenes, hierarchy and build settings, or frame the Scene view.

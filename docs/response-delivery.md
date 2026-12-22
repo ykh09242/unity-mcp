@@ -89,12 +89,37 @@ error flag, bounded outcome evidence and execution receipt metadata. The complet
 admitted result, including its original content, structured content and metadata,
 is retained as immutable UTF-8 JSON bytes before the final SDK envelope.
 
-Call the always-visible `read_response` tool with the handle and `offset = 0`. Each call returns at most
-256 KiB of original bytes encoded in `data.data_base64`. Decode each page, append
-the bytes in offset order and continue using `data.next_offset` until it is null.
-Verify the complete bytes against `sha256`, then decode UTF-8 and parse JSON.
-Pages may split a multibyte UTF-8 character, so decode UTF-8 after joining bytes.
-There is no caller-controlled page size or filesystem path.
+By default, `execute_code` uses a 56 KiB delivery threshold including the text
+and structured copies. An oversized result includes a `next_call` for the
+original project and may include a short string preview. Follow the handle even
+if the preview looks complete. Clients that accept large inline results can set
+`response_mode="inline"` to use the regular server limit. Client display and
+transcript limits can be lower than either limit.
+
+For a readable page, pass the returned `next_call.arguments` to `read_response`.
+Keep the same project, handle and format for subsequent calls.
+
+```json
+{
+  "response_id": "<delivery.response_id>",
+  "unity_instance": "<original project hash>",
+  "format": "text",
+  "offset": 0
+}
+```
+
+Append `data.text` in order. Text pages contain up to 8 KiB of original JSON
+and end on a UTF-8 boundary. Every offset is a **byte** offset. Copy
+`data.next_offset` exactly until it is null. An offset inside a character
+returns `response_offset_invalid`. Verify the UTF-8 byte count and SHA-256
+against the original handle before parsing the complete JSON.
+
+For binary-safe assembly, the default `format="base64"` returns
+`data.data_base64` with up to 16 KiB of original bytes for compact handles or
+256 KiB for standard ones. Decode and join the bytes before decoding UTF-8.
+The Python assembler defaults to 1 MiB and the corresponding page count.
+To fetch larger handles, set both `max_bytes` and `max_pages` within the
+client limits and allow enough time. Neither format accepts a path or page size.
 
 The scenario artifact regression runs two readers against the same retained response
 through the FastMCP HTTP application. Its ASGI transport pauses the first reader
@@ -144,7 +169,8 @@ read-grant requirement. Missing, expired, released and foreign handles all retur
 these process-local handles.
 
 The cache holds at most 256 MiB and 64 results per server, with at most 128 MiB and
-16 results per principal. It charges actual encoded bytes only for oversized
+16 standard and 32 compact results per principal. Both classes share the same
+per-principal byte budget. The cache charges actual encoded bytes for retained
 results. It adds no admission or concurrency limit to ordinary operations. Live
 handles are never evicted to admit another result. Expired bytes are reclaimed on
 the next cache operation or server collection; retained bytes remain quota bounded

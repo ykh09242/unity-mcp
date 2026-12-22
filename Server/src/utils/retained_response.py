@@ -9,8 +9,7 @@ import re
 import anyio
 
 from models.response_limits import MAX_RESPONSE_BYTES
-
-_PAGE_BYTES = 256 * 1024
+from services.response_delivery import COMPACT_PAGE_BYTES, PAGE_BYTES
 
 
 async def assemble_response(
@@ -19,7 +18,7 @@ async def assemble_response(
     *,
     unity_instance=None,
     max_bytes=1024 * 1024,
-    max_pages=4,
+    max_pages=None,
     timeout_seconds=15,
     fields=None,
 ):
@@ -33,8 +32,13 @@ async def assemble_response(
     if (
         type(max_bytes) is not int
         or not 1 <= max_bytes <= MAX_RESPONSE_BYTES
-        or type(max_pages) is not int
-        or not 1 <= max_pages <= 1024
+        or (
+            max_pages is not None
+            and (
+                type(max_pages) is not int
+                or not 1 <= max_pages <= MAX_RESPONSE_BYTES // COMPACT_PAGE_BYTES
+            )
+        )
         or type(timeout_seconds) not in (int, float)
         or not math.isfinite(timeout_seconds)
         or not 0 < timeout_seconds <= 300
@@ -48,6 +52,11 @@ async def assemble_response(
         raise ValueError("invalid_response_fields")
     if not isinstance(handle, dict):
         raise ValueError("invalid_response_handle")
+    page_bytes = handle.get("page_bytes", PAGE_BYTES)
+    if type(page_bytes) is not int or page_bytes not in (COMPACT_PAGE_BYTES, PAGE_BYTES):
+        raise ValueError("invalid_response_handle")
+    if max_pages is None:
+        max_pages = 1024 * 1024 // page_bytes
     response_id, digest, total = (
         handle.get("response_id"),
         handle.get("sha256"),
@@ -60,7 +69,7 @@ async def assemble_response(
         or re.fullmatch(r"[a-f0-9]{64}", digest) is None
         or type(total) is not int
         or not 0 <= total <= max_bytes
-        or max(1, (total + _PAGE_BYTES - 1) // _PAGE_BYTES) > max_pages
+        or max(1, (total + page_bytes - 1) // page_bytes) > max_pages
     ):
         raise ValueError("response_handle_exceeds_limits_or_is_invalid")
     payload = bytearray()
@@ -88,7 +97,7 @@ async def assemble_response(
             ):
                 raise ValueError("response_page_identity_mismatch")
             encoded = page.get("data_base64")
-            expected = min(_PAGE_BYTES, total - len(payload))
+            expected = min(page_bytes, total - len(payload))
             if not isinstance(encoded, str) or len(encoded) > 4 * ((expected + 2) // 3):
                 raise ValueError("response_page_exceeds_limits")
             chunk = base64.b64decode(encoded, validate=True)

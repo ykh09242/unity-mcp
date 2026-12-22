@@ -24,7 +24,9 @@ from transport.legacy.unity_connection import async_send_command_with_retry
     description=(
         "Execute arbitrary C# code inside the Unity Editor. "
         "The code runs as a method body with access to UnityEngine and UnityEditor namespaces; Object aliases UnityEngine.Object. "
-        "Use 'return' to send data back. Compiled in-memory — no script files created. "
+        "Use 'return' to send data back. Large results include a delivery handle. "
+        "Read the stored response with read_response instead of replaying code. "
+        "Compiled in-memory — no script files created. "
         "For an authorized test that must preserve the current Play state, proactively use this tool "
         "for runtime inspection, setup, state changes or game-specific method calls that dedicated tools cannot express, "
         "when it is exposed, enabled in Unity and execution consent is granted; the user need not name it again. "
@@ -85,6 +87,11 @@ async def execute_code(
         "'auto' uses Roslyn if Microsoft.CodeAnalysis is installed, else falls back to CodeDom. "
         "'roslyn' forces Roslyn; supported language features depend on the installed Microsoft.CodeAnalysis version. "
         "'codedom' forces legacy CSharpCodeProvider; language support depends on the Unity installation. Default: auto.",
+    ] = "auto",
+    response_mode: Annotated[
+        Literal["auto", "inline"],
+        "Auto pages results above 56 KiB including MCP text and structured copies. "
+        "Inline uses the standard server limit for clients accepting large responses.",
     ] = "auto",
 ) -> dict[str, Any]:
     params_dict: dict[str, Any] = {"action": action}

@@ -22,6 +22,92 @@ from utils.retained_response import assemble_response
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
 @pytest.mark.parametrize(
+    "value", ["한글🌏" * 3600, 'a"\\\n' * 6000, "x" * 30000], ids=["utf8", "escaped", "ascii"]
+)
+async def test_interactive_execution_is_recoverable_within_the_transcript_limit(
+    monkeypatch, mode, value
+):
+    from services.tools import execute_code as tool
+
+    calls = []
+
+    async def send(_sender, _instance, command, params):
+        calls.append((command, params))
+        return {"success": True, "data": {"result": value}}
+
+    async def selected(_ctx):
+        return None
+
+    monkeypatch.setattr(tool, "send_with_unity_instance", send)
+    monkeypatch.setattr(tool, "get_unity_instance_from_context", selected)
+    server = FastMCP("interactive-delivery")
+    server.add_middleware(ResponseLimitMiddleware())
+    server.tool(tool.execute_code)
+    server.tool(read_response)
+
+    def check_size(result):
+        wire = {
+            "content": [item.model_dump(mode="json", exclude_none=True) for item in result.content],
+            "structuredContent": result.structured_content,
+            "isError": result.is_error,
+            "_meta": result.meta,
+        }
+        assert len(json.dumps(wire, ensure_ascii=False).encode()) < 65536
+
+    async with Client(server, mode=mode, cache=False) as client:
+        params = {"action": "execute", "code": "return 1;"}
+        reply = await client.call_tool("execute_code", params)
+        check_size(reply)
+        summary = reply.structured_content
+        handle = summary["delivery"]
+        assert handle["state"] == "retained" and summary["success"]
+        assert summary["preview"] == value[:512]
+        assert handle["page_bytes"] == 16384
+        assembled = await assemble_response(client.call_tool, handle)
+        assert assembled["structuredContent"]["data"]["result"] == value
+        for encoding in ["text", "base64"]:
+            offset = 0
+            chunks = []
+            while offset is not None:
+                page = await client.call_tool(
+                    "read_response",
+                    {"response_id": handle["response_id"], "offset": offset, "format": encoding},
+                )
+                check_size(page)
+                row = page.structured_content["data"]
+                assert row["offset"] == offset
+                chunks.append(
+                    row["text"].encode()
+                    if encoding == "text"
+                    else base64.b64decode(row["data_base64"])
+                )
+                offset = row["next_offset"]
+            raw = b"".join(chunks)
+            assert hashlib.sha256(raw).hexdigest() == handle["sha256"]
+            assert json.loads(raw) == assembled
+        assert len(calls) == 1
+        inline = await client.call_tool("execute_code", {**params, "response_mode": "inline"})
+        assert inline.structured_content["data"]["result"] == value
+        assert "response_mode" not in calls[-1][1]
+
+
+def test_compact_burst_keeps_all_handles_and_rejects_mid_character_reads():
+    store = ResponseStore()
+    grants = authority()
+    handles = [store.put(("한" + str(n)).encode(), grants, compact=True) for n in range(32)]
+    assert all(handles)
+    assert store.put(b"overflow", grants, compact=True) is None
+    assert store.put(b"ordinary", grants) is not None
+    first = handles[0]["response_id"]
+    with pytest.raises(ValueError):
+        store.read(first, grants, offset=1, text=True)
+    assert store.read(first, grants, text=True)["text"] == "한0"
+    assert store.read(first, authority(owner="other"), text=True) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+@pytest.mark.parametrize(
     "text", ["x" * (8 * 1024 * 1024), "한" * (3 * 1024 * 1024)], ids=["ascii", "unicode"]
 )
 async def test_oversized_mutation_runs_once_and_all_bytes_can_be_read(mode, text):
@@ -201,10 +287,16 @@ async def test_exact_artifact_selector_recovers_after_disconnect_without_routing
 
     monkeypatch.setattr(middleware, "_discover_instances", discover)
     server = FastMCP("project-retained-output")
+    server.add_middleware(ResponseLimitMiddleware())
     server.add_middleware(middleware)
     server.tool(name="read_response")(wrap_tool(read_response, "read_response", None))
     original = {"details": "x" * 300_000}
     executions = []
+
+    @server.tool
+    async def execute_code(ctx: Context) -> dict:
+        assert await ctx.get_state("unity_instance") == one
+        return {"success": True, "data": {"result": "y" * 40000}}
 
     @server.tool
     async def retain(ctx: Context) -> dict:
@@ -224,6 +316,18 @@ async def test_exact_artifact_selector_recovers_after_disconnect_without_routing
     async with Client(server, mode=mode, cache=False) as client:
         if mode == "legacy":
             await client.call_tool("select", {"unity_instance": two})
+        for invalid in ("missing", "Q" * 70000):
+            error = await client.call_tool(
+                "execute_code", {"unity_instance": invalid}, raise_on_error=False
+            )
+            assert error.is_error
+            assert len(error.content[0].text.encode()) < 65536
+        paged = await client.call_tool("execute_code", {"unity_instance": one})
+        follow = paged.structured_content["next_call"]
+        assert follow["arguments"]["unity_instance"] == one.split("@")[1]
+        recovered = await client.call_tool(follow["tool"], follow["arguments"])
+        assert recovered.structured_content["success"]
+        assert recovered.structured_content["data"]["encoding"] == "utf-8"
         result = await client.call_tool("retain", {"unity_instance": one})
         handle = result.structured_content
         response = {"response_id": handle["response_id"]}

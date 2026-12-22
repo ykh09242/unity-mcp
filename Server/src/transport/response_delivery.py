@@ -87,7 +87,10 @@ async def capture_response_delivery(
 
 
 def retained_response(
-    wire: BaseModel | dict[str, JsonValue], delivery: ResponseDelivery | None
+    wire: BaseModel | dict[str, JsonValue],
+    delivery: ResponseDelivery | None,
+    *,
+    compact: bool = False,
 ) -> dict[str, JsonValue]:
     """Retain a trusted graph admitted by the existing internal workload bound."""
     if delivery is not None:
@@ -98,7 +101,7 @@ def retained_response(
             else wire
         )
         payload = to_json(projection, by_alias=True, exclude_none=True)
-        handle = delivery.store.put(payload, delivery.authority)
+        handle = delivery.store.put(payload, delivery.authority, compact=compact)
         if handle is not None:
             return handle
     return {

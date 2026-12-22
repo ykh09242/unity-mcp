@@ -259,6 +259,11 @@ class ResponseLimitMiddleware(ResponseCatalogLimits):
                 owner.release()
 
     async def on_call_tool(self, context: MiddlewareContext, call_next: CallNext) -> ToolResult:
+        request = getattr(context, "message", None)
+        compact = (
+            getattr(request, "name", None) == "execute_code"
+            and (getattr(request, "arguments", None) or {}).get("response_mode") != "inline"
+        )
         try:
             result = await call_next(context)
         except FastMCPError as error:
@@ -266,13 +271,14 @@ class ResponseLimitMiddleware(ResponseCatalogLimits):
             # middleware. Keep that path unchanged when its text fits; admit an
             # oversized error through the same recoverable result delivery.
             message = str(error)
-            if response_size(message, max_bytes=MCP_RESULT_BYTES - 2048) is not None:
+            limit = min(MCP_RESULT_BYTES, 56 * 1024) if compact else MCP_RESULT_BYTES
+            if response_size(message, max_bytes=limit - 2048) is not None:
                 raise
             result = ToolResult(content=[TextContent(type="text", text=message)], is_error=True)
         large = needs_response_worker(result)
         delivery = (
             await capture_response_delivery(context.fastmcp_context)
-            if large and context is not None
+            if (large or compact) and context is not None
             else None
         )
 
@@ -280,13 +286,13 @@ class ResponseLimitMiddleware(ResponseCatalogLimits):
             # Executor workers deliberately do not inherit a live request context.
             token = response_delivery.set(delivery)
             try:
-                return self.admit_tool_result(result)
+                return self.admit_tool_result(result, compact=compact)
             finally:
                 response_delivery.reset(token)
 
         return await response_work(admit, large=large)
 
-    def admit_tool_result(self, result, *, final_delivery=True):
+    def admit_tool_result(self, result, *, final_delivery=True, compact=False):
         """Share the existing ordinary projection/admission with detached waits."""
         if type(result) is CreateWaitTaskResult:
             if (
@@ -319,11 +325,12 @@ class ResponseLimitMiddleware(ResponseCatalogLimits):
             }
         # Ordinary small responses need one admission traversal. A result that
         # exceeds the client's budget still gets the independent workload check.
-        fits_delivery = (
-            final_delivery
-            and response_size(wire, max_bytes=min(MCP_RESULT_BYTES, MAX_RESPONSE_BYTES - 32_768))
-            is not None
-        )
+        # Interactive transcripts can store both MCP representations in one
+        # 64 KiB record. Leave room for the client's surrounding envelope.
+        delivery_limit = min(MCP_RESULT_BYTES, MAX_RESPONSE_BYTES - 32_768)
+        if compact:
+            delivery_limit = min(delivery_limit, 56 * 1024)
+        fits_delivery = final_delivery and response_size(wire, max_bytes=delivery_limit) is not None
         if not fits_delivery and response_size(wire, max_bytes=MAX_RESPONSE_BYTES - 32_768) is None:
             return _limit_tool_result()
         if raw is not None:
@@ -352,10 +359,25 @@ class ResponseLimitMiddleware(ResponseCatalogLimits):
                 "_meta": result.meta,
                 "isError": result.is_error,
             }
-            handle = retained_response(wire, response_delivery.get())
+            delivery = response_delivery.get()
+            handle = retained_response(wire, delivery, compact=compact)
             summary = response_summary(
                 handle, ResponseOutcome(result.is_error, result.structured_content, result.meta)
             )
+            if compact and handle["state"] == "retained":
+                summary["next_call"] = {
+                    "tool": "read_response",
+                    "arguments": {"response_id": handle["response_id"], "format": "text"},
+                }
+                if delivery and delivery.authority.scope.project:
+                    summary["next_call"]["arguments"]["unity_instance"] = (
+                        delivery.authority.scope.project
+                    )
+                structured = result.structured_content
+                data = structured.get("data") if type(structured) is dict else None
+                value = data.get("result") if type(data) is dict else None
+                if type(value) is str:
+                    summary["preview"] = value[:512]
             return ToolResult(
                 content=summary,
                 structured_content=summary,

@@ -1,6 +1,6 @@
 """Read an oversized MCP response without repeating the originating operation."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastmcp import Context
 from mcp_types import ToolAnnotations
@@ -14,8 +14,9 @@ from transport.response_delivery import capture_response_delivery, response_look
 @mcp_for_unity_tool(
     group=None,
     unity_target=None,
-    description="Reads one fixed 256 KiB base64 page of a retained oversized MCP response. "
-    "Use the returned next_offset until null, concatenate decoded bytes, verify sha256, then "
+    description="Read a retained MCP response in pages. Use format=text for readable UTF-8 "
+    "fragments up to 8 KiB, or base64 for the advertised page size. "
+    "Use next_offset until null, concatenate text or decoded bytes, verify sha256, then "
     "decode UTF-8 JSON. Handles expire after 10 minutes; release=true discards the result. "
     "Requires the original server, principal, project and legacy session. Never repeats an operation.",
     annotations=ToolAnnotations(
@@ -31,6 +32,7 @@ async def read_response(
     response_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$", max_length=32)],
     offset: Annotated[int, Field(strict=True, ge=0, le=MAX_RESPONSE_BYTES)] = 0,
     release: Annotated[bool, Field(strict=True)] = False,
+    format: Literal["base64", "text"] = "base64",
 ) -> dict[str, JsonValue]:
     """Authorize before looking up bytes; absent, expired and foreign handles agree."""
     selector = response_lookup_selector.get()
@@ -49,6 +51,7 @@ async def read_response(
                     delivery.authority,
                     offset=offset,
                     expected_instance=expected_instance,
+                    text=format == "text",
                 )
             except ValueError:
                 return {"success": False, "error": "response_offset_invalid"}
