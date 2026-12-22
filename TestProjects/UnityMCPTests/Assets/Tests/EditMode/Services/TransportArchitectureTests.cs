@@ -166,6 +166,8 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(2, (int)JObject.Parse(valid.ToJson())["result"][1]);
             var loose = TransportCommandResponse.FromObject(new { result = new JRaw("{'x':[1,]}") });
             Assert.AreEqual("{\"result\":{\"x\":[1]}}", loose.ToJson());
+            var nested = TransportCommandResponse.FromObject(new JObject { ["result"] = new JRaw("{'x':[1,]}") });
+            Assert.AreEqual(loose.ToJson(), nested.ToJson());
         }
 
         [TestCase(false)]
@@ -193,7 +195,6 @@ namespace MCPForUnityTests.Editor.Services
                 {
                     null,
                     new AdmissionFragmentedValue(),
-                    new JRaw("["),
                     new { text = new string('x', 4 * 1024 * 1024), complete = true },
                     new
                     {
@@ -228,6 +229,30 @@ namespace MCPForUnityTests.Editor.Services
                 else
                     handlers[name] = previous;
             }
+        }
+
+        [TestCase("[")]
+        [TestCase("NaN")]
+        [TestCase("01")]
+        [TestCase("0xff")]
+        [TestCase("1.")]
+        [TestCase("\"text\nline\"")]
+        [TestCase("[1,,2]")]
+        [TestCase("{'x':[1,]}")]
+        [TestCase("1,\"extra\":true")]
+        [TestCase("{\"x\":[1,]}")]
+        public void InvalidRawCompletionIsRejectedAfterAllFragmentsArrive(string raw)
+        {
+            CommandRegistry.Initialize();
+            const string name = "architecture_invalid_async_wire";
+            using var handlers = new ProgressHandlerScope();
+            handlers.Set(name, new HandlerInfo(name, null, _ => Task.FromResult<object>(new JRaw(raw))));
+            var completion = new TaskCompletionSource<string>();
+            CommandRegistry.ExecuteCommand(name, new JObject(), completion);
+            var direct = JObject.Parse(completion.Task.GetAwaiter().GetResult());
+            Assert.AreEqual("invalid_response_payload", (string)direct["code"]);
+            var dispatched = TransportCommandDispatcher.ExecuteCommandJsonAsync("{\"type\":\"" + name + "\"}", CancellationToken.None).GetAwaiter().GetResult();
+            Assert.IsTrue(JToken.DeepEquals(direct, JObject.Parse(dispatched)));
         }
 
         private sealed class AdmissionConvertedValue
@@ -340,6 +365,32 @@ namespace MCPForUnityTests.Editor.Services
             }
 
             public override object ReadJson(JsonReader reader, Type type, object existing, JsonSerializer serializer) => throw new NotSupportedException();
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AsyncAdmission_EmptyRawContainersRespectEnvelopeDepth(bool objects)
+        {
+            CommandRegistry.Initialize();
+            const string name = "architecture_raw_depth";
+            using var handlers = new ProgressHandlerScope();
+            string Raw(int depth) =>
+                objects
+                    ? string.Concat(System.Linq.Enumerable.Repeat("{\"a\":", depth - 1)) + "{" + new string('}', depth)
+                    : new string('[', depth) + new string(']', depth);
+            var value = new JRaw(Raw(BoundedResponseJson.MaxDepth - 1));
+            handlers.Set(name, new HandlerInfo(name, null, _ => Task.FromResult<object>(value)));
+            string Read()
+            {
+                var source = new TaskCompletionSource<string>();
+                CommandRegistry.ExecuteCommand(name, new JObject(), source);
+                return source.Task.GetAwaiter().GetResult();
+            }
+            Assert.AreEqual("success", (string)JObject.Parse(Read())["status"]);
+            value = new JRaw(Raw(BoundedResponseJson.MaxDepth));
+            Assert.AreEqual("result_payload_limit", (string)JObject.Parse(Read())["code"]);
+            BoundedResponseJson.Freeze(value);
+            Assert.Throws<ResponseLimitException>(() => BoundedResponseJson.Freeze(new JRaw(Raw(BoundedResponseJson.MaxDepth + 1))));
         }
 
         [Test]

@@ -112,6 +112,7 @@ namespace MCPForUnity.Editor.Services.Transport
             JsonSerializer.CreateDefault().Serialize(writer, payload);
             budget.Check();
             writer.Flush();
+            writer.CompleteRawValue();
             return output.Finish();
         }
 
