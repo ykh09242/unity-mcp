@@ -93,7 +93,7 @@ class _JobNudgeState:
         if self.revoke_restore is None or order <= self.latest_observation:
             return
         if focused is True:
-            self.focused_at = order
+            self.focused_at = max(self.focused_at if self.focused_at is not None else -1, order)
         elif focused is False and self.focused_at is not None and order > self.focused_at:
             # Leaving Unity permanently ends this hold's right to restore,
             # including when the last observation also finishes the job.
@@ -209,13 +209,18 @@ def _observe_nudge(unity_instance, user_id, job_id, data, observation_order, *, 
         _terminal_nudge_jobs.move_to_end(key)
         while len(_terminal_nudge_jobs) > _MAX_NUDGE_STATES:
             _terminal_nudge_jobs.popitem(last=False)
-        state = _nudge_states.pop(key, None)
-        if state is not None:
-            state.observe_focus(progress.get("editor_is_focused"), observation_order)
+        state = _nudge_states.get(key)
         if state and state.task and not state.task.done():
+            # More terminal observations can arrive in this batch before
+            # cancellation reaches the desktop worker's guarded restore.
+            state.observe_focus(progress.get("editor_is_focused"), observation_order)
+            state.latest_observation = max(state.latest_observation, observation_order)
             if state.retire_nudge is not None:
                 state.retire_nudge.set()
-            state.task.cancel()
+            if not state.task.cancelling():
+                state.task.cancel()
+        else:
+            _nudge_states.pop(key, None)
         return
     if data.get("status") != "running":
         return
@@ -454,7 +459,7 @@ async def _update_job_nudge(
     progress["focus_nudge_status"] = "scheduled"
 
     def activated() -> None:
-        if state.revoke_restore is revoke_restore and state.focused_at is None:
+        if state.revoke_restore is revoke_restore:
             # A poll already in flight may still describe the pre-activation window.
             state.focused_at = next(_poll_observation_order)
 
@@ -507,6 +512,8 @@ async def _update_job_nudge(
             state.task = None
             state.retire_nudge = None
             state.revoke_restore = None
+            if key in _terminal_nudge_jobs and _nudge_states.get(key) is state:
+                del _nudge_states[key]
         if not done.cancelled() and done.exception() is not None:
             logger.warning("Test job focus nudge failed: %s", done.exception())
 

@@ -155,6 +155,8 @@ async def test_passive_observation_retires_only_the_same_activation(policy, monk
         "terminal_old",
         "verified_away",
         "before_activation",
+        "before_pair",
+        "terminal_batch",
         "succeeded",
         "failed",
         "cancelled",
@@ -189,8 +191,14 @@ async def test_focus_loss_during_hold_permanently_revokes_restore(policy, monkey
     monkeypatch.setattr(focus.asyncio, "sleep", sleep)
     await poll(wait=False)
     before_activation = next(mod._poll_observation_order)
+    second_before_activation = next(mod._poll_observation_order)
     try:
         await await_signal(holding, "focus hold")
+        if change == "before_pair":
+            await poll(
+                snapshot(editor_is_focused=True), wait=False, observation_order=before_activation
+            )
+            await poll(snapshot(), wait=False, observation_order=second_before_activation)
         if change in ("verified_away", "before_activation"):
             await poll(
                 snapshot(),
@@ -203,6 +211,11 @@ async def test_focus_loss_during_hold_permanently_revokes_restore(policy, monkey
         if change in {"older", "away"}:
             await poll(snapshot(), wait=False, observation_order=9 if change == "older" else 11)
             await poll(snapshot(editor_is_focused=True), wait=False, observation_order=12)
+        if change == "terminal_batch":
+            for order, flag in enumerate([True, False, True], 11):
+                data = snapshot(editor_is_focused=flag)
+                data["status"] = "succeeded"
+                mod._observe_nudge("Game@hash", None, "job", data, order, passive=True)
         if change == "terminal":
             await poll({"status": "succeeded"}, wait=False, observation_order=11)
         elif change in (
@@ -231,7 +244,16 @@ async def test_focus_loss_during_hold_permanently_revokes_restore(policy, monkey
     assert len(calls) == (
         1
         if change
-        in ("away", "verified_away", "succeeded", "failed", "cancelled", "inconclusive", "passive")
+        in (
+            "away",
+            "terminal_batch",
+            "verified_away",
+            "succeeded",
+            "failed",
+            "cancelled",
+            "inconclusive",
+            "passive",
+        )
         else 2
     )
 
