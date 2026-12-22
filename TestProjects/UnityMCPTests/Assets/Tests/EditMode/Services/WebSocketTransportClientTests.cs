@@ -1239,6 +1239,7 @@ namespace MCPForUnityTests.Editor.Services
                 {
                     string id = Guid.NewGuid().ToString("D");
                     string invocation = Guid.NewGuid().ToString("N");
+                    string nonce = Guid.NewGuid().ToString("N");
                     var resume = new JObject
                     {
                         ["version"] = 1,
@@ -1257,7 +1258,7 @@ namespace MCPForUnityTests.Editor.Services
                             ["arbitration"] = new JObject
                             {
                                 ["version"] = 1,
-                                ["request_nonce"] = invocation,
+                                ["request_nonce"] = nonce,
                                 ["instance_generation"] = NativeCommandArbitrator.Shared.Generation,
                             },
                         }
@@ -1268,7 +1269,7 @@ namespace MCPForUnityTests.Editor.Services
                     if (arbitration)
                     {
                         result = result["payload"];
-                        Assert.AreEqual(invocation, (string)result.SelectToken("native_arbitration.request_nonce"));
+                        Assert.AreEqual(nonce, (string)result.SelectToken("native_arbitration.request_nonce"));
                         Assert.AreEqual("not_started", (string)result.SelectToken("native_arbitration.disposition"));
                         Assert.AreEqual("command_queue_capacity", (string)result.SelectToken("native_arbitration.reason"));
                     }
@@ -1278,6 +1279,48 @@ namespace MCPForUnityTests.Editor.Services
                 release.TrySetResult(true);
                 await NativeProgressProbe.AwaitOwned(work.DrainAsync());
                 await peer.Barrier();
+                peer.AssertHealthy();
+            }
+            finally
+            {
+                release.TrySetResult(true);
+                await StopOwnedProgressClient(client);
+            }
+        }
+
+        [Test]
+        public async Task DelayedDeadlineTimerCannotSendLateSuccess()
+        {
+            RequireOwnedProgressEditor();
+            using var handlers = new ProgressHandlerScope();
+            using var peer = new ProgressWirePeer();
+            using var client = peer.CreateClient();
+            var release = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            const string name = "__owned_delayed_timer";
+            handlers.Set(name, new MCPForUnity.Editor.Tools.HandlerInfo(name, null, _ =>
+                {
+                    started.TrySetResult(true);
+                    return release.Task;
+                }));
+            try
+            {
+                Assert.IsTrue(await client.StartAsync());
+                await peer.Negotiate(false);
+                string id = Guid.NewGuid().ToString("D");
+                peer.Execute(id, name, new JObject(), false);
+                await NativeProgressProbe.AwaitOwned(started.Task);
+                var work = (ConnectionCommandWork)GetField(client, "_commandWork");
+                var cancellations =
+                    (Dictionary<string, Func<Task>>)
+                        typeof(ConnectionCommandWork).GetField("_cancellations", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(work);
+                var request = cancellations[id].Target;
+                // Simulate the elapsed deadline without waiting for its timer.
+                request.GetType().GetField("deadlineAtMilliseconds", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(request, 0d);
+                release.TrySetResult(new { complete = true });
+                var reply = await peer.Result(id);
+                StringAssert.Contains("timed out", (string)reply.SelectToken("result.error"));
+                await NativeProgressProbe.AwaitOwned(work.DrainAsync());
                 peer.AssertHealthy();
             }
             finally

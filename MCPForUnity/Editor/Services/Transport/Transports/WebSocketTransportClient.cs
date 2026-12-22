@@ -1726,14 +1726,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     // Publish queue ownership before even an already-expired deadline
                     // can schedule user cancellation callbacks.
                     request.BindConnectionCancellation(token);
-                    request.ScheduleDeadline(
-                        CommandDeadlineRemainingMilliseconds(
-                            timeoutSeconds,
-                            timeoutClock.Elapsed.TotalMilliseconds,
-                            resumeDeadline,
-                            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
-                        )
-                    );
+                    request.ScheduleDeadline(timeoutSeconds, resumeDeadline);
                     return ExecuteQueuedCommandAsync(previous, request, token);
                 },
                 request.CancelAsync,
@@ -1793,6 +1786,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             public Task Response;
             private readonly CommandAdmission cancellation = new CommandAdmission();
             private Timer deadlineTimer;
+            private double deadlineAtMilliseconds;
             private CancellationTokenSource delivery;
             private bool deadlineExpired;
             private readonly object cancellationGate = new object();
@@ -1804,8 +1798,16 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
 
             public void BindConnectionCancellation(CancellationToken token) => connectionCancellation = token.Register(() => _ = CancelAsync());
 
-            public void ScheduleDeadline(double remainingMilliseconds)
+            public void ScheduleDeadline(int timeoutSeconds, long? resumeDeadline)
             {
+                double elapsed = TimeoutClock.Elapsed.TotalMilliseconds;
+                double remainingMilliseconds = CommandDeadlineRemainingMilliseconds(
+                    timeoutSeconds,
+                    elapsed,
+                    resumeDeadline,
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                );
+                deadlineAtMilliseconds = elapsed + remainingMilliseconds;
                 if (remainingMilliseconds <= 0)
                     Expire();
                 else
@@ -1849,6 +1851,13 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             {
                 lock (cancellationGate)
                 {
+                    // The timer itself may be queued behind other callbacks. No
+                    // healthy result may begin transmission past its deadline.
+                    if (!RequestCancellation.IsCancellationRequested && TimeoutClock.Elapsed.TotalMilliseconds >= deadlineAtMilliseconds)
+                    {
+                        deadlineExpired = true;
+                        cancellation.Retire();
+                    }
                     delivery = CancellationTokenSource.CreateLinkedTokenSource(ownerToken);
                     // Healthy delivery shares the timer armed at admission. Only an
                     // already interrupted request needs a fresh chance to send its reply.
