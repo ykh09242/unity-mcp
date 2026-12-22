@@ -91,6 +91,56 @@ async def test_interactive_execution_is_recoverable_within_the_transcript_limit(
         assert "response_mode" not in calls[-1][1]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+async def test_batch_with_execution_is_recoverable_without_resending(monkeypatch, mode):
+    from services.tools import batch_execute as tool
+
+    value = "x" * 34000
+    calls = []
+
+    async def selected(*args, **kwargs):
+        return None
+
+    async def send(_sender, _instance, command, params, **kwargs):
+        calls.append((command, params))
+        return {
+            "success": True,
+            "data": {
+                "results": [
+                    {
+                        "tool": "execute_code",
+                        "callSucceeded": True,
+                        "result": {"success": True, "data": {"result": value}},
+                    }
+                ]
+            },
+        }
+
+    monkeypatch.setattr(tool, "send_with_unity_instance", send)
+    monkeypatch.setattr(tool, "get_unity_instance_from_context", selected)
+    monkeypatch.setattr(tool, "_get_max_commands_from_editor_state", selected)
+    server = FastMCP("batch-delivery")
+    server.add_middleware(ResponseLimitMiddleware())
+    server.tool(tool.batch_execute)
+    server.tool(read_response)
+
+    async with Client(server, mode=mode, cache=False) as client:
+        commands = [{"tool": "execute_code", "params": {"action": "execute", "code": "return 1;"}}]
+        reply = await client.call_tool("batch_execute", {"commands": commands})
+        handle = reply.structured_content["delivery"]
+        assert handle["state"] == "retained"
+        assert len(json.dumps(reply.structured_content).encode()) < 65536
+        assembled = await assemble_response(client.call_tool, handle)
+        row = assembled["structuredContent"]["data"]["results"][0]
+        assert row["result"]["data"]["result"] == value
+        assert len(calls) == 1 and calls[0][1]["commands"] == commands
+        ordinary = await client.call_tool(
+            "batch_execute", {"commands": [{"tool": "get_editor_state"}]}
+        )
+        assert "delivery" not in ordinary.structured_content
+
+
 def test_compact_burst_keeps_all_handles_and_rejects_mid_character_reads():
     store = ResponseStore()
     grants = authority()

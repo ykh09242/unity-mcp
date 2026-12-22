@@ -18,6 +18,7 @@ from mcp_types import CallToolResult, TextContent
 from mcp.shared.exceptions import MCPError
 from pydantic import BaseModel, ConfigDict
 
+from core.batch_limits import ABSOLUTE_MAX_COMMANDS_PER_BATCH
 from models.tool_outcome import is_execution_failure
 from models.response_limits import (
     MAX_RESPONSE_BYTES,
@@ -148,6 +149,27 @@ async def prepare_raw_tool_result(raw: CallToolResult) -> ToolResult:
     return await response_work(prepare, large=needs_response_worker(raw))
 
 
+def _compact_execution(request) -> bool:
+    name = getattr(request, "name", None)
+    arguments = getattr(request, "arguments", None) or {}
+    if not isinstance(arguments, dict):
+        return False
+    if name == "execute_code":
+        return arguments.get("response_mode") != "inline"
+    if name != "batch_execute" or arguments.get("validate_only") is True:
+        return False
+    commands = arguments.get("commands")
+    if not isinstance(commands, list) or len(commands) > ABSOLUTE_MAX_COMMANDS_PER_BATCH:
+        return False
+    return any(
+        isinstance(row, dict)
+        and isinstance(tool := row.get("tool"), str)
+        and len(tool) == len("execute_code")
+        and tool.casefold() == "execute_code"
+        for row in commands
+    )
+
+
 class ResponseLimitMiddleware(ResponseCatalogLimits):
     """Measure both text and structured content before the final MCP serializer."""
 
@@ -260,10 +282,7 @@ class ResponseLimitMiddleware(ResponseCatalogLimits):
 
     async def on_call_tool(self, context: MiddlewareContext, call_next: CallNext) -> ToolResult:
         request = getattr(context, "message", None)
-        compact = (
-            getattr(request, "name", None) == "execute_code"
-            and (getattr(request, "arguments", None) or {}).get("response_mode") != "inline"
-        )
+        compact = _compact_execution(request)
         try:
             result = await call_next(context)
         except FastMCPError as error:
@@ -397,9 +416,19 @@ class ResponseLimitMiddleware(ResponseCatalogLimits):
                 raise bounded from None
             raise
         wire = result.to_mcp_result(str(context.message.uri))
-        if response_size(wire, max_bytes=MAX_RESPONSE_BYTES - 32_768) is None:
+
+        def inline():
+            hard_limit = MAX_RESPONSE_BYTES - 32_768
+            if response_size(wire, max_bytes=min(hard_limit, MCP_RESULT_BYTES)) is not None:
+                return True
+            if hard_limit <= MCP_RESULT_BYTES or response_size(wire, max_bytes=hard_limit) is None:
+                return None
+            return False
+
+        fits = await response_work(inline, large=needs_response_worker(wire))
+        if fits is None:
             return ResourceResult(json.dumps(response_limit_error()))
-        if response_size(wire, max_bytes=MCP_RESULT_BYTES) is None:
+        if not fits:
             delivery = await capture_response_delivery(context.fastmcp_context)
             handle = await response_work(lambda: retained_response(wire, delivery), large=True)
             return ResourceResult(json.dumps({"delivery": handle}))

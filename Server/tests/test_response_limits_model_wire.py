@@ -398,6 +398,34 @@ async def test_admitted_raw_result_is_detached_from_later_source_mutation(monkey
 
 
 @pytest.mark.asyncio
+async def test_resource_accounting_uses_one_scan_and_keeps_large_work_off_loop(monkeypatch):
+    import threading
+
+    loop = threading.get_ident()
+    calls = []
+    measure = middleware.response_size
+
+    def record(*args, **kwargs):
+        calls.append(threading.get_ident())
+        return measure(*args, **kwargs)
+
+    monkeypatch.setattr(middleware, "response_size", record)
+    context = SimpleNamespace(message=SimpleNamespace(uri="resource://plain/item"))
+
+    async def call_next(_context):
+        return original
+
+    for original in (ResourceResult("small"), ResourceResult("x" * 130000)):
+        result = await middleware.ResponseLimitMiddleware().on_read_resource(context, call_next)
+        assert result is original
+    assert len(calls) == 2 and calls[0] == loop and calls[1] != loop
+
+    monkeypatch.setattr(middleware, "MAX_RESPONSE_BYTES", 32_768 + 128)
+    result = await middleware.ResponseLimitMiddleware().on_read_resource(context, call_next)
+    assert result is not original and len(calls) == 3
+
+
+@pytest.mark.asyncio
 async def test_native_resource_url_and_aliases_keep_installed_sdk_representation(monkeypatch):
     # Given: ResourceResult uses native URL schemas and MCP mimeType/_meta aliases.
     monkeypatch.setattr(middleware, "MAX_RESPONSE_BYTES", 32_768 + 500)

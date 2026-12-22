@@ -41,9 +41,10 @@ async def test_admission_uses_worker_only_for_large_graphs(monkeypatch, kind, la
     expected = original(guard, source)
     seen = []
 
-    def admit(self, result):
+    def admit(self, result, *, compact):
+        assert compact is False
         seen.append(threading.get_ident())
-        return original(self, result)
+        return original(self, result, compact=compact)
 
     monkeypatch.setattr(ResponseLimitMiddleware, "admit_tool_result", admit)
 
@@ -131,7 +132,8 @@ async def test_cancelled_admission_holds_response_reservations_until_worker_exit
     scopes = []
     loop_thread = threading.get_ident()
 
-    def admit(_result):
+    def admit(_result, *, compact):
+        assert compact is False
         # Baseline fails deterministically before it could block the loop.
         assert threading.get_ident() != loop_thread
         entered.set()
@@ -198,7 +200,9 @@ async def test_cancelled_admission_in_executor_queue_never_uses_released_owner(m
 
         monkeypatch.setattr(module, "submit_owned_executor", submit)
         guard = ResponseLimitMiddleware()
-        monkeypatch.setattr(guard, "admit_tool_result", lambda result: invoked.append(result))
+        monkeypatch.setattr(
+            guard, "admit_tool_result", lambda result, *, compact: invoked.append((result, compact))
+        )
 
         async def call_next(_context):
             return result_for("raw", True)
