@@ -1433,7 +1433,7 @@ namespace MCPForUnity.Editor.Tools
                 _emptyCompilation = null;
 #endif
             }
-            if (_cachedReferences != null)
+            if (_partialReferences == null)
                 return _cachedReferences;
 
             var parameters = _createFromFile.GetParameters();

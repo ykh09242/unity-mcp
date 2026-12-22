@@ -264,6 +264,7 @@ internal static class ExecuteCodeRegressionHarness
             {
                 var partial = Read();
                 Require(partial.Length == 2, "Expected a partial reference set");
+                Require(ReferenceEquals(partial, Read()), "Unchanged missing metadata must reuse the compact reference array");
                 File.Copy(typeof(ExecuteCode).Assembly.Location, missing);
                 var recovered = Read();
                 Require(recovered.Length == 3, "Missing reference did not recover");
@@ -384,6 +385,22 @@ internal static class ExecuteCodeRegressionHarness
                     int start = missing ? 6100 : 5100;
                     Result(Execute("return " + (start - 1) + ";", "roslyn"));
                     var measure = typeof(GC).GetMethod("GetAllocatedBytesForCurrentThread", BindingFlags.Static | BindingFlags.Public);
+                    if (missing)
+                    {
+                        var warm = RoslynCompiler.RetryReferences(paths, System.Threading.CancellationToken.None);
+                        long startBytes = (long)measure.Invoke(null, null);
+                        var timer = Stopwatch.StartNew();
+                        int reused = 0;
+                        for (int probe = 0; probe < 200; probe++)
+                            if (ReferenceEquals(warm, RoslynCompiler.RetryReferences(paths, System.Threading.CancellationToken.None)))
+                                reused++;
+                        timer.Stop();
+                        long bytes = (long)measure.Invoke(null, null) - startBytes;
+                        Console.WriteLine(
+                            $"OBSERVATION: partial references={paths.Length} 200 probes reused={reused} time={timer.Elapsed.TotalMilliseconds:F2} ms allocation={bytes}"
+                        );
+                        Require(reused == 200, "Missing metadata forced redundant reference arrays.");
+                    }
                     long before = (long)measure.Invoke(null, null);
                     var watch = Stopwatch.StartNew();
                     for (int i = 0; i < 20; i++)
