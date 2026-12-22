@@ -59,6 +59,7 @@ PRESERVED = {
     "CancelTestJob": "job_id",
     "CapturePrefab": "prefab_path ui_parent",
     "CaptureUISnapshot": "component_type identity_map",
+    "ExecuteCode": "history_id safety_checks",
     "ExecuteMenuItem": "timeout_ms wait_for",
     "ExportTestJob": "job_id",
     "GetCompileJob": "compile_id observe_source",
@@ -112,11 +113,14 @@ def test_classify_direct_snake_case_readers_before_batch_conversion():
         r"\b(?:p|args|parameters|request|@?params|rawParams|input|payload)\s*"
         r'(?:\??\[|\.GetValue\(|\.TryGetValue\(|\.Value<\w+>\()"(\w+_\w+)"'
     )
+    optional = re.compile(r'TryReadOptionalValue<\w+>\(\s*@?params,\s*"(\w+_\w+)"')
     found = set()
     for file in (EDITOR / "Tools").rglob("*.cs"):
         source = file.read_text(encoding="utf-8-sig")
         if "[McpForUnityTool(" in source:
-            found.update((file.stem, field) for field in read.findall(source))
+            found.update(
+                (file.stem, field) for field in read.findall(source) + optional.findall(source)
+            )
     classified = {
         (handler, field)
         for group in (PRESERVED, ALIASED)

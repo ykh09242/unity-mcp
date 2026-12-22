@@ -754,6 +754,7 @@ namespace MCPForUnity.Editor.Tools
                 // These otherwise legacy handlers also have exact readers for selected fields.
                 bool exactKey =
                     preserveSpelling
+                    || sourceName == "execute_code" && property.Name is "history_id" or "safety_checks"
                     || sourceName == "manage_build"
                         && property.Name
                             is "build_id"

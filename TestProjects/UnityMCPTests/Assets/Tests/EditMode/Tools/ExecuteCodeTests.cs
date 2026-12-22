@@ -184,6 +184,39 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public async System.Threading.Tasks.Task RegisteredBatchPreservesHistoryIdAndSafetyChecks()
+        {
+            using var consent = new Services.ScopedConsentTestState(ToolName, "batch_execute");
+            CommandRegistry.Initialize();
+            var original = ThreadProbe();
+            original["code"] = "return 742;";
+            var saved = ToJObject(await CommandRegistry.InvokeCommandAsync(ToolName, original));
+            Assert.IsTrue((bool)saved["success"], saved.ToString());
+            var history = ToJObject(ExecuteCode.HandleCommand(new JObject { ["action"] = "get_history" }));
+            string id = (string)history["data"]["entries"].Last["history_id"];
+            Assert.IsNotEmpty(id);
+
+            JObject Row(JObject parameters) => new JObject { ["tool"] = ToolName, ["params"] = parameters };
+            var replay = new JObject { ["action"] = "replay", ["history_id"] = id };
+            var conflicting = (JObject)replay.DeepClone();
+            conflicting["index"] = 0;
+            var invalid = ThreadProbe();
+            invalid["safety_checks"] = 0;
+            var batch = ToJObject(
+                await CommandRegistry.InvokeCommandAsync(
+                    "batch_execute",
+                    new JObject { ["commands"] = new JArray(Row(replay), Row(conflicting), Row(invalid)), ["failFast"] = false }
+                )
+            );
+            var rows = batch["data"]["results"];
+            Assert.AreEqual(3, ((JArray)rows).Count, batch.ToString());
+            Assert.AreEqual(742, (int)rows[0]["result"]["data"]["result"]);
+            StringAssert.Contains("either history_id or index", rows[1]["result"].ToString());
+            StringAssert.Contains("safety_checks", rows[2]["result"].ToString());
+            Assert.AreEqual(2, GetHistoryTotal(), "Only the original call and the unambiguous replay may run.");
+        }
+
+        [Test]
         public async System.Threading.Tasks.Task RegisteredCompileYieldsAndInvokesOnMainThread()
         {
             using var consent = new Services.ScopedConsentTestState(ToolName);
