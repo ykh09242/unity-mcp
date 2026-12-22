@@ -24,7 +24,7 @@ from models import MCPResponse
 from models.native_recovery import NativeRecovery, RecoveryAction, parse_recovery, recovery_action
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
-from services.tools.preflight import RefreshIfDirty, preflight
+from services.tools.preflight import RefreshIfDirty, TestImport, preflight
 from services.tools.immutable_json import prepare_json_copy
 from services.tools.shared_tool_reads import SharedToolReads
 from services.tools.test_job_wait import lost_test_job_read, unobserved_test_job, wait_for_test_job
@@ -708,6 +708,7 @@ async def run_tests(
 
     from services.state.external_changes_scanner import force_external_scan
 
+    test_import = TestImport()
     with force_external_scan():
         gate = await preflight(
             ctx,
@@ -715,18 +716,43 @@ async def run_tests(
             wait_for_no_compile=True,
             refresh_if_dirty=refresh_if_dirty,
             scan_deadline=admission_deadline,
+            **({"test_import": test_import} if refresh_if_dirty else {}),
         )
     if isinstance(gate, MCPResponse):
         return gate
 
-    from services.source_freshness import ensure_source_freshness
+    from services.source_freshness import ensure_source_freshness, target_changed
+    from transport.native_arbitration import VerifiedNotDispatched
 
     freshness = await ensure_source_freshness(
         ctx,
         instance=unity_instance,
         deadline=admission_deadline,
-        refresh_policy="if_needed" if refresh_if_dirty else "never",
+        refresh_policy="if_needed" if refresh_if_dirty and not test_import.uncertain else "never",
+        imported_by=test_import.identity,
     )
+
+    def target_refusal():
+        identifier = freshness.requested_compile_id
+        return MCPResponse(
+            success=False,
+            error="operation_target_changed",
+            hint="select_instance",
+            message=(
+                "The Editor connection changed before test dispatch. Confirm the project in "
+                "mcpforunity://instances and inspect the Editor state before retrying."
+                + (f" Check get_compile_job with compile_id={identifier}." if identifier else "")
+            ),
+            data={
+                "test_job_created": False,
+                "reason": "operation_target_changed",
+                "automatic_retry": False,
+                "source_freshness": freshness.model_dump(by_alias=True),
+            },
+        )
+
+    if freshness.reason in ("operation_target_changed", "editor_identity_changed"):
+        return target_refusal()
     legacy_optional = (
         not require_source_freshness
         and freshness.status == "unavailable"
@@ -764,10 +790,13 @@ async def run_tests(
             "run_tests",
             params,
             retry_on_reload=False,
+            _preserve_queue_refusal=True,
         )
     except (TimeoutError, ConnectionError):
         return MCPResponse(**test_start_recovery(requested_id, unity_instance))
     reply = response.model_dump() if isinstance(response, MCPResponse) else response
+    if isinstance(response, VerifiedNotDispatched) and target_changed(reply):
+        return target_refusal()
     projected = project_test_start(reply, requested_id, unity_instance)
     if projected is not reply:
         return MCPResponse(**projected)

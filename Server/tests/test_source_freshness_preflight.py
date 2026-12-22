@@ -29,6 +29,92 @@ async def ensure(**kwargs):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("after_compile", [False, True])
+async def test_compile_start_during_capture_is_reobserved_without_replaying(
+    transport, after_compile
+):
+    stale = {
+        "success": True,
+        "source_freshness": {
+            **current(),
+            "status": "incomplete",
+            "reason": "compilation_evidence_required",
+        },
+    }
+    transition = {**current(), "status": "incomplete", "reason": "compilation_started"}
+    transport.side_effect = (
+        [stale, {"success": True}, stale, {"success": True}] if after_compile else []
+    ) + [
+        {"success": True, "source_freshness": transition},
+        {"success": True, "source_freshness": current()},
+    ]
+    result = await ensure()
+    assert result.status == "observed_current"
+    commands = [c.args[2] for c in transport.await_args_list]
+    assert commands.count("refresh_unity") == (2 if after_compile else 0)
+    assert commands[-2:] == ["get_compile_job", "get_compile_job"]
+    assert (
+        len(
+            {
+                c.args[3]["compile_id"]
+                for c in transport.await_args_list
+                if c.args[2] == "get_compile_job"
+            }
+        )
+        == 1
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["import", "compile", "observe", "start"])
+async def test_replaced_target_preserves_only_issued_compile_id_and_no_test_start(
+    transport, monkeypatch, stage
+):
+    from services.tools import run_tests as starts
+    from transport.native_arbitration import VerifiedNotDispatched
+
+    monkeypatch.setattr(starts, "get_unity_instance_from_context", AsyncMock(return_value="Main"))
+    monkeypatch.setattr(starts, "preflight", AsyncMock(return_value=None))
+    refusal = VerifiedNotDispatched(
+        success=False,
+        error="operation_target_changed",
+        data={"dispatch": "not_dispatched", "reason": "operation_target_changed"},
+    )
+    stale = {
+        "success": True,
+        "source_freshness": {
+            **current(),
+            "status": "incomplete",
+            "reason": "compilation_evidence_required",
+        },
+    }
+    transcript = [
+        stale,
+        {"success": True},
+        stale,
+        {"success": True},
+        {"success": True, "source_freshness": current()},
+    ]
+    transport.side_effect = transcript[
+        : {"import": 1, "compile": 3, "observe": 4, "start": 5}[stage]
+    ] + [refusal]
+    result = await starts.run_tests(object())
+    assert result.success is False
+    assert result.data["reason"] == "operation_target_changed"
+    assert result.data["test_job_created"] is False
+    assert "dispatch" not in result.data
+    identifier = result.data["source_freshness"].get("requested_compile_id")
+    if stage in ("observe", "start"):
+        assert identifier == transport.await_args_list[3].args[3]["compile_id"]
+        assert identifier in result.message
+    else:
+        assert identifier is None
+    assert [c.args[2] for c in transport.await_args_list].count("run_tests") == int(
+        stage == "start"
+    )
+
+
+@pytest.mark.asyncio
 async def test_current_observation_does_not_refresh(transport):
     transport.return_value = {"success": True, "source_freshness": current()}
     result = await ensure()

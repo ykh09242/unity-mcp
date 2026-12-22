@@ -26,6 +26,7 @@ async def ensure_source_freshness(
     before_dispatch=None,
     after_response=None,
     dispatch_generation=None,
+    imported_by: tuple[str, str] | None = None,
 ) -> SourceFreshness:
     if refresh_policy not in ("never", "if_needed"):
         raise ValueError("refresh_policy must be never or if_needed")
@@ -88,17 +89,22 @@ async def ensure_source_freshness(
         return reply
 
     return await observe_source_freshness(
-        send, permitted, deadline=deadline, refresh_policy=refresh_policy
+        send, permitted, deadline=deadline, refresh_policy=refresh_policy, imported_by=imported_by
     )
 
 
-async def observe_source_freshness(send, permitted, *, deadline, refresh_policy):
+def target_changed(reply):
+    data = reply.get("data") if isinstance(reply, dict) else None
+    return isinstance(data, dict) and data.get("reason") == "operation_target_changed"
+
+
+async def observe_source_freshness(send, permitted, *, deadline, refresh_policy, imported_by=None):
     """Shared bounded protocol; adapters retain target and per-dispatch authority."""
     if refresh_policy not in ("never", "if_needed"):
         raise ValueError("refresh_policy must be never or if_needed")
     compile_id = uuid.uuid4().hex
-    identity = None
-    imported = False
+    identity = imported_by
+    imported = imported_by is not None
     compiled = False
 
     def unavailable(reason):
@@ -125,7 +131,9 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy)
             return unavailable("observation_unavailable")
         reply = normalize_capability_probe(reply)
         if reply.get("success") is not True:
-            return unavailable("observation_unavailable")
+            return unavailable(
+                "operation_target_changed" if target_changed(reply) else "observation_unavailable"
+            )
         if "source_freshness" not in reply:
             if not legacy_test_capability(reply.get("data"), compile_id):
                 return unavailable("observation_unavailable")
@@ -154,7 +162,13 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy)
         ):
             # An import changes neither the observer's budgets nor its discovery exclusions.
             return evidence
-        if evidence.status == "pending":
+        # Compilation can invalidate a capture between the initial transition
+        # check and publication. Observe the same request again without writing.
+        if evidence.status == "pending" or (
+            evidence.status == "incomplete"
+            and evidence.reason == "compilation_started"
+            and all(pair)
+        ):
             await asyncio.sleep(min(0.1, max(0, deadline - time.monotonic())))
             continue
         # A deleted/renamed source can still appear in Unity's old imported
@@ -187,7 +201,11 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy)
             if isinstance(reply, VerifiedNotDispatched) or (
                 isinstance(reply, dict) and start_was_refused(reply)
             ):
-                return SourceFreshness(reason="refresh_not_dispatched")
+                return unavailable(
+                    "operation_target_changed"
+                    if target_changed(reply)
+                    else "refresh_not_dispatched"
+                )
             return SourceFreshness(
                 reason="refresh_not_confirmed", compile_id=compile_id if imported else None
             )

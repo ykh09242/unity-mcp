@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 import os
 import time
 from typing import Annotated, Any
@@ -52,6 +53,23 @@ def _unresponsive(data: dict[str, Any]) -> MCPResponse | None:
     return None
 
 
+@dataclass
+class TestImport:
+    """A single test request may import assets in either admission phase."""
+
+    identity: tuple[str, str] | None = None
+    uncertain: bool = False
+
+
+def _source_identity(data):
+    from models.source_freshness import parse_freshness
+
+    source = parse_freshness(data.get("source_freshness"))
+    if source.project_id and source.session_id:
+        return source.project_id, source.session_id
+    return None
+
+
 async def preflight(
     ctx,
     *,
@@ -59,6 +77,7 @@ async def preflight(
     wait_for_no_compile: bool = False,
     refresh_if_dirty: bool = False,
     max_wait_s: float = 30.0,
+    test_import: TestImport | None = None,
     scan_deadline: float | None = None,
 ) -> MCPResponse | None:
     """
@@ -88,6 +107,7 @@ async def preflight(
             wait_for_no_compile=wait_for_no_compile,
             refresh_if_dirty=refresh_if_dirty,
             max_wait_s=max_wait_s,
+            test_import=test_import,
             scan_deadline=scan_deadline,
         )
         # Only an unresponsive diagnostic is derived from the last observation.
@@ -106,11 +126,12 @@ async def _preflight(
     wait_for_no_compile: bool,
     refresh_if_dirty: bool,
     max_wait_s: float,
+    test_import: TestImport | None = None,
     scan_deadline: float | None = None,
 ) -> MCPResponse | None:
     if requires_no_tests and wait_for_no_compile:
         return await _preflight_test_run(
-            ctx, observations, refresh_if_dirty, max_wait_s, scan_deadline
+            ctx, observations, refresh_if_dirty, max_wait_s, scan_deadline, test_import
         )
 
     # Load canonical editor state (server enriches advice + staleness).
@@ -234,7 +255,9 @@ def _scan_advanced(previous: tuple[int, int, int], current: tuple[int, int, int]
     return current[1] >= entries and current[2] >= size and current != previous
 
 
-async def _preflight_test_run(ctx, observations, refresh_if_dirty, max_wait_s, scan_deadline):
+async def _preflight_test_run(
+    ctx, observations, refresh_if_dirty, max_wait_s, scan_deadline, test_import=None
+):
     """Require a fresh, stable native-ready window before admitting a new test run."""
     from services.resources.editor_state import get_editor_state_authoritative
 
@@ -247,6 +270,7 @@ async def _preflight_test_run(ctx, observations, refresh_if_dirty, max_wait_s, s
     stable_since = None
     stable_identity = None
     refreshed = False
+    imported_by = None
     reason = "editor_state_unavailable"
     first = True
     while first or time.monotonic() < deadline:
@@ -404,6 +428,12 @@ async def _preflight_test_run(ctx, observations, refresh_if_dirty, max_wait_s, s
                         )
                 except Exception as exc:
                     return MCPResponse(success=False, error="refresh_failed", message=str(exc))
+                if test_import is not None and isinstance(result.get("data"), dict):
+                    outcome = result["data"]
+                    if outcome.get("recovered_from_disconnect") is True:
+                        test_import.uncertain = True
+                    elif outcome.get("refresh_triggered") is True and not outcome.get("no_op"):
+                        imported_by = _source_identity(outcome)
                 refreshed = True
                 stable_since = None
                 progress = None
@@ -424,6 +454,11 @@ async def _preflight_test_run(ctx, observations, refresh_if_dirty, max_wait_s, s
                     stable_since = time.monotonic()
                     stable_identity = identity
                 elif time.monotonic() - stable_since >= 0.75:
+                    if imported_by is not None and test_import is not None:
+                        if imported_by != _source_identity(data):
+                            return _busy("editor_identity_changed", 500)
+                        if coverage is True and assets.get("external_changes_dirty") is False:
+                            test_import.identity = imported_by
                     return None
                 reason = "editor_stabilizing"
         if pending_scan is None:

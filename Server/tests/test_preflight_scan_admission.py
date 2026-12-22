@@ -352,6 +352,72 @@ async def test_test_start_waits_for_the_pass_started_by_automatic_refresh(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["imported", "no_op", "uncertain", "replaced", "unverified"])
+async def test_public_run_tests_shares_only_a_confirmed_same_editor_import(
+    admission, monkeypatch, outcome
+):
+    from services import source_freshness
+    from services.tools import run_tests as starts
+    from tests.test_source_freshness_contracts import current
+
+    source = {**current(), "status": "incomplete", "reason": "compilation_evidence_required"}
+
+    def observation():
+        return {
+            "external_changes_scan_complete": True,
+            "external_changes_dirty": admission.observations == 1,
+        }
+
+    admission.states = [observation]
+    read = editor_state.get_editor_state_authoritative
+
+    async def state(ctx):
+        result = await read(ctx)
+        result["data"]["source_freshness"] = source
+        return result
+
+    refresh_data = {"refresh_triggered": outcome != "no_op", "source_freshness": source}
+    if outcome == "uncertain":
+        refresh_data = {"recovered_from_disconnect": True}
+    if outcome == "unverified":
+        refresh_data.pop("source_freshness")
+    refresh = AsyncMock(return_value={"success": True, "data": refresh_data})
+    commands = []
+    compiled = False
+
+    async def send(_, target, command, params, **kwargs):
+        nonlocal compiled
+        assert target == "owned"
+        if command == "get_compile_job":
+            evidence = current() if compiled else source
+            if outcome == "replaced":
+                evidence = {**evidence, "session_id": "9" * 32}
+            return {"success": True, "source_freshness": evidence}
+        commands.append((command, params.get("scope")))
+        if command == "refresh_unity":
+            compiled = params["compile"] == "request"
+            return {"success": True}
+        assert params["source_token"] == current()["source_token"]
+        return {"success": True, "data": {"job_id": "one", "status": "running"}}
+
+    monkeypatch.setattr(editor_state, "get_editor_state_authoritative", state)
+    monkeypatch.setattr("services.tools.refresh_unity.refresh_unity", refresh)
+    monkeypatch.setattr(starts, "get_unity_instance_from_context", AsyncMock(return_value="owned"))
+    monkeypatch.setattr(preflight, "remote_operation_allowed", AsyncMock(return_value=True))
+    monkeypatch.setattr(source_freshness, "remote_operation_allowed", AsyncMock(return_value=True))
+    monkeypatch.setattr(starts.unity_transport, "send_with_unity_instance", send)
+    reply = await starts.run_tests(object())
+    refresh.assert_awaited_once()
+    if outcome in ("replaced", "uncertain"):
+        assert not reply.success
+        assert not commands
+    else:
+        assert reply.success
+        expected = [] if outcome == "imported" else [("refresh_unity", "all")]
+        assert commands == expected + [("refresh_unity", "scripts"), ("run_tests", None)]
+
+
+@pytest.mark.asyncio
 async def test_lost_observation_supersedes_last_scan_progress(admission, monkeypatch):
     original = editor_state.get_editor_state_authoritative
     admission.states = [lambda: pending_scan(0, 500)]
