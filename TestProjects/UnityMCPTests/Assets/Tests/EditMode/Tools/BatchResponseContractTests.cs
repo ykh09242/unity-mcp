@@ -65,6 +65,102 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual("batch_disabled", (string)response.SelectToken("data.outcomes[0].reason"));
         }
 
+        [TestCase(0, 2)]
+        [TestCase(-1, 2)]
+        [TestCase(1800, 3)]
+        public async Task FrozenBatchChecksAggregateBeforeAnotherDispatch(int delta, int executed)
+        {
+            const string child = "__batch_frozen";
+            int calls = 0;
+            using var handlers = new MCPForUnityTests.Editor.Services.ProgressHandlerScope();
+            object Frozen() => SuccessResponse.FromFrozenData("ok", new { result = new JValue("한글 🚀\n\"" + new string('x', 2048)) });
+            handlers.Set(
+                child,
+                new HandlerInfo(
+                    child,
+                    _ =>
+                    {
+                        calls++;
+                        return Frozen();
+                    },
+                    null
+                )
+            );
+            JObject Row() => new JObject { ["tool"] = child };
+            var request = new JObject { ["commands"] = new JArray(Row(), Row(), Row()), ["failFast"] = false };
+            var row = Newtonsoft.Json.JsonConvert.SerializeObject(
+                new
+                {
+                    tool = child,
+                    callSucceeded = true,
+                    result = Frozen(),
+                }
+            );
+            int limit = 2 * System.Text.Encoding.UTF8.GetByteCount(row) + delta;
+            var response = JObject.FromObject(await BatchExecute.ExecuteBatchAsync(request, System.Threading.CancellationToken.None, null, limit));
+            var wire = MCPForUnity.Editor.Services.Transport.TransportCommandResponse.ToWebSocketJson("test", new { status = "success", result = response });
+            Assert.LessOrEqual(System.Text.Encoding.UTF8.GetByteCount(wire), limit);
+            Assert.AreEqual("batch_result_limit", (string)JObject.Parse(wire).SelectToken("result.result.code"));
+            Assert.AreEqual(executed, calls);
+            Assert.IsFalse((bool)response["success"]);
+            Assert.AreEqual("batch_result_limit", (string)response["code"]);
+            var data = response["data"];
+            Assert.AreEqual(executed, (int)data["attemptedCount"]);
+            Assert.AreEqual(3 - executed, (int)data["notRunCount"]);
+            Assert.AreEqual(executed, (int)data["callSuccessCount"]);
+            Assert.AreEqual("ok", (string)data["results"][0]["result"]["message"]);
+            Assert.IsTrue((bool)data["results"][executed - 1]["resultOmitted"]);
+            Assert.AreEqual("succeeded", (string)data["outcomes"][executed - 1]["state"]);
+            Assert.AreEqual("result_limit", (string)data["outcomes"][executed - 1]["reason"]);
+            if (executed < 3)
+                Assert.AreEqual("not_run", (string)data["outcomes"][2]["state"]);
+        }
+
+        [Test]
+        public async Task FrozenBatchReservesEscapedAndIndentedWireBytes()
+        {
+            const string child = "__batch_formatted";
+            const int limit = 18000;
+            var previous = Newtonsoft.Json.JsonConvert.DefaultSettings;
+            using var handlers = new MCPForUnityTests.Editor.Services.ProgressHandlerScope();
+            int calls = 0;
+            handlers.Set(
+                child,
+                new HandlerInfo(
+                    child,
+                    _ =>
+                    {
+                        calls++;
+                        return SuccessResponse.FromFrozenData("ok", new { result = new JValue(new string('한', 2048)) });
+                    },
+                    null
+                )
+            );
+            JObject Row() => new JObject { ["tool"] = child };
+            try
+            {
+                Newtonsoft.Json.JsonConvert.DefaultSettings = () =>
+                    new Newtonsoft.Json.JsonSerializerSettings
+                    {
+                        StringEscapeHandling = Newtonsoft.Json.StringEscapeHandling.EscapeNonAscii,
+                        Formatting = Newtonsoft.Json.Formatting.Indented,
+                    };
+                var request = new JObject { ["commands"] = new JArray(Row(), Row(), Row()), ["failFast"] = false };
+                var response = await BatchExecute.ExecuteBatchAsync(request, System.Threading.CancellationToken.None, null, limit);
+                var wire = MCPForUnity.Editor.Services.Transport.BoundedResponseJson.SerializeAdmitted(new { status = "success", result = response });
+                Assert.AreEqual(2, calls);
+                Assert.LessOrEqual(System.Text.Encoding.UTF8.GetByteCount(wire), limit);
+                var result = JObject.Parse(wire)["result"];
+                Assert.AreEqual("batch_result_limit", (string)result["code"]);
+                Assert.AreEqual("not_run", (string)result["data"]["outcomes"][2]["state"]);
+                StringAssert.Contains("\\u", wire);
+            }
+            finally
+            {
+                Newtonsoft.Json.JsonConvert.DefaultSettings = previous;
+            }
+        }
+
         [Test]
         public async Task ParentRevocationKeepsSettledPrefixAndNeverDispatchesSuffix()
         {

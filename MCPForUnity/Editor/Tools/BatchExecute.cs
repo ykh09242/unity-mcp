@@ -332,7 +332,15 @@ namespace MCPForUnity.Editor.Tools
 
         public static Task<object> HandleCommand(JObject @params, CancellationToken cancellationToken) => HandleCommand(@params, cancellationToken, null);
 
-        public static async Task<object> HandleCommand(JObject @params, CancellationToken cancellationToken, ICommandProgress progress)
+        public static Task<object> HandleCommand(JObject @params, CancellationToken cancellationToken, ICommandProgress progress) =>
+            ExecuteBatchAsync(@params, cancellationToken, progress, LargeResultWriter.MaxResultBytes);
+
+        internal static async Task<object> ExecuteBatchAsync(
+            JObject @params,
+            CancellationToken cancellationToken,
+            ICommandProgress progress,
+            int frozenByteLimit
+        )
         {
             cancellationToken.ThrowIfCancellationRequested();
             var parentLease = NativeCommandArbitrator.TakeCompositionLease();
@@ -361,6 +369,8 @@ namespace MCPForUnity.Editor.Tools
 
             var outcomes = NewOutcomes(commandsToken, "not_run", "fail_fast");
             var commandResults = new List<object>(commandsToken.Count);
+            BoundedResponseJson.FrozenBatchBudget frozenBudget = null;
+            bool resultLimit = false;
             int nativeNotStartedCount = 0;
             int invocationSuccessCount = 0;
             int invocationFailureCount = 0;
@@ -485,14 +495,35 @@ namespace MCPForUnity.Editor.Tools
                             anyCommandFailed = true;
                         }
 
-                        commandResults.Add(
-                            new
-                            {
-                                tool = toolName,
-                                callSucceeded,
-                                result,
-                            }
-                        );
+                        var row = new
+                        {
+                            tool = toolName,
+                            callSucceeded,
+                            result,
+                        };
+                        if (
+                            result is SuccessResponse { HasFrozenData: true }
+                            && !(frozenBudget ??= new BoundedResponseJson.FrozenBatchBudget(frozenByteLimit, outcomes)).TryInclude(row)
+                        )
+                        {
+                            // This handler settled. Do not imply that repeating it is safe,
+                            // or execute another edit after the combined result cannot fit.
+                            resultLimit = true;
+                            SetOutcome(outcomes, index, "succeeded", "result_limit");
+                            commandResults.Add(
+                                new
+                                {
+                                    tool = toolName,
+                                    callSucceeded,
+                                    resultOmitted = true,
+                                    reason = "result_limit",
+                                }
+                            );
+                            for (int remaining = index + 1; remaining < outcomes.Count; remaining++)
+                                SetOutcome(outcomes, remaining, "not_run", "result_limit");
+                            break;
+                        }
+                        commandResults.Add(row);
 
                         if (publishedCancellation)
                         {
@@ -579,6 +610,8 @@ namespace MCPForUnity.Editor.Tools
                 maxParallelism = maxParallel,
             };
 
+            if (resultLimit)
+                return new ErrorResponse("batch_result_limit", data);
             return overallSuccess ? new SuccessResponse("Batch execution completed.", data) : new ErrorResponse("One or more commands failed.", data);
         }
 

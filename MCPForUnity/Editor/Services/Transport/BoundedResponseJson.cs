@@ -116,6 +116,67 @@ namespace MCPForUnity.Editor.Services.Transport
             return output.Finish();
         }
 
+        // Frozen execute_code values contain admitted tokens, never live
+        // application getters. Count their wire bytes without materializing
+        // each JSON string or invoking the project's converters again.
+        internal sealed class FrozenBatchBudget
+        {
+            private readonly Budget budget = new();
+            private readonly LimitedTextWriter sink;
+            private readonly JsonSerializer serializer = new();
+            private readonly bool admitted;
+
+            internal FrozenBatchBudget(int limit, JArray outcomes)
+            {
+                // Count the actual bounded names once. Leave room for result delimiters,
+                // state/reason changes, the omitted-row marker, counts and transport proofs.
+                // The public JSON completion honors project writer settings. Copy
+                // only wire formatting, never custom converters or resolvers.
+                var settings = JsonConvert.DefaultSettings?.Invoke();
+                if (settings != null)
+                {
+                    serializer.StringEscapeHandling = settings.StringEscapeHandling;
+                    serializer.Formatting = settings.Formatting;
+                }
+                int envelopeBytes = serializer.Formatting == Formatting.Indented ? 2048 : 1024;
+                sink = new LimitedTextWriter(Math.Max(0, limit - envelopeBytes - 48 * outcomes.Count), countOnly: true);
+                admitted = Measure(outcomes);
+                for (int i = 0; i < 96; i++)
+                    budget.Node();
+            }
+
+            internal bool TryInclude(object row) => admitted && Measure(row);
+
+            private bool Measure(object row)
+            {
+                try
+                {
+                    // Indentation grows on every line at the final row depth
+                    // (root, result, data, results). Reserve those levels explicitly.
+                    int levels = serializer.Formatting == Formatting.Indented ? 4 : 0;
+                    using var writer = new AdmittedTextWriter(sink, budget)
+                    {
+                        AutoCompleteOnClose = false,
+                        CloseOutput = false,
+                        Formatting = serializer.Formatting,
+                        DepthOffset = 7 - levels,
+                    };
+                    for (int level = 0; level < levels; level++)
+                        writer.WriteStartArray();
+                    serializer.Serialize(writer, row);
+                    for (int level = 0; level < levels; level++)
+                        writer.WriteEndArray();
+                    writer.Flush();
+                    budget.Check();
+                    return true;
+                }
+                catch (ResponseLimitException)
+                {
+                    return false;
+                }
+            }
+        }
+
         private static void CheckText(string value)
         {
             if (value != null && (value.Length > LargeResultWriter.MaxResultBytes || Encoding.UTF8.GetByteCount(value) > LargeResultWriter.MaxResultBytes))
@@ -131,7 +192,10 @@ namespace MCPForUnity.Editor.Services.Transport
                 if (reader.Depth == 0 && reader.TokenType != JsonToken.Comment)
                     complete =
                         reader.TokenType != JsonToken.StartArray && reader.TokenType != JsonToken.StartObject && reader.TokenType != JsonToken.StartConstructor;
-                if (reader.Depth + depthOffset > MaxDepth)
+                int depth = reader.Depth + depthOffset;
+                // Reader depth is zero-based for containers. An empty object or
+                // array still consumes its own level even without a child token.
+                if (depth > MaxDepth || depth == MaxDepth && reader.TokenType is JsonToken.StartArray or JsonToken.StartObject)
                     budget.Fail();
                 switch (reader.TokenType)
                 {
@@ -496,9 +560,58 @@ namespace MCPForUnity.Editor.Services.Transport
         {
             private readonly Budget budget;
 
-            // Converters can assemble one value from incomplete raw fragments. Preserve those
-            // writes; the text sink bounds their bytes and the existing response parse admits
-            // the completed raw structure. Ordinary tokens are admitted before each write.
+            private readonly AdmittedTextOutput output;
+            private int rawStart = -1,
+                rawEnd,
+                rawDepth;
+            private bool writingValue;
+            private string rawValue;
+
+            // A converter may split one raw value across multiple calls. Validate
+            // that slice, not the enclosing document where a second field might fit.
+            internal void CompleteRawValue()
+            {
+                if (rawStart < 0)
+                    return;
+                string raw = rawValue ?? output.Slice(rawStart, rawEnd - rawStart);
+                rawValue = null;
+                rawStart = -1;
+                ValidateRaw(raw, budget, rawDepth);
+                if (!StrictJson.IsSingleValue(raw))
+                    budget.Invalid();
+            }
+
+            public override void WriteRaw(string json)
+            {
+                if (!writingValue && (rawStart < 0 || output.Length != rawEnd))
+                    budget.Invalid();
+                base.WriteRaw(json);
+                if (!writingValue)
+                {
+                    rawEnd = output.Length;
+                    rawValue = null;
+                }
+            }
+
+            public override void WriteRawValue(string json)
+            {
+                CompleteRawValue();
+                if (output == null || string.IsNullOrEmpty(json))
+                    budget.Invalid();
+                rawDepth = Top;
+                writingValue = true;
+                try
+                {
+                    base.WriteRawValue(json);
+                }
+                finally
+                {
+                    writingValue = false;
+                }
+                rawEnd = output.Length;
+                rawStart = rawEnd - json.Length;
+                rawValue = json;
+            }
 
             public override void WritePropertyName(string name)
             {
@@ -531,11 +644,17 @@ namespace MCPForUnity.Editor.Services.Transport
             }
 
             internal AdmittedTextWriter(TextWriter output, Budget budget)
-                : base(output) => this.budget = budget;
+                : base(output)
+            {
+                this.budget = budget;
+                this.output = output as AdmittedTextOutput;
+            }
+
+            internal int DepthOffset { get; set; }
 
             private void Enter()
             {
-                if (Top >= MaxDepth)
+                if (Top + DepthOffset >= MaxDepth)
                 {
                     budget.Fail();
                     throw new ResponseLimitException();
@@ -701,7 +820,10 @@ namespace MCPForUnity.Editor.Services.Transport
             public override void WriteRawValue(string json)
             {
                 ValidateRaw(json, null, Top);
-                base.WriteRawValue(json);
+                // JToken roots bypass TokenWriter. Normalize Json.NET's loose
+                // syntax here as well rather than emitting a non-JSON fragment.
+                using var reader = new ResponseReader(json ?? "null");
+                WriteToken(reader);
             }
 
             internal DepthLimitedTextWriter(TextWriter output)
@@ -735,6 +857,9 @@ namespace MCPForUnity.Editor.Services.Transport
         private sealed class AdmittedTextOutput : LimitedTextWriter
         {
             private bool exactCounting;
+            internal int Length => text.Length;
+
+            internal string Slice(int offset, int count) => text.ToString(offset, count);
 
             private bool CanAppendWithoutCounting(int count)
             {
@@ -796,7 +921,10 @@ namespace MCPForUnity.Editor.Services.Transport
             private bool highSurrogate;
             public override Encoding Encoding => Encoding.UTF8;
 
-            internal LimitedTextWriter(int maxBytes = LargeResultWriter.MaxResultBytes) => this.maxBytes = maxBytes;
+            private readonly bool countOnly;
+
+            internal LimitedTextWriter(int maxBytes = LargeResultWriter.MaxResultBytes, bool countOnly = false) =>
+                (this.maxBytes, this.countOnly) = (maxBytes, countOnly);
 
             private void Count(char value)
             {
@@ -830,7 +958,8 @@ namespace MCPForUnity.Editor.Services.Transport
             public override void Write(char value)
             {
                 Count(value);
-                text.Append(value);
+                if (!countOnly)
+                    text.Append(value);
             }
 
             public override void Write(string value)
@@ -839,14 +968,16 @@ namespace MCPForUnity.Editor.Services.Transport
                     return;
                 if (value.Length > 0)
                     CountChunk(Encoding.UTF8.GetByteCount(value), value[0], value[value.Length - 1]);
-                text.Append(value);
+                if (!countOnly)
+                    text.Append(value);
             }
 
             public override void Write(char[] buffer, int index, int count)
             {
                 if (count > 0)
                     CountChunk(Encoding.UTF8.GetByteCount(buffer, index, count), buffer[index], buffer[index + count - 1]);
-                text.Append(buffer, index, count);
+                if (!countOnly)
+                    text.Append(buffer, index, count);
             }
 
             protected void CountChunk(int count, char first, char last)
