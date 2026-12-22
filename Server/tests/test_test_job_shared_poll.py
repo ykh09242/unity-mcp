@@ -2,7 +2,6 @@
 
 import asyncio
 import importlib
-import time
 from copy import deepcopy
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -150,14 +149,9 @@ async def test_paged_waits_share_only_identical_page_selection(transport):
 
 @pytest.mark.asyncio
 async def test_twenty_concurrent_waiters_share_two_polling_rounds(transport):
-    started = time.monotonic()
-
-    async def fetch(*args, **kwargs):
-        first_round = time.monotonic() - started < 1
-        await asyncio.sleep(0.02)
-        return deepcopy(RUNNING if first_round else DONE)
-
-    transport.side_effect = fetch
+    # The simulated runner advances on observation, independent of how long
+    # a loaded CI worker took to start the first of the twenty waiters.
+    transport.side_effect = [deepcopy(RUNNING), deepcopy(DONE)]
     replies = await asyncio.gather(
         *(jobs.get_test_job(context(), "job", wait_timeout=5) for _ in range(20))
     )

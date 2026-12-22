@@ -96,6 +96,7 @@ def fresh_sdk_case_state(monkeypatch):
     monkeypatch.setattr(run_tests, "_background_tasks", set())
     monkeypatch.setattr(run_tests, "_active_nudge_task", None)
     monkeypatch.setattr(run_tests, "_nudge_states", OrderedDict())
+    monkeypatch.setattr(run_tests, "_pending_focus_reads", {})
     monkeypatch.setattr(run_tests, "_terminal_nudge_jobs", OrderedDict())
     monkeypatch.setattr(run_tests, "_poll_observation_order", count())
     monkeypatch.setattr(
@@ -452,6 +453,14 @@ async def test_local_public_job_nudges_only_when_opted_in(monkeypatch, tmp_path,
         assert json.loads(result.content[0].text)["success"] is True
         result = await client.call_tool("get_test_job", {"job_id": "fixture-job"})
         assert json.loads(result.content[0].text)["success"] is True
+        if opt_in:
+            assert len(nudges) == 1
+            (state,) = run_tests._nudge_states.values()
+            assert nudges[0].pop("retired") is state.retire_nudge
+            assert nudges[0].pop("revoke_restore") is state.revoke_restore
+            assert state.retire_nudge is not state.revoke_restore
+            assert not state.retire_nudge.is_set()
+            assert not state.revoke_restore.is_set()
     release.set()
     if run_tests._background_tasks:
         await asyncio.gather(*run_tests._background_tasks)
@@ -490,11 +499,13 @@ def test_sdk_cases_start_with_independent_mutable_state(request, tmp_path, case)
     from services.tools import run_tests
 
     assert not run_tests._nudge_states
+    assert not run_tests._pending_focus_reads
     assert not run_tests._terminal_nudge_jobs
     assert not run_tests._background_tasks
     assert run_tests._active_nudge_task is None
     assert not editor_state.external_changes_scanner._states
     run_tests._nudge_states[case] = object()
+    run_tests._pending_focus_reads[case] = 1
     run_tests._terminal_nudge_jobs[case] = 1.0
     editor_state.external_changes_scanner._states[case] = object()
 

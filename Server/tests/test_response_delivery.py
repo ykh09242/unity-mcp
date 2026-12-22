@@ -1,7 +1,9 @@
 """Client-sized responses retain the complete operation result for bounded reads."""
 
 import base64
+from functools import wraps
 import hashlib
+import inspect
 import json
 from types import SimpleNamespace
 
@@ -17,6 +19,16 @@ from services.response_delivery import response_store
 from transport.response_limit_middleware import ResponseLimitMiddleware
 from transport.unity_instance_middleware import UnityInstanceMiddleware
 from utils.retained_response import assemble_response
+
+
+def register_isolated(server, handler):
+    # FastMCP injects Context by rewriting the registered function's
+    # signature. Other tests still bind the original positional arguments.
+    @wraps(handler)
+    async def isolated(*args, **kwargs):
+        return await handler(*args, **kwargs)
+
+    server.tool(isolated)
 
 
 @pytest.mark.asyncio
@@ -42,8 +54,8 @@ async def test_interactive_execution_is_recoverable_within_the_transcript_limit(
     monkeypatch.setattr(tool, "get_unity_instance_from_context", selected)
     server = FastMCP("interactive-delivery")
     server.add_middleware(ResponseLimitMiddleware())
-    server.tool(tool.execute_code)
-    server.tool(read_response)
+    register_isolated(server, tool.execute_code)
+    register_isolated(server, read_response)
 
     def check_size(result):
         wire = {
@@ -122,8 +134,10 @@ async def test_batch_with_execution_is_recoverable_without_resending(monkeypatch
     monkeypatch.setattr(tool, "_get_max_commands_from_editor_state", selected)
     server = FastMCP("batch-delivery")
     server.add_middleware(ResponseLimitMiddleware())
-    server.tool(tool.batch_execute)
-    server.tool(read_response)
+    signature = inspect.signature(tool.batch_execute)
+    register_isolated(server, tool.batch_execute)
+    assert inspect.signature(tool.batch_execute) == signature
+    register_isolated(server, read_response)
 
     async with Client(server, mode=mode, cache=False) as client:
         commands = [{"tool": "execute_code", "params": {"action": "execute", "code": "return 1;"}}]
@@ -171,7 +185,7 @@ async def test_oversized_mutation_runs_once_and_all_bytes_can_be_read(mode, text
         executions += 1
         return ToolResult(content=[TextContent(text=text)])
 
-    server.tool(read_response)
+    register_isolated(server, read_response)
     async with Client(server, mode=mode, cache=False) as client:
         result = await client.call_tool("mutation", {})
         summary = result.structured_content
@@ -299,7 +313,7 @@ async def test_legacy_handle_cannot_be_read_from_another_session():
     def pressure() -> ToolResult:
         return ToolResult(content=[TextContent(text="x" * (8 * 1024 * 1024))])
 
-    server.tool(read_response)
+    register_isolated(server, read_response)
     async with Client(server, mode="legacy", cache=False) as original:
         result = await original.call_tool("pressure", {})
         handle = result.structured_content["delivery"]
