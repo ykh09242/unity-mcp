@@ -434,7 +434,18 @@ namespace MCPForUnity.Runtime.Helpers
             string folderOverride = null
         ) => CaptureCompositedAsync(CancellationToken.None, fileName, superSize, ensureUniqueFileName, includeImage, maxResolution, folderOverride);
 
-        public static async Task<ScreenshotCaptureResult> CaptureCompositedAsync(
+        public static Task<ScreenshotCaptureResult> CaptureCompositedAsync(
+            CancellationToken cancellationToken,
+            string fileName = null,
+            int superSize = 1,
+            bool ensureUniqueFileName = true,
+            bool includeImage = false,
+            int maxResolution = 0,
+            string folderOverride = null
+        ) => CaptureCompositedForViewAsync(null, cancellationToken, fileName, superSize, ensureUniqueFileName, includeImage, maxResolution, folderOverride);
+
+        internal static async Task<ScreenshotCaptureResult> CaptureCompositedForViewAsync(
+            Action prepareView,
             CancellationToken cancellationToken,
             string fileName = null,
             int superSize = 1,
@@ -471,6 +482,9 @@ namespace MCPForUnity.Runtime.Helpers
                         cancellationToken
                     );
 
+                // Only the admitted compositor owner can request a Game view.
+                // A queued cancellation or a camera fallback must not focus it.
+                prepareView?.Invoke();
                 return await CaptureCompositedAsyncUngated(
                         fileName,
                         superSize,

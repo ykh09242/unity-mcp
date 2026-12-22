@@ -1003,7 +1003,7 @@ namespace MCPForUnity.Editor.Tools
 
                 string captureFallback = ScreenshotUtility.GameViewCaptureFallbackCause;
                 string defaultFolderOverride = ScreenshotPreferences.Resolve(cmd.outputFolder);
-                if (captureFallback == null && (!includeImage || Application.isPlaying))
+                if (captureFallback == null && !includeImage)
                     PrepareGameViewCapture(fileName, resolvedSuperSize, defaultFolderOverride, cancellationToken, EnsureGameView, Screen.width, Screen.height);
                 if (includeImage && Application.isPlaying)
                 {
@@ -1124,7 +1124,13 @@ namespace MCPForUnity.Editor.Tools
             try
             {
                 result = await ScreenshotUtility
-                    .CaptureCompositedAsync(
+                    .CaptureCompositedForViewAsync(
+                        () =>
+                        {
+                            if (!Application.isPlaying)
+                                throw new InvalidOperationException("Play mode ended before composited capture could start.");
+                            PrepareGameViewCapture(fileName, resolvedSuperSize, folderOverride, cancellationToken, EnsureGameView, Screen.width, Screen.height);
+                        },
                         cancellationToken,
                         fileName,
                         resolvedSuperSize,

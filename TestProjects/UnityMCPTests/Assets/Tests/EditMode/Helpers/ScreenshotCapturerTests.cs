@@ -148,14 +148,17 @@ namespace MCPForUnityTests.Editor.Helpers
             using var cancel = new CancellationTokenSource();
             try
             {
-                var capture = ScreenshotUtility.CaptureCompositedAsync(cancellationToken: cancel.Token);
+                int preparations = 0;
+                var capture = ScreenshotUtility.CaptureCompositedForViewAsync(() => preparations++, cancel.Token);
                 Assert.IsFalse(capture.IsCompleted);
+                Assert.AreEqual(0, preparations);
                 var signal = Task.Run(() => cancel.Cancel());
                 float deadline = Time.realtimeSinceStartup + 2f;
                 while ((!signal.IsCompleted || !capture.IsCompleted) && Time.realtimeSinceStartup < deadline)
                     yield return null;
                 Assert.IsTrue(capture.IsCanceled, "Cancellation must abort admission without waiting for the 120 second timeout.");
                 Assert.AreEqual(0, gate.CurrentCount, "The canceled waiter never owned this permit.");
+                Assert.AreEqual(0, preparations, "A canceled waiter must not prepare or focus the Game view.");
                 Assert.AreEqual(0, UnityEngine.Resources.FindObjectsOfTypeAll<ScreenshotCapturer>().Length);
             }
             finally
@@ -449,27 +452,36 @@ namespace MCPForUnityTests.Editor.Helpers
         [TestCase(true)]
         public void DefaultScreenshotWithoutACameraRefusesFallbackWithoutCreatingOutput(bool includeImage)
         {
-            string cause = ScreenshotUtility.GameViewCaptureFallbackCause;
-            if ((cause == null && !includeImage) || UnityFindObjectsCompat.FindAll<Camera>().Length != 0)
-                Assert.Ignore("Requires a camera-free scene and a request that needs a fallback.");
-            cause ??= "Edit mode";
+            var scene = new PrefabTestSceneFixture();
+            scene.PrepareRunnerBootstrap();
+            try
+            {
+                string cause = ScreenshotUtility.GameViewCaptureFallbackCause;
+                if ((cause == null && !includeImage) || UnityFindObjectsCompat.FindAll<Camera>().Length != 0)
+                    Assert.Ignore("Requires a camera-free scene and a request that needs a fallback.");
+                cause ??= "Edit mode";
 
-            string folder = "Temp/ScreenshotNoCameraFallback-" + System.Guid.NewGuid().ToString("N");
-            var response = JObject.FromObject(
-                ManageScene.HandleCommand(
-                    new JObject
-                    {
-                        ["action"] = "screenshot",
-                        ["outputFolder"] = folder,
-                        ["includeImage"] = includeImage,
-                    }
-                )
-            );
-            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
-            StringAssert.Contains(cause, response.Value<string>("error"));
-            StringAssert.Contains("there is no camera to render instead", response.Value<string>("error"));
-            Assert.IsFalse(Directory.Exists(ScreenshotUtility.ResolveFolderAbsolute(folder)));
-            Assert.IsEmpty(UnityFindObjectsCompat.FindAll<Camera>());
+                string folder = "Temp/ScreenshotNoCameraFallback-" + System.Guid.NewGuid().ToString("N");
+                var response = JObject.FromObject(
+                    ManageScene.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "screenshot",
+                            ["outputFolder"] = folder,
+                            ["includeImage"] = includeImage,
+                        }
+                    )
+                );
+                Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+                StringAssert.Contains(cause, response.Value<string>("error"));
+                StringAssert.Contains("there is no camera to render instead", response.Value<string>("error"));
+                Assert.IsFalse(Directory.Exists(ScreenshotUtility.ResolveFolderAbsolute(folder)));
+                Assert.IsEmpty(UnityFindObjectsCompat.FindAll<Camera>());
+            }
+            finally
+            {
+                scene.RestoreRunnerBootstrap();
+            }
         }
 
         [Test]
@@ -485,7 +497,16 @@ namespace MCPForUnityTests.Editor.Helpers
             string folder = "Temp/ScreenshotCapturerTests-" + System.Guid.NewGuid().ToString("N");
             try
             {
-                var task = ScreenshotUtility.CaptureCompositedAsync("batch_mode", includeImage: true, maxResolution: 64, folderOverride: folder);
+                int preparations = 0;
+                var task = ScreenshotUtility.CaptureCompositedForViewAsync(
+                    () => preparations++,
+                    CancellationToken.None,
+                    "batch_mode",
+                    includeImage: true,
+                    maxResolution: 64,
+                    folderOverride: folder
+                );
+                Assert.AreEqual(0, preparations, "Camera fallback must not open the Game view.");
 
                 // Batch mode renders no frames, so waiting for one would only sit out the timeout.
                 Assert.IsTrue(task.IsCompleted, "the call must not wait for an end of frame in batch mode");
