@@ -4,6 +4,10 @@ Changes in the ykh09242 fork of Unity MCP. Open a version heading for its instal
 
 ## Unreleased
 
+- **Bulk EditMode verification.** The isolated QA launcher resolves selected methods once, checks the exact NUnit case inventory and waits for test cleanup before exiting. In one warm Windows project the first of 225 cases started in about 38 seconds, down from 386 seconds with the same inputs. This comparison covers the QA launcher only.
+- **Test selection and recovery.** Mapped checks reject names that expand into exclusions or lists. A filtered discovery snapshot can no longer hide a conflicting case ID. Repeated callbacks and final results count once across reloads, preserve failure details and apply the storage quota to distinct results. Separate tests with identical display names stay distinct.
+- **Large responses and retries.** When a generated JSON text copy would exceed the response budget, the complete data remains available in the retained result's `structuredContent`. Read the initial `delivery` handle before it expires. The execution receipt has a separate replay limit. A broken stdio resume handshake preserves the original command's dispatch evidence.
+- **Editor focus and execution.** Optional Windows focus assistance respects intervening desktop input, even when Unity is foreground again. Queued screenshots wait for capture ownership before requesting a Game view. Canceled pre-execution diagnostics no longer add history entries.
 - **Background work and focus.** Test status reads keep track of the user's latest window choice across shared waits and repeated completion updates. Invalid or canceled screenshot requests are checked before opening or focusing an Editor window.
 - **Editor communication.** A retired stdio connection cannot start a new command after writing only its header. Progress and result delivery recheck cancellation and elapsed deadlines. A WebSocket disconnect during cleanup preserves the original cancellation or uncertain outcome.
 - **Code execution and batch results.** Registered `execute_code` calls check previously missing DLLs on a worker. Compilation and replay recheck cancellation before running code. The batch response budget now includes frozen errors and history rows. Check `resultOmitted` and `not_run` before retrying individual commands.
@@ -160,7 +164,7 @@ The ZIP measurement covers the cancellation call. Cleanup finished after 332 ms 
 
 ## Detailed changes since 2.7.0
 
-The groups below cover all 1,242 commits from the 2.7.0 tag through `7392c5396`, in chronological order within each group. The 2.8.0 tag ends at `660049c14`. Later entries describe unreleased changes on beta. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
+The groups below cover all 1,253 commits from the 2.7.0 tag through `e3cd3a1bb`, in chronological order within each group. The 2.8.0 tag ends at `660049c14`. Later entries describe unreleased changes on beta. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
 
 <details>
 <summary>Tool discovery, permissions and resources (43)</summary>
@@ -260,7 +264,7 @@ The groups below cover all 1,242 commits from the 2.7.0 tag through `7392c5396`,
 </details>
 
 <details>
-<summary>Transport, batching and recovery (133)</summary>
+<summary>Transport, batching and recovery (136)</summary>
 
 - `6ccd96774` · Fix · transport — honor request deadlines during WebSocket result delivery
 - `57ebf201d` · Fix · transport — hand off cancelled stdio inventory refreshes
@@ -395,11 +399,14 @@ The groups below cover all 1,242 commits from the 2.7.0 tag through `7392c5396`,
 - `3bfabe9a6` · Fix · transport — recheck cancellation after checkpoints and before script execution
 - `3a8c2304b` · Fix · websocket — stop completed replies when delivery ownership changes
 - `d37c5b1a3` · Fix · transport — honor cancellation markers and elapsed progress deadlines
+- `2362c33d6` · Fix · stdio — preserve dispatch evidence across interrupted resume headers
+- `b0ac7d55c` · Fix · focus — respect intervening Windows input during editor activation and restore
+- `750c1b672` · Fix · transport — retain oversized mirrored results through receipt delivery
 
 </details>
 
 <details>
-<summary>Editor refresh, compilation and test execution (100)</summary>
+<summary>Editor refresh, compilation and test execution (103)</summary>
 
 - `de8b63784` · Fix · testing — preserve NUnit suite failures in job results
 - `8c3c1357e` · Fix · testing — recover uninvoked test jobs after admission write failures
@@ -501,11 +508,14 @@ The groups below cover all 1,242 commits from the 2.7.0 tag through `7392c5396`,
 - `d7385041b` · Fix · tests — drop terminal focus state without a guarded restore
 - `a676838c7` · Fix · tests — retire every owned JUnit export revision and its receipt
 - `03dcd27f0` · Fix · tests — preserve replay identities and missing outcomes through export
+- `5d78b33b4` · Performance · qa — resolve bulk EditMode selections once and verify exact native results
+- `3d6e813fc` · Fix · tests — refuse ambiguous native case ids across filtered discovery
+- `542cd56d6` · Fix · tests — reconcile repeated callbacks before charging result quotas
 
 </details>
 
 <details>
-<summary>Project analysis and script edits (65)</summary>
+<summary>Project analysis and script edits (66)</summary>
 
 - `c3299bf3c` · Fix · diagnostics — capture connection state before opening editor panels
 - `a60135c2a` · Test · diagnostics — run preview interaction checks in headless editors
@@ -572,6 +582,7 @@ The groups below cover all 1,242 commits from the 2.7.0 tag through `7392c5396`,
 - `147af9d72` · Fix · execute-code — preserve replay and safety arguments in batches
 - `4b36db681` · Performance · execute-code — reuse unchanged partial Roslyn reference sets
 - `9f97a9bde` · Performance · execute-code — probe missing references off the editor thread
+- `3b8ef3308` · Fix · execute-code — recheck cancellation before recording pre-execution diagnostics
 
 </details>
 
@@ -744,7 +755,7 @@ The groups below cover all 1,242 commits from the 2.7.0 tag through `7392c5396`,
 </details>
 
 <details>
-<summary>Verification, selection and evidence (38)</summary>
+<summary>Verification, selection and evidence (39)</summary>
 
 - `5f61b4348` · Fix · verification — release slots after pre-dispatch hub capacity refusals
 - `baf08b858` · Fix · verification — keep dependency checkpoints consistent through export
@@ -784,6 +795,7 @@ The groups below cover all 1,242 commits from the 2.7.0 tag through `7392c5396`,
 - `6b4893847` · Fix · verification — pin refresh and initial stdio admission to the authorized editor
 - `321a99f21` · Fix · evidence — require execution of each mapped NUnit case
 - `c699aaa33` · Fix · qa — verify warm project refreshes against pinned inputs and planned changes
+- `a59df7f30` · Fix · verification — refuse mapped case names that expand into filters
 
 </details>
 
@@ -864,7 +876,7 @@ The groups below cover all 1,242 commits from the 2.7.0 tag through `7392c5396`,
 </details>
 
 <details>
-<summary>Scenes, components, prefabs and Editor state (84)</summary>
+<summary>Scenes, components, prefabs and Editor state (85)</summary>
 
 - `d6aa02f2c` · Fix · scene — validate lifecycle selectors during tool preparation
 - `1340b8e1f` · Docs · scene — align the creation example with the editor contract
@@ -950,6 +962,7 @@ The groups below cover all 1,242 commits from the 2.7.0 tag through `7392c5396`,
 - `d3e3cf871` · Test · components — exercise native trail keys through game object edits
 - `ef528d3b3` · Fix · probuilder — enforce mesh revision guards across flat and batched edits
 - `4c92f6552` · Fix · capture — validate window requests before changing editor focus
+- `19bd6d5eb` · Fix · scene — prepare the Game view only after composited capture admission
 
 </details>
 
@@ -1393,7 +1406,7 @@ The groups below cover all 1,242 commits from the 2.7.0 tag through `7392c5396`,
 </details>
 
 <details>
-<summary>Diagnostics, documentation and maintenance (108)</summary>
+<summary>Diagnostics, documentation and maintenance (110)</summary>
 
 - `402e02b5e` · Docs · reference — regenerate scene, graph, and resource contracts
 - `f1cd086d7` · Test · bench — measure sealed resource reads across editor reconnects
@@ -1562,6 +1575,8 @@ The groups below cover all 1,242 commits from the 2.7.0 tag through `7392c5396`,
 - `01cc9341f` · Docs · improvements — record editor delivery fixes and beta CI evidence
 - `d9d7b29f5` · Docs · changelog — cover editor focus, batch recovery and CI updates
 - `7392c5396` · Docs · improvements — record editor delivery and test recovery evidence
+- `34c19e451` · Docs · changelog — cover editor delivery and test result reliability
+- `e3cd3a1bb` · Docs · improvements — record bulk test timings and recovery checks
 
 </details>
 
