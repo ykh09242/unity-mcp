@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers; // For Response class
+using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Runtime.Helpers; // For ScreenshotUtility
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -1001,19 +1002,15 @@ namespace MCPForUnity.Editor.Tools
                 }
 
                 string captureFallback = ScreenshotUtility.GameViewCaptureFallbackCause;
+                string defaultFolderOverride = ScreenshotPreferences.Resolve(cmd.outputFolder);
+                if (captureFallback == null && (!includeImage || Application.isPlaying))
+                    PrepareGameViewCapture(fileName, resolvedSuperSize, defaultFolderOverride, cancellationToken, EnsureGameView, Screen.width, Screen.height);
                 if (includeImage && Application.isPlaying)
                 {
-                    if (captureFallback == null)
-                        EnsureGameView();
-                    // A Task<object>, not a response: the capture waits for the end of the frame,
-                    // and CommandRegistry awaits a Task<object> that a synchronous handler returns.
-                    return CaptureCompositedScreenshotAsync(cmd, fileName, resolvedSuperSize, maxResolution, cancellationToken);
+                    // The registry awaits the composited frame returned by this synchronous handler.
+                    return CaptureCompositedScreenshotAsync(defaultFolderOverride, fileName, resolvedSuperSize, maxResolution, cancellationToken);
                 }
 
-                if (!includeImage && captureFallback == null)
-                    EnsureGameView();
-
-                string defaultFolderOverride = ScreenshotPreferences.Resolve(cmd.outputFolder);
                 ScreenshotCaptureResult defaultResult;
                 try
                 {
@@ -1094,8 +1091,28 @@ namespace MCPForUnity.Editor.Tools
             return data;
         }
 
+        internal static void PrepareGameViewCapture(
+            string fileName,
+            int superSize,
+            string folder,
+            CancellationToken token,
+            Action ensureView,
+            int width,
+            int height
+        )
+        {
+            token.ThrowIfCancellationRequested();
+            // Do not reserve a name here. A second capture can publish during
+            // the wait, so the writer must revalidate and choose a unique path.
+            ScreenshotUtility.ValidateCaptureDimensions(Mathf.Max(1, width), Mathf.Max(1, height), superSize, out _, out _);
+            ScreenshotUtility.PrepareCaptureResult(fileName, superSize, true, folder, isAsync: true);
+            token.ThrowIfCancellationRequested();
+            TransportCommandDispatcher.CurrentGuard?.ThrowIfInterrupted();
+            ensureView();
+        }
+
         private static async Task<object> CaptureCompositedScreenshotAsync(
-            SceneCommand cmd,
+            string folderOverride,
             string fileName,
             int resolvedSuperSize,
             int maxResolution,
@@ -1103,7 +1120,6 @@ namespace MCPForUnity.Editor.Tools
         )
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string folderOverride = ScreenshotPreferences.Resolve(cmd.outputFolder);
             ScreenshotCaptureResult result;
             try
             {
@@ -1202,15 +1218,9 @@ namespace MCPForUnity.Editor.Tools
                         sceneViewFolderOverride
                     );
                     EditorWindowScreenshotUtility.ValidateSceneViewViewport(sceneView);
-                    sceneView.Focus();
-                    if (cmd.viewTarget != null && cmd.viewTarget.Type != JTokenType.Null)
-                    {
-                        var frameResult = FrameSceneView(new SceneCommand { sceneViewTarget = cmd.viewTarget }, instant: true);
-                        if (frameResult is ErrorResponse)
-                        {
-                            return frameResult;
-                        }
-                    }
+                    var error = FocusCaptureView(cmd.viewTarget, operation.Token, sceneView.Focus, bounds => sceneView.Frame(bounds, true), deadline);
+                    if (error != null)
+                        return error;
                     double remaining = deadline - EditorApplication.timeSinceStartup;
                     if (remaining <= 0)
                         throw new TimeoutException("Scene View capture exceeded timeout_seconds before repaint. No screenshot was written.");
@@ -1826,14 +1836,9 @@ namespace MCPForUnity.Editor.Tools
 
                 if (cmd.sceneViewTarget != null && cmd.sceneViewTarget.Type != JTokenType.Null)
                 {
-                    Scene activeScene = EditorSceneManager.GetActiveScene();
-                    GameObject target = ResolveGameObject(cmd.sceneViewTarget, activeScene);
-                    if (target == null)
-                    {
-                        return new ErrorResponse($"Target GameObject '{cmd.sceneViewTarget}' not found for scene_view_frame.");
-                    }
-
-                    Bounds bounds = CalculateFrameBounds(target);
+                    var error = ResolveFrameTarget(cmd.sceneViewTarget, out var target, out var bounds);
+                    if (error != null)
+                        return error;
                     sceneView.Frame(bounds, instant);
                     return new SuccessResponse($"Scene View framed on '{target.name}'.", new { target = target.name });
                 }
@@ -1864,6 +1869,44 @@ namespace MCPForUnity.Editor.Tools
             {
                 return new ErrorResponse($"Error framing Scene View: {e.Message}");
             }
+        }
+
+        private static ErrorResponse ResolveFrameTarget(JToken value, out GameObject target, out Bounds bounds)
+        {
+            target = ResolveGameObject(value, EditorSceneManager.GetActiveScene());
+            bounds = default;
+            if (target == null)
+                return new ErrorResponse($"Target GameObject '{value}' not found for scene_view_frame.");
+            bounds = CalculateFrameBounds(target);
+            return null;
+        }
+
+        internal static ErrorResponse FocusCaptureView(
+            JToken target,
+            CancellationToken token,
+            Action focus,
+            Action<Bounds> frame,
+            double deadline = double.PositiveInfinity
+        )
+        {
+            token.ThrowIfCancellationRequested();
+            bool hasTarget = target != null && target.Type != JTokenType.Null;
+            Bounds bounds = default;
+            if (hasTarget)
+            {
+                var error = ResolveFrameTarget(target, out _, out bounds);
+                if (error != null)
+                    return error;
+            }
+            token.ThrowIfCancellationRequested();
+            TransportCommandDispatcher.CurrentGuard?.ThrowIfInterrupted();
+            if (EditorApplication.timeSinceStartup >= deadline)
+                throw new TimeoutException("Scene View capture exceeded timeout_seconds before focus. No screenshot was written.");
+            focus();
+            // Frame the selected view even if a focus callback changes the active tab.
+            if (hasTarget)
+                frame(bounds);
+            return null;
         }
 
         private static Bounds CalculateFrameBounds(GameObject target)

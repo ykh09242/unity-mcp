@@ -23,6 +23,42 @@ namespace MCPForUnityTests.Editor.Helpers
         [OneTimeTearDown]
         public void RestoreRunnerBootstrap() => _batchSceneFixture.RestoreRunnerBootstrap();
 
+        [Test]
+        public void RejectedCapturesNeverRequestWindowFocus()
+        {
+            int focus = 0,
+                frame = 0;
+            void Focus() => focus++;
+            void Frame(Bounds _) => frame++;
+            var cancelled = new System.Threading.CancellationToken(true);
+            var token = System.Threading.CancellationToken.None;
+            const string folder = "Temp/McpPreflight";
+            Assert.Throws<InvalidOperationException>(() => ManageScene.PrepareGameViewCapture("bad/name", 1, folder, token, Focus, 800, 600));
+            Assert.Catch<Exception>(() => ManageScene.PrepareGameViewCapture("ok", 1, "../outside", token, Focus, 800, 600));
+            Assert.Throws<OperationCanceledException>(() => ManageScene.PrepareGameViewCapture("ok", 1, folder, cancelled, Focus, 800, 600));
+            Assert.Throws<ArgumentException>(() => ManageScene.PrepareGameViewCapture("ok", 4, folder, token, Focus, 2560, 1440));
+            Assert.Throws<TimeoutException>(() => ManageScene.FocusCaptureView(null, token, Focus, Frame, 0));
+            Assert.Throws<OperationCanceledException>(() => ManageScene.FocusCaptureView(null, cancelled, Focus, Frame));
+            Assert.NotNull(ManageScene.FocusCaptureView("missing-" + Guid.NewGuid().ToString("N"), token, Focus, Frame));
+            Assert.AreEqual(0, focus);
+            Assert.AreEqual(0, frame);
+            ManageScene.PrepareGameViewCapture("ok", 1, folder, token, Focus, 800, 600);
+            Assert.IsNull(ManageScene.FocusCaptureView(null, token, Focus, Frame));
+            Assert.AreEqual(2, focus);
+            Assert.AreEqual(0, frame);
+            var go = new GameObject("capture-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Assert.IsNull(ManageScene.FocusCaptureView(go.name, token, Focus, Frame));
+                Assert.AreEqual(3, focus);
+                Assert.AreEqual(1, frame);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go);
+            }
+        }
+
         [TestCase("surround", "__MCP_MultiAngle_Temp_Camera__", 6)]
         [TestCase("orbit", "__MCP_OrbitCapture_Temp_Camera__", 1)]
         public void InvalidBatchFolderIsRejectedBeforeAnyCameraRender(string batch, string temporaryCameraName, int expectedShots)
@@ -359,6 +395,9 @@ namespace MCPForUnityTests.Editor.Helpers
                 File.Delete(requested);
                 File.WriteAllText(requested, "ordinary screenshot");
                 Link(suffix, missing, false);
+                int calls = 0;
+                Assert.Catch<Exception>(() => ManageScene.PrepareGameViewCapture("capture", 1, root, default, () => calls++, 800, 600));
+                Assert.AreEqual(0, calls);
                 Assert.That(
                     Assert.Throws<TargetInvocationException>(() => prepare.Invoke(null, new object[] { "capture", 1, true, root })).InnerException,
                     Is.InstanceOf<InvalidOperationException>().Or.InstanceOf<IOException>()
