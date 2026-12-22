@@ -10,7 +10,23 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
     {
         internal Func<string, bool> DirectoryExists = Directory.Exists;
         internal Func<string, bool> FileExists = File.Exists;
-        internal Func<string, IEnumerable<string>> Entries = Directory.EnumerateFileSystemEntries;
+
+        // Injected enumerations supply names only. The production enumeration also
+        // knows the kind of each entry without probing every child a second time.
+        internal Func<string, IEnumerable<string>> Entries = null;
+
+        internal IEnumerable<(string path, bool? directory)> Children(string path)
+        {
+            if (Entries != null)
+            {
+                foreach (string child in Entries(path))
+                    yield return (Path.GetFullPath(child), null);
+                yield break;
+            }
+            foreach (var child in new DirectoryInfo(path).EnumerateFileSystemInfos())
+                yield return (child.FullName, child is DirectoryInfo);
+        }
+
         internal Func<string, FileAttributes> Attributes = File.GetAttributes;
         internal Func<string, Stream> Open = path => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
     }

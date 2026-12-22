@@ -106,7 +106,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
             long total = 0;
             int entries = 0;
             bool limit = false;
-            bool Excluded(string name, string path, bool compilerInput)
+            bool Excluded(string name, string absolute, bool compilerInput)
             {
                 bool Blocked(string value)
                 {
@@ -119,16 +119,19 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                             return true;
                     return false;
                 }
-                if (!Blocked(name) && !Blocked(Path.GetFullPath(path)))
+                if (!Blocked(name) && !Blocked(absolute))
                     return false;
                 if (compilerInput)
                     reasons.Add("excluded_compilation_input");
                 return true;
             }
-            void Add(string name, string path, bool compilerInput = false)
+            void Add(string name, string path, bool compilerInput = false, bool discovered = false)
             {
                 cancellation.ThrowIfCancellationRequested();
-                if (limit || Excluded(name, path, compilerInput) || files.ContainsKey(name))
+                if (limit)
+                    return;
+                string absolute = discovered ? path : Path.GetFullPath(path);
+                if ((!discovered && Excluded(name, absolute, compilerInput)) || files.ContainsKey(name))
                     return;
                 bool possibleNative = !compilerInput && path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
                 bool FileBudgetExceeded()
@@ -143,7 +146,6 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                     return;
                 try
                 {
-                    string absolute = Path.GetFullPath(path);
                     if (content.TryGetValue(absolute, out byte[] existing))
                     {
                         if (!FileBudgetExceeded())
@@ -182,19 +184,19 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                     reasons.Add("unreadable_or_linked_input");
                 }
             }
-            void Walk(string name, string path)
+            void Walk(string name, string path, bool discovered = false)
             {
                 cancellation.ThrowIfCancellationRequested();
-                if (limit || Excluded(name, path, false) || !scope.FileSystem.DirectoryExists(path))
+                if (limit || (!discovered && (Excluded(name, Path.GetFullPath(path), false) || !scope.FileSystem.DirectoryExists(path))))
                     return;
                 try
                 {
-                    if (!CheckDirectory(Path.GetFullPath(path)))
+                    if (!CheckDirectory(discovered ? path : Path.GetFullPath(path)))
                     {
                         reasons.Add("linked_input_root");
                         return;
                     }
-                    foreach (string child in scope.FileSystem.Entries(path))
+                    foreach (var (child, directory) in scope.FileSystem.Children(path))
                     {
                         cancellation.ThrowIfCancellationRequested();
                         if (++entries > scope.MaxFiles * 4L || limit)
@@ -207,13 +209,13 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                         string relative = name + "/" + leaf;
                         if (Excluded(relative, child, false))
                             continue;
-                        if (scope.FileSystem.DirectoryExists(child))
+                        if (directory ?? scope.FileSystem.DirectoryExists(child))
                         {
                             if (!leaf.StartsWith(".", StringComparison.Ordinal) && !leaf.EndsWith("~", StringComparison.Ordinal))
-                                Walk(relative, child);
+                                Walk(relative, child, discovered: true);
                         }
                         else if (Relevant(relative))
-                            Add(relative, child);
+                            Add(relative, child, discovered: true);
                     }
                 }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is System.Security.SecurityException)
@@ -224,8 +226,11 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
             foreach (var root in scope.Roots.OrderBy(p => p.Key, StringComparer.Ordinal))
                 Walk(root.Key, root.Value);
             foreach (string name in new[] { ".editorconfig", ".globalconfig", "csc.rsp" })
-                if (scope.FileSystem.FileExists(Path.Combine(scope.ProjectRoot, name)))
-                    Add(name, Path.Combine(scope.ProjectRoot, name));
+            {
+                string path = Path.Combine(scope.ProjectRoot, name);
+                if (!Excluded(name, path, false) && scope.FileSystem.FileExists(path))
+                    Add(name, path, discovered: true);
+            }
             foreach (var input in scope.Inputs.OrderBy(p => p.Key, StringComparer.Ordinal))
                 Add(input.Key, input.Value, true);
             bytes = total;

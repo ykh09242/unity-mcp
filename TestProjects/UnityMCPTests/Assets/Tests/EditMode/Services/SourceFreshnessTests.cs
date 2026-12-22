@@ -72,10 +72,54 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
+        [Test]
+        public void NativeEnumerationReusesEntryTypesButChecksLinksAndContentsOnBothPasses()
+        {
+            string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            string nested = Path.Combine(root, "Assets", "Nested");
+            Directory.CreateDirectory(nested);
+            try
+            {
+                string path = Path.Combine(nested, "Selected.cs");
+                File.WriteAllText(path, "first");
+                File.WriteAllText(Path.Combine(nested, "Unrelated.txt"), "ignored");
+                var scope = new SourceScope(root, "session", "context");
+                int reads = 0,
+                    checks = 0;
+                scope.FileSystem.DirectoryExists = directory =>
+                {
+                    Assert.AreEqual(root, Path.GetDirectoryName(directory), "Only top-level roots require a separate lookup.");
+                    return Directory.Exists(directory);
+                };
+                scope.FileSystem.Attributes = item =>
+                {
+                    if (item == path)
+                        checks++;
+                    return File.GetAttributes(item);
+                };
+                scope.FileSystem.Open = item =>
+                {
+                    Assert.AreEqual(path, item);
+                    return new MemoryStream(new byte[] { (byte)++reads });
+                };
+                var observed = SourceSnapshotCollector.CaptureAsync(scope, CancellationToken.None).GetAwaiter().GetResult();
+                Assert.AreEqual(2, checks);
+                Assert.AreEqual(2, reads);
+                Assert.AreEqual(1, observed.FileCount);
+                CollectionAssert.Contains(observed.Reasons, "inputs_changed_during_scan");
+                Assert.IsFalse(observed.Complete);
+            }
+            finally
+            {
+                Directory.Delete(root, true);
+            }
+        }
+
         [TestCase("discovery")]
         [TestCase("root")]
         [TestCase("input")]
         [TestCase("environment")]
+        [TestCase("project")]
         public void ExcludedInputsAreRejectedBeforeAnyFileSystemAccess(string route)
         {
             // A purely synthetic filesystem: never create or inspect excluded paths on disk.
@@ -91,7 +135,7 @@ namespace MCPForUnityTests.Editor.Services
                 )
                     Assert.Fail("Excluded input received a filesystem operation.");
             }
-            var scope = new SourceScope(root, "session", "context");
+            var scope = new SourceScope(route == "project" ? excluded : root, "session", "context");
             scope.Roots.Clear();
             scope.FileSystem = new SourceFileSystem
             {
@@ -125,7 +169,7 @@ namespace MCPForUnityTests.Editor.Services
                 scope.Roots["Assets/Resources"] = resources;
             else if (route == "root")
                 scope.Roots["alias"] = excluded;
-            else
+            else if (route != "project")
                 scope.Inputs["alias"] = route == "input" ? Path.Combine(excluded, "Input.cs") : Path.Combine(root, ".env.local");
             var snapshot = SourceSnapshotCollector.CaptureAsync(scope, CancellationToken.None).GetAwaiter().GetResult();
             bool explicitInput = route == "input" || route == "environment";
