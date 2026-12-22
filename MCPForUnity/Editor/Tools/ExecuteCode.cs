@@ -284,7 +284,7 @@ namespace MCPForUnity.Editor.Tools
             private readonly System.Diagnostics.Stopwatch timer = System.Diagnostics.Stopwatch.StartNew();
             private readonly DynamicCompilationCache cache = DynamicCompilationCache.Shared;
             private string usedCompiler;
-            private string cacheKey;
+            private DynamicCompilationCache.Snippet snippet;
             private string[] paths;
             private List<string> errors;
 
@@ -309,10 +309,10 @@ namespace MCPForUnity.Editor.Tools
                         return Record(new ErrorResponse("Roslyn (Microsoft.CodeAnalysis) is not available. Install it via NuGet or use compiler='codedom'."));
 
                     paths = GetAssemblyPaths();
-                    cacheKey = usedCompiler + "\n" + _cachedAssemblyGeneration;
+                    snippet = new DynamicCompilationCache.Snippet(usedCompiler + "\n" + _cachedAssemblyGeneration, code);
                     // A null compiler result reserves nothing. Check capacity again
                     // at load time without holding the shared lock across a yield.
-                    if (!cache.TryGetOrCompileSnippet(cacheKey, code, () => null, out var hit))
+                    if (!cache.TryGetOrCompileSnippet(ref snippet, () => null, out var hit))
                         return Record(BudgetExceeded());
                     cancellationToken?.ThrowIfCancellationRequested();
                     if (hit != null)
@@ -341,7 +341,7 @@ namespace MCPForUnity.Editor.Tools
             private byte[] Emit(CancellationToken token = default)
             {
                 string source = WrapUserCode(code);
-                return usedCompiler == "roslyn" ? RoslynCompiler.Emit(source, paths, token, out errors) : CodeDomEmit(source, paths, out errors);
+                return usedCompiler == "roslyn" ? RoslynCompiler.Emit(source, paths, token, out errors) : CodeDomEmit(source, paths, token, out errors);
             }
 
 #if UNITY_EDITOR
@@ -445,7 +445,7 @@ namespace MCPForUnity.Editor.Tools
                     cancellationToken.ThrowIfCancellationRequested();
                     return UnityAssembliesCompat.LoadFromBytes(image);
                 }
-                if (!cache.TryGetOrCompileSnippet(cacheKey, code, Load, out var compiled))
+                if (!cache.TryGetOrCompileSnippet(ref snippet, Load, out var compiled))
                     return BudgetExceeded();
                 cancellationToken.ThrowIfCancellationRequested();
                 return InvokeCompiled(compiled, usedCompiler);
@@ -519,7 +519,7 @@ namespace MCPForUnity.Editor.Tools
 
         // ──────────────────── CodeDom compiler ────────────────────
 
-        private static byte[] CodeDomEmit(string source, string[] filtered, out List<string> errors)
+        private static byte[] CodeDomEmit(string source, string[] filtered, CancellationToken token, out List<string> errors)
         {
             errors = new List<string>();
 
@@ -538,6 +538,7 @@ namespace MCPForUnity.Editor.Tools
                 {
                     foreach (var path in filtered)
                     {
+                        token.ThrowIfCancellationRequested();
                         string compilerPath = path;
                         // Mono's Windows compiler reports valid DLLs beyond MAX_PATH as
                         // invalid metadata. Stage only those references, never their originals.
@@ -576,7 +577,9 @@ namespace MCPForUnity.Editor.Tools
 
                     try
                     {
+                        token.ThrowIfCancellationRequested();
                         var results = provider.CompileAssemblyFromSource(parameters, source);
+                        token.ThrowIfCancellationRequested();
 
                         bool hasRealErrors = false;
                         foreach (CompilerError error in results.Errors)
@@ -1201,9 +1204,11 @@ namespace MCPForUnity.Editor.Tools
             try
             {
                 // Parse source
+                token.ThrowIfCancellationRequested();
                 var syntaxTree = _parseText.Invoke(null, new object[] { source, _parseOptions, null, null, token });
 
-                var refs = GetMetadataReferences(assemblyPaths);
+                var refs = GetMetadataReferences(assemblyPaths, token);
+                token.ThrowIfCancellationRequested();
 
                 // Build syntax tree array
                 var syntaxTreeBase = Type.GetType("Microsoft.CodeAnalysis.SyntaxTree, Microsoft.CodeAnalysis");
@@ -1303,7 +1308,7 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
-        private static Array GetMetadataReferences(string[] assemblyPaths)
+        private static Array GetMetadataReferences(string[] assemblyPaths, CancellationToken token)
         {
             // ExecuteCode keeps this path array stable until the loaded reference set
             // changes. Roslyn references are reusable across distinct compilations.
@@ -1327,6 +1332,7 @@ namespace MCPForUnity.Editor.Tools
             int loaded = 0;
             for (int i = 0; i < assemblyPaths.Length; i++)
             {
+                token.ThrowIfCancellationRequested();
                 try
                 {
                     args[0] = assemblyPaths[i];

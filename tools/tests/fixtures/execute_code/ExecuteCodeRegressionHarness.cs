@@ -253,7 +253,13 @@ internal static class ExecuteCodeRegressionHarness
             var getReferences = typeof(RoslynCompiler).GetMethod("GetMetadataReferences", BindingFlags.NonPublic | BindingFlags.Static);
             string missing = Path.Combine(work, "delayed-" + Guid.NewGuid().ToString("N") + ".dll");
             string[] paths = { typeof(object).Assembly.Location, missing, typeof(JObject).Assembly.Location };
-            Array Read() => (Array)getReferences.Invoke(null, new object[] { paths });
+            Array Read() => (Array)getReferences.Invoke(null, new object[] { paths, System.Threading.CancellationToken.None });
+            try
+            {
+                getReferences.Invoke(null, new object[] { paths, new System.Threading.CancellationToken(true) });
+                throw new InvalidOperationException("Canceled metadata reads should stop before the first reference");
+            }
+            catch (TargetInvocationException e) when (e.InnerException is OperationCanceledException) { }
             try
             {
                 var partial = Read();

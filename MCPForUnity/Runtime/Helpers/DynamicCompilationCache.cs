@@ -47,8 +47,34 @@ namespace MCPForUnity.Runtime.Helpers
         public bool TryGetOrCompile(string sourceIdentity, Func<Assembly> compile, out Assembly assembly) =>
             TryGetOrCompileSnippet(string.Empty, sourceIdentity, compile, out assembly);
 
+        // One execution can probe, emit on a worker, then recheck under the
+        // load budget. Keep the digest tied to its original immutable inputs.
+        internal struct Snippet
+        {
+            internal readonly string Context;
+            internal readonly string Source;
+            private string digest;
+
+            internal Snippet(string context, string source)
+            {
+                Context = context;
+                Source = source;
+                digest = null;
+            }
+
+            internal string Digest => digest ??= Key(Context, Source);
+        }
+
         public bool TryGetOrCompileSnippet(string context, string sourceIdentity, Func<Assembly> compile, out Assembly assembly)
         {
+            var snippet = new Snippet(context, sourceIdentity);
+            return TryGetOrCompileSnippet(ref snippet, compile, out assembly);
+        }
+
+        internal bool TryGetOrCompileSnippet(ref Snippet snippet, Func<Assembly> compile, out Assembly assembly)
+        {
+            string context = snippet.Context;
+            string sourceIdentity = snippet.Source;
             if (context == null)
                 throw new ArgumentNullException(nameof(context));
             if (sourceIdentity == null)
@@ -69,7 +95,7 @@ namespace MCPForUnity.Runtime.Helpers
                     return true;
                 }
             }
-            string key = Key(context, sourceIdentity);
+            string key = snippet.Digest;
             lock (gate)
             {
                 if (assemblies.TryGetValue(key, out assembly))

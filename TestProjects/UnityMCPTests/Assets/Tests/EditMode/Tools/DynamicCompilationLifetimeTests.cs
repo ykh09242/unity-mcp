@@ -26,6 +26,25 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void PendingSnippetReusesDigestAndRechecksConcurrentFillAndBudget()
+        {
+            var cache = new DynamicCompilationCache(2);
+            var pending = new DynamicCompilationCache.Snippet("roslyn:1", "first");
+            Assert.IsTrue(cache.TryGetOrCompileSnippet(ref pending, () => null, out var miss));
+            Assert.IsNull(miss);
+            var digest = pending.Digest;
+            var expected = typeof(DynamicCompilationLifetimeTests).Assembly;
+            Assert.IsTrue(cache.TryGetOrCompileSnippet("roslyn:1", "first", () => expected, out _));
+            Assert.IsTrue(cache.TryGetOrCompileSnippet("roslyn:1", "other", () => expected, out _));
+            Assert.IsTrue(cache.TryGetOrCompileSnippet(ref pending, () => throw new InvalidOperationException(), out var filled));
+            Assert.AreSame(expected, filled);
+            Assert.AreSame(digest, pending.Digest);
+            var changed = new DynamicCompilationCache.Snippet("roslyn:2", "first");
+            Assert.IsFalse(cache.TryGetOrCompileSnippet(ref changed, () => throw new InvalidOperationException(), out _));
+            Assert.AreEqual(2, cache.Count);
+        }
+
+        [Test]
         public void LifetimeBudget_RefusesNewLoadsButStillReusesExistingSources()
         {
             Type cacheType = typeof(UnityObjectIdCompat).Assembly.GetType("MCPForUnity.Runtime.Helpers.DynamicCompilationCache");
