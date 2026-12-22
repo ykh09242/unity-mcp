@@ -735,6 +735,80 @@ def test_desktop_attempt_guards_both_foreground_transitions(monkeypatch):
         focus_nudge._attempt.reset(token)
 
 
+@pytest.mark.parametrize(
+    ("windows", "original", "expected"),
+    [
+        ("41\n42", "88", ["42"]),
+        ("41", "88", []),
+        ("42\n43", "88", []),
+        ("42", "42", []),
+        ("42", "77", []),
+    ],
+)
+def test_linux_focus_requires_unique_project_and_unchanged_foreground(
+    monkeypatch, windows, original, expected
+):
+    import io
+    from types import SimpleNamespace
+
+    calls = []
+
+    def run(args, **kwargs):
+        if args[1] == "windowactivate":
+            calls.append(args[-1])
+        output = {"search": windows, "getwindowpid": args[-1], "getactivewindow": original}
+        return SimpleNamespace(returncode=0, stdout=output.get(args[1], ""))
+
+    def cmdline(path, mode):
+        project = "/My Game Other" if path == "/proc/41/cmdline" else "/My Game"
+        return io.BytesIO(b"/Editor/Unity\0-projectPath\0" + project.encode() + b"\0")
+
+    attempt = focus_nudge._Attempt(
+        focus_nudge.Event(), original=focus_nudge._FrontmostAppInfo("88")
+    )
+    monkeypatch.setattr(focus_nudge, "open", cmdline, raising=False)
+    monkeypatch.setattr(focus_nudge, "platform", SimpleNamespace(system=lambda: "Linux"))
+    monkeypatch.setattr(focus_nudge, "subprocess", SimpleNamespace(run=run))
+    token = focus_nudge._attempt.set(attempt)
+    try:
+        assert focus_nudge._focus_app("Unity", "/My Game") is bool(expected)
+        assert calls == expected
+    finally:
+        focus_nudge._attempt.reset(token)
+
+
+@pytest.mark.parametrize(
+    ("sequence", "activated"),
+    [
+        (["88", "88", "77", "42"], ["42"]),
+        (["88", "88", "42", "42"], ["42", "88"]),
+        (["0", "0", "42", "42"], []),
+    ],
+)
+@pytest.mark.asyncio
+async def test_linux_restore_never_reclaims_a_user_selected_editor(
+    monkeypatch, sequence, activated
+):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def run(args, **kwargs):
+        if args[1] == "windowactivate":
+            calls.append(args[-1])
+        return SimpleNamespace(
+            returncode=0, stdout=sequence.pop(0) if args[1] == "getactivewindow" else "42"
+        )
+
+    monkeypatch.setattr(focus_nudge, "subprocess", SimpleNamespace(run=run))
+    monkeypatch.setattr(focus_nudge, "platform", SimpleNamespace(system=lambda: "Linux"))
+    monkeypatch.setattr(focus_nudge, "_is_available", lambda: True)
+    monkeypatch.setattr(focus_nudge, "_is_disabled", lambda: False)
+    with patch("utils.focus_nudge.asyncio.sleep", new_callable=AsyncMock):
+        await nudge_unity_focus(force=True)
+    assert calls == activated
+
+
 @pytest.mark.asyncio
 async def test_user_activated_another_linux_window_is_preserved(monkeypatch):
     from types import SimpleNamespace

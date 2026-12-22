@@ -67,6 +67,68 @@ async def test_separate_polls_share_three_attempt_limit(policy):
     assert data["progress"]["focus_nudge_status"] == "attempt_limit_reached"
 
 
+@pytest.mark.parametrize(
+    "change", [{"editor_is_focused": True}, {"run_in_background": True}, {"completed": 1}]
+)
+@pytest.mark.asyncio
+async def test_queued_nudge_retires_before_desktop_work_without_spending_budget(policy, change):
+    await poll(wait=False)
+    await poll(snapshot(**change), wait=False)
+    await drain()
+    policy.assert_not_awaited()
+    resumed = await poll(snapshot(completed=1 if "completed" in change else 0))
+    policy.assert_awaited_once()
+    assert resumed["progress"]["focus_nudge_attempts"] == 1
+
+
+@pytest.mark.parametrize(
+    ("change", "status"),
+    [
+        ({"editor_is_focused": True}, "editor_focused"),
+        ({"run_in_background": True}, "background_execution_enabled"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_recovered_editor_is_not_reported_stuck_by_the_attempt_limit(policy, change, status):
+    for _ in range(3):
+        await poll()
+    recovered = await poll(snapshot(**change))
+    assert recovered["progress"]["focus_nudge_status"] == status
+    assert not recovered["progress"].get("stuck_suspected")
+    native = await poll(snapshot(stuck_suspected=True, **change))
+    assert native["progress"]["stuck_suspected"]
+    assert (await poll())["progress"]["focus_nudge_status"] == "attempt_limit_reached"
+    assert policy.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_new_focus_during_desktop_lookup_skips_activation_and_restore(policy, monkeypatch):
+    import threading
+
+    focus = mod.focus_nudge
+    loop = asyncio.get_running_loop()
+    started, release = asyncio.Event(), threading.Event()
+    calls = []
+
+    def lookup():
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(watchdog_timeout())
+        return focus._FrontmostAppInfo("Original")
+
+    monkeypatch.setattr(mod, "nudge_unity_focus", focus.nudge_unity_focus)
+    monkeypatch.setattr(focus, "_is_available", lambda: True)
+    monkeypatch.setattr(focus, "_get_frontmost_app", lookup)
+    monkeypatch.setattr(focus, "_focus_app", lambda *args: calls.append(args))
+    pending = asyncio.create_task(poll())
+    try:
+        await await_signal(started, "desktop lookup")
+        await poll(snapshot(editor_is_focused=True), wait=False)
+    finally:
+        release.set()
+        await pending
+    assert not calls
+
+
 @pytest.mark.asyncio
 async def test_failed_attempts_are_also_bounded(policy):
     policy.return_value = False
@@ -196,6 +258,32 @@ async def test_one_active_task_does_not_spend_other_pollers_budgets(policy):
     assert policy.await_count == 2
 
 
+@pytest.mark.parametrize("terminal", [True, False])
+@pytest.mark.asyncio
+async def test_desktop_worker_retires_before_child_receives_cancellation(policy, terminal):
+    started = asyncio.Event()
+
+    async def wait_for_cancel(**kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    policy.side_effect = wait_for_cancel
+    waiter = asyncio.create_task(poll())
+    await await_signal(started, "desktop worker")
+    retired = policy.await_args.kwargs["retired"]
+    assert not retired.is_set()
+    if terminal:
+        await poll({"status": "succeeded"})
+        assert retired.is_set()
+        await waiter
+    else:
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        assert retired.is_set()
+    await drain()
+
+
 @pytest.mark.asyncio
 async def test_terminal_status_cancels_active_nudge_and_removes_state(policy):
     started, release = asyncio.Event(), asyncio.Event()
@@ -312,6 +400,69 @@ async def test_actual_fetch_order_preserves_newer_flags_when_older_request_repli
     await mod.get_test_job(context, "job")
     await drain()
     policy.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_inspection_retires_resolving_and_stale_polls(policy):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def resolve(*args):
+        started.set()
+        await release.wait()
+        return r"C:\Project"
+
+    mod._get_unity_project_path.side_effect = resolve
+    pending = asyncio.create_task(poll(observation_order=0))
+    try:
+        await await_signal(started, "resolving")
+        recovery = snapshot(editor_is_focused=True)
+        recovery.update(
+            native_control={"released": False},
+            recovery={
+                "source": "tests",
+                "mode": "restart_required",
+                "job_id": "job",
+                "phase": "native_cleanup",
+                "reason": "test_ownership_evidence_lost",
+                "message": "Native recovery evidence.",
+            },
+        )
+        assert mod.native_test_settlement(recovery).requires_inspection
+        await poll(recovery, observation_order=2)
+    finally:
+        release.set()
+        await pending
+    await poll(observation_order=1)
+    policy.assert_not_awaited()
+    await poll(observation_order=3)
+    policy.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_focus_roundtrip_does_not_revive_an_old_project_lookup(policy):
+    started, release = asyncio.Event(), asyncio.Event()
+    paths = iter(["old", None, "new"])
+
+    async def resolve(*args):
+        path = next(paths)
+        if path == "old":
+            started.set()
+            await release.wait()
+        return path
+
+    mod._get_unity_project_path.side_effect = resolve
+    pending = asyncio.create_task(poll())
+    try:
+        await await_signal(started, "old project")
+        await poll(snapshot(editor_is_focused=True))
+        await poll()
+    finally:
+        release.set()
+        await pending
+    policy.assert_not_awaited()
+    await poll()
+    policy.assert_awaited_once()
+    assert policy.call_args.kwargs["unity_project_path"] == "new"
 
 
 @pytest.mark.asyncio

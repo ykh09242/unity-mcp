@@ -11,6 +11,7 @@ from itertools import count
 import logging
 import ntpath
 import posixpath
+from threading import Event
 import time
 from typing import Annotated, Any, Literal
 
@@ -77,9 +78,12 @@ class _JobNudgeState:
     attempts: int = 0
     last_attempt: float | None = None
     task: asyncio.Task | None = None
+    retire_nudge: Event | None = None
     run_in_background: bool = False
     editor_is_focused: bool = True
+    requires_inspection: bool = False
     latest_observation: int = -1
+    retired_through: int = -1
 
 
 _nudge_states: OrderedDict[tuple[str, str, str, str], _JobNudgeState] = OrderedDict()
@@ -199,12 +203,13 @@ async def _update_job_nudge(
             _terminal_nudge_jobs.popitem(last=False)
         state = _nudge_states.pop(key, None)
         if state and state.task and not state.task.done():
+            if state.retire_nudge is not None:
+                state.retire_nudge.set()
             state.task.cancel()
         return
     if data.get("status") != "running":
         return
-    if native_test_settlement(data).requires_inspection:
-        return
+    inspection = native_test_settlement(data).requires_inspection
     data["progress"] = progress
     if key in _terminal_nudge_jobs:
         progress["focus_nudge_status"] = "terminal_already_observed"
@@ -236,19 +241,34 @@ async def _update_job_nudge(
     # their polls started, not by test timestamps or by reply arrival order.
     if observation_order > state.latest_observation:
         state.latest_observation = observation_order
+        state.requires_inspection = inspection
         state.run_in_background = progress.get("run_in_background") is True
         state.editor_is_focused = progress.get("editor_is_focused") is not False
+        if state.run_in_background or state.editor_is_focused or inspection:
+            state.retired_through = observation_order
+    # The desktop worker may still be resolving the original window or PID.
+    # Retire only pending activation. A guarded restore must still run if the
+    # activation has already started.
+    if state.retire_nudge is not None and (
+        advanced or state.run_in_background or state.editor_is_focused or state.requires_inspection
+    ):
+        state.retire_nudge.set()
+    if inspection or state.requires_inspection or observation_order < state.retired_through:
+        return
     progress["focus_nudge_attempts"] = state.attempts
     progress["focus_nudge_limit"] = _MAX_JOB_NUDGES
     if focus_nudge._is_disabled():
         progress["focus_nudge_status"] = "disabled"
         return
+    if state.run_in_background:
+        progress["focus_nudge_status"] = "background_execution_enabled"
+        return
+    if state.editor_is_focused:
+        progress["focus_nudge_status"] = "editor_focused"
+        return
     if state.attempts >= _MAX_JOB_NUDGES:
         progress["stuck_suspected"] = True
         progress["focus_nudge_status"] = "attempt_limit_reached"
-        return
-    if state.run_in_background:
-        progress["focus_nudge_status"] = "background_execution_enabled"
         return
     if not should_nudge(
         status="running",
@@ -279,21 +299,28 @@ async def _update_job_nudge(
     # have completed the job, reported progress, or reserved the desktop.
     if (
         _nudge_states.get(key) is not state
+        or observation_order <= state.retired_through
         or observed_progress
         != (state.last_update, state.completed, state.test_started, state.test_finished)
         or observed_reservation != (state.attempts, state.last_attempt)
-        or (state.run_in_background or state.editor_is_focused)
+        or state.run_in_background
+        or state.editor_is_focused
+        or state.requires_inspection
         or (_active_nudge_task is not None and not _active_nudge_task.done())
     ):
         return
-    state.attempts += 1
-    state.last_attempt = time.monotonic()
-    progress["focus_nudge_attempts"] = state.attempts
+    retired = Event()
+    progress["focus_nudge_attempts"] = state.attempts + 1
     progress["focus_nudge_status"] = "scheduled"
 
     async def perform_nudge() -> None:
         try:
+            if retired.is_set() or focus_nudge._is_disabled():
+                return
+            state.attempts += 1
+            state.last_attempt = time.monotonic()
             await nudge_unity_focus(
+                retired=retired,
                 unity_project_path=project_path,
                 force=True,
                 focus_duration_s=focus_nudge._DEFAULT_FOCUS_DURATION_S,
@@ -318,6 +345,7 @@ async def _update_job_nudge(
     if receipt_pin is not None:
         own_future(task, receipt_pin)
     state.task = task
+    state.retire_nudge = retired
     _active_nudge_task = task
     _background_tasks.add(task)
 
@@ -328,6 +356,7 @@ async def _update_job_nudge(
             _active_nudge_task = None
         if state.task is done:
             state.task = None
+            state.retire_nudge = None
         if not done.cancelled() and done.exception() is not None:
             logger.warning("Test job focus nudge failed: %s", done.exception())
 
@@ -340,6 +369,7 @@ async def _update_job_nudge(
             # request cancellation retires it without waiting beyond the poll
             # deadline for a running desktop process and its guarded restore.
             if asyncio.current_task().cancelling():
+                retired.set()
                 task.cancel()
                 raise
         except Exception:

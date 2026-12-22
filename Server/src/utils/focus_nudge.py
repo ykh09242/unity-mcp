@@ -15,6 +15,7 @@ import json
 import logging
 import ntpath
 import os
+import posixpath
 import re
 import platform
 import shutil
@@ -648,43 +649,80 @@ def _get_frontmost_app_linux() -> _FrontmostAppInfo | None:
             text=True,
             timeout=5,
         )
-        if result.returncode == 0:
+        if result.returncode == 0 and re.fullmatch(r"[1-9][0-9]{0,9}", result.stdout.strip()):
             return _FrontmostAppInfo(name=result.stdout.strip())
     except Exception as e:
         logger.debug(f"Failed to get active window: {e}")
     return None
 
 
-def _focus_app_linux(window_id: str) -> bool:
-    """Focus a window by ID on Linux, or Unity by name."""
+def _linux_window_matches_project(window_id: str, project: str) -> bool:
+    """Check the window owner, never a title or an ambiguous project prefix."""
+    result = _run_process(
+        ["xdotool", "getwindowpid", window_id], capture_output=True, text=True, timeout=0.5
+    )
+    pid = result.stdout.strip()
+    if result.returncode or not re.fullmatch(r"[1-9][0-9]{0,9}", pid):
+        return False
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as command:
+            raw = command.read(65537)
+    except OSError:
+        return False
+    if len(raw) > 65536 or not raw.endswith(b"\0"):
+        return False
+    argv = [os.fsdecode(value) for value in raw[:-1].split(b"\0")]
+    if posixpath.basename(argv[0]) != "Unity" or not posixpath.isabs(project):
+        return False
+    flags = [i for i, value in enumerate(argv) if value.lower() == "-projectpath"]
+    return (
+        len(flags) == 1
+        and flags[0] + 1 < len(argv)
+        and posixpath.normpath(argv[flags[0] + 1]) == posixpath.normpath(project)
+    )
+
+
+def _focus_app_linux(window_id: str, unity_project_path: str | None = None) -> bool:
+    """Focus only a uniquely identified editor or a previously observed window."""
     try:
         if window_id == "Unity":
-            # Find Unity window by name pattern
             result = _run_process(
-                ["xdotool", "search", "--name", "Unity"],
+                ["xdotool", "search", "--onlyvisible", "--name", "Unity"],
                 capture_output=True,
                 text=True,
                 timeout=5,
             )
-            if result.returncode == 0 and result.stdout.strip():
-                window_id = result.stdout.strip().split("\n")[0]
-            else:
+            candidates = result.stdout.splitlines()
+            if result.returncode or not 1 <= len(candidates) <= 8:
                 return False
+            if any(not re.fullmatch(r"[1-9][0-9]{0,9}", value) for value in candidates):
+                return False
+            if unity_project_path:
+                candidates = [
+                    value
+                    for value in candidates
+                    if _linux_window_matches_project(value, unity_project_path)
+                ]
+            if len(candidates) != 1:
+                return False
+            window_id = candidates[0]
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", window_id):
+            return False
 
         attempt = _attempt.get()
         if attempt is not None:
             active = _get_frontmost_app_linux()
             expected = attempt.target_window if attempt.restoring else attempt.original.name
-            if active is None or active.name != expected:
+            if active is None or active.name != expected or active.name == window_id:
                 return False
-            if not attempt.restoring:
-                attempt.target_window = window_id
         result = _run_process(
             ["xdotool", "windowactivate", window_id],
             capture_output=True,
             text=True,
             timeout=5,
         )
+        if result.returncode == 0 and attempt is not None and not attempt.restoring:
+            attempt.target_window = window_id
         return result.returncode == 0
     except Exception as e:
         logger.debug(f"Failed to focus window {window_id}: {e}")
@@ -755,7 +793,7 @@ def _focus_app(
     elif system == "Windows":
         return _focus_app_windows(app_info.name, unity_project_path, app_info.window_handle)
     elif system == "Linux":
-        return _focus_app_linux(app_info.name)
+        return _focus_app_linux(app_info.name, unity_project_path)
     return False
 
 
@@ -763,6 +801,8 @@ async def nudge_unity_focus(
     focus_duration_s: float | None = None,
     force: bool = False,
     unity_project_path: str | None = None,
+    *,
+    retired: Event | None = None,
 ) -> bool:
     """
     Temporarily focus Unity to allow it to process, then return focus.
@@ -815,11 +855,13 @@ async def nudge_unity_focus(
     _nudge_in_flight = True
     original_app = None
     activation_attempted = False
-    attempt = _Attempt(Event())
+    attempt = _Attempt(retired if retired is not None else Event())
     token = _attempt.set(attempt)
     try:
         original_app = await _desktop_call(_get_frontmost_app)
         attempt.original = original_app
+        if attempt.stop.is_set():
+            return False
         if original_app is None:
             logger.debug("Could not determine frontmost app")
             return False
@@ -844,7 +886,17 @@ async def nudge_unity_focus(
         await asyncio.sleep(0.5)
         if platform.system() != "Windows":
             current_app = await _desktop_call(_get_frontmost_app)
-            if current_app and "Unity" not in current_app.name:
+            if current_app and (
+                current_app.name != attempt.target_window
+                if platform.system() == "Linux"
+                else (
+                    current_app.process_id != attempt.unity_pid
+                    if attempt.unity_pid
+                    else "Unity" not in current_app.name
+                )
+            ):
+                # A later user switch back to Unity cannot revive this lease.
+                activation_attempted = False
                 logger.warning(f"Unity activation didn't complete - current app is {current_app}")
 
         _last_nudge_time = now
