@@ -4,6 +4,10 @@ Changes in the ykh09242 fork of Unity MCP. Open a version heading for its instal
 
 ## Unreleased
 
+- **Test execution and focus.** Status reads, waits and ordered batch results retire stale focus requests. Compiling or importing suppresses optional window activation. A user switching away and back during a focus hold keeps control of the desktop. Reloaded runs and JUnit exports retain missing or inconclusive test evidence.
+- **Code execution.** Cached snippets recheck incomplete compiler references. Batches preserve `history_id` and `safety_checks` and refuse a conflicting replay index. If accumulated script results reach the response budget, `batch_result_limit` identifies the completed row with `resultOmitted` and the remaining `not_run` commands. Inspect the recorded outcomes before retrying.
+- **Communication and responses.** The Editor rechecks elapsed deadlines at handler dispatch and final writes. The server retains in-flight socket writers through cleanup. Large page reads now share capacity from the first page through decoding. Replayed receipts and explicit result lookups preserve project-scoped page access. Malformed raw JSON and excessive nesting return readable errors.
+- **Validation.** Isolated SDK registration, ordered polling fixtures and the parameter inventory cover the beta CI failures. Apple Silicon job summaries distinguish terminal outcomes when a runner was unavailable.
 - **Background tests.** Returning to the Editor or making progress retires pending focus assistance. A refused MCP start leaves a manual Test Runner's background settings alone. Repeated reloads preserve the expected test count and missing-test evidence. Merges read each stored input once.
 - **Test startup and communication.** A confirmed import can cover the next source check for the same Editor. A disconnect before starting a test preserves its compilation ID when available. Explicit console reads no longer fill the mutation journal. WebSocket queue refusals distinguish new commands from continuations, and expired results no longer count as timely success.
 - **Code execution history.** Prefer the `history_id` from `get_history` for replay, or use `code replay --history-id` in the CLI. A removed ID cannot select different code after eviction. Positional indexes remain available. CodeDom prepares reference metadata on a worker and retries incomplete selections.
@@ -152,7 +156,7 @@ The ZIP measurement covers the cancellation call. Cleanup finished after 332 ms 
 
 ## Detailed changes since 2.7.0
 
-The groups below cover all 1,202 commits from the 2.7.0 tag through `434453513`, in chronological order within each group. The 2.8.0 tag ends at `660049c14`. Later entries describe unreleased changes on beta. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
+The groups below cover all 1,222 commits from the 2.7.0 tag through `01cc9341f`, in chronological order within each group. The 2.8.0 tag ends at `660049c14`. Later entries describe unreleased changes on beta. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
 
 <details>
 <summary>Tool discovery, permissions and resources (43)</summary>
@@ -252,7 +256,7 @@ The groups below cover all 1,202 commits from the 2.7.0 tag through `434453513`,
 </details>
 
 <details>
-<summary>Transport, batching and recovery (118)</summary>
+<summary>Transport, batching and recovery (126)</summary>
 
 - `6ccd96774` · Fix · transport — honor request deadlines during WebSocket result delivery
 - `57ebf201d` · Fix · transport — hand off cancelled stdio inventory refreshes
@@ -372,11 +376,19 @@ The groups below cover all 1,202 commits from the 2.7.0 tag through `434453513`,
 - `432e72ac8` · Fix · client — join canceled decoders and yield between ready pages
 - `4f51d8eea` · Fix · transport — reject invalid JSON and preserve exact script decimals
 - `6000b9aac` · Test · transport — exercise deadline ownership with the admission clock
+- `96fb8a693` · Fix · transport — record stdio dispatch only at the command body write
+- `f28994398` · Performance · client — bound concurrent response assembly before reading pages
+- `9624a0388` · Fix · receipts — restore project-scoped paging on replay and lookup
+- `b689e2668` · Fix · transport — retain socket writers through bounded cancellation and shutdown
+- `87549653f` · Fix · transport — enforce editor deadlines at dispatch and delivery
+- `2c4a67735` · Refactor · json — share strict value validation and exercise current model polling
+- `09fe1a817` · Fix · transport — validate completed raw JSON values and nested response depth
+- `37d523c8d` · Fix · batch — bound accumulated script results before dispatching more commands
 
 </details>
 
 <details>
-<summary>Editor refresh, compilation and test execution (87)</summary>
+<summary>Editor refresh, compilation and test execution (92)</summary>
 
 - `de8b63784` · Fix · testing — preserve NUnit suite failures in job results
 - `8c3c1357e` · Fix · testing — recover uninvoked test jobs after admission write failures
@@ -465,11 +477,16 @@ The groups below cover all 1,202 commits from the 2.7.0 tag through `434453513`,
 - `f1094d4b9` · Fix · testing — recheck invalidated coverage and report disconnected starts
 - `f6064ec1f` · Fix · testing — preserve resumed test counts and manual background settings
 - `ba0ca41a7` · Performance · testing — read stored results once per checkpoint and final merge
+- `a91429bbd` · Fix · tests — retire pending focus changes across test job observations
+- `b716be495` · Fix · tests — surface incomplete run evidence in local JUnit reports
+- `96ed8c1de` · Fix · tests — reconcile partial runs and preserve unresolved evidence in JUnit
+- `c231e35fd` · Test · transport — synchronize local focus callback assertions
+- `a3f10623b` · Fix · tests — suppress focus activation during editor work and stale polls
 
 </details>
 
 <details>
-<summary>Project analysis and script edits (61)</summary>
+<summary>Project analysis and script edits (63)</summary>
 
 - `c3299bf3c` · Fix · diagnostics — capture connection state before opening editor panels
 - `a60135c2a` · Test · diagnostics — run preview interaction checks in headless editors
@@ -532,6 +549,8 @@ The groups below cover all 1,202 commits from the 2.7.0 tag through `434453513`,
 - `27e139971` · Performance · scripting — prepare CodeDom metadata off thread and rediscover restored references
 - `c66a60c7e` · Fix · scripting — bind execution replay to stable history entries
 - `779e2651d` · Fix · scripting — retry incomplete CodeDom reference selection
+- `7e7571979` · Fix · execute-code — revalidate partial references before reusing compiled snippets
+- `147af9d72` · Fix · execute-code — preserve replay and safety arguments in batches
 
 </details>
 
@@ -1242,7 +1261,7 @@ The groups below cover all 1,202 commits from the 2.7.0 tag through `434453513`,
 </details>
 
 <details>
-<summary>Builds, distribution, dependency updates and qualification (103)</summary>
+<summary>Builds, distribution, dependency updates and qualification (104)</summary>
 
 - `8b885bda3` · Test · build — keep temporary .NET tool directories off the user PATH
 - `1ad7653bd` · Automation · distribution — qualify both stable and beta server archives
@@ -1347,11 +1366,12 @@ The groups below cover all 1,202 commits from the 2.7.0 tag through `434453513`,
 - `0ab11eb82` · Maintenance · release — prepare the 2.8.0 server
 - `481a3092b` · Maintenance · release — pin Unity MCP 2.8.0 to the verified server
 - `6a583acfb` · Docs · release — preserve Git payload bytes when staging archives on Windows
+- `bc1d01423` · Fix · ci — distinguish unassigned Apple Silicon job outcomes
 
 </details>
 
 <details>
-<summary>Diagnostics, documentation and maintenance (102)</summary>
+<summary>Diagnostics, documentation and maintenance (106)</summary>
 
 - `402e02b5e` · Docs · reference — regenerate scene, graph, and resource contracts
 - `f1cd086d7` · Test · bench — measure sealed resource reads across editor reconnects
@@ -1514,6 +1534,10 @@ The groups below cover all 1,202 commits from the 2.7.0 tag through `434453513`,
 - `438e5b602` · Docs · improvements — record transport, execution and test recovery evidence
 - `5006a69b7` · Docs · changelog — cover post-release editor and transport improvements
 - `434453513` · Docs · improvements — record background execution and delivery review evidence
+- `09620b121` · Docs · changelog — cover background testing and response delivery updates
+- `f0d327bbb` · Test · server — isolate SDK registrations and stabilize shared polling checks
+- `41fb712a5` · Test · allocations — restore the compilation state cache boundary
+- `01cc9341f` · Docs · improvements — record editor delivery fixes and beta CI evidence
 
 </details>
 
