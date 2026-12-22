@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Literal
 
-from models.source_freshness import parse_freshness
+from models.source_freshness import SOURCE_OBSERVATION_REQUIRED, parse_freshness
 from models.source_recovery import RecoveryDiagnostic, RecoveryEvidence
 
 
@@ -115,17 +115,52 @@ def classify_source_recovery(observations: RecoveryObservations) -> RecoveryDiag
         )
     else:
         limitations.append("native_evidence_unavailable")
-    if fresh and _section(state, "compilation").get("is_domain_reload_pending") is True:
+    compilation = _section(state, "compilation")
+    native = _section(state, "native_coordination")
+    if fresh and native.get("blocked") is True and native.get("reason") == "recovery_required":
+        evidence.append(
+            RecoveryEvidence(
+                origin="editor_state",
+                observed_at_unix_ms=stamp,
+                age_ms=age,
+                fact="recovery_required",
+            )
+        )
+        return result("native_recovery_required", "observed", "inspect_native_recovery")
+    if fresh and compilation.get("is_domain_reload_pending") is True:
         evidence.append(
             RecoveryEvidence(
                 origin="editor_state", observed_at_unix_ms=stamp, age_ms=age, fact="reload_pending"
             )
         )
         return result("reload_in_progress", "observed", "wait_and_observe_existing_work")
-    if fresh and _section(state, "compilation").get("is_compiling") is True:
-        return result(action="wait_and_observe_existing_work")
+    if fresh and compilation.get("is_compiling") is True:
+        evidence.append(
+            RecoveryEvidence(
+                origin="editor_state", observed_at_unix_ms=stamp, age_ms=age, fact="compiling"
+            )
+        )
+        return result("compilation_in_progress", "observed", "wait_and_observe_existing_work")
     freshness = parse_freshness(state.get("source_freshness"))
     source_age = _age(state.get("source_observation_age_ms"))
+    latest_session = _section(compilation, "latest_job").get("session_id")
+    if latest_session and freshness.session_id and latest_session != freshness.session_id:
+        limitations.append("native_evidence_unavailable")
+        return result(action="select_exact_instance")
+    # The Editor reports invalidation and active work even before it has a
+    # timestamped source sample. Attribute those facts to the fresh snapshot.
+    if fresh and source.connection_status == "connected" and freshness.observation_in_progress:
+        evidence.append(
+            RecoveryEvidence(
+                origin="editor_state",
+                observed_at_unix_ms=stamp,
+                age_ms=age,
+                fact="observation_in_progress",
+            )
+        )
+        return result(
+            "source_observation_in_progress", "observed", "wait_and_observe_existing_work"
+        )
     if (
         fresh
         and freshness.status == "compile_failed"
@@ -162,4 +197,45 @@ def classify_source_recovery(observations: RecoveryObservations) -> RecoveryDiag
         return result("editor_unresponsive", "suspected")
     if source.connection_status == "unavailable":
         return result("transport_disconnected", "observed", "inspect_selected_connection")
+    if (
+        fresh
+        and source.connection_status == "connected"
+        and compilation.get("is_compiling") is False
+        and compilation.get("is_domain_reload_pending") is False
+        and freshness.session_id
+        and freshness.project_id
+    ):
+        if freshness.status == "incomplete" and freshness.reason in SOURCE_OBSERVATION_REQUIRED:
+            evidence.append(
+                RecoveryEvidence(
+                    origin="editor_state",
+                    observed_at_unix_ms=stamp,
+                    age_ms=age,
+                    fact=freshness.reason,
+                )
+            )
+            blocked = _section(state, "advice").get("ready_for_tools") is not True
+            return result(
+                "reload_requires_observation"
+                if freshness.reason == "reload_requires_observation"
+                else "source_observation_required",
+                "observed",
+                "observe_existing_jobs" if blocked else "observe_source_freshness",
+            )
+        if freshness.status == "observed_current" and source_age is not None and source_age <= 5000:
+            evidence.append(
+                RecoveryEvidence(
+                    origin="source_freshness",
+                    observed_at_unix_ms=freshness.observed_at_unix_ms,
+                    age_ms=source_age,
+                    fact="observed_current",
+                )
+            )
+            return result(
+                "observed_current",
+                "observed",
+                "none",
+                source_token=freshness.source_token,
+                compile_id=freshness.compile_id,
+            )
     return result()

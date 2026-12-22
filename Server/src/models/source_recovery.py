@@ -19,12 +19,19 @@ class RecoveryEvidence(BaseModel):
         "wrong_target",
         "capacity",
         "reload_pending",
+        "compiling",
+        "observation_in_progress",
+        "reload_requires_observation",
+        "compilation_started",
+        "no_source_observation",
+        "observed_current",
         "compile_failed",
         "stale_snapshot",
         "native_observed",
         "process_exited",
         "process_running",
         "native_probe_timed_out",
+        "recovery_required",
     ]
 
 
@@ -34,17 +41,26 @@ class RecoveryDiagnostic(BaseModel):
     reason: Literal[
         "compilation_failed",
         "reload_in_progress",
+        "compilation_in_progress",
+        "source_observation_in_progress",
+        "reload_requires_observation",
+        "source_observation_required",
+        "observed_current",
         "transport_disconnected",
         "editor_exited",
         "editor_unresponsive",
+        "native_recovery_required",
         "unknown",
     ] = "unknown"
     certainty: Literal["observed", "suspected", "unknown"] = "unknown"
     next_action: Literal[
         "inspect_compile_diagnostics",
+        "observe_source_freshness",
+        "none",
         "wait_and_observe_existing_work",
         "inspect_selected_connection",
         "inspect_selected_editor",
+        "inspect_native_recovery",
         "select_exact_instance",
         "use_authenticated_client",
         "observe_existing_jobs",

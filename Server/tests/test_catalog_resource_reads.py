@@ -864,10 +864,35 @@ async def test_published_project_inventories_follow_the_selected_editor(
 
     selected = {"unity_instance": "Fixture@hash"}
     uri = "mcpforunity://editor/state"
+    monkeypatch.setattr("services.resources.editor_state._now_unix_ms", lambda: 100_000)
     await install_native_replies(
         command_hub,
         {
-            "get_editor_state": {"sequence": 19, "compilation": {"is_compiling": False}},
+            "get_editor_state": {
+                "sequence": 19,
+                "observed_at_unix_ms": 99_910,
+                "compilation": {
+                    "is_compiling": False,
+                    "is_domain_reload_pending": False,
+                    "latest_job": {
+                        "session_id": "b" * 32,
+                        "generation": 29,
+                        "outcome": "unknown",
+                        "reason": "no_assembly_compilation",
+                        "state": "finished",
+                        "assembly_count": 0,
+                        "collection_complete": True,
+                    },
+                },
+                "source_freshness": {
+                    "schema": "unity-mcp/source_freshness@1",
+                    "status": "incomplete",
+                    "reason": "reload_requires_observation",
+                    "project_id": "c" * 64,
+                    "session_id": "b" * 32,
+                },
+                "tests": {"is_running": False, "started_by": "unknown"},
+            },
             "get_tags": ["Player"],
             "get_layers": {"6": "Fixture"},
         },
@@ -906,6 +931,10 @@ async def test_published_project_inventories_follow_the_selected_editor(
                 for data in (resource_data, payload["data"], dedicated["data"]):
                     assert data["sequence"] == 19 and data["compilation"]["is_compiling"] is False
                     assert data["unity"]["instance_id"] == selected["unity_instance"]
+                    assert data["compilation"]["latest_job"]["reason"] == "no_assembly_compilation"
+                    assert data["source_recovery"]["reason"] == "reload_requires_observation"
+                    assert data["source_recovery"]["certainty"] == "observed"
+                    assert data["tests"].get("started_by") is None
             else:
                 assert payload["data"] == resource_data
             server.add_resource(TextResource(uri=resource, text="substitute"))

@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from models import MCPResponse
 from models.evidence_diagnostics import EvidenceDiagnostics
 from models.native_recovery import NativeRecovery, RecoveryAction, parse_recovery, recovery_action
-from models.source_freshness import SourceFreshness, parse_freshness
+from models.source_freshness import SOURCE_OBSERVATION_REQUIRED, SourceFreshness, parse_freshness
 from services.registry import mcp_for_unity_tool
 from services.registry.action_catalog import OBSERVATION_META, COMPILE_JOB_OBSERVATION
 from services.tools import get_unity_instance_from_context
@@ -381,7 +381,11 @@ def compile_follow_up(
 ) -> dict:
     """Suggest observation of the same request without replaying compilation."""
     coordination = job.get("native_coordination") or {}
-    if recovery_required or coordination.get("phase") == "recovery_required":
+    if (
+        recovery_required
+        or coordination.get("phase") == "recovery_required"
+        or coordination.get("reason") == "recovery_required"
+    ):
         return {"action": "inspect_native_recovery"}
     if job["state"] in ("requested", "running") or job["reason"] == "observation_unavailable":
         arguments = {"compile_id": job["compile_id"]}
@@ -411,9 +415,17 @@ def compile_follow_up(
         not source_observed
         and (
             job["outcome"] == "success"
+            or job.get("status") == "already_up_to_date"
             or job["reason"] in {"result_unavailable", "interrupted_before_native_dispatch"}
         )
-        and (source is None or source.reason == "reload_requires_observation")
+        and (
+            source is None
+            or (
+                source.status == "incomplete"
+                and source.reason in SOURCE_OBSERVATION_REQUIRED
+                and not source.observation_in_progress
+            )
+        )
     ):
         arguments = {"compile_id": job["compile_id"], "observe_source": True}
         if instance:

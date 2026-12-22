@@ -329,7 +329,7 @@ namespace MCPForUnity.Editor.Services
             Save();
         }
 
-        internal void ObserveNativeCompletion()
+        internal bool ObserveNativeCompletion()
         {
             bool changed = false;
             foreach (var run in _runs.Where(r => r.Finished == null))
@@ -352,6 +352,7 @@ namespace MCPForUnity.Editor.Services
             }
             if (changed)
                 Save();
+            return changed;
         }
 
         private void CloseFinished(Request request)
@@ -455,15 +456,31 @@ namespace MCPForUnity.Editor.Services
         internal JObject Summary()
         {
             var latest = _runs.LastOrDefault(r => r.Generation == _generation);
+            string reason =
+                latest == null ? (_generation == 0 ? "no_compilation_observed" : "result_unavailable")
+                : latest.PersistenceFailed ? "persistence_unavailable"
+                : latest.Finished == null ? "compilation_in_progress"
+                : !latest.Complete ? "incomplete_events"
+                : latest.Assemblies == 0 ? "no_assembly_compilation"
+                : "";
             return new JObject
             {
                 ["tracking_schema"] = "unity-mcp/compile_job@1",
                 ["session_id"] = _session,
                 ["generation"] = _generation == 0 ? (long?)null : _generation,
+                ["state"] =
+                    latest == null ? (_generation == 0 ? "idle" : "unavailable")
+                    : latest.Finished == null ? "running"
+                    : "finished",
+                ["reason"] = reason,
                 ["outcome"] =
-                    latest == null || latest.Finished == null || !latest.Complete || latest.Assemblies == 0 || latest.PersistenceFailed ? "unknown"
+                    reason.Length > 0 ? "unknown"
                     : latest.Errors > 0 ? "failed"
                     : "success",
+                ["started_at_unix_ms"] = latest?.Started,
+                ["finished_at_unix_ms"] = latest?.Finished,
+                ["assembly_count"] = latest?.Assemblies,
+                ["collection_complete"] = latest?.Finished != null && latest.Complete && !latest.PersistenceFailed,
                 ["error_count"] = latest?.Errors ?? 0,
                 ["warning_count"] = latest?.Warnings ?? 0,
             };
@@ -833,7 +850,8 @@ namespace MCPForUnity.Editor.Services
         internal static void ObserveNativeCompletion()
         {
             Reservation.ObserveNativeCompletion();
-            Ledger.ObserveNativeCompletion();
+            if (Ledger.ObserveNativeCompletion())
+                EditorStateCache.ForceUpdate("native_compilation_terminated");
         }
 
         internal static OwnedCompilationReservation RestoreReservation(Func<string> read, Action<string> write, Action<string> interruptedBeforeDispatch)

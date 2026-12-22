@@ -77,6 +77,12 @@ class EditorStateCompileSummary(BaseModel):
     session_id: str | None = None
     generation: int | None = None
     outcome: Literal["success", "failed", "unknown"] = "unknown"
+    state: str | None = None
+    reason: str | None = None
+    assembly_count: int | None = None
+    collection_complete: bool | None = None
+    started_at_unix_ms: int | None = None
+    finished_at_unix_ms: int | None = None
     error_count: int = 0
     warning_count: int = 0
 
@@ -289,6 +295,13 @@ def _enrich_advice_and_staleness(
 
     compilation = state_v2.get("compilation") or {}
     tests = state_v2.get("tests") or {}
+    if (
+        isinstance(tests, dict)
+        and tests.get("is_running") is False
+        and tests.get("started_by") == "unknown"
+    ):
+        # Older packages emitted this placeholder even with no active test.
+        state_v2["tests"] = tests = {**tests, "started_by": None}
     assets = state_v2.get("assets") or {}
     refresh = (assets.get("refresh") or {}) if isinstance(assets, dict) else {}
 

@@ -816,7 +816,8 @@ namespace MCPForUnity.Editor.Services
                     Mode = testsMode,
                     CurrentJobId = string.IsNullOrEmpty(currentJobId) ? null : currentJobId,
                     StartedUnixMs = TestRunStatus.StartedUnixMs,
-                    StartedBy = "unknown",
+                    // Only TestRunnerService marks this execution active, including reload resume.
+                    StartedBy = testsRunning ? "mcp" : null,
                     LastRun = TestRunStatus.FinishedUnixMs.HasValue
                         ? new EditorStateLastRun
                         {

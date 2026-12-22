@@ -92,6 +92,22 @@ the next inspection action. `compilation_failed`, `reload_in_progress`, and
 `transport_disconnected` describe distinct evidence. A stale heartbeat alone
 cannot establish a modal dialog, Safe Mode, an exited process or a frozen Editor.
 
+A fresh, idle Editor can still lack a source observation for the current domain.
+`reload_requires_observation` identifies this case after a reload.
+`source_observation_required` covers a missing observation or one invalidated
+by a compilation start. Follow `next_action` and wait for existing work when
+the Editor is blocked. With a known `compile_id`, use `get_compile_job`
+with that same ID and `observe_source=true` when advised. Repeating an ordinary
+poll does not collect this evidence. A fresh observation cannot prove that an
+interrupted command completed. Preserve its original outcome and avoid replay.
+
+The native `compilation.latest_job` summary includes state, reason, timing,
+assembly count and collection status when available. A pass with no assembly
+events, incomplete events, missing persistence and a job still running are
+different cases. The outcome remains `unknown` when completion cannot be
+established. Older packages may lack these fields. An idle test runner has no
+initiator and reports `tests.started_by=null`.
+
 The current adapter does not inspect Editor.log or local process tables: routing
 does not provide a verified PID/start-time binding. It reports that gap explicitly.
 The classifier supports independently verified local process observations, but a

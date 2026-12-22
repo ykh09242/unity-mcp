@@ -305,7 +305,9 @@ namespace MCPForUnityTests.Editor.Services
                     Assert.AreEqual(0, (int)lastRun["counts"]["skipped"]);
 
                     TestRunStatus.MarkStarted(TestMode.EditMode);
+                    Assert.AreEqual("mcp", (string)EditorStateCache.GetSnapshot()["tests"]["started_by"]);
                     TestRunStatus.MarkFinished();
+                    Assert.IsNull((string)EditorStateCache.GetSnapshot()["tests"]["started_by"]);
                     lastRun = EditorStateCache.GetSnapshot()["tests"]["last_run"];
                     Assert.AreEqual("unknown", (string)lastRun["result"]);
                     Assert.AreEqual(JTokenType.Null, lastRun["counts"].Type, "Unobserved results must not borrow a previous run's counts.");

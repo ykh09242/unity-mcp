@@ -11,6 +11,48 @@ from tests.test_compile_job_contracts import native_job
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("latest", ["reload_requires_observation", "compilation_started", None])
+async def test_ready_refresh_projects_latest_same_session_source_without_repeating_work(
+    monkeypatch, latest
+):
+    calls = []
+    source = {
+        "schema": "unity-mcp/source_freshness@1",
+        "session_id": "b" * 32,
+        "status": "incomplete",
+        "reason": "compilation_started",
+    }
+
+    async def send(_sender, instance, command, params, **options):
+        calls.append(command)
+        job = native_job(params["compile_id"], "success")
+        if command == "refresh_unity":
+            return {"success": True, "data": {"compilation": job, "source_freshness": source}}
+        result = {"success": True, "data": job}
+        if latest:
+            result["source_freshness"] = {**source, "reason": latest}
+        return result
+
+    monkeypatch.setattr(refresh, "_in_pytest", lambda: False)
+    monkeypatch.setattr(refresh, "get_unity_instance_from_context", AsyncMock(return_value="Main"))
+    monkeypatch.setattr(refresh.unity_transport, "send_with_unity_instance", send)
+    monkeypatch.setattr(
+        refresh.editor_state,
+        "get_editor_state_authoritative",
+        AsyncMock(return_value={"success": True, "data": {"advice": {"ready_for_tools": True}}}),
+    )
+    reply = await refresh.refresh_unity(None, compile="request")
+    assert reply.success and reply.data["readiness"]["ready"]
+    assert reply.data["source_freshness"]["reason"] == (latest or "compilation_started")
+    assert reply.data["follow_up"]["next_call"]["arguments"] == {
+        "compile_id": reply.data["compilation"]["compile_id"],
+        "observe_source": True,
+        "unity_instance": "Main",
+    }
+    assert calls == ["refresh_unity", "get_compile_job"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["success", "failed"])
 async def test_readiness_timeout_keeps_latest_finished_compile(monkeypatch, outcome):
     now = [0.0]
@@ -117,7 +159,7 @@ async def test_slow_compile_observation_is_cancelled_inside_the_total_budget(mon
             "data": {"compilation": native_job(params["compile_id"], "failed")},
         }
 
-    async def blocked(*args):
+    async def blocked(*args, **kwargs):
         reads.append(asyncio.current_task())
         try:
             await asyncio.Future()
@@ -164,7 +206,7 @@ async def test_external_cancellation_drains_compile_observation(monkeypatch):
             "data": {"compilation": native_job(params["compile_id"], "failed")},
         }
 
-    async def blocked(*args):
+    async def blocked(*args, **kwargs):
         entered.set()
         try:
             await asyncio.Future()

@@ -13,6 +13,47 @@ from services.tools import get_compile_job, refresh_unity
 from tests.test_compile_coordination_contract import COMPILE_ID, NATIVE_IDLE, native_evidence
 
 
+@pytest.mark.asyncio
+async def test_other_reservation_recovery_overrides_source_advice_and_refresh_refusal(monkeypatch):
+    native = dict(
+        NATIVE_IDLE,
+        phase="other_owned_reservation",
+        reason="recovery_required",
+        recovery_action="inspect_native_work_then_restart_editor",
+    )
+    for tool in (get_compile_job, refresh_unity):
+        monkeypatch.setattr(tool, "get_unity_instance_from_context", AsyncMock(return_value="Main"))
+    monkeypatch.setattr(
+        get_compile_job.unity_transport,
+        "send_job_observation",
+        AsyncMock(
+            return_value={
+                "success": True,
+                "data": native_evidence("success"),
+                "native_coordination": native,
+            }
+        ),
+    )
+    job = await get_compile_job.get_compile_job(None, COMPILE_ID)
+    assert job.follow_up == {"action": "inspect_native_recovery"}
+    refusal = {
+        "success": False,
+        "error": "recovery_required",
+        "data": {
+            "reason": "recovery_required",
+            "native_coordination": native,
+            "compile_requested": False,
+            "refresh_triggered": False,
+        },
+    }
+    send = AsyncMock(return_value=refusal)
+    monkeypatch.setattr(refresh_unity.unity_transport, "send_with_unity_instance", send)
+    rejected = await refresh_unity.refresh_unity(None, compile="request")
+    assert rejected.data["follow_up"] == {"action": "inspect_native_recovery"}
+    assert rejected.data["compilation"]["reason"] == "not_dispatched"
+    send.assert_awaited_once()
+
+
 def recovery(mode="restart_required"):
     return {
         "source": "compile",

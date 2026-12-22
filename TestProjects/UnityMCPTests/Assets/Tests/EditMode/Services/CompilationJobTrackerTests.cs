@@ -121,6 +121,31 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void SummarySeparatesAbsentInterruptedEmptyAndCompletedCycles()
+        {
+            var ledger = Ledger();
+            Assert.AreEqual("no_compilation_observed", (string)ledger.Summary()["reason"]);
+            var context = new object();
+            ledger.Started(context);
+            Assert.AreEqual("compilation_in_progress", (string)ledger.Summary()["reason"]);
+            var interrupted = Ledger(_saved).Summary();
+            Assert.AreEqual("result_unavailable", (string)interrupted["reason"]);
+            Assert.AreEqual("unavailable", (string)interrupted["state"]);
+            ledger.Finished(context);
+            var empty = Ledger(_saved).Summary();
+            Assert.AreEqual("finished", (string)empty["state"]);
+            Assert.AreEqual("unknown", (string)empty["outcome"]);
+            Assert.AreEqual("no_assembly_compilation", (string)empty["reason"]);
+            Assert.IsTrue((bool)empty["collection_complete"]);
+            Assert.AreEqual(0, (int)empty["assembly_count"]);
+            Assert.LessOrEqual((long)empty["started_at_unix_ms"], (long)empty["finished_at_unix_ms"]);
+            Cycle(ledger, new object(), false);
+            Assert.AreEqual("success", (string)ledger.Summary()["outcome"]);
+            Cycle(ledger, new object(), true);
+            Assert.AreEqual("failed", (string)Ledger(_saved).Summary()["outcome"]);
+        }
+
+        [Test]
         public void LastSuccessfulCompilationSurvivesNoOpCyclesAndReload()
         {
             var ledger = Ledger();

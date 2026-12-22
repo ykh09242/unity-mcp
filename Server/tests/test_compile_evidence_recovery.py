@@ -83,6 +83,32 @@ async def test_native_read_failures_do_not_masquerade_as_unsupported(monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("complete", [True, False])
+async def test_empty_compile_cycle_offers_observation_only_with_complete_evidence(
+    monkeypatch, complete
+):
+    from tests.test_compile_job_contracts import native_job
+
+    value = native_job(COMPILE_ID, "unknown")
+    value.update(assembly_count=0, collection_complete=complete, reason="no_assembly_compilation")
+    source = {
+        "schema": "unity-mcp/source_freshness@1",
+        "status": "incomplete",
+        "reason": "compilation_started",
+    }
+    send = AsyncMock(return_value={"success": True, "data": value, "source_freshness": source})
+    monkeypatch.setattr(status.unity_transport, "send_job_observation", send)
+    monkeypatch.setattr(status, "get_unity_instance_from_context", AsyncMock(return_value=INSTANCE))
+    result = await status.get_compile_job(None, COMPILE_ID)
+    assert result.data["outcome"] == "unknown"
+    assert ("next_call" in result.follow_up) is complete
+    if complete:
+        assert result.follow_up["next_call"]["arguments"]["observe_source"] is True
+        observed = await status.get_compile_job(None, COMPILE_ID, observe_source=True)
+        assert "next_call" not in observed.follow_up
+
+
+@pytest.mark.asyncio
 async def test_lost_compile_result_can_observe_source_once_without_restarting_job(monkeypatch):
     value = status.unknown_compile_job(COMPILE_ID, "result_unavailable")
     send = AsyncMock(

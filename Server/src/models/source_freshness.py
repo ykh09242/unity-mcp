@@ -9,6 +9,9 @@ from models.evidence_diagnostics import EvidenceDiagnostics
 
 _SOURCE_BYTE_LIMIT: Final = 256 * 1024 * 1024
 _LEGACY_READ_BUFFER_SIZE: Final = 65_536
+SOURCE_OBSERVATION_REQUIRED: Final = frozenset(
+    {"reload_requires_observation", "compilation_started", "no_source_observation"}
+)
 
 
 class Coverage(BaseModel):

@@ -519,6 +519,7 @@ async def refresh_unity(
     compilation = unknown_compile_job(compile_id, "tracking_unsupported") if compile_id else None
     compilation_observed_at = None
     compilation_observation_error = None
+    observed_source = None
     readiness = None
     resulting_state = None
     native_coordination = None
@@ -560,11 +561,21 @@ async def refresh_unity(
             reconcile_compile_history(compilation)
             data["last_successful_compilation"] = compilation["last_successful_compilation"]
             data["compilation"] = compilation
+            if observed_source is not None:
+                data["source_freshness"] = observed_source.model_dump(by_alias=True)
+            native = data.get("native_coordination")
+            requires_recovery = (
+                data.get("reason") == "recovery_required"
+                or (
+                    isinstance(native, dict)
+                    and "recovery_required" in (native.get("phase"), native.get("reason"))
+                )
+                or "recovery_required" in ((readiness or {}).get("blocking_reasons") or [])
+            )
             data["follow_up"] = compile_follow_up(
                 compilation,
                 unity_instance or dirty_instance,
-                recovery_required="recovery_required"
-                in ((readiness or {}).get("blocking_reasons") or []),
+                recovery_required=requires_recovery,
                 source=parse_freshness(data["source_freshness"])
                 if data.get("source_freshness") is not None
                 else None,
@@ -651,7 +662,12 @@ async def refresh_unity(
     if not response_dict.get("success", True):
         err = (response_dict.get("error") or response_dict.get("message") or "").lower()
         outcome = response_dict.get("data")
-        if _refused(response_dict):
+        if _refused(response_dict) or (
+            isinstance(outcome, dict)
+            and outcome.get("reason") in ("native_job_active", "recovery_required")
+            and outcome.get("compile_requested") is False
+            and outcome.get("refresh_triggered") is False
+        ):
             if compile_id and compilation["reason"] == "tracking_unsupported":
                 compilation = unknown_compile_job(compile_id, "not_dispatched")
             return with_compilation(response_dict)
@@ -684,7 +700,10 @@ async def refresh_unity(
     last_compile_poll = None
 
     async def read_observed_compile():
-        observed = await read_compile_job(target[0] if target else unity_instance, compile_id)
+        evidence = {}
+        observed = await read_compile_job(
+            target[0] if target else unity_instance, compile_id, evidence=evidence
+        )
         if (
             target
             and compilation["session_id"]
@@ -698,12 +717,15 @@ async def refresh_unity(
             and observed["session_id"] is None
         ):
             raise _ObservationUnavailable(observed["reason"])
-        return observed
+        source = evidence.get("source_freshness")
+        if source is not None and source.session_id and source.session_id != observed["session_id"]:
+            source = None
+        return observed, source
 
     async def observe_refresh(state):
         nonlocal compilation, compilation_observed_at, compilation_observation_error
         nonlocal readiness, resulting_state, compile_polled, last_compile_poll
-        nonlocal native_coordination
+        nonlocal native_coordination, observed_source
         advice = state.get("advice") if isinstance(state, dict) else None
         observed_ready = isinstance(advice, dict) and advice.get("ready_for_tools") is True
         if isinstance(advice, dict):
@@ -744,11 +766,12 @@ async def refresh_unity(
         # Also retain this marker if the outer readiness budget cancels the read.
         compilation_observation_error = "observation_unavailable"
         try:
-            observed = await compile_observations.fetch(
+            observed, source = await compile_observations.fetch(
                 read_observed_compile(), timeout=min(1.0, remaining)
             )
             reconcile_compile_history(observed, compilation)
             compilation = observed
+            observed_source = source
             compilation_observed_at = time.monotonic()
             compilation_observation_error = None
             compile_polled = True

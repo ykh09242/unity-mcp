@@ -53,8 +53,64 @@ def test_new_compilation_supersedes_cached_failure_advice():
     source = observation()
     source.state["compilation"]["is_compiling"] = True
     result = classify_source_recovery(source)
-    assert result.reason == "unknown"
+    assert result.reason == "compilation_in_progress"
+    assert result.certainty == "observed"
     assert result.next_action == "wait_and_observe_existing_work"
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("reload_requires_observation", "reload_requires_observation"),
+        ("no_source_observation", "source_observation_required"),
+        ("compilation_started", "source_observation_required"),
+    ],
+)
+def test_fresh_idle_invalidation_explains_observation_without_inventing_a_job(reason, expected):
+    source = observation()
+    state = source.state
+    state["source_freshness"] = {
+        "schema": "unity-mcp/source_freshness@1",
+        "status": "incomplete",
+        "project_id": "c" * 64,
+        "session_id": "b" * 32,
+        "reason": reason,
+    }
+    state["source_observation_age_ms"] = None
+    state["advice"] = {"ready_for_tools": True}
+    result = classify_source_recovery(source)
+    assert result.reason == expected and result.certainty == "observed"
+    assert result.next_action == "observe_source_freshness"
+    assert result.source_token is None and result.compile_id is None
+    assert result.evidence[-1].fact == reason
+    assert result.evidence[-1].observed_at_unix_ms == state["observed_at_unix_ms"]
+    state["advice"]["ready_for_tools"] = False
+    assert classify_source_recovery(source).next_action == "observe_existing_jobs"
+    state["source_freshness"]["observation_in_progress"] = True
+    assert classify_source_recovery(source).reason == "source_observation_in_progress"
+    state["compilation"]["latest_job"] = {"session_id": "d" * 32}
+    assert classify_source_recovery(source).next_action == "select_exact_instance"
+    state["staleness"]["is_stale"] = True
+    assert classify_source_recovery(source).reason == "unknown"
+
+
+def test_native_recovery_precedes_cached_source_and_observation_hints():
+    source = observation()
+    source.state["native_coordination"] = {"blocked": True, "reason": "recovery_required"}
+    advice = classify_source_recovery(source)
+    assert advice.reason == "native_recovery_required"
+    assert advice.next_action == "inspect_native_recovery"
+
+
+def test_current_requires_a_recent_complete_sample():
+    from tests.test_source_freshness_contracts import current
+
+    source = observation()
+    source.state["source_freshness"] = current()
+    result = classify_source_recovery(source)
+    assert result.reason == "observed_current" and result.next_action == "none"
+    source.state["source_observation_age_ms"] = 90000
+    assert classify_source_recovery(source).reason == "unknown"
 
 
 def test_source_age_is_already_recomputed_at_the_server_observation():
