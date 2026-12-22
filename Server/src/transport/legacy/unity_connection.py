@@ -1460,7 +1460,10 @@ class UnityConnection:
                     if not isinstance(e, (OSError, ConnectionError)) and not protocol_error:
                         raise
                     self.disconnect()
-                    if command_sent:
+                    # Losing a continuation header does not undo a previous
+                    # body write. Return to the same invocation's reconnect
+                    # loop, preserving queued proof until another body starts.
+                    if command_sent or (_resume is not None and _resume.dispatched):
                         if (
                             _resume is not None
                             and not _resume.cancelled.is_set()

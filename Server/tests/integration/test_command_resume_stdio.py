@@ -6,6 +6,7 @@ import json
 import secrets
 import socket
 import struct
+import sys
 import threading
 import time
 from unittest.mock import AsyncMock
@@ -130,6 +131,15 @@ def resume_peer(
                         "resume_generation": "f" * 32 if mode == "cold" and attempt else EDITOR,
                     },
                 )
+                if mode == "reset_header" and attempt:
+                    # Issue an actual TCP reset after authentication, before any
+                    # byte of the next request. Nothing can confirm the first write.
+                    assert started.wait(watchdog_timeout(5))
+                    linger = struct.pack("HH" if sys.platform == "win32" else "ii", 1, 0)
+                    peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+                    peer.close()
+                    canceled.set()
+                    return
                 try:
                     command = read_frame(peer)
                     prelude = None
@@ -703,13 +713,81 @@ async def test_malformed_tcp_resume_proof_is_unknown_and_retires_connection(monk
             connection.disconnect()
 
 
+def cut_reply(peer, command, attempt, _prelude):
+    if not attempt:
+        assert command["resume"]["action"] == "new"
+        peer.sendall(struct.pack(">Q", 1024) + b'{"command_resume":')
+        peer.shutdown(socket.SHUT_WR)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_partial_reply_then_reset_during_resume_header_keeps_original_uncertainty(
+    monkeypatch, asynchronous
+):
+    import select
+
+    with resume_peer("reset_header", progress_callback=cut_reply) as (
+        port,
+        commands,
+        started,
+        closed,
+    ):
+        connection = configure(monkeypatch, port)
+        select_connection = uc.get_unity_connection
+
+        class HeaderBarrier:
+            def __init__(self, peer):
+                self.peer = peer
+
+            def __getattr__(self, name):
+                return getattr(self.peer, name)
+
+            def sendall(self, payload):
+                assert len(payload) == 8
+                started.set()
+                assert closed.wait(watchdog_timeout(5))
+                assert select.select([self.peer], [], [], watchdog_timeout(5))[0]
+                self.peer.sendall(payload)
+
+        def reconnect(instance):
+            if closed.is_set():
+                raise ConnectionError("The Editor has not come back")
+            conn = select_connection(instance)
+            if commands and not isinstance(conn.sock, HeaderBarrier):
+                conn.sock = HeaderBarrier(conn.sock)
+            return conn
+
+        monkeypatch.setattr(uc, "get_unity_connection", reconnect)
+        monkeypatch.setattr(config, "max_retries", 0)
+        monkeypatch.setattr(config, "command_total_timeout", 1.5)
+        try:
+            with prepared_receipt("deadbeef") as receipt:
+                send = (
+                    uc.async_send_command_with_retry if asynchronous else uc.send_command_with_retry
+                )
+                value = send("manage_scene", {"action": "save"}, instance_id=connection.instance_id)
+                if asynchronous:
+                    value = await value
+                value = value.model_dump() if hasattr(value, "model_dump") else value
+                assert started.is_set() and closed.is_set()
+                assert value["data"]["reason"] == "outcome_unknown"
+                assert value["hint"] == "inspect_state_before_retry"
+                assert len(commands) == 1
+                if asynchronous:
+                    assert receipt.native_unknown
+        finally:
+            connection.disconnect()
+
+
+@pytest.mark.parametrize("cut", [None, cut_reply])
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["completed", "cold"])
 @pytest.mark.parametrize("asynchronous", [False, True])
 async def test_receipt_enabled_tcp_reconnect_keeps_original_invocation(
-    monkeypatch, mode, asynchronous
+    monkeypatch, mode, asynchronous, cut
 ):
-    with resume_peer(mode) as (port, commands, _, _):
+    with resume_peer(mode, progress_callback=cut) as (port, commands, _, _):
         connection = configure(monkeypatch, port)
         try:
             with prepared_receipt("deadbeef"):
