@@ -955,6 +955,9 @@ class UnityInstanceMiddleware(Middleware):
                 version_selector=component_version(ctx),
             )
             if isinstance(receipt, ToolResult):
+                # A replay bypasses live selection. Only the server-validated
+                # project may own its retained bytes, even after disconnect.
+                await ctx.set_state("unity_instance", options.project_hash, serializable=False)
                 return receipt
             context = context.copy(
                 message=context.message.model_copy(update={"arguments": receipt.identity.arguments})

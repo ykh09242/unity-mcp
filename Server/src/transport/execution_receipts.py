@@ -1009,8 +1009,12 @@ class ExecutionReceipts:
             "native_postcondition": "unverified",
             "agent_final": "unobserved",
         }
+        result = await response_work(
+            lambda: ToolResult(content=[], structured_content=data),
+            large=include_result and needs_response_worker(data),
+        )
         await authority.check()
-        return ToolResult(content=[], structured_content=data)
+        return result
 
 
 def install_execution_receipts(server, root: Path | None, *, private_root: bool = False):
@@ -1035,7 +1039,7 @@ def install_execution_receipts(server, root: Path | None, *, private_root: bool 
         """
         if execution_options(ctx) is not None:
             raise ReceiptInvalid("receipt_control_cannot_create_receipt")
-        return await runtime.control(
+        result = await runtime.control(
             action=action,
             store_id=store_id,
             project_hash=project_hash,
@@ -1044,6 +1048,9 @@ def install_execution_receipts(server, root: Path | None, *, private_root: bool 
             include_result=include_result,
             ctx=ctx,
         )
+        if action == "get" and include_result:
+            await ctx.set_state("unity_instance", project_hash, serializable=False)
+        return result
 
     tool = FunctionTool.from_function(
         get_execution_receipt, annotations=ToolAnnotations(readOnlyHint=True)
@@ -1163,20 +1170,17 @@ async def execute_receipted_rest(
 
             forwarded = Request(request.scope, receive=receive)
             response = await forward(forwarded)
-            value = await _adopt(
-                asyncio.create_task(
-                    response_work(
-                        lambda: json.loads(response.body), large=len(response.body) >= 65536
-                    )
+
+            def as_result():
+                value = json.loads(response.body)
+                return ToolResult(
+                    content=[],
+                    structured_content={"http_status": response.status_code, "body": value},
+                    is_error=response.status_code >= 400 or value.get("success") is False,
                 )
-            )
-            return ToolResult(
-                content=[],
-                structured_content={
-                    "http_status": response.status_code,
-                    "body": value,
-                },
-                is_error=response.status_code >= 400 or value.get("success") is False,
+
+            return await _adopt(
+                asyncio.create_task(response_work(as_result, large=len(response.body) >= 65536))
             )
 
         try:

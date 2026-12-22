@@ -132,7 +132,7 @@ def response_summary(
         ):
             structured = structured["result"]
         # Only preserve bounded top-level outcome evidence; business data stays in the handle.
-        for key in ("success", "status", "code", "error", "receipt_id"):
+        for key in ("success", "status", "code", "error", "receipt_id", "result_available"):
             value = structured.get(key)
             if type(value) in (str, bool, int) and response_size(value, max_bytes=2048) is not None:
                 summary[key] = value

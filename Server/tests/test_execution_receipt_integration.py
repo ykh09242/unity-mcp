@@ -114,6 +114,17 @@ async def sdk_wire(
         )
 
     middleware = UnityInstanceMiddleware()
+    from services.tools.read_response import read_response
+
+    server.tool(name="read_response")(read_response)
+
+    @server.tool(name="execute_code")
+    async def code(action: str, code: str) -> ToolResult:
+        assert action == "execute" and code == "return 1;"
+        counts["body"] += 1
+        return ToolResult(
+            content=[], structured_content={"success": True, "data": {"result": "x" * 68000}}
+        )
 
     @server.tool(name="receipt_array")
     async def receipt_array() -> ToolResult:
@@ -267,10 +278,73 @@ async def test_search_receipt_binds_the_submitted_form(tmp_path, monkeypatch, pr
 
 
 @pytest.mark.asyncio
+async def test_compact_receipt_replay_and_lookup_bind_verified_project(tmp_path, monkeypatch):
+    import json
+
+    async with sdk_wire(tmp_path, monkeypatch) as (runtime, counts, call):
+        params = {
+            "name": "execute_code",
+            "arguments": {"action": "execute", "code": "return 1;"},
+            "_meta": {META_KEY: options(runtime)},
+        }
+        first = (await call("tools/call", params, "initial"))["result"]
+        receipt_id = first["_meta"][META_KEY]["receipt_id"]
+        lookup = {
+            "name": "get_execution_receipt",
+            "arguments": {
+                "action": "get",
+                "store_id": runtime.store.store_id,
+                "project_hash": PROJECT,
+                "receipt_id": receipt_id,
+                "include_result": True,
+            },
+        }
+        for name, request in [("duplicate", params), ("lookup", lookup)]:
+            wire = (await call("tools/call", request, name))["result"]
+            assert len(json.dumps(wire)) < 56 * 1024
+            summary = wire["structuredContent"]
+            read = summary["next_call"]
+            assert read["arguments"]["unity_instance"] == PROJECT
+            if name == "lookup":
+                assert summary["receipt_id"] == receipt_id and summary["result_available"] is True
+
+            async def page(selector, offset, read=read, name=name):
+                args = {**read["arguments"], "unity_instance": selector, "offset": offset}
+                raw = await call(
+                    "tools/call",
+                    {"name": "read_response", "arguments": args},
+                    name + selector + str(offset),
+                )
+                return raw["result"]["structuredContent"]
+
+            assert (await page("eeeeeeeeeeeeeeee", 0))["success"] is False
+            pieces = []
+            offset = 0
+            while offset is not None:
+                data = (await page(PROJECT, offset))["data"]
+                pieces.append(data["text"])
+                offset = data["next_offset"]
+            captured = json.loads("".join(pieces))["structuredContent"]
+            if name == "lookup":
+                captured = captured["result"]["structuredContent"]
+            assert captured["data"]["result"] == "x" * 68000
+        assert counts["body"] == 1
+
+
+@pytest.mark.asyncio
 async def test_large_delivery_and_replay_are_measured_off_loop(tmp_path, monkeypatch):
     import threading
     import transport.execution_receipts as receipts
 
+    builds = []
+    init = receipts.ToolResult.__init__
+
+    def record_build(self, *args, **kwargs):
+        if "evidence" in (kwargs.get("structured_content") or {}):
+            builds.append(threading.get_ident())
+        init(self, *args, **kwargs)
+
+    monkeypatch.setattr(receipts.ToolResult, "__init__", record_build)
     original = receipts._delivery_parts
     loop_thread = threading.get_ident()
     measured = []
@@ -324,6 +398,7 @@ async def test_large_delivery_and_replay_are_measured_off_loop(tmp_path, monkeyp
         assert counts["body"] == 1
         assert len(measured) == 3 and loop_thread not in measured
         assert len(converted) >= 3 and loop_thread not in converted
+    assert builds and loop_thread not in builds
 
 
 @pytest.mark.asyncio
@@ -1431,6 +1506,18 @@ async def test_rest_disconnect_after_observation_preserves_replay(tmp_path, monk
         return result
 
     monkeypatch.setattr(module, "response_work", hold)
+    import threading
+
+    constructors = []
+    loop_owner = threading.get_ident()
+    original_init = module.ToolResult.__init__
+
+    def observe_build(self, *args, **kwargs):
+        if "http_status" in (kwargs.get("structured_content") or {}):
+            constructors.append(threading.get_ident())
+        original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(module.ToolResult, "__init__", observe_build)
 
     def run():
         return execute_receipted_rest(runtime, request(), body, "/api/command", forward)
@@ -1446,6 +1533,7 @@ async def test_rest_disconnect_after_observation_preserves_replay(tmp_path, monk
             await task
         result = await run()
         assert result.status_code == 200 and b"retained" in result.body
+        assert constructors and loop_owner not in constructors
         assert calls == 1
     finally:
         release.set()

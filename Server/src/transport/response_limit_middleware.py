@@ -156,6 +156,8 @@ def _compact_execution(request) -> bool:
         return False
     if name == "execute_code":
         return arguments.get("response_mode") != "inline"
+    if name == "get_execution_receipt":
+        return arguments.get("action") == "get" and arguments.get("include_result") is True
     if name != "batch_execute" or arguments.get("validate_only") is True:
         return False
     commands = arguments.get("commands")
