@@ -152,6 +152,29 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public async Task StdioCancellationPublishesBeforeHandlerCallbackSettlement()
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = typeof(StdioBridgeHost).GetNestedType("CommandCancellation", BindingFlags.NonPublic);
+            var request = Activator.CreateInstance(type, flags, null, new object[] { CancellationToken.None, 30000 }, null);
+            var marker = type.GetField("Requested", flags);
+            var token = (CancellationToken)type.GetProperty("Token", flags).GetValue(request);
+            using var release = new ManualResetEventSlim();
+            using var registration = token.Register(() => release.Wait(5000));
+            try
+            {
+                Assert.IsFalse((bool)marker.GetValue(request));
+                type.GetMethod("RequestCancellation", flags).Invoke(request, null);
+                Assert.IsTrue((bool)marker.GetValue(request));
+            }
+            finally
+            {
+                release.Set();
+                await (Task)type.GetMethod("CompleteAsync", flags).Invoke(request, null);
+            }
+        }
+
+        [Test]
         public void WebSocketExpiredAtAdmission_MarksDeadlineWithoutBlockingOnCallbacks()
         {
             var owner = new ConnectionCommandWork(CancellationToken.None, 1);

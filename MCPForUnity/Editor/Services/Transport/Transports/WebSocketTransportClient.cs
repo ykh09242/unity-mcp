@@ -1790,6 +1790,9 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
 
             public bool DeadlineElapsed() => TimeoutClock != null && TimeoutClock.Elapsed.TotalMilliseconds >= deadlineAtMilliseconds;
 
+            public bool DeliveryStopped() =>
+                RequestCancellation.IsCancellationRequested || Admission?.Token.IsCancellationRequested == true || DeadlineElapsed();
+
             private CancellationTokenSource delivery;
             private bool deadlineExpired;
             private readonly object cancellationGate = new object();
@@ -1953,11 +1956,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 }
                 // Recheck after serialization and each writer wait. The admission
                 // timer may itself still be waiting for a worker thread.
-                bool DeliveryStopped() =>
-                    request.RequestCancellation.IsCancellationRequested
-                    || request.Admission?.Token.IsCancellationRequested == true
-                    || request.DeadlineElapsed();
-                Func<bool> expired = interrupted ? null : DeliveryStopped;
+                Func<bool> expired = interrupted ? null : request.DeliveryStopped;
                 await SendOwnedCommandResultCoreAsync(request.Id, response, token, delivery, deliveryTiming, (buffer, type, sendToken) =>
                         SendOwnedFrameAsync(buffer, type, token, sendToken, expired)
                     )
@@ -2076,6 +2075,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             && ReferenceEquals(_commandWork, request.Owner)
             && string.Equals(_sessionId, request.SessionId, StringComparison.Ordinal)
             && !request.Deadline.IsCancellationRequested
+            && !request.DeliveryStopped()
             && !request.Progress.IsClosed
             && (request.Response == null || !request.Response.IsCompleted);
 
@@ -2150,6 +2150,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 using var write = CancellationTokenSource.CreateLinkedTokenSource(request.Deadline.Token);
                 write.CancelAfter(TimeSpan.FromMilliseconds(200));
                 write.Token.ThrowIfCancellationRequested();
+                if (request.DeliveryStopped())
+                    return false;
                 try
                 {
                     await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, write.Token).ConfigureAwait(false);

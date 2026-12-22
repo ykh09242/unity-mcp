@@ -146,6 +146,22 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public async Task StdioWriter_ElapsedProgressNeverStartsOrPoisonsTheNextFrame()
+        {
+            using var stream = new System.IO.MemoryStream();
+            using var original = new CancellationTokenSource();
+            int aborts = 0;
+            var writer = new StdioFrameWriter(stream, () => aborts++, CancellationToken.None);
+            var payload = WriterProgressPayload(1);
+            Assert.IsFalse(await writer.TryWriteProgressAsync(payload, original.Token, () => true));
+            Assert.IsFalse(original.IsCancellationRequested);
+            Assert.AreEqual(0, stream.Length);
+            Assert.IsTrue(await writer.TryWriteProgressAsync(payload, original.Token, () => false));
+            CollectionAssert.AreEqual(FrameBytes(payload), stream.ToArray());
+            Assert.AreEqual(0, aborts);
+        }
+
+        [Test]
         public async Task StdioWriter_HeaderGatedProgressAndFinalCannotInterleave()
         {
             using var stream = new ProgressHeaderGateStream(false);

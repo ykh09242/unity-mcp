@@ -1645,6 +1645,9 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             }
         }
 
+        private static bool DeadlineElapsed(QueuedCommand command) =>
+            command.DeadlineAtMs > 0 && RemainingUntilMs(command.DeadlineAtMs, _uptime.ElapsedMilliseconds) == 0;
+
         private static bool IsCurrentStdioProgress(
             TcpClient client,
             StdioBridgeAuthentication launch,
@@ -1662,6 +1665,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     && ReferenceEquals(command.Owner, client)
                     && ReferenceEquals(command.Session, session)
                     && !command.OwnerCancellation.IsCancellationRequested
+                    && !command.AdmissionCancellation.IsCancellationRequested
+                    && !DeadlineElapsed(command)
                     && !command.Tcs.Task.IsCompleted
                     && !command.Progress.IsClosed;
         }
@@ -1677,6 +1682,11 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             CancellationToken stop
         )
         {
+            bool Stopped() =>
+                DeadlineElapsed(command)
+                || command.OwnerCancellation.IsCancellationRequested
+                || command.AdmissionCancellation.IsCancellationRequested
+                || command.Progress.IsClosed;
             long lastSent = 0;
             int sent = 0;
             try
@@ -1717,7 +1727,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     Buffer.BlockCopy(json, 0, frame, 4, json.Length);
                     // A started write joins normally; stop only cancels buffer waits.
                     // Its actual I/O remains bounded by the ORIGINAL command token.
-                    if (!await writer.TryWriteProgressAsync(frame, deadline).ConfigureAwait(false))
+                    if (!await writer.TryWriteProgressAsync(frame, deadline, Stopped).ConfigureAwait(false))
                         return;
                     sent++;
                     lastSent = _uptime.ElapsedMilliseconds;
@@ -2136,6 +2146,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             private bool finished;
 
             internal CancellationToken Token => source.Token;
+            internal volatile bool Requested;
 
             internal CommandCancellation(CancellationToken owner, int remainingMs)
             {
@@ -2154,6 +2165,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 {
                     if (finished || cancellation != null)
                         return;
+                    // Publish cancellation before scheduling arbitrary user callbacks.
+                    Requested = true;
                     cancellation = Task.Run(() => source.Cancel());
                 }
             }
@@ -2193,7 +2206,12 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 int remainingMs =
                     queuedCommand.DeadlineAtMs == 0 ? commandTimeoutMs : RemainingUntilMs(queuedCommand.DeadlineAtMs, _uptime.ElapsedMilliseconds);
                 var cancellation = new CommandCancellation(queuedCommand.OwnerCancellation, remainingMs);
-                queuedCommand.ResumeCommand?.ResumeTicket?.Owner.BindCancellation(queuedCommand.ResumeCommand.ResumeTicket, cancellation.RequestCancellation);
+                var progress = queuedCommand.Progress;
+                queuedCommand.ResumeCommand?.ResumeTicket?.Owner.BindCancellation(queuedCommand.ResumeCommand.ResumeTicket, () =>
+                {
+                    cancellation.RequestCancellation();
+                    progress?.Close();
+                });
                 try
                 {
                     queuedCommand.OwnerCancellation.ThrowIfCancellationRequested();
@@ -2214,7 +2232,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                         queuedCommand.AdmissionCancellation,
                         queuedCommand.OwnerCancellation,
                         cancellation.CompleteAsync,
-                        () => queuedCommand.DeadlineAtMs > 0 && RemainingUntilMs(queuedCommand.DeadlineAtMs, _uptime.ElapsedMilliseconds) == 0
+                        () => cancellation.Requested || DeadlineElapsed(queuedCommand)
                     );
                     command = null;
                     // Dispatch above runs on the Editor thread. Below, only frozen responses,

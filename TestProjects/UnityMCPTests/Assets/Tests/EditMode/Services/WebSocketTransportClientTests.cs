@@ -2334,6 +2334,36 @@ namespace MCPForUnityTests.Editor.Services
                 Assert.AreEqual(1, firstCalls);
                 Assert.AreEqual(1, secondCalls);
                 Assert.AreEqual(0, queuedCalls, "Progress does not split the admitted batch or release its FIFO owner.");
+                // The timer has not run, but the elapsed clock can already rule
+                // out another optional frame. Restore the clock for the FIFO control.
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                var work = (ConnectionCommandWork)GetField(client, "_commandWork");
+                var callbacks = (Dictionary<string, Func<Task>>)typeof(ConnectionCommandWork).GetField("_cancellations", flags).GetValue(work);
+                var request = callbacks[id].Target;
+                var field = request.GetType().GetField("deadlineAtMilliseconds", flags);
+                var saved = field.GetValue(request);
+                var owner = ((CancellationTokenSource)GetField(client, "_connectionCts")).Token;
+                var isCurrent = client.GetType().GetMethod("IsCurrentProgressOwner", flags);
+                Assert.IsTrue((bool)isCurrent.Invoke(client, new object[] { request, owner }));
+                try
+                {
+                    field.SetValue(request, 0d);
+                    Assert.IsFalse((bool)isCurrent.Invoke(client, new object[] { request, owner }));
+                    var optional =
+                        (Task<bool>)
+                            client
+                                .GetType()
+                                .GetMethod("TrySendCommandProgressAsync", flags)
+                                .Invoke(
+                                    client,
+                                    new object[] { request, new CommandProgressUpdate(1, 2, CommandProgressStage.BatchItems), owner, CancellationToken.None }
+                                );
+                    Assert.IsFalse(await optional);
+                }
+                finally
+                {
+                    field.SetValue(request, saved);
+                }
                 CollectionAssert.Contains(registration["capabilities"].Values<string>().ToArray(), "command_progress_v1");
                 gate.TrySetResult(new { done = true });
                 int lastCompleted = 1;

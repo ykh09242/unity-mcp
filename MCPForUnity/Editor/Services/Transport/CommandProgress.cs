@@ -163,7 +163,7 @@ namespace MCPForUnity.Editor.Services.Transport
                     _idle.TrySetResult(true);
         }
 
-        internal Task<bool> TryWriteProgressAsync(byte[] payload, CancellationToken originalDeadline)
+        internal Task<bool> TryWriteProgressAsync(byte[] payload, CancellationToken originalDeadline, Func<bool> stopped = null)
         {
             lock (_gate)
             {
@@ -185,13 +185,15 @@ namespace MCPForUnity.Editor.Services.Transport
                     return Task.FromResult(false);
                 AdmitOwner();
             }
-            return WriteOptionalAsync(payload, originalDeadline);
+            return WriteOptionalAsync(payload, originalDeadline, stopped);
         }
 
-        private async Task<bool> WriteOptionalAsync(byte[] payload, CancellationToken deadline)
+        private async Task<bool> WriteOptionalAsync(byte[] payload, CancellationToken deadline, Func<bool> stopped)
         {
             try
             {
+                if (stopped?.Invoke() == true)
+                    return false;
                 await WriteOwnedFrameAsync(payload, deadline).ConfigureAwait(false);
                 return true;
             }
