@@ -1333,7 +1333,9 @@ namespace MCPForUnity.Editor.Services
                         previous ??= RestoreResult(job);
                         if (previous != null || job.ReloadGeneration > 0)
                         {
-                            var rows = MergeResults(previous?.Results ?? Array.Empty<TestRunTestResult>(), resultPayload.Results, job);
+                            var priorRows = SnapshotForMerge(previous?.Results);
+                            var incomingRows = SnapshotForMerge(resultPayload.Results);
+                            var rows = MergeResults(priorRows, incomingRows, job);
                             int total = Math.Max(rows.Count, Math.Max(resultPayload.Total, previous?.Total ?? 0));
                             var (passed, failed, skipped, inconclusive) = CountOutcomes(rows);
                             int unrepresented = total - passed - failed - skipped - inconclusive;
@@ -1341,8 +1343,8 @@ namespace MCPForUnity.Editor.Services
                             {
                                 // Count only the portion of each summary that has no matching detail in its own callback.
                                 // Merged rows already account for replayed leaves, even when the replay changed outcomes.
-                                var priorCounts = previous == null ? default : CountOutcomes(previous.Results);
-                                var incomingCounts = CountOutcomes(resultPayload.Results);
+                                var priorCounts = CountOutcomes(priorRows);
+                                var incomingCounts = CountOutcomes(incomingRows);
                                 int progressFailure = failed == 0 && (job.FailuresSoFar?.Count > 0 || job.OmittedFailurePreviews > 0) ? 1 : 0;
                                 failed += TakeUnrepresented(
                                     Math.Max(progressFailure, (previous?.Failed ?? 0) - priorCounts.Failed),
@@ -1813,9 +1815,9 @@ namespace MCPForUnity.Editor.Services
                 return;
             try
             {
-                var previous = RestoreResult(job)?.Results ?? Array.Empty<TestRunTestResult>();
+                var previous = SnapshotForMerge(RestoreResult(job)?.Results);
                 var captured = TestRunResult.Create(null, leaves, identityGeneration: job.ReloadGeneration).Results;
-                var rows = MergeResults(previous, captured, job);
+                var rows = MergeResults(previous, SnapshotForMerge(captured), job);
                 var (passed, failed, skipped, inconclusive) = CountOutcomes(rows);
                 var summary = new TestRunSummary(rows.Count, passed, failed, skipped, rows.Sum(r => r.DurationSeconds), "Partial", inconclusive);
                 var partial = new TestRunResult(summary, rows);
@@ -1830,6 +1832,18 @@ namespace MCPForUnity.Editor.Services
             {
                 job.ResultAvailability = "partial_checkpoint_unavailable";
             }
+        }
+
+        // StoredResults opens and verifies shards on each enumeration. Reuse the
+        // same rows for alias matching, outcome precedence and summary counts.
+        // Keep this snapshot local to the merge. History and pages stay lazy.
+        private static IReadOnlyList<TestRunTestResult> SnapshotForMerge(IReadOnlyList<TestRunTestResult> rows)
+        {
+            if (rows == null)
+                return Array.Empty<TestRunTestResult>();
+            if (rows is TestRunTestResult[] || rows is List<TestRunTestResult>)
+                return rows;
+            return rows.ToArray();
         }
 
         private static (int Passed, int Failed, int Skipped, int Inconclusive) CountOutcomes(IReadOnlyList<TestRunTestResult> rows)

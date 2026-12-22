@@ -219,6 +219,67 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual("available", after.ResultAvailability);
         }
 
+        private sealed class CountedRows : IReadOnlyList<TestRunTestResult>
+        {
+            private readonly IReadOnlyList<TestRunTestResult> source;
+
+            public CountedRows(IReadOnlyList<TestRunTestResult> source) => this.source = source;
+
+            public int Passes { get; private set; }
+            public int Count => source.Count;
+            public TestRunTestResult this[int index] => source[index];
+
+            public IEnumerator<TestRunTestResult> GetEnumerator()
+            {
+                Passes++;
+                return source.GetEnumerator();
+            }
+
+            IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void MergeReadsStoredInputsOnceAndKeepsSummaryOnlyFailures(bool summaryOnlyFailure)
+        {
+            const int count = 256;
+            var job = AddJob();
+            job.ReloadGeneration = 1;
+            var store = TestJobManager.ResultStore;
+            var passed = new TestRunSummary(count, count, 0, 0, 1, "Passed");
+            CountedRows Save(int generation)
+            {
+                string body = new string('a', 4096);
+                var rows = Enumerable
+                    .Range(0, count)
+                    .Select(i =>
+                    {
+                        string name = "Fixture." + generation + "." + i;
+                        return new TestRunTestResult(name, name, "Passed", 0.1, body, null, null, i.ToString(), name, generation);
+                    })
+                    .ToArray();
+                var descriptor = store.Save(job.JobId, job.Mode, new TestRunResult(passed, rows), job.LastUpdateUnixMs);
+                return new CountedRows(store.Results(job.JobId, descriptor));
+            }
+
+            var prior = Save(0);
+            var current = Save(1);
+            var summary = summaryOnlyFailure ? new TestRunSummary(2 * count + 1, 2 * count, 1, 0, 2, "Failed") : passed;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var merged = TestJobManager.FinalizeCurrentJobFromRunFinished(new TestRunResult(summary, current), new TestRunResult(passed, prior));
+            watch.Stop();
+            Debug.Log($"Stored merge: summaryOnly={summaryOnlyFailure} ms={watch.Elapsed.TotalMilliseconds:F1} passes={prior.Passes}+{current.Passes}");
+            Assert.AreEqual(2 * count, merged.Passed);
+            Assert.AreEqual(summaryOnlyFailure ? 1 : 0, merged.Failed);
+            Assert.AreEqual(2 * count, merged.Results.Count);
+            var reloaded = ((TestJobResultStore)TestJobResultStoreTests.NewStore(_resultRoot)).Results(job.JobId, job.ResultArtifact).ToArray();
+            Assert.AreEqual(2 * count, reloaded.Length);
+            Assert.AreEqual("Fixture.0.0", reloaded.First().FullName);
+            Assert.AreEqual("Fixture.1.255", reloaded.Last().FullName);
+            Assert.AreEqual(1, prior.Passes);
+            Assert.AreEqual(1, current.Passes);
+        }
+
         [Test]
         public void IntermediateGenerationsDoNotDisplaceTenPublishedJobs()
         {
