@@ -977,16 +977,65 @@ namespace MCPForUnityTests.Editor.Services
             CheckResult(_jobs[job.JobId]);
         }
 
-        [TestCase("Passed")]
-        [TestCase("Inconclusive")]
-        [TestCase("Skipped")]
-        [TestCase("Failed")]
-        public void FinalCountsOverridePassingCallbacksWithoutExtraLeaves(string final)
+        [TestCase(false)]
+        [TestCase(true)]
+        public void OneIdlessLiveLeafCannotFillTwoExpectedSlots(bool reload)
         {
             var job = AddJob();
             job.TotalTests = 2;
             var runner = RestoreCallbacks();
-            runner.TestFinished(new ResultStub("A", "Passed"));
+            if (reload)
+                runner = ReloadOwner(runner);
+            var a = new ResultStub("A", "Passed") { ThrowOnId = true };
+            runner.TestFinished(a);
+            runner.RunFinished(ResultStub.Suite(a));
+            var completed = _jobs[job.JobId];
+            Assert.AreEqual(TestJobStatus.Failed, completed.Status);
+            Assert.AreEqual(1, completed.Result.Results.Count);
+            Assert.AreEqual(1, completed.RetainedSummary.Total);
+            Assert.AreNotEqual("completed", completed.CompletionKind);
+        }
+
+        [TestCase(1)]
+        [TestCase(2)]
+        [TestCase(1, "Failed", false)]
+        [TestCase(1, "Inconclusive", false)]
+        [TestCase(1, "Failed", true)]
+        [TestCase(2, "Inconclusive", true)]
+        public void DistinctFinalAdaptorCannotDiscardTheOnlyLiveReloadAlias(int expected, string previous = "Passed", bool missing = false)
+        {
+            var job = AddJob();
+            job.TotalTests = expected;
+            var service = RestoreCallbacks();
+            service.TestFinished(new ResultStub("A", previous) { TestId = "old", ThrowOnId = missing });
+            service = ReloadOwner(service);
+            service.TestFinished(new ResultStub("A", "Passed") { TestId = "new" });
+            service.RunFinished(ResultStub.Suite(new ResultStub("A", "Passed") { TestId = "new", ThrowOnUniqueName = true }));
+            var completed = _jobs[job.JobId];
+            Assert.AreEqual(1, completed.Result.Results.Count);
+            var row = completed.Result.Results.Single();
+            Assert.AreEqual(previous, row.State);
+            Assert.AreEqual(TestRunTestResult.Identity("new"), row.TestId);
+            Assert.IsNotNull(row.ReloadIdentity);
+            Assert.AreEqual(expected == 1 ? "completed" : "interrupted_by_reload", completed.CompletionKind);
+        }
+
+        [TestCase("Passed")]
+        [TestCase("Inconclusive")]
+        [TestCase("Skipped")]
+        [TestCase("Failed")]
+        [TestCase("Failed", true, false)]
+        [TestCase("Inconclusive", true, false)]
+        [TestCase("Skipped", true, true)]
+        [TestCase("Failed", true, true)]
+        public void FinalCountsOverridePassingCallbacksWithoutExtraLeaves(string final, bool missingId = false, bool reload = false)
+        {
+            var job = AddJob();
+            job.TotalTests = 2;
+            var runner = RestoreCallbacks();
+            if (reload)
+                runner = ReloadOwner(runner);
+            runner.TestFinished(new ResultStub("A", "Passed") { ThrowOnId = missingId });
             runner.TestFinished(new ResultStub("B", "Passed"));
             runner.RunFinished(new ResultStub("Suite", "Passed") { IsSuite = true, SummaryOnlySecond = final });
             void Check()
@@ -1017,6 +1066,36 @@ namespace MCPForUnityTests.Editor.Services
             _jobs.Clear();
             InvokeManager("TryRestoreFromSessionState");
             Check();
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ARealSkipCannotMaskMissingInconclusiveEvidence(bool represented)
+        {
+            var job = AddJob();
+            job.TotalTests = 2;
+            var runner = RestoreCallbacks();
+            runner.TestFinished(new ResultStub("A", "Skipped"));
+            runner.TestFinished(new ResultStub("B", represented ? "Inconclusive" : "Passed"));
+            runner.RunFinished(new ResultStub("Suite", "Skipped") { IsSuite = true, SummaryOnlySecond = "Inconclusive" });
+            for (int pass = 0; pass < 3; pass++)
+            {
+                if (pass == 2)
+                {
+                    _jobs.Clear();
+                    InvokeManager("TryRestoreFromSessionState");
+                }
+                Assert.AreEqual(1, _jobs[job.JobId].RetainedSummary.Inconclusive);
+                Assert.AreEqual(1, _jobs[job.JobId].RetainedSummary.Skipped);
+                var export = JObject.FromObject(
+                    MCPForUnity.Editor.Tools.ExportTestJob.HandleCommand(new JObject { ["job_id"] = job.JobId, ["format"] = "junit" })
+                );
+                Assert.IsTrue((bool)export["success"], export.ToString());
+                var xml = new System.Xml.XmlDocument();
+                xml.LoadXml((string)export["data"]["content"]);
+                Assert.AreEqual(represented ? 0 : 1, xml.SelectNodes("//error").Count);
+                Assert.AreEqual(represented ? 2 : 1, xml.SelectNodes("//skipped").Count);
+            }
         }
 
         [Test]

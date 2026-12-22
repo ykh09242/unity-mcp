@@ -24,7 +24,7 @@ namespace MCPForUnity.Editor.Services
             internal readonly string Sha256;
             internal readonly byte[][] Blocks;
             internal readonly long TotalBytes;
-            internal bool VerifiedInconclusiveProjection;
+            internal int? InconclusiveCount;
 
             internal BlockIndex(string identity, string sha256, byte[][] blocks, long totalBytes)
             {
@@ -63,23 +63,23 @@ namespace MCPForUnity.Editor.Services
                 int revision = suiteOnlyFailure || (int?)descriptor["export_revision"] == 2 ? 2 : 1;
                 JObject evidence = descriptor["exports"]?[format] as JObject;
                 int evidenceRevision = (int?)evidence?["revision"] ?? 1;
+                bool inconclusiveExport = format == "junit" && (string)descriptor["status"] == "inconclusive";
+                BlockIndex cached = null;
+                if (evidence != null)
+                    store.ExportIndexes.TryGetValue(evidence, out cached);
+                int? observedInconclusive = cached?.InconclusiveCount;
                 if (format == "junit" && (int)states["error"] > 0)
                 {
                     if (evidenceRevision == 4 && (string)descriptor["status"] == "inconclusive")
                         revision = 4;
-                    else if (
-                        evidenceRevision == 3
-                        && (
-                            (string)descriptor["status"] != "inconclusive"
-                            || store.ExportIndexes.TryGetValue(evidence, out var cached) && cached.VerifiedInconclusiveProjection
-                        )
-                    )
+                    else if (evidenceRevision == 3 && ((string)descriptor["status"] != "inconclusive" || observedInconclusive.HasValue))
                         revision = 3;
-                    else if (evidenceRevision == 3 || evidence == null || !store.ExportIndexes.TryGetValue(evidence, out _))
+                    else if (evidenceRevision == 3 || cached == null)
                     {
                         // Older counts group NUnit labels/sites with genuine errors. Reclassify authenticated rows on a cold bind.
                         // Only exports whose projection changes need a new byte stream and cursor.
-                        var projected = CountJUnitStates(store.Rows(jobId, descriptor));
+                        var projected = CountJUnitStates(store.Rows(jobId, descriptor), out int inconclusive);
+                        observedInconclusive = inconclusive;
                         if ((int)projected["error"] < (int)states["error"])
                         {
                             revision = 3;
@@ -89,11 +89,17 @@ namespace MCPForUnity.Editor.Services
                         }
                     }
                 }
+                // NUnit skipped and inconclusive leaves share a JUnit category.
+                // A real skip cannot stand in for missing inconclusive evidence.
+                if (inconclusiveExport && revision != 4 && capturedFailures == 0 && (int)states["skipped"] > 0 && !observedInconclusive.HasValue)
+                    observedInconclusive = store.Rows(jobId, descriptor).Count(row => TestRunTestResult.HasStatus((string)row["state"], "Inconclusive"));
                 bool unresolvedEvidence =
-                    format == "junit"
+                    inconclusiveExport
                     && capturedFailures == 0
-                    && (string)descriptor["status"] == "inconclusive"
-                    && (TestJobManager.ClassifySummary(summary) == TestJobStatus.Succeeded || (int)states["skipped"] == 0);
+                    && (
+                        TestJobManager.ClassifySummary(summary) == TestJobStatus.Succeeded
+                        || observedInconclusive.GetValueOrDefault() < Math.Max(1, summary.Inconclusive)
+                    );
                 if (unresolvedEvidence)
                     revision = 4;
                 if (revision == 4)
@@ -171,10 +177,8 @@ namespace MCPForUnity.Editor.Services
                 }
                 if (index.Identity != indexIdentity || index.Sha256 != (string)evidence["sha256"] || index.TotalBytes != length)
                     throw new InvalidDataException("Cached export integrity mismatch.");
-                // A v3 export bound under another status still needs its first
-                // inconclusive projection check. Never reuse it across cold binds.
-                if (revision == 3 && (string)descriptor["status"] == "inconclusive")
-                    index.VerifiedInconclusiveProjection = true;
+                if (observedInconclusive.HasValue)
+                    index.InconclusiveCount = observedInconclusive;
                 int count = (int)Math.Min(ChunkBytes, length - offset);
                 int withinBlock = (int)(offset % BlockBytes);
                 // Authenticate every overlapping block, including any UTF-8 suffix trimmed below.
@@ -224,8 +228,9 @@ namespace MCPForUnity.Editor.Services
 
         private static string VersionedFormat(string format, int revision) => revision == 1 ? format : "v" + revision + "." + format;
 
-        private static JObject CountJUnitStates(IEnumerable<JObject> rows)
+        private static JObject CountJUnitStates(IEnumerable<JObject> rows, out int inconclusive)
         {
+            inconclusive = 0;
             var states = new JObject
             {
                 ["passed"] = 0,
@@ -235,6 +240,8 @@ namespace MCPForUnity.Editor.Services
             };
             foreach (var row in rows)
             {
+                if (TestRunTestResult.HasStatus((string)row["state"], "Inconclusive"))
+                    inconclusive++;
                 string category = JUnitState((string)row["state"]);
                 states[category] = (int)states[category] + 1;
             }

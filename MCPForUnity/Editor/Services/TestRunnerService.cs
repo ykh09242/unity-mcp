@@ -630,7 +630,7 @@ namespace MCPForUnity.Editor.Services
             // Decide before writing the incoming artifact. Publishing a checkpoint
             // afterwards could collect a generation that is not yet referenced.
             bool defer = IsTrackingCurrentJob && TestJobManager.CanCaptureOnce(_trackedJobId, _leafResults.Count);
-            if (!defer && IsTrackingCurrentJob && _leafResults.Count is > 0 and <= 10000 && TestJobManager.ReloadGenerationForCapture(_trackedJobId) > 0)
+            if (!defer && IsTrackingCurrentJob && _leafResults.Count is > 0 and <= 10000)
             {
                 // Retain prior domains before a save can collect their shards. Only
                 // checkpoint this domain if its live callbacks differ from the final
@@ -1238,6 +1238,7 @@ namespace MCPForUnity.Editor.Services
         public IReadOnlyList<TestRunTestResult> Results { get; }
         internal Newtonsoft.Json.Linq.JObject Artifact { get; set; }
         internal string Availability { get; set; }
+        internal bool ReconcileLiveOutcomes { get; set; }
 
         public int Total => Summary.Total;
         public int Passed => Summary.Passed;
@@ -1299,22 +1300,30 @@ namespace MCPForUnity.Editor.Services
             {
                 var store = storeFactory?.Invoke();
                 var leaves = CaptureLeaves(summary, tests);
+                bool reconcile = false;
                 if (requireCheckpoint != null)
                 {
                     // The traversal already caps this list at 10,000 adaptor references.
                     // Never enumerate Unity's child sequences twice.
                     var final = leaves.ToList();
                     leaves = final;
-                    if (MatchesSuccessfulRun(authoritative, tests, final, out double duration))
+                    // After a reload, a distinct final adaptor can lose the live
+                    // structural alias even if its current-domain ID still matches.
+                    if (identityGeneration == 0 && MatchesSuccessfulRun(authoritative, tests, final, out double duration))
                         authoritative = new TestRunSummary(final.Count, final.Count, 0, 0, Math.Max(authoritative.DurationSeconds, duration), "Passed");
-                    else if (!SameLiveResults(authoritative, tests, final))
+                    else if (!SameLiveResults(authoritative, tests, final, out reconcile))
                         requireCheckpoint();
                 }
                 var rows = leaves.Select(leaf => TestRunTestResult.FromAdaptor(leaf, identityGeneration));
                 if (store != null && jobId != null && authoritative != null)
                 {
                     var descriptor = store.SaveCapture(jobId, mode, authoritative, rows, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                    return new TestRunResult(authoritative, store.Results(jobId, descriptor)) { Artifact = descriptor, Availability = "available" };
+                    return new TestRunResult(authoritative, store.Results(jobId, descriptor))
+                    {
+                        Artifact = descriptor,
+                        Availability = "available",
+                        ReconcileLiveOutcomes = reconcile,
+                    };
                 }
                 var materialized = rows.ToList();
                 return new TestRunResult(
@@ -1345,9 +1354,15 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
-        private static bool SameLiveResults(TestRunSummary summary, IReadOnlyList<ITestResultAdaptor> observed, IReadOnlyList<ITestResultAdaptor> final)
+        private static bool SameLiveResults(
+            TestRunSummary summary,
+            IReadOnlyList<ITestResultAdaptor> observed,
+            IReadOnlyList<ITestResultAdaptor> final,
+            out bool reconcile
+        )
         {
-            if (summary == null || summary.Total != final.Count || observed.Count != final.Count)
+            reconcile = false;
+            if (summary == null || observed.Count != final.Count)
                 return false;
             // Only skip the duplicate checkpoint for the very same live objects.
             // Distinct legacy rows without IDs must remain distinct.
@@ -1369,10 +1384,16 @@ namespace MCPForUnity.Editor.Services
                     skipped++;
                 else if (TestRunTestResult.HasStatus(state, "Inconclusive"))
                     inconclusive++;
-                else
-                    return false;
             }
-            return summary.Passed == passed && summary.Failed == failed && summary.Skipped == skipped && summary.Inconclusive == inconclusive;
+            // Reconcile contradictory counts without checkpointing a second copy
+            // of the very same rows. An adaptor may not expose any stable ID.
+            reconcile =
+                summary.Total != final.Count
+                || summary.Passed != passed
+                || summary.Failed != failed
+                || summary.Skipped != skipped
+                || summary.Inconclusive != inconclusive;
+            return true;
         }
 
         private static bool MatchesSuccessfulRun(
@@ -1544,6 +1565,24 @@ namespace MCPForUnity.Editor.Services
         public string Message { get; }
         public string StackTrace { get; }
         public string Output { get; }
+
+        internal TestRunTestResult WithIdentity(string id, string alias, int generation) =>
+            TestId == id && ReloadIdentity == alias && IdentityGeneration == generation
+                ? this
+                : new TestRunTestResult(
+                    Name,
+                    FullName,
+                    State,
+                    DurationSeconds,
+                    Message,
+                    StackTrace,
+                    Output,
+                    id,
+                    alias,
+                    generation,
+                    _truncatedFields,
+                    _originalFieldBytes
+                );
 
         // NUnit serializes a status followed by an optional :Label and/or (FailureSite).
         internal static bool HasStatus(string state, string status) =>

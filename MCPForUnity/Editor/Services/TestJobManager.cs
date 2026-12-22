@@ -1331,7 +1331,7 @@ namespace MCPForUnity.Editor.Services
                     try
                     {
                         previous ??= RestoreResult(job);
-                        if (previous != null || job.ReloadGeneration > 0)
+                        if (previous != null || job.ReloadGeneration > 0 || resultPayload.ReconcileLiveOutcomes)
                         {
                             var priorRows = SnapshotForMerge(previous?.Results);
                             var incomingRows = SnapshotForMerge(resultPayload.Results);
@@ -1944,15 +1944,12 @@ namespace MCPForUnity.Editor.Services
             // unambiguous in both sets. Never infer identity from the display FullName.
             var rows = new List<TestRunTestResult>();
             var identities = new Dictionary<(int Generation, string Id), int>();
-            var priorAliases = previous
-                .Where(r => r.ReloadIdentity != null)
-                .GroupBy(r => r.ReloadIdentity)
-                .Where(g => g.Count() == 1)
-                .ToDictionary(g => g.Key, g => g.Single());
+            var priorAliases = new Dictionary<string, int>(StringComparer.Ordinal);
+            int seen = 0;
             var newAliases = captured
                 .Where(r => r.ReloadIdentity != null)
                 .GroupBy(r => r.ReloadIdentity)
-                .Where(g => g.Select(r => r.TestId).Distinct().Count() == 1)
+                .Where(g => g.Count() == 1 || g.First().TestId != null && g.Select(r => r.TestId).Distinct().Count() == 1)
                 .Select(g => g.Key)
                 .ToHashSet();
             foreach (var row in previous.Concat(captured))
@@ -1961,6 +1958,7 @@ namespace MCPForUnity.Editor.Services
                 // wins the result merge. Observe membership before choosing a row.
                 if (job.ResumedIds != null && row.TestId != null && row.IdentityGeneration == job.ReloadGeneration)
                     job.ResumedIds.Remove(row.TestId);
+                bool priorRow = seen++ < previous.Count;
                 var key = (row.IdentityGeneration, row.TestId);
                 int index = -1;
                 bool found = row.TestId != null && identities.TryGetValue(key, out index);
@@ -1968,16 +1966,29 @@ namespace MCPForUnity.Editor.Services
                     !found
                     && row.ReloadIdentity != null
                     && newAliases.Contains(row.ReloadIdentity)
-                    && priorAliases.TryGetValue(row.ReloadIdentity, out var prior)
-                    && prior.IdentityGeneration != row.IdentityGeneration
-                    && prior.TestId != null
+                    && !priorRow
+                    && priorAliases.TryGetValue(row.ReloadIdentity, out int aliasIndex)
+                    && aliasIndex >= 0
+                    && rows[aliasIndex].IdentityGeneration != row.IdentityGeneration
                 )
-                    found = identities.TryGetValue((prior.IdentityGeneration, prior.TestId), out index);
+                {
+                    index = aliasIndex;
+                    found = true;
+                }
+                if (priorRow && row.ReloadIdentity != null)
+                {
+                    // A structural alias can outlive an unavailable generation-local ID.
+                    if (!priorAliases.TryAdd(row.ReloadIdentity, found ? index : rows.Count))
+                        priorAliases[row.ReloadIdentity] = -1;
+                }
                 if (found)
                 {
                     // Preserve failures and inconclusive outcomes when a checkpointed leaf replays.
-                    if (row.IsFailure || !rows[index].IsFailure && (!rows[index].IsInconclusive || row.IsInconclusive))
-                        rows[index] = row;
+                    var earlier = rows[index];
+                    var chosen = row.IsFailure || !earlier.IsFailure && (!earlier.IsInconclusive || row.IsInconclusive) ? row : earlier;
+                    // Keep the winning evidence and the current domain's identity.
+                    // The next merge may have only that ID, not the structural alias.
+                    rows[index] = chosen.WithIdentity(row.TestId, row.ReloadIdentity ?? earlier.ReloadIdentity, row.IdentityGeneration);
                     if (row.TestId != null)
                         identities[key] = index;
                 }
