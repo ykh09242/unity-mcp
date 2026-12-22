@@ -1895,13 +1895,19 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             try
             {
                 object response;
+                CommandPhaseTiming deliveryTiming;
                 try
                 {
                     response = await RunCommandAsync().ConfigureAwait(false);
+                    deliveryTiming = request.Timing;
                 }
                 catch (OperationCanceledException)
                 {
                     token.ThrowIfCancellationRequested();
+                    // The diagnostic can still reach the peer after the original
+                    // result was canceled. Keep it outside the result send timings.
+                    request.Timing?.DeliveryDone(CommandPhaseTiming.Delivery.Canceled);
+                    deliveryTiming = null;
                     response = TransportCommandResponse.Interrupted(
                         request.Command,
                         request.CancelRequested
@@ -1912,6 +1918,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 }
                 catch (Exception ex)
                 {
+                    request.Timing?.DeliveryDone(CommandPhaseTiming.Delivery.Failed);
+                    deliveryTiming = null;
                     response = TransportCommandResponse.Interrupted(request.Command, ex.Message, operation != null);
                 }
                 finally
@@ -1923,8 +1931,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     await progressTask.ConfigureAwait(false);
                     progressStop?.Dispose();
                 }
-                await SendOwnedCommandResultAsync(request.Id, response, token, request.BeginDelivery(token), request.Timing).ConfigureAwait(false);
-                request.Timing?.DeliveryDone(CommandPhaseTiming.Delivery.Sent);
+                await SendOwnedCommandResultAsync(request.Id, response, token, request.BeginDelivery(token), deliveryTiming).ConfigureAwait(false);
+                deliveryTiming?.DeliveryDone(CommandPhaseTiming.Delivery.Sent);
 
                 async Task<object> RunCommandAsync()
                 {

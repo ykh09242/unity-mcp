@@ -1574,6 +1574,8 @@ namespace MCPForUnityTests.Editor.Services
             {
                 Assert.IsTrue(await client.StartAsync());
                 await peer.Negotiate(false, resume: true);
+                var samples = new System.Collections.Concurrent.ConcurrentQueue<JObject>();
+                var work = (ConnectionCommandWork)GetField(client, "_commandWork");
                 // Hold the real Editor main thread until both control and command response arrive.
                 Task wire = Task.Run(async () =>
                 {
@@ -1593,7 +1595,18 @@ namespace MCPForUnityTests.Editor.Services
                         }
                     );
                     if (cancel)
+                    {
+                        await peer.Barrier();
+                        var cancellations =
+                            (Dictionary<string, Func<Task>>)
+                                typeof(ConnectionCommandWork).GetField("_cancellations", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(work);
+                        object request = cancellations[id].Target;
+                        request
+                            .GetType()
+                            .GetField("Timing")
+                            .SetValue(request, new CommandPhaseTiming(() => 10, 1000, samples.Enqueue, CommandPhaseTiming.Transport.WebSocket));
                         peer.Send(new JObject { ["type"] = "cancel", ["id"] = id });
+                    }
                     await peer.Barrier();
                     var reply = await peer.Result(id);
                     Assert.AreEqual("unknown", (string)reply.SelectToken("result.command_resume.state"));
@@ -1610,6 +1623,13 @@ namespace MCPForUnityTests.Editor.Services
                 peer.Execute(barrier, "ping", new JObject(), false);
                 await peer.Result(barrier);
                 Assert.AreEqual(0, calls);
+                if (cancel)
+                {
+                    await NativeProgressProbe.AwaitOwned(work.DrainAsync());
+                    var sample = samples.Single();
+                    Assert.AreEqual("canceled", sample.Value<string>("delivery"));
+                    Assert.IsNull(sample["send_ms"]);
+                }
                 resume["action"] = "status";
                 Assert.AreEqual(shorterResume ? "expired" : "unknown", CommandResumeState.Journal.Admit(resume, name, new JObject()).State);
             }
