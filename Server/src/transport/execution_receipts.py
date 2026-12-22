@@ -158,8 +158,8 @@ def _receipt_meta(view: ReceiptView, *, replayed: bool = False) -> dict:
     return {"version": 1, **metadata, "replayed": replayed}
 
 
-def _with_receipt(result: ToolResult, view: ReceiptView, *, replayed: bool = False) -> ToolResult:
-    """Construct a fresh public typed result; cached SDK wire objects stay untouched."""
+def _delivery_parts(result: ToolResult):
+    """Measure the full delivery, including meta omitted from the retained projection."""
     native = result.to_mcp_result()
     if isinstance(native, CallToolResult):
         content, structured, meta, error = (
@@ -182,6 +182,12 @@ def _with_receipt(result: ToolResult, view: ReceiptView, *, replayed: bool = Fal
     )
     if charge is None:
         raise ReceiptUnavailable("execution_receipt_response_limit")
+    return content, structured, meta, error, charge
+
+
+def _with_receipt(parts, view: ReceiptView, *, replayed: bool = False) -> ToolResult:
+    """Attach ownership and fresh metadata on the request loop."""
+    content, structured, meta, error, charge = parts
     _working.reserve(charge + METADATA_WORKING_BYTES, _delivery_owner())
     fresh = CallToolResult(
         content=content,
@@ -472,7 +478,14 @@ class PreparedExecution:
             view = await _adopt(asyncio.create_task(self._observe(result)))
             await anyio.lowlevel.checkpoint()
             await self.authority.check()
-            return _with_receipt(result, view)
+            # The journal is immutable now. Delivery cannot acquire a new
+            # execution pin, but response_work still joins its actual worker.
+            execution_owner.set(None)
+            parts = await response_work(
+                lambda: _delivery_parts(result), large=needs_response_worker(result)
+            )
+            await self.authority.check()
+            return _with_receipt(parts, view)
         except BaseException:
             # Preserve SDK masking/exception conversion outside this middleware.
             # No invented formatted result is retained when the SDK has not observed it.
@@ -784,15 +797,24 @@ class ExecutionReceipts:
             )
             await authority.check()
             if raw is not None:
-                text = _retained_result_text(raw)
-                if text is None:
-                    raise ReceiptUnavailable("execution_receipt_result_invalid")
-                typed = CallToolResult.model_validate(json.loads(text))
-                if (
-                    response_size(typed, max_bytes=RESULT_BYTES, max_retained=RESULT_WORKING_BYTES)
-                    is None
-                ):
-                    raise ReceiptUnavailable("execution_receipt_result_invalid")
+
+                def decode():
+                    text = _retained_result_text(raw)
+                    if text is None:
+                        raise ReceiptUnavailable("execution_receipt_result_invalid")
+                    typed = CallToolResult.model_validate(json.loads(text))
+                    if (
+                        response_size(
+                            typed, max_bytes=RESULT_BYTES, max_retained=RESULT_WORKING_BYTES
+                        )
+                        is None
+                    ):
+                        raise ReceiptUnavailable("execution_receipt_result_invalid")
+                    return _delivery_parts(ToolResult.from_mcp_result(typed))
+
+                # Encoded size cannot predict the number of small JSON nodes.
+                parts = await response_work(decode, large=len(raw) >= 512)
+                await authority.check()
                 # Result expiry may cross while the graph is decoded/authorized.
                 view = await self.io(
                     lambda: self.require_store().get(
@@ -804,7 +826,7 @@ class ExecutionReceipts:
                 )
                 await authority.check()
                 if view.result_available:
-                    return _with_receipt(ToolResult.from_mcp_result(typed), view, replayed=True)
+                    return _with_receipt(parts, view, replayed=True)
             else:
                 view = await self.io(
                     lambda: self.require_store().get(
@@ -828,7 +850,9 @@ class ExecutionReceipts:
         }
         await authority.check()
         return _with_receipt(
-            ToolResult(content=error, structured_content=error, is_error=True), view, replayed=True
+            _delivery_parts(ToolResult(content=error, structured_content=error, is_error=True)),
+            view,
+            replayed=True,
         )
 
     async def control(
@@ -954,12 +978,15 @@ class ExecutionReceipts:
                 data = {**fresh, "result": None}
                 if fresh["result_available"]:
                     _working.reserve(RESULT_WORKING_BYTES, _delivery_owner())
-                    data["result"] = BaseModel.model_dump(
-                        _public_projection(retained),
-                        by_alias=True,
-                        mode="json",
-                        exclude_none=True,
-                        include={"content", "structured_content", "is_error", "meta"},
+                    data["result"] = await response_work(
+                        lambda: BaseModel.model_dump(
+                            _public_projection(retained),
+                            by_alias=True,
+                            mode="json",
+                            exclude_none=True,
+                            include={"content", "structured_content", "is_error", "meta"},
+                        ),
+                        large=needs_response_worker(retained),
                     )
         # A missing flag in the bounded attempt journal cannot disprove a send.
         # Only a confirmed pre-handler rejection proves that nothing dispatched.

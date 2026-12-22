@@ -115,6 +115,11 @@ async def sdk_wire(
 
     middleware = UnityInstanceMiddleware()
 
+    @server.tool(name="receipt_array")
+    async def receipt_array() -> ToolResult:
+        counts["body"] += 1
+        return ToolResult(content=[], structured_content={"items": list(range(5000))})
+
     @server.tool(name="receipt_tree")
     async def receipt_tree(depth: int) -> ToolResult:
         counts["body"] += 1
@@ -259,6 +264,51 @@ async def test_search_receipt_binds_the_submitted_form(tmp_path, monkeypatch, pr
         assert conflict["isError"] and conflict["content"] == [
             {"type": "text", "text": "idempotency_conflict"}
         ]
+
+
+@pytest.mark.asyncio
+async def test_large_delivery_and_replay_are_measured_off_loop(tmp_path, monkeypatch):
+    import threading
+    import transport.execution_receipts as receipts
+
+    original = receipts._delivery_parts
+    loop_thread = threading.get_ident()
+    measured = []
+
+    def track(result):
+        measured.append(threading.get_ident())
+        return original(result)
+
+    monkeypatch.setattr(receipts, "_delivery_parts", track)
+    async with sdk_wire(tmp_path, monkeypatch) as (runtime, counts, call):
+        params = {"name": "receipt_array", "arguments": {}, "_meta": {META_KEY: options(runtime)}}
+        first = (await call("tools/call", params, "initial"))["result"]
+        duplicate = (await call("tools/call", params, "duplicate"))["result"]
+        assert (
+            duplicate["structuredContent"]
+            == first["structuredContent"]
+            == {"items": list(range(5000))}
+        )
+        assert duplicate["_meta"][META_KEY]["replayed"] is True
+        lookup = (
+            await call(
+                "tools/call",
+                {
+                    "name": "get_execution_receipt",
+                    "arguments": {
+                        "action": "get",
+                        "store_id": runtime.store.store_id,
+                        "project_hash": PROJECT,
+                        "receipt_id": first["_meta"][META_KEY]["receipt_id"],
+                        "include_result": True,
+                    },
+                },
+                "lookup",
+            )
+        )["result"]["structuredContent"]
+        assert lookup["result"]["structuredContent"] == first["structuredContent"]
+        assert counts["body"] == 1
+        assert len(measured) == 3 and loop_thread not in measured
 
 
 @pytest.mark.asyncio
