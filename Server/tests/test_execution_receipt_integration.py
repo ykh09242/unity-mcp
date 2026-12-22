@@ -280,6 +280,20 @@ async def test_large_delivery_and_replay_are_measured_off_loop(tmp_path, monkeyp
         return original(result)
 
     monkeypatch.setattr(receipts, "_delivery_parts", track)
+    converted = []
+    convert = receipts.ToolResult.from_mcp_result
+
+    def track_delivery(result):
+        if (
+            getattr(result, "meta", None)
+            and META_KEY in result.meta
+            and getattr(result, "structured_content", None)
+            and "items" in result.structured_content
+        ):
+            converted.append(threading.get_ident())
+        return convert(result)
+
+    monkeypatch.setattr(receipts.ToolResult, "from_mcp_result", staticmethod(track_delivery))
     async with sdk_wire(tmp_path, monkeypatch) as (runtime, counts, call):
         params = {"name": "receipt_array", "arguments": {}, "_meta": {META_KEY: options(runtime)}}
         first = (await call("tools/call", params, "initial"))["result"]
@@ -309,6 +323,7 @@ async def test_large_delivery_and_replay_are_measured_off_loop(tmp_path, monkeyp
         assert lookup["result"]["structuredContent"] == first["structuredContent"]
         assert counts["body"] == 1
         assert len(measured) == 3 and loop_thread not in measured
+        assert len(converted) >= 3 and loop_thread not in converted
 
 
 @pytest.mark.asyncio

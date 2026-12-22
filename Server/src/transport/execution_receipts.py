@@ -185,10 +185,16 @@ def _delivery_parts(result: ToolResult):
     return content, structured, meta, error, charge
 
 
-def _with_receipt(parts, view: ReceiptView, *, replayed: bool = False) -> ToolResult:
-    """Attach ownership and fresh metadata on the request loop."""
-    content, structured, meta, error, charge = parts
-    _working.reserve(charge + METADATA_WORKING_BYTES, _delivery_owner())
+async def _with_receipt(
+    parts, view: ReceiptView, *, large: bool = False, replayed: bool = False
+) -> ToolResult:
+    """Reserve on the request loop before the SDK materializes another copy."""
+    _working.reserve(parts[-1] + METADATA_WORKING_BYTES, _delivery_owner())
+    return await response_work(lambda: _materialize_receipt(parts, view, replayed), large=large)
+
+
+def _materialize_receipt(parts, view: ReceiptView, replayed: bool) -> ToolResult:
+    content, structured, meta, error, _ = parts
     fresh = CallToolResult(
         content=content,
         structuredContent=structured,
@@ -481,11 +487,13 @@ class PreparedExecution:
             # The journal is immutable now. Delivery cannot acquire a new
             # execution pin, but response_work still joins its actual worker.
             execution_owner.set(None)
-            parts = await response_work(
-                lambda: _delivery_parts(result), large=needs_response_worker(result)
-            )
+            large = needs_response_worker(result)
+            parts = await response_work(lambda: _delivery_parts(result), large=large)
             await self.authority.check()
-            return _with_receipt(parts, view)
+            delivered = await _with_receipt(parts, view, large=large)
+            if large:
+                await self.authority.check()
+            return delivered
         except BaseException:
             # Preserve SDK masking/exception conversion outside this middleware.
             # No invented formatted result is retained when the SDK has not observed it.
@@ -813,9 +821,11 @@ class ExecutionReceipts:
                     return _delivery_parts(ToolResult.from_mcp_result(typed))
 
                 # Encoded size cannot predict the number of small JSON nodes.
-                parts = await response_work(decode, large=len(raw) >= 512)
+                large = len(raw) >= 512
+                parts = await response_work(decode, large=large)
                 await authority.check()
-                # Result expiry may cross while the graph is decoded/authorized.
+                delivered = await _with_receipt(parts, view, large=large, replayed=True)
+                # Recheck ownership and expiry after the final worker.
                 view = await self.io(
                     lambda: self.require_store().get(
                         authority.scope,
@@ -826,7 +836,7 @@ class ExecutionReceipts:
                 )
                 await authority.check()
                 if view.result_available:
-                    return _with_receipt(parts, view, replayed=True)
+                    return delivered
             else:
                 view = await self.io(
                     lambda: self.require_store().get(
@@ -849,7 +859,7 @@ class ExecutionReceipts:
             },
         }
         await authority.check()
-        return _with_receipt(
+        return await _with_receipt(
             _delivery_parts(ToolResult(content=error, structured_content=error, is_error=True)),
             view,
             replayed=True,
