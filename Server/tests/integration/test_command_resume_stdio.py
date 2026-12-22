@@ -987,6 +987,33 @@ async def test_catalog_rejection_after_lost_stdio_reply_is_unknown(monkeypatch):
             connection.disconnect()
 
 
+@pytest.mark.parametrize("mode", ["fin", "replaced"])
+def test_synchronous_first_resume_body_requires_selected_session(monkeypatch, mode):
+    with resume_peer("preflight", reloads=0) as (port, commands, _, _):
+        connection = configure(monkeypatch, port)
+
+        def changed():
+            if mode == "fin":
+                connection.disconnect()
+            else:
+                connection.session_generation = "replacement"
+
+        monkeypatch.setattr(connection, "_ensure_live_connection", changed)
+        try:
+            result = uc.send_command_with_retry(
+                "manage_gameobject",
+                {"action": "delete", "target": 123},
+                instance_id=connection.instance_id,
+            )
+            assert commands == []
+            assert result["data"] == {
+                "reason": "observation_generation_changed",
+                "dispatch": "not_dispatched",
+            }
+        finally:
+            connection.disconnect()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["fin", "replaced"])
 @pytest.mark.parametrize("bound", [False, True])

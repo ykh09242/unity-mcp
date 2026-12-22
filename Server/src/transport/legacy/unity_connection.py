@@ -2838,6 +2838,7 @@ def _send_command_with_retry(
         time.time() - t_get_conn,
         command_type,
     )
+    selected_generation = conn.session_generation
     session = conn.authenticated_session
     resume = (
         _resume_owner.bind(session.resume_generation, session.resume_clock)
@@ -2852,6 +2853,15 @@ def _send_command_with_retry(
         if _resume_owner is not None
         else None
     )
+    if (
+        resume is not None
+        and not resume.dispatched
+        and _operation_guard is None
+        and _expected_generation is None
+    ):
+        # The public synchronous path has no operation session. Bind its
+        # initial negotiated wire before the I/O lock or a liveness check.
+        _expected_generation = selected_generation
     if _resume_owner is not None and _resume_owner.cancelled.is_set():
         raise CommandResumeAbandoned()
     if _cancelled is None and _resume_owner is not None:
