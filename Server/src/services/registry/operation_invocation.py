@@ -214,20 +214,32 @@ def trusted_tool(function: Callable, name: str) -> bool:
     return False
 
 
-def operation_payload_charge(params: dict[str, JsonValue]) -> int | None:
+async def operation_payload_charge(
+    params: dict[str, JsonValue], *, expires_at: float | None
+) -> int | None:
     """Account retained memory without imposing HTTP's wire limit on other routes."""
+    from services.tools.response_work import needs_response_worker, response_work
     from transport.legacy.unity_connection import FRAMED_MAX
 
     retention_limit = 1024 * 1024 * 1024
-    return response_size(
-        params,
-        # Whole SDK arguments need not be one native command. Existing ingress
-        # and transport writers remain authoritative for their own wire limits.
-        max_bytes=FRAMED_MAX,
-        max_depth=64,
-        max_nodes=retention_limit // 128,
-        max_retained=retention_limit,
-    )
+
+    def measure():
+        return response_size(
+            params,
+            # SDK arguments can cover several native commands. Each transport
+            # still enforces its own wire budget after parameter conversion.
+            max_bytes=FRAMED_MAX,
+            max_depth=64,
+            max_nodes=retention_limit // 128,
+            max_retained=retention_limit,
+        )
+
+    if not needs_response_worker(params):
+        return measure()
+    # Waiting for CPU capacity consumes the same absolute budget as the call.
+    # If measurement already started, response_work still settles its owner.
+    async with asyncio.timeout_at(expires_at):
+        return await response_work(measure, large=True)
 
 
 def _omitted_default(default, value) -> bool:
@@ -514,7 +526,7 @@ def wrap_tool(
             # Unselected/unavailable instances keep their existing selection
             # refusal path. Native admission still applies if a target is resolved.
             return await call()
-        charge = operation_payload_charge(params)
+        charge = await operation_payload_charge(params, expires_at=expires_at)
         if charge is None:
             return refusal_result(_refusal("operation_payload_limit"))
         policy = resolve_operation_policy(name, params, trusted_builtin=trusted)

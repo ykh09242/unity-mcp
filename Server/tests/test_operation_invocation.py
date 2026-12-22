@@ -266,9 +266,43 @@ def test_unknown_registered_callback_cannot_spoof_a_builtin_read_name():
     assert mod.trusted_tool(callback, "get_sha") is False
 
 
-def test_ingress_sized_argument_retention_does_not_inherit_http_command_ceiling():
+@pytest.mark.asyncio
+async def test_only_large_operation_accounting_yields_to_the_event_loop(monkeypatch):
+    import threading
+
+    thread = threading.get_ident()
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    original = mod.response_size
+    calls = []
+
+    def charge(value, **kwargs):
+        calls.append(threading.get_ident())
+        if len(value["items"]) > 256:
+            assert calls[-1] != thread
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5)
+        return original(value, **kwargs)
+
+    monkeypatch.setattr(mod, "response_size", charge)
+    assert await mod.operation_payload_charge({"items": [1]}, expires_at=None)
+    assert calls == [thread]
+    params = {"items": list(range(1024))}
+    pending = asyncio.create_task(mod.operation_payload_charge(params, expires_at=None))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        assert not pending.done()
+    finally:
+        release.set()
+    assert await pending == original(params)
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_ingress_sized_argument_retention_does_not_inherit_http_command_ceiling():
     value = {"text": "x" * (64 * 1024 * 1024 - 1024)}
-    charge = mod.operation_payload_charge(value)
+    charge = await mod.operation_payload_charge(value, expires_at=None)
     assert charge is not None and 256 * 1024 * 1024 < charge < 1024 * 1024 * 1024
 
 

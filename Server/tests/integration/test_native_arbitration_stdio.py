@@ -126,6 +126,90 @@ async def write():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command, params", [("get_editor_state", {}), ("manage_scene", {"action": "save"})]
+)
+async def test_reload_releases_old_generation_without_replaying(peer, monkeypatch, command, params):
+    connection = peer.connection
+    connection.selected_target = SimpleNamespace(
+        id=connection.instance_id,
+        path="/Owned/Game/Assets",
+        port=connection.port,
+        listener_generation="a" * 32,
+        status="running",
+    )
+    checks = []
+
+    def status(*_):
+        checks.append(True)
+        return {
+            "reloading": len(checks) == 1,
+            "reason": "reloading" if len(checks) == 1 else "ready",
+            "unity_port": connection.port,
+            "project_path": connection.selected_target.path,
+            "listener_generation": ("a" if len(checks) == 1 else "b") * 32,
+        }
+
+    monkeypatch.setattr(uc, "read_status_file", status)
+    result = await uc.async_send_command_with_retry(
+        command, params, instance_id=connection.instance_id, max_retries=3, retry_ms=50
+    )
+    assert result["data"] == {"reason": "operation_target_changed", "dispatch": "not_dispatched"}
+    assert len(checks) == 1 and not peer.socket.commands
+    assert scheduler().snapshot()["instances"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", ["deadline", "cancel", "retire"])
+async def test_large_charge_wait_keeps_the_existing_deadline_and_target(peer, event):
+    import threading
+    from services.tools.response_work import response_work
+
+    loop = asyncio.get_running_loop()
+    entered = [asyncio.Event(), asyncio.Event()]
+    release = threading.Event()
+
+    def hold(index):
+        loop.call_soon_threadsafe(entered[index].set)
+        assert release.wait(8)
+
+    busy = [asyncio.create_task(response_work(lambda i=i: hold(i), large=True)) for i in range(2)]
+    peer.socket.allow_write = True
+    try:
+        for ready in entered:
+            await asyncio.wait_for(ready.wait(), 3)
+        pending = asyncio.create_task(
+            uc.async_send_command_with_retry(
+                "get_editor_state",
+                {"value": "x" * 65536},
+                instance_id=peer.connection.instance_id,
+                _deadline=loop.time() + (0.15 if event == "deadline" else 5),
+            )
+        )
+        await asyncio.sleep(0)
+        if event == "cancel":
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+        elif event == "deadline":
+            result = await asyncio.wait_for(pending, 3)
+            assert result.data["dispatch"] == "not_dispatched"
+            assert result.data["reason"] == "command_deadline_exceeded"
+            assert not release.is_set()
+        else:
+            peer.connection._retired = True
+            release.set()
+            result = await pending
+            assert not result.success
+    finally:
+        release.set()
+        await asyncio.gather(*busy)
+    assert not peer.socket.commands and scheduler().snapshot()["instances"] == 0
+    if event != "retire":
+        assert await write() == {"success": True}
+
+
+@pytest.mark.asyncio
 async def test_idle_closed_socket_reconnects_before_operation_generation_is_captured(
     peer, monkeypatch
 ):

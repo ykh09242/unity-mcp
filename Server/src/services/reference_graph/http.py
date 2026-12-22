@@ -48,7 +48,7 @@ async def _authorized_operation(instance, lease, action, options):
         raise RuntimeError("Selected Editor is unavailable")
     check_now = await target.authorize_public(name, params)
     check_now()
-    retained = operation_payload_charge(params)
+    retained = await operation_payload_charge(params, expires_at=expires_at)
     if retained is None:
         raise ValueError("Graph request exceeds the operation payload limit")
     mode = resolve_operation_policy(name, params, trusted_builtin=True).mode

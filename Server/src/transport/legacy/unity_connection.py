@@ -2909,6 +2909,15 @@ def _send_command_with_retry(
     ):
         if _resume_owner is not None and _resume_owner.cancelled.is_set():
             raise CommandResumeAbandoned()
+        # The preflight disconnected this generation. A bound retry cannot use
+        # its successor. Callers owning their own readiness loop still receive
+        # the typed zero-dispatch preflight when retry_on_reload is disabled.
+        if _operation_guard is not None and not _operation_guard():
+            return MCPResponse(
+                success=False,
+                error="operation_target_changed",
+                data={"reason": "operation_target_changed", "dispatch": "not_dispatched"},
+            ).model_dump(), conn
         if wait_started is None:
             wait_started = time.monotonic()
             logger.debug(
@@ -3435,7 +3444,7 @@ async def _async_send_command_response(
         policy = resolve_operation_policy(
             command_type, params, native=True, trusted_builtin=_catalog_guard is None
         )
-        charge = operation_payload_charge(params)
+        charge = await operation_payload_charge(params, expires_at=deadline)
         if charge is None:
             return MCPResponse(
                 success=False,
