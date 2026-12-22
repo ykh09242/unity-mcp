@@ -278,6 +278,90 @@ internal static class ExecuteCodeRegressionHarness
                 RoslynCompiler.ResetCache();
             }
         });
+        foreach (bool intervening in new[] { false, true })
+            Check("roslyn: a partial hit observes metadata recovery " + intervening, () =>
+            {
+                string suffix = Guid.NewGuid().ToString("N");
+                string path = Path.Combine(work, "overload-" + suffix + ".dll");
+                using (var provider = new CSharpCodeProvider())
+                {
+                    provider.CompileAssemblyFromSource(
+                        new CompilerParameters { GenerateExecutable = false, OutputAssembly = path },
+                        "namespace UnityEngine { public static class Extension"
+                            + suffix
+                            + " { public static int Probe"
+                            + suffix
+                            + "(this string value) => 73; } }"
+                    );
+                    Require(File.Exists(path), "Could not build test metadata");
+                }
+                Result(Execute("return 1301;", "roslyn"));
+                Result(Execute("return 1302;", "roslyn"));
+                var field = typeof(ExecuteCode).GetField("_cachedAssemblyPaths", BindingFlags.Static | BindingFlags.NonPublic);
+                var original = (string[])field.GetValue(null);
+                string delayed = Path.Combine(work, "late-" + suffix + ".dll");
+                string code = "return Assembly.GetExecutingAssembly().ManifestModule.ModuleVersionId.ToString(); //" + suffix + "\n";
+                try
+                {
+                    field.SetValue(null, original.Concat(new[] { delayed }).ToArray());
+                    var first = Result(Execute(code, "roslyn")).Value<string>();
+                    for (int i = 0; i < 3; i++)
+                        Require(Result(Execute(code, "roslyn")).Value<string>() == first, "A permanently missing slot consumed another assembly");
+                    File.Copy(path, delayed);
+                    if (intervening)
+                        Result(Execute("return 1303; //" + suffix + "\n", "roslyn"));
+                    string recovered = Result(Execute(code, "roslyn")).Value<string>();
+                    Require(first != recovered, "Recovered reference reused a partial snippet");
+                    Require(recovered == Result(Execute(code, "roslyn")).Value<string>(), "Recovered snippet did not stabilize");
+                }
+                finally
+                {
+                    field.SetValue(null, original);
+                    RoslynCompiler.ResetCache();
+                }
+            });
+        Check("codedom: disappearing reference is retired after failure", () =>
+        {
+            Result(Execute("return 2101;", "codedom"));
+            Result(Execute("return 2102;", "codedom"));
+            var field = typeof(ExecuteCode).GetField("_cachedCodeDomAssemblyPaths", BindingFlags.Static | BindingFlags.NonPublic);
+            var paths = (string[])field.GetValue(null);
+            var missing = Path.Combine(work, "disappeared-" + Guid.NewGuid().ToString("N") + ".dll");
+            field.SetValue(null, paths.Concat(new[] { missing }).ToArray());
+            try
+            {
+                Require(Execute("return 2103;", "codedom") is ErrorResponse, "Expected diagnostic before recovery");
+                Require(Result(Execute("return 2104;", "codedom")).Value<int>() == 2104, "Next call retained a stale /r argument");
+            }
+            finally
+            {
+                field.SetValue(null, null);
+            }
+        });
+        Check("roslyn: repeated missing path observations", () =>
+        {
+            var field = typeof(ExecuteCode).GetField("_missingAssemblyPaths", BindingFlags.Static | BindingFlags.NonPublic);
+            var original = field.GetValue(null);
+            try
+            {
+                Result(Execute("return 1307;", "roslyn"));
+                Result(Execute("return 1307;", "roslyn"));
+                field.SetValue(null, Enumerable.Range(0, 500).Select(i => Path.Combine(work, "absent-" + i + ".dll")).ToArray());
+                var times = new System.Collections.Generic.List<double>();
+                for (int i = 0; i < 15; i++)
+                {
+                    var timer = Stopwatch.StartNew();
+                    Require(Result(Execute("return 1307;", "roslyn")).Value<int>() == 1307, "Wrong value");
+                    times.Add(timer.Elapsed.TotalMilliseconds);
+                }
+                times.Sort();
+                Console.WriteLine("OBSERVATION: warm cache 500 missing paths median milliseconds=" + times[7]);
+            }
+            finally
+            {
+                field.SetValue(null, original);
+            }
+        });
         Check("roslyn: reference set performance", () =>
         {
             var field = typeof(ExecuteCode).GetField("_cachedAssemblyPaths", BindingFlags.Static | BindingFlags.NonPublic);

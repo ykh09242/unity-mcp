@@ -303,6 +303,9 @@ namespace MCPForUnity.Editor.Tools
             private string usedCompiler;
             private DynamicCompilationCache.Snippet snippet;
             private string[] paths;
+            private int pathGeneration;
+            private Assembly partialHit;
+            private Assembly validatedHit;
             private string[] codeDomPaths;
             private bool codeDomSelectionComplete;
             private Assembly[] loadedAssemblies;
@@ -319,24 +322,30 @@ namespace MCPForUnity.Editor.Tools
             {
                 try
                 {
-                    // Compiler discovery can load dependencies, so snapshot the
-                    // paths and generation again after selecting the backend.
-                    GetAssemblyPaths();
+                    // Discovery can load compiler dependencies. Repeat path resolution
+                    // only if an assembly actually loaded during discovery.
+                    paths = GetAssemblyPaths();
                     usedCompiler = compiler;
                     if (compiler == "auto")
                         usedCompiler = RoslynCompiler.IsAvailable ? "roslyn" : "codedom";
                     else if (compiler == "roslyn" && !RoslynCompiler.IsAvailable)
                         return Record(new ErrorResponse("Roslyn (Microsoft.CodeAnalysis) is not available. Install it via NuGet or use compiler='codedom'."));
 
-                    paths = GetAssemblyPaths();
-                    snippet = new DynamicCompilationCache.Snippet(usedCompiler + "\n" + _cachedAssemblyGeneration, code);
+                    if (_cachedAssemblyGeneration != Volatile.Read(ref _assemblyGeneration))
+                        paths = GetAssemblyPaths();
+                    pathGeneration = _cachedAssemblyGeneration;
+                    snippet = CurrentSnippet();
                     // A null compiler result reserves nothing. Check capacity again
                     // at load time without holding the shared lock across a yield.
                     if (!cache.TryGetOrCompileSnippet(ref snippet, () => null, out var hit))
                         return Record(BudgetExceeded());
                     cancellationToken?.ThrowIfCancellationRequested();
                     if (hit != null)
-                        return Record(InvokeCompiled(hit, usedCompiler));
+                    {
+                        if (usedCompiler != "roslyn" || !RoslynCompiler.HasIncompleteReferences(paths))
+                            return Record(InvokeCompiled(hit, usedCompiler));
+                        partialHit = hit;
+                    }
 
                     if (usedCompiler == "codedom")
                     {
@@ -362,15 +371,55 @@ namespace MCPForUnity.Editor.Tools
                 }
             }
 
+            private DynamicCompilationCache.Snippet CurrentSnippet()
+            {
+                string environment = usedCompiler + "\n" + pathGeneration;
+                if (usedCompiler == "roslyn" && RoslynCompiler.HasIncompleteReferences(paths))
+                    environment += "\npartial:" + RoslynCompiler.PartialRevision;
+                return new DynamicCompilationCache.Snippet(environment, code);
+            }
+
             // Only source-to-bytes work belongs on the worker. Assembly discovery,
             // loading, the snippet itself, serialization and history all stay on Unity.
             private byte[] Emit(CancellationToken token = default)
             {
-                string source = WrapUserCode(code);
                 if (usedCompiler == "roslyn")
-                    return RoslynCompiler.Emit(source, paths, token, out errors);
+                {
+                    int priorRevision = RoslynCompiler.HasIncompleteReferences(paths) ? RoslynCompiler.PartialRevision : 0;
+                    Array prepared = null;
+                    if (partialHit != null)
+                    {
+                        // A transient metadata failure can change overload resolution even
+                        // when the path exists and no AssemblyLoad notification is raised.
+                        int revision = RoslynCompiler.PartialRevision;
+                        prepared = RoslynCompiler.RetryReferences(paths, token);
+                        if (RoslynCompiler.HasIncompleteReferences(paths) && revision == RoslynCompiler.PartialRevision)
+                        {
+                            validatedHit = partialHit;
+                            return null;
+                        }
+                    }
+                    var bytes = RoslynCompiler.Emit(WrapUserCode(code), paths, token, out errors, prepared);
+                    int currentRevision = RoslynCompiler.HasIncompleteReferences(paths) ? RoslynCompiler.PartialRevision : 0;
+                    if (bytes != null && priorRevision != currentRevision)
+                        snippet = CurrentSnippet();
+                    return bytes;
+                }
+                string source = WrapUserCode(code);
                 codeDomPaths ??= PrepareCodeDomPaths(paths, loadedAssemblies, token, out codeDomSelectionComplete);
-                return CodeDomEmit(source, codeDomPaths, token, out errors);
+                byte[] image = null;
+                try
+                {
+                    image = CodeDomEmit(source, codeDomPaths, token, out errors);
+                    return image;
+                }
+                finally
+                {
+                    // Removal is not an AssemblyLoad event. Retire a stale /r list
+                    // after a failed emit. Never retry a user command automatically.
+                    if (image == null && codeDomPaths.Any(p => !File.Exists(p)))
+                        Interlocked.CompareExchange(ref _assemblyGeneration, unchecked(pathGeneration + 1), pathGeneration);
+                }
             }
 
 #if UNITY_EDITOR
@@ -454,6 +503,11 @@ namespace MCPForUnity.Editor.Tools
 
             private object LoadAndExecute(byte[] image, CancellationToken cancellationToken)
             {
+                if (validatedHit != null)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return InvokeCompiled(validatedHit, usedCompiler);
+                }
                 if (codeDomSelectionComplete && ReferenceEquals(paths, _cachedAssemblyPaths))
                     _cachedCodeDomAssemblyPaths = codeDomPaths;
                 if (image == null)
@@ -1117,6 +1171,12 @@ namespace MCPForUnity.Editor.Tools
         private static string[] _cachedReferencePaths;
         private static Array _cachedReferences;
         private static object[] _partialReferences;
+        internal static int PartialRevision { get; private set; }
+
+        internal static bool HasIncompleteReferences(string[] paths) => ReferenceEquals(paths, _cachedReferencePaths) && _partialReferences != null;
+
+        internal static Array RetryReferences(string[] paths, CancellationToken token) => GetMetadataReferences(paths, token);
+
 #if !UNITY_7000_0_OR_NEWER
         private static MethodInfo _addSyntaxTrees;
         private static object _emptyCompilation;
@@ -1248,7 +1308,7 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
-        public static byte[] Emit(string source, string[] assemblyPaths, CancellationToken token, out List<string> errors)
+        public static byte[] Emit(string source, string[] assemblyPaths, CancellationToken token, out List<string> errors, Array prepared = null)
         {
             errors = new List<string>();
 
@@ -1258,7 +1318,7 @@ namespace MCPForUnity.Editor.Tools
                 token.ThrowIfCancellationRequested();
                 var syntaxTree = _parseText.Invoke(null, new object[] { source, _parseOptions, null, null, token });
 
-                var refs = GetMetadataReferences(assemblyPaths, token);
+                var refs = prepared ?? GetMetadataReferences(assemblyPaths, token);
                 token.ThrowIfCancellationRequested();
 
                 // Build syntax tree array
@@ -1368,6 +1428,7 @@ namespace MCPForUnity.Editor.Tools
                 _cachedReferencePaths = assemblyPaths;
                 _cachedReferences = null;
                 _partialReferences = new object[assemblyPaths.Length];
+                PartialRevision++;
 #if !UNITY_7000_0_OR_NEWER
                 _emptyCompilation = null;
 #endif
@@ -1387,7 +1448,13 @@ namespace MCPForUnity.Editor.Tools
                 try
                 {
                     args[0] = assemblyPaths[i];
-                    _partialReferences[i] ??= _createFromFile.Invoke(null, args);
+                    if (_partialReferences[i] == null)
+                    {
+                        _partialReferences[i] = _createFromFile.Invoke(null, args);
+                        if (_partialReferences[i] == null)
+                            continue;
+                        PartialRevision++;
+                    }
                     loaded++;
                 }
                 catch
