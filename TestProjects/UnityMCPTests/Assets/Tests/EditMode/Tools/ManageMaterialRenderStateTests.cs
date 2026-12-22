@@ -466,6 +466,45 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [UnityTest]
+        public IEnumerator SavedShaderEditStaysCleanForTheNextRenderStateCommand()
+        {
+            string path = "Assets/RenderStateFixture_" + Guid.NewGuid().ToString("N") + ".mat";
+            string copy = Path.ChangeExtension(path, "copy.mat");
+            var asset = new Material(_material);
+            AssetDatabase.CreateAsset(asset, path);
+            try
+            {
+                var edit = ToJObject(
+                    ManageMaterial.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "set_material_shader_property",
+                            ["materialPath"] = path,
+                            ["property"] = "_Value",
+                            ["value"] = 0.375f,
+                        }
+                    )
+                );
+                Assert.IsTrue(edit.Value<bool>("success"), edit.ToString());
+                yield return null;
+                Assert.IsFalse(EditorUtility.IsDirty(asset), "Deferred Undo must not dirty the saved asset on the next frame.");
+                File.Copy(path, copy);
+                AssetDatabase.ImportAsset(copy, ImportAssetOptions.ForceSynchronousImport);
+                Assert.AreEqual(0.375f, AssetDatabase.LoadAssetAtPath<Material>(copy).GetFloat("_Value"));
+                var patch = SetAssetState(path);
+                Assert.IsTrue(patch.Value<bool>("success"), patch.ToString());
+                Assert.AreEqual(0.375f, asset.GetFloat("_Value"));
+                Assert.IsTrue(asset.IsKeywordEnabled("FIXTURE_LOCAL"));
+            }
+            finally
+            {
+                Undo.ClearAll();
+                AssetDatabase.DeleteAsset(copy);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
         [Test]
         public void SetRenderState_DirtyAssetPreservesLoadedEditsDiskAndUndo()
         {
