@@ -461,6 +461,7 @@ async def test_local_public_job_nudges_only_when_opted_in(monkeypatch, tmp_path,
                 assert len(nudges) == 1
                 (state,) = run_tests._nudge_states.values()
                 assert nudges[0].pop("retired") is state.retire_nudge
+                assert callable(nudges[0].pop("on_activated"))
                 assert nudges[0].pop("revoke_restore") is state.revoke_restore
                 assert state.retire_nudge is not state.revoke_restore
                 assert not state.retire_nudge.is_set()

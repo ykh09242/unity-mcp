@@ -144,7 +144,24 @@ async def test_passive_observation_retires_only_the_same_activation(policy, monk
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["none", "older", "away", "terminal"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "none",
+        "older",
+        "away",
+        "terminal",
+        "terminal_true",
+        "terminal_old",
+        "verified_away",
+        "before_activation",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "inconclusive",
+        "passive",
+    ],
+)
 async def test_focus_loss_during_hold_permanently_revokes_restore(policy, monkeypatch, change):
     focus = mod.focus_nudge
     monkeypatch.setattr(mod, "nudge_unity_focus", focus.nudge_unity_focus)
@@ -171,19 +188,95 @@ async def test_focus_loss_during_hold_permanently_revokes_restore(policy, monkey
 
     monkeypatch.setattr(focus.asyncio, "sleep", sleep)
     await poll(wait=False)
+    before_activation = next(mod._poll_observation_order)
     try:
         await await_signal(holding, "focus hold")
+        if change in ("verified_away", "before_activation"):
+            await poll(
+                snapshot(),
+                wait=False,
+                observation_order=next(mod._poll_observation_order)
+                if change == "verified_away"
+                else before_activation,
+            )
         await poll(snapshot(editor_is_focused=True), wait=False, observation_order=10)
         if change in {"older", "away"}:
             await poll(snapshot(), wait=False, observation_order=9 if change == "older" else 11)
             await poll(snapshot(editor_is_focused=True), wait=False, observation_order=12)
         if change == "terminal":
-            await poll({"status": "succeeded"}, wait=False)
+            await poll({"status": "succeeded"}, wait=False, observation_order=11)
+        elif change in (
+            "succeeded",
+            "failed",
+            "cancelled",
+            "inconclusive",
+            "terminal_true",
+            "terminal_old",
+            "passive",
+        ):
+            data = snapshot(editor_is_focused=change == "terminal_true")
+            data["status"] = (
+                change if change in ("failed", "cancelled", "inconclusive") else "succeeded"
+            )
+            if change == "passive":
+                mod._observe_nudge("Game@hash", None, "job", data, 11, passive=True)
+            else:
+                await poll(
+                    data, wait=False, observation_order=9 if change == "terminal_old" else 11
+                )
     finally:
         release.set()
         await drain()
     assert calls[0] == "Unity"
-    assert len(calls) == (1 if change == "away" else 2)
+    assert len(calls) == (
+        1
+        if change
+        in ("away", "verified_away", "succeeded", "failed", "cancelled", "inconclusive", "passive")
+        else 2
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", ["focused", "terminal", "clear", "cancel"])
+async def test_first_wait_keeps_focus_fence_through_generation_recheck(policy, monkeypatch, newer):
+    from services.tools import test_job_wait as waiting
+
+    ready = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fetch(*args, **kwargs):
+        ready.set()
+        return {"success": True, "data": snapshot()}
+
+    async def generation(*args):
+        if ready.is_set() and not release.is_set():
+            if newer == "cancel":
+                raise asyncio.CancelledError()
+            data = snapshot(editor_is_focused=newer == "focused")
+            if newer == "terminal":
+                data["status"] = "succeeded"
+            cmd, params = ("get_test_job", {"job_id": "job"})
+            if newer == "clear":
+                cmd, params, data = "run_tests", {"clear_stuck": True}, {"cleared": True}
+            await mod.unity_transport.send_with_unity_instance(
+                AsyncMock(return_value={"success": True, "data": data}), "hash", cmd, params
+            )
+            release.set()
+        return "same-generation"
+
+    monkeypatch.setattr(waiting, "_poll_generation", generation)
+    monkeypatch.setattr(mod, "get_unity_instance_from_context", AsyncMock(return_value="Game@hash"))
+    monkeypatch.setattr(mod.unity_transport, "send_job_observation", fetch)
+    call = mod.get_test_job(SimpleNamespace(), "job", wait_timeout=0.2)
+    if newer == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await call
+    else:
+        await call
+        assert release.is_set()
+    await drain()
+    assert not mod._pending_focus_reads
+    policy.assert_not_awaited()
 
 
 @pytest.mark.asyncio

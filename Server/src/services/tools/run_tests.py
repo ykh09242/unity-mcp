@@ -81,13 +81,23 @@ class _JobNudgeState:
     task: asyncio.Task | None = None
     retire_nudge: Event | None = None
     revoke_restore: Event | None = None
-    saw_focus: bool = False
+    focused_at: int | None = None
     run_in_background: bool = False
     editor_is_focused: bool = True
     requires_inspection: bool = False
     editor_busy: bool = False
     latest_observation: int = -1
     retired_through: int = -1
+
+    def observe_focus(self, focused: object, order: int) -> None:
+        if self.revoke_restore is None or order <= self.latest_observation:
+            return
+        if focused is True:
+            self.focused_at = order
+        elif focused is False and self.focused_at is not None and order > self.focused_at:
+            # Leaving Unity permanently ends this hold's right to restore,
+            # including when the last observation also finishes the job.
+            self.revoke_restore.set()
 
 
 _nudge_states: OrderedDict[tuple[str, str, str, str], _JobNudgeState] = OrderedDict()
@@ -200,6 +210,8 @@ def _observe_nudge(unity_instance, user_id, job_id, data, observation_order, *, 
         while len(_terminal_nudge_jobs) > _MAX_NUDGE_STATES:
             _terminal_nudge_jobs.popitem(last=False)
         state = _nudge_states.pop(key, None)
+        if state is not None:
+            state.observe_focus(progress.get("editor_is_focused"), observation_order)
         if state and state.task and not state.task.done():
             if state.retire_nudge is not None:
                 state.retire_nudge.set()
@@ -249,14 +261,8 @@ def _observe_nudge(unity_instance, user_id, job_id, data, observation_order, *, 
     # Focus can change without any test progress. Order UI observations by when
     # their polls started, not by test timestamps or by reply arrival order.
     if observation_order > state.latest_observation:
+        state.observe_focus(progress.get("editor_is_focused"), observation_order)
         state.latest_observation = observation_order
-        if state.revoke_restore is not None:
-            if progress.get("editor_is_focused") is True:
-                state.saw_focus = True
-            elif state.saw_focus and progress.get("editor_is_focused") is False:
-                # Once the user leaves Unity during a hold, a return to the same
-                # window does not grant us ownership of the desktop again.
-                state.revoke_restore.set()
         state.requires_inspection = inspection
         state.editor_busy = busy
         state.run_in_background = progress.get("run_in_background") is True
@@ -447,6 +453,11 @@ async def _update_job_nudge(
     progress["focus_nudge_attempts"] = state.attempts + 1
     progress["focus_nudge_status"] = "scheduled"
 
+    def activated() -> None:
+        if state.revoke_restore is revoke_restore and state.focused_at is None:
+            # A poll already in flight may still describe the pre-activation window.
+            state.focused_at = next(_poll_observation_order)
+
     async def perform_nudge() -> None:
         try:
             if retired.is_set() or focus_nudge._is_disabled():
@@ -456,6 +467,7 @@ async def _update_job_nudge(
             await nudge_unity_focus(
                 retired=retired,
                 revoke_restore=revoke_restore,
+                on_activated=activated,
                 unity_project_path=project_path,
                 force=True,
                 focus_duration_s=focus_nudge._DEFAULT_FOCUS_DURATION_S,
@@ -481,7 +493,7 @@ async def _update_job_nudge(
         own_future(task, receipt_pin)
     state.task = task
     state.retire_nudge = retired
-    state.saw_focus = False
+    state.focused_at = None
     state.revoke_restore = revoke_restore
     _active_nudge_task = task
     _background_tasks.add(task)
@@ -1012,15 +1024,6 @@ async def get_test_job(
 
     async def _fetch_status() -> tuple[Any, int]:
         observation_order = next(_poll_observation_order)
-        key = None
-        if (
-            not config.http_remote_hosted
-            and isinstance(unity_instance, str)
-            and unity_instance
-            and isinstance(job_id, str)
-        ):
-            key = (config.transport_mode, user_id or "", unity_instance.rpartition("@")[2], job_id)
-            _pending_focus_reads[key] = _pending_focus_reads.get(key, 0) + 1
         token = unity_transport.active_focus_poll.set(True)
         try:
             response = await unity_transport.send_job_observation(
@@ -1032,51 +1035,65 @@ async def get_test_job(
             )
         finally:
             unity_transport.active_focus_poll.reset(token)
-            if key is not None:
-                _pending_focus_reads[key] -= 1
-                if not _pending_focus_reads[key]:
-                    del _pending_focus_reads[key]
         if isinstance(response, MCPResponse):
             response = response.model_dump()
         if isinstance(response, dict):
             response = checked_test_job_observation(response, job_id)
         return response, observation_order
 
-    # Both ordinary execution and Tasks use this same existing wait loop.
-    if wait_timeout and wait_timeout > 0:
-        return await wait_for_test_job(
-            ctx,
+    # Keep every waiter's interest through shared-copy and generation checks.
+    # A newer passive observation must still fence the first pending result.
+    key = None
+    if (
+        not config.http_remote_hosted
+        and isinstance(unity_instance, str)
+        and unity_instance
+        and isinstance(job_id, str)
+    ):
+        key = (config.transport_mode, user_id or "", unity_instance.rpartition("@")[2], job_id)
+        _pending_focus_reads[key] = _pending_focus_reads.get(key, 0) + 1
+    try:
+        # Both ordinary execution and Tasks use this same existing wait loop.
+        if wait_timeout and wait_timeout > 0:
+            return await wait_for_test_job(
+                ctx,
+                unity_instance,
+                user_id,
+                job_id,
+                include_failed_tests,
+                include_details,
+                wait_timeout,
+                _fetch_status,
+                page_size=page_size,
+                cursor=cursor,
+            )
+
+        # No wait_timeout - return immediately (original behavior)
+        response, observation_order = await _fetch_status()
+        if isinstance(response, MCPResponse):
+            response = response.model_dump()
+        if not isinstance(response, dict):
+            return MCPResponse(success=False, error=str(response))
+        if not response.get("success", True):
+            if lost_test_job_read(response.get("data")):
+                return unobserved_test_job(
+                    job_id,
+                    {"error": "The test job status reply was lost.", "data": response["data"]},
+                )
+            return MCPResponse(**response)
+
+        data = response.get("data", {})
+        await _update_job_nudge(
             unity_instance,
             user_id,
             job_id,
-            include_failed_tests,
-            include_details,
-            wait_timeout,
-            _fetch_status,
-            page_size=page_size,
-            cursor=cursor,
+            data,
+            wait=False,
+            observation_order=observation_order,
         )
-
-    # No wait_timeout - return immediately (original behavior)
-    response, observation_order = await _fetch_status()
-    if isinstance(response, MCPResponse):
-        response = response.model_dump()
-    if not isinstance(response, dict):
-        return MCPResponse(success=False, error=str(response))
-    if not response.get("success", True):
-        if lost_test_job_read(response.get("data")):
-            return unobserved_test_job(
-                job_id, {"error": "The test job status reply was lost.", "data": response["data"]}
-            )
-        return MCPResponse(**response)
-
-    data = response.get("data", {})
-    await _update_job_nudge(
-        unity_instance,
-        user_id,
-        job_id,
-        data,
-        wait=False,
-        observation_order=observation_order,
-    )
-    return test_job_response(response)
+        return test_job_response(response)
+    finally:
+        if key is not None:
+            _pending_focus_reads[key] -= 1
+            if not _pending_focus_reads[key]:
+                del _pending_focus_reads[key]

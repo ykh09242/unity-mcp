@@ -9,6 +9,7 @@ Unity to focus, allows it to process, then returns focus to the original app.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextvars import ContextVar
 from threading import Event
 import json
@@ -811,6 +812,7 @@ async def nudge_unity_focus(
     *,
     retired: Event | None = None,
     revoke_restore: Event | None = None,
+    on_activated: Callable[[], None] | None = None,
 ) -> bool:
     """
     Temporarily focus Unity to allow it to process, then return focus.
@@ -891,6 +893,8 @@ async def nudge_unity_focus(
             return False
 
         # macOS activation is asynchronous; Windows verifies the target HWND itself.
+        if platform.system() == "Windows" and on_activated is not None:
+            on_activated()
         await asyncio.sleep(0.5)
         if platform.system() != "Windows":
             current_app = await _desktop_call(_get_frontmost_app)
@@ -906,6 +910,8 @@ async def nudge_unity_focus(
                 # A later user switch back to Unity cannot revive this lease.
                 activation_attempted = False
                 logger.warning(f"Unity activation didn't complete - current app is {current_app}")
+            elif current_app and on_activated is not None:
+                on_activated()
 
         _last_nudge_time = now
         _consecutive_nudges += 1
