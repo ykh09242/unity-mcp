@@ -422,9 +422,14 @@ namespace MCPForUnity.Editor.Tools
         public static Func<JObject, object> GetHandler(string commandName)
         {
             var handlerInfo = GetHandlerInfo(commandName);
+            var syncHandler = handlerInfo.SyncHandler;
             if (handlerInfo.IsAsync)
             {
-                throw new InvalidOperationException($"Command '{commandName}' is asynchronous and must be executed via ExecuteCommand");
+                // Retain ExecuteCode's pre-existing in-process API. The transport
+                // and composed commands use the cancellable overload.
+                if (!handlerInfo.HasTrustedRegistration || handlerInfo.SourceType != typeof(ExecuteCode))
+                    throw new InvalidOperationException($"Command '{commandName}' is asynchronous and must be executed via ExecuteCommand");
+                syncHandler = ExecuteCode.HandleCommand;
             }
 
             return parameters =>
@@ -432,7 +437,7 @@ namespace MCPForUnity.Editor.Tools
                 // A retained delegate must observe later disablement or consent revocation.
                 GetHandlerInfo(commandName);
                 RequireAvailable(commandName);
-                return handlerInfo.SyncHandler(parameters);
+                return syncHandler(parameters);
             };
         }
 

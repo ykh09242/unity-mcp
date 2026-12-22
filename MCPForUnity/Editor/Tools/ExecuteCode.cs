@@ -98,7 +98,22 @@ namespace MCPForUnity.Editor.Tools
             "for (;;)",
         };
 
-        public static object HandleCommand(JObject @params)
+        // Direct in-process callers have a synchronous API. The command registry
+        // selects the cancellable overload, including when composing a batch.
+        public static object HandleCommand(JObject @params) => Dispatch(@params, null);
+
+#if UNITY_EDITOR
+        public static Task<object> HandleCommand(JObject @params, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            object result = Dispatch(@params, cancellationToken);
+            return result as Task<object> ?? Task.FromResult(result);
+        }
+#endif
+
+        private static bool _compilingSnippet = false;
+
+        private static object Dispatch(JObject @params, CancellationToken? cancellationToken)
         {
             if (@params == null)
                 return new ErrorResponse("Parameters cannot be null.");
@@ -110,16 +125,21 @@ namespace MCPForUnity.Editor.Tools
 
             string action = actionResult.Value.ToLowerInvariant();
 
+            // Transport commands already have an exclusive lease. A direct call
+            // during a yield must not reset the worker's compiler or clear history.
+            if (_compilingSnippet && action != ActionGetHistory)
+                return new ErrorResponse("A snippet is being compiled. Wait for its result.");
+
             switch (action)
             {
                 case ActionExecute:
-                    return HandleExecute(@params);
+                    return HandleExecute(@params, cancellationToken);
                 case ActionGetHistory:
                     return HandleGetHistory(@params);
                 case ActionClearHistory:
                     return HandleClearHistory();
                 case ActionReplay:
-                    return HandleReplay(@params);
+                    return HandleReplay(@params, cancellationToken);
                 default:
                     return new ErrorResponse(
                         $"Unknown action: '{action}'. Valid actions: {ActionExecute}, {ActionGetHistory}, {ActionClearHistory}, {ActionReplay}"
@@ -127,7 +147,7 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
-        private static object HandleExecute(JObject @params)
+        private static object HandleExecute(JObject @params, CancellationToken? cancellationToken)
         {
             if (@params["code"] != null && @params["code"].Type != JTokenType.String && @params["code"].Type != JTokenType.Null)
                 return new ErrorResponse("Invalid parameter 'code': expected String.");
@@ -155,21 +175,7 @@ namespace MCPForUnity.Editor.Tools
                     return new ErrorResponse($"Blocked pattern detected: {violation}");
             }
 
-            var timer = System.Diagnostics.Stopwatch.StartNew();
-            try
-            {
-                var result = CompileAndExecute(code, compiler);
-
-                AddToHistory(code, result, timer.Elapsed.TotalMilliseconds, safetyChecks, compiler);
-                return result;
-            }
-            catch (Exception e)
-            {
-                McpLog.Error($"[ExecuteCode] Execution failed: {e}");
-                var errorResult = new ErrorResponse($"Execution failed: {e.Message}");
-                AddToHistory(code, errorResult, timer.Elapsed.TotalMilliseconds, safetyChecks, compiler);
-                return errorResult;
-            }
+            return new Execution(code, compiler, safetyChecks).Start(cancellationToken);
         }
 
         private static object HandleGetHistory(JObject @params)
@@ -216,7 +222,7 @@ namespace MCPForUnity.Editor.Tools
             return new SuccessResponse($"Cleared {count} history entries.");
         }
 
-        private static object HandleReplay(JObject @params)
+        private static object HandleReplay(JObject @params, CancellationToken? cancellationToken)
         {
             if (_history.Count == 0)
                 return new ErrorResponse("No execution history to replay.");
@@ -236,7 +242,7 @@ namespace MCPForUnity.Editor.Tools
                     compiler = entry.compiler ?? "auto",
                 }
             );
-            return HandleExecute(replayParams);
+            return HandleExecute(replayParams, cancellationToken);
         }
 
         private static bool TryReadOptionalValue<T>(JObject @params, string field, out T? value, out ErrorResponse error)
@@ -270,36 +276,142 @@ namespace MCPForUnity.Editor.Tools
 
         // ──────────────────── Compilation ────────────────────
 
-        private static object CompileAndExecute(string code, string compiler)
+        private sealed class Execution
         {
-            // Refresh before selecting a backend so a newly loaded Roslyn package can
-            // recover a previous unavailable result. Initialization itself can load more
-            // dependencies, so refresh the reference snapshot once more afterward.
-            GetAssemblyPaths();
-            string usedCompiler = compiler;
-            if (compiler == "auto")
-                usedCompiler = RoslynCompiler.IsAvailable ? "roslyn" : "codedom";
-            else if (compiler == "roslyn" && !RoslynCompiler.IsAvailable)
-                return new ErrorResponse("Roslyn (Microsoft.CodeAnalysis) is not available. Install it via NuGet or use compiler='codedom'.");
+            private readonly string code;
+            private readonly string compiler;
+            private readonly bool safetyChecks;
+            private readonly System.Diagnostics.Stopwatch timer = System.Diagnostics.Stopwatch.StartNew();
+            private readonly DynamicCompilationCache cache = DynamicCompilationCache.Shared;
+            private string usedCompiler;
+            private string cacheKey;
+            private string[] paths;
+            private List<string> errors;
 
-            string[] assemblyPaths = GetAssemblyPaths();
-            string cacheKey = usedCompiler + "\n" + _cachedAssemblyGeneration;
-            List<string> errors = null;
-            var cache = DynamicCompilationCache.Shared;
-            if (
-                !cache.TryGetOrCompileSnippet(
-                    cacheKey,
-                    code,
-                    () =>
-                    {
-                        string wrappedSource = WrapUserCode(code);
-                        return usedCompiler == "roslyn"
-                            ? RoslynCompiler.Compile(wrappedSource, assemblyPaths, out errors)
-                            : CodeDomCompile(wrappedSource, assemblyPaths, out errors);
-                    },
-                    out Assembly compiled
-                )
-            )
+            internal Execution(string code, string compiler, bool safetyChecks)
+            {
+                this.code = code;
+                this.compiler = compiler;
+                this.safetyChecks = safetyChecks;
+            }
+
+            internal object Start(CancellationToken? cancellationToken)
+            {
+                try
+                {
+                    // Compiler discovery can load dependencies, so snapshot the
+                    // paths and generation again after selecting the backend.
+                    GetAssemblyPaths();
+                    usedCompiler = compiler;
+                    if (compiler == "auto")
+                        usedCompiler = RoslynCompiler.IsAvailable ? "roslyn" : "codedom";
+                    else if (compiler == "roslyn" && !RoslynCompiler.IsAvailable)
+                        return Record(new ErrorResponse("Roslyn (Microsoft.CodeAnalysis) is not available. Install it via NuGet or use compiler='codedom'."));
+
+                    paths = GetAssemblyPaths();
+                    cacheKey = usedCompiler + "\n" + _cachedAssemblyGeneration;
+                    // A null compiler result reserves nothing. Check capacity again
+                    // at load time without holding the shared lock across a yield.
+                    if (!cache.TryGetOrCompileSnippet(cacheKey, code, () => null, out var hit))
+                        return Record(BudgetExceeded());
+                    cancellationToken?.ThrowIfCancellationRequested();
+                    if (hit != null)
+                        return Record(InvokeCompiled(hit, usedCompiler));
+
+                    if (usedCompiler == "codedom")
+                        paths = FilterAssemblyPathsForCodeDom(paths);
+#if UNITY_EDITOR
+                    if (cancellationToken.HasValue)
+                        return CompileAsync(cancellationToken.Value);
+#endif
+                    return Record(LoadAndExecute(Emit(), CancellationToken.None));
+                }
+                catch (OperationCanceledException) when (cancellationToken?.IsCancellationRequested == true)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    return Failed(exception);
+                }
+            }
+
+            // Only source-to-bytes work belongs on the worker. Assembly discovery,
+            // loading, the snippet itself, serialization and history all stay on Unity.
+            private byte[] Emit(CancellationToken token = default)
+            {
+                string source = WrapUserCode(code);
+                return usedCompiler == "roslyn" ? RoslynCompiler.Emit(source, paths, token, out errors) : CodeDomEmit(source, paths, out errors);
+            }
+
+#if UNITY_EDITOR
+            private async Task<object> CompileAsync(CancellationToken cancellationToken)
+            {
+                // A round-trip with domain reload disabled can end in the same mode.
+                bool modeChanged = false;
+                void Changed(UnityEditor.PlayModeStateChange state) => modeChanged = true;
+                UnityEditor.EditorApplication.playModeStateChanged += Changed;
+                _compilingSnippet = true;
+                byte[] image = null;
+                Exception failure = null;
+                try
+                {
+                    image = await Task.Run(() => Emit(cancellationToken), cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    failure = exception;
+                }
+
+                // Always settle on the main thread, even after cancellation. The
+                // command owns its lease until the worker and any file cleanup exit.
+                return await TransportCommandDispatcher
+                    .RunOnMainThreadAsync<object>(
+                        () =>
+                        {
+                            _compilingSnippet = false;
+                            UnityEditor.EditorApplication.playModeStateChanged -= Changed;
+                            cancellationToken.ThrowIfCancellationRequested();
+                            CommandRegistry.RequireAvailable("execute_code");
+                            if (modeChanged)
+                                return new ErrorResponse("Play mode changed during compilation. Code was not executed.");
+                            if (NativeOperationBarriers.TryGetBlocker("execute_code", null, out var blocker))
+                                return new ErrorResponse($"Editor state changed during compilation ({blocker.Reason}). Code was not executed.");
+                            if (failure != null)
+                                return Failed(failure);
+                            try
+                            {
+                                return Record(LoadAndExecute(image, cancellationToken));
+                            }
+                            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                            {
+                                throw;
+                            }
+                            catch (Exception exception)
+                            {
+                                return Failed(exception);
+                            }
+                        },
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+            }
+#endif
+
+            private object Record(object result)
+            {
+                AddToHistory(code, result, timer.Elapsed.TotalMilliseconds, safetyChecks, compiler);
+                return result;
+            }
+
+            private object Failed(Exception exception)
+            {
+                McpLog.Error($"[ExecuteCode] Execution failed: {exception}");
+                return Record(new ErrorResponse($"Execution failed: {exception.Message}"));
+            }
+
+            private object BudgetExceeded()
+            {
                 return new ErrorResponse(
                     "compilation_budget_exhausted",
                     new
@@ -309,21 +421,35 @@ namespace MCPForUnity.Editor.Tools
                         hint = "Existing compiled snippets remain reusable. Save your work, then explicitly reload the scripting domain before compiling new code. Clearing history does not unload assemblies.",
                     }
                 );
+            }
 
-            if (compiled == null)
-                return new ErrorResponse(
-                    "Compilation failed",
-                    new
-                    {
-                        errors,
-                        compiler = usedCompiler,
-                        hint = usedCompiler == "codedom"
-                            ? "CodeDom uses the CSharpCodeProvider compiler available in this Unity installation; its language support may differ from Unity's script compiler. Rewrite unsupported syntax, or use compiler='roslyn' when Microsoft.CodeAnalysis is available. execute_code accepts a method body, not a complete script."
-                            : "execute_code accepts a method body, not a complete script. Roslyn language support depends on the installed Microsoft.CodeAnalysis version.",
-                    }
-                );
+            private object LoadAndExecute(byte[] image, CancellationToken cancellationToken)
+            {
+                if (image == null)
+                    return new ErrorResponse(
+                        "Compilation failed",
+                        new
+                        {
+                            errors,
+                            compiler = usedCompiler,
+                            hint = usedCompiler == "codedom"
+                                ? "CodeDom uses the CSharpCodeProvider compiler available in this Unity installation; its language support may differ from Unity's script compiler. Rewrite unsupported syntax, or use compiler='roslyn' when Microsoft.CodeAnalysis is available. execute_code accepts a method body, not a complete script."
+                                : "execute_code accepts a method body, not a complete script. Roslyn language support depends on the installed Microsoft.CodeAnalysis version.",
+                        }
+                    );
 
-            return InvokeCompiled(compiled, usedCompiler);
+                cancellationToken.ThrowIfCancellationRequested();
+                Assembly Load()
+                {
+                    // Key hashing and a competing cache owner can delay this callback.
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return UnityAssembliesCompat.LoadFromBytes(image);
+                }
+                if (!cache.TryGetOrCompileSnippet(cacheKey, code, Load, out var compiled))
+                    return BudgetExceeded();
+                cancellationToken.ThrowIfCancellationRequested();
+                return InvokeCompiled(compiled, usedCompiler);
+            }
         }
 
         private static object InvokeCompiled(Assembly assembly, string compilerUsed)
@@ -393,12 +519,9 @@ namespace MCPForUnity.Editor.Tools
 
         // ──────────────────── CodeDom compiler ────────────────────
 
-        private static Assembly CodeDomCompile(string source, string[] assemblyPaths, out List<string> errors)
+        private static byte[] CodeDomEmit(string source, string[] filtered, out List<string> errors)
         {
             errors = new List<string>();
-
-            // CodeDom needs the netstandard-aware filtered paths
-            var filtered = FilterAssemblyPathsForCodeDom(assemblyPaths);
 
             // CSharpCodeProvider turns every ReferencedAssemblies entry into a literal /r:"..." flag
             // on the csc command line. Projects with ~100+ asmdefs blow past Windows' 32 KB
@@ -480,7 +603,7 @@ namespace MCPForUnity.Editor.Tools
                             return null;
                         }
 
-                        return UnityAssembliesCompat.LoadFromBytes(File.ReadAllBytes(outputAssemblyPath));
+                        return File.ReadAllBytes(outputAssemblyPath);
                     }
                     finally
                     {
@@ -939,6 +1062,11 @@ namespace MCPForUnity.Editor.Tools
         private static object _compilationOptions;
         private static string[] _cachedReferencePaths;
         private static Array _cachedReferences;
+        private static object[] _partialReferences;
+#if !UNITY_7000_0_OR_NEWER
+        private static MethodInfo _addSyntaxTrees;
+        private static object _emptyCompilation;
+#endif
 
         public static bool IsAvailable
         {
@@ -955,6 +1083,10 @@ namespace MCPForUnity.Editor.Tools
             _isAvailable = null;
             _cachedReferencePaths = null;
             _cachedReferences = null;
+            _partialReferences = null;
+#if !UNITY_7000_0_OR_NEWER
+            _emptyCompilation = null;
+#endif
         }
 
         private static bool Initialize()
@@ -1010,6 +1142,9 @@ namespace MCPForUnity.Editor.Tools
                 var compilationBase = Type.GetType("Microsoft.CodeAnalysis.Compilation, Microsoft.CodeAnalysis");
                 if (compilationBase == null)
                     return false;
+#if !UNITY_7000_0_OR_NEWER
+                _addSyntaxTrees = compilationBase.GetMethod("AddSyntaxTrees", new[] { syntaxTreeEnumerable });
+#endif
                 _emit = compilationBase
                     .GetMethods(BindingFlags.Public | BindingFlags.Instance)
                     .Where(m => m.Name == "Emit")
@@ -1059,14 +1194,14 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
-        public static Assembly Compile(string source, string[] assemblyPaths, out List<string> errors)
+        public static byte[] Emit(string source, string[] assemblyPaths, CancellationToken token, out List<string> errors)
         {
             errors = new List<string>();
 
             try
             {
                 // Parse source
-                var syntaxTree = _parseText.Invoke(null, new object[] { source, _parseOptions, null, null, default(System.Threading.CancellationToken) });
+                var syntaxTree = _parseText.Invoke(null, new object[] { source, _parseOptions, null, null, token });
 
                 var refs = GetMetadataReferences(assemblyPaths);
 
@@ -1084,7 +1219,18 @@ namespace MCPForUnity.Editor.Tools
 #else
                 const string assemblyName = "MCPDynamic";
 #endif
-                var compilation = _createCompilation.Invoke(null, new object[] { assemblyName, treeArray, refs, _compilationOptions });
+                object compilation;
+#if !UNITY_7000_0_OR_NEWER
+                // Keep no user syntax trees. A derived compilation can share bound
+                // references only while the reference set and assembly name are stable.
+                if (_addSyntaxTrees != null && ReferenceEquals(refs, _cachedReferences))
+                {
+                    _emptyCompilation ??= _createCompilation.Invoke(null, new object[] { assemblyName, null, refs, _compilationOptions });
+                    compilation = _addSyntaxTrees.Invoke(_emptyCompilation, new object[] { treeArray });
+                }
+                else
+#endif
+                compilation = _createCompilation.Invoke(null, new object[] { assemblyName, treeArray, refs, _compilationOptions });
 
                 // Emit to memory
                 using (var ms = new MemoryStream())
@@ -1095,7 +1241,9 @@ namespace MCPForUnity.Editor.Tools
                     emitArgs[0] = ms; // peStream
                     for (int i = 1; i < emitParams.Length; i++)
                     {
-                        if (emitParams[i].HasDefaultValue)
+                        if (emitParams[i].ParameterType == typeof(CancellationToken))
+                            emitArgs[i] = token;
+                        else if (emitParams[i].HasDefaultValue)
                             emitArgs[i] = emitParams[i].DefaultValue;
                         else
                             emitArgs[i] = null;
@@ -1138,8 +1286,7 @@ namespace MCPForUnity.Editor.Tools
                         return null;
                     }
 
-                    ms.Seek(0, SeekOrigin.Begin);
-                    return UnityAssembliesCompat.LoadFromBytes(ms.ToArray());
+                    return ms.ToArray();
                 }
             }
             catch (Exception e)
@@ -1160,39 +1307,49 @@ namespace MCPForUnity.Editor.Tools
         {
             // ExecuteCode keeps this path array stable until the loaded reference set
             // changes. Roslyn references are reusable across distinct compilations.
-            if (ReferenceEquals(assemblyPaths, _cachedReferencePaths))
+            if (!ReferenceEquals(assemblyPaths, _cachedReferencePaths))
+            {
+                _cachedReferencePaths = assemblyPaths;
+                _cachedReferences = null;
+                _partialReferences = new object[assemblyPaths.Length];
+#if !UNITY_7000_0_OR_NEWER
+                _emptyCompilation = null;
+#endif
+            }
+            if (_cachedReferences != null)
                 return _cachedReferences;
 
-            var references = new List<object>(assemblyPaths.Length);
             var parameters = _createFromFile.GetParameters();
             var args = new object[parameters.Length];
             for (int i = 1; i < parameters.Length; i++)
                 args[i] = parameters[i].HasDefaultValue ? parameters[i].DefaultValue : null;
 
-            bool allReferencesLoaded = true;
-            foreach (var path in assemblyPaths)
+            int loaded = 0;
+            for (int i = 0; i < assemblyPaths.Length; i++)
             {
                 try
                 {
-                    args[0] = path;
-                    references.Add(_createFromFile.Invoke(null, args));
+                    args[0] = assemblyPaths[i];
+                    _partialReferences[i] ??= _createFromFile.Invoke(null, args);
+                    loaded++;
                 }
                 catch
                 {
-                    // Preserve the existing skip behavior, but retry failed metadata
-                    // on the next compilation instead of caching an incomplete set.
-                    allReferencesLoaded = false;
+                    // A missing or temporarily unreadable DLL must not make us
+                    // reopen every successful reference. Retry only missing slots.
                 }
             }
 
-            var result = Array.CreateInstance(_metadataReferenceType, references.Count);
-            for (int i = 0; i < references.Count; i++)
-                result.SetValue(references[i], i);
+            var result = Array.CreateInstance(_metadataReferenceType, loaded);
+            int index = 0;
+            foreach (object reference in _partialReferences)
+                if (reference != null)
+                    result.SetValue(reference, index++);
 
-            if (allReferencesLoaded)
+            if (loaded == assemblyPaths.Length)
             {
-                _cachedReferencePaths = assemblyPaths;
                 _cachedReferences = result;
+                _partialReferences = null;
             }
             return result;
         }

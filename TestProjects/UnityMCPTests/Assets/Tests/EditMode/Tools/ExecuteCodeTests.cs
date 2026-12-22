@@ -19,6 +19,185 @@ namespace MCPForUnityTests.Editor.Tools
             ExecuteCode.HandleCommand(new JObject { ["action"] = "clear_history" });
         }
 
+#if UNITY_EDITOR
+#if !UNITY_7000_0_OR_NEWER
+        [Test, Explicit("Use the owned, disposable Unity 6 Mono test project only. Loads compiler assemblies until domain reload.")]
+        public async System.Threading.Tasks.Task RegisteredRoslynCompileAndBatch()
+        {
+            if (Environment.GetEnvironmentVariable("UNITY_MCP_OWNED_TRANSPORT_TESTS") != "1")
+                Assert.Ignore("Owned QA project required.");
+            string lib = Path.Combine(UnityEditor.EditorApplication.applicationContentsPath, "MonoBleedingEdge", "lib", "mono", "4.5");
+            foreach (
+                string name in new[]
+                {
+                    "System.Collections.Immutable",
+                    "System.Runtime.CompilerServices.Unsafe",
+                    "System.Memory",
+                    "System.Reflection.Metadata",
+                    "System.Threading.Tasks.Extensions",
+                    "Microsoft.CodeAnalysis",
+                    "Microsoft.CodeAnalysis.CSharp",
+                }
+            )
+                Assembly.LoadFrom(Path.Combine(lib, name + ".dll"));
+            using var consent = new Services.ScopedConsentTestState(ToolName, "batch_execute");
+            CommandRegistry.Initialize();
+            var sync = CommandRegistry.GetHandler(ToolName);
+            int mainThread = System.Threading.Thread.CurrentThread.ManagedThreadId;
+            int updates = 0;
+            void Tick() => updates++;
+            JObject Request()
+            {
+                var probe = ThreadProbe();
+                probe["compiler"] = "roslyn";
+                return probe;
+            }
+
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var control = ToJObject(sync(Request()));
+            Assert.IsTrue(control.Value<bool>("success"), control.ToString());
+            double coldMs = timer.Elapsed.TotalMilliseconds;
+            // Let lazy compiler dependencies settle before the paired comparison.
+            var warmed = ToJObject(await CommandRegistry.InvokeCommandAsync(ToolName, Request()));
+            Assert.IsTrue(warmed.Value<bool>("success"), warmed.ToString());
+            double synchronous = 0;
+            double start = 0;
+            double wall = 0;
+            UnityEditor.EditorApplication.update += Tick;
+            try
+            {
+                for (int i = 0; i < 10; i++)
+                {
+                    timer.Restart();
+                    control = ToJObject(sync(Request()));
+                    synchronous += timer.Elapsed.TotalMilliseconds;
+                    Assert.IsTrue(control.Value<bool>("success"), control.ToString());
+                    Assert.AreEqual(mainThread, control["data"]["result"].Value<int>());
+                    timer.Restart();
+                    var task = CommandRegistry.InvokeCommandAsync(ToolName, Request());
+                    start += timer.Elapsed.TotalMilliseconds;
+                    var result = ToJObject(await task);
+                    wall += timer.Elapsed.TotalMilliseconds;
+                    Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                    Assert.AreEqual(mainThread, result["data"]["result"].Value<int>());
+                    Assert.AreEqual("roslyn", result["data"]["compiler"].Value<string>());
+                }
+                Assert.Greater(updates, 0);
+                UnityEngine.Debug.Log($"Roslyn timing: cold={coldMs:F1} 10 sync={synchronous:F1} admit={start:F1} total={wall:F1} updates={updates}");
+                var first = Request();
+                var second = Request();
+                var batch = ToJObject(
+                    await CommandRegistry.InvokeCommandAsync(
+                        "batch_execute",
+                        new JObject
+                        {
+                            ["commands"] = new JArray(
+                                new JObject { ["tool"] = ToolName, ["params"] = first },
+                                new JObject { ["tool"] = ToolName, ["params"] = second }
+                            ),
+                        }
+                    )
+                );
+                Assert.IsTrue(batch.Value<bool>("success"), batch.ToString());
+                var history = ToJObject(ExecuteCode.HandleCommand(new JObject { ["action"] = "get_history", ["limit"] = 2 }));
+                Assert.AreEqual((string)first["code"], (string)history["data"]["entries"][0]["codePreview"]);
+                Assert.AreEqual((string)second["code"], (string)history["data"]["entries"][1]["codePreview"]);
+            }
+            finally
+            {
+                UnityEditor.EditorApplication.update -= Tick;
+            }
+        }
+#endif
+
+        private const string ToolName = "execute_code";
+
+        private static JObject ThreadProbe() =>
+            new JObject
+            {
+                ["action"] = "execute",
+                ["compiler"] = "codedom",
+                ["code"] = "return System.Threading.Thread.CurrentThread.ManagedThreadId; // " + Guid.NewGuid().ToString("N"),
+            };
+
+        [Test]
+        public async System.Threading.Tasks.Task RegisteredCompileYieldsAndInvokesOnMainThread()
+        {
+            using var consent = new Services.ScopedConsentTestState(ToolName);
+            CommandRegistry.Initialize();
+            var sync = CommandRegistry.GetHandler(ToolName);
+            int mainThread = System.Threading.Thread.CurrentThread.ManagedThreadId;
+            int updates = 0;
+            void Tick() => updates++;
+
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var control = ToJObject(sync(ThreadProbe()));
+            Assert.IsTrue(control.Value<bool>("success"), control.ToString());
+            Assert.AreEqual(mainThread, control["data"]["result"].Value<int>());
+            double synchronousMs = timer.Elapsed.TotalMilliseconds;
+
+            UnityEditor.EditorApplication.update += Tick;
+            try
+            {
+                timer.Restart();
+                var request = ThreadProbe();
+                var command = CommandRegistry.InvokeCommandAsync(ToolName, request);
+                double startMs = timer.Elapsed.TotalMilliseconds;
+                Assert.IsFalse(command.IsCompleted, "A new snippet should yield while compiling.");
+                var result = ToJObject(await command);
+                double elapsedMs = timer.Elapsed.TotalMilliseconds;
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                Assert.AreEqual(mainThread, result["data"]["result"].Value<int>());
+                Assert.Greater(updates, 0, "The Editor did not tick during compilation.");
+                timer.Restart();
+                var replay = ToJObject(await CommandRegistry.InvokeCommandAsync(ToolName, new JObject { ["action"] = "replay", ["index"] = 1 }));
+                double replayMs = timer.Elapsed.TotalMilliseconds;
+                Assert.IsTrue(replay.Value<bool>("success"), replay.ToString());
+                Assert.AreEqual(mainThread, replay["data"]["result"].Value<int>());
+                Assert.AreEqual(3, GetHistoryTotal());
+                UnityEngine.Debug.Log(
+                    $"ExecuteCode timing: sync={synchronousMs:F1} admit={startMs:F1} total={elapsedMs:F1} replay={replayMs:F1} updates={updates}"
+                );
+            }
+            finally
+            {
+                UnityEditor.EditorApplication.update -= Tick;
+            }
+        }
+
+        [Test]
+        public async System.Threading.Tasks.Task RegisteredCompileRechecksCancellationAndConsentBeforeLoad()
+        {
+            using var consent = new Services.ScopedConsentTestState(ToolName);
+            CommandRegistry.Initialize();
+            var cache = MCPForUnity.Runtime.Helpers.DynamicCompilationCache.Shared;
+            int before = cache.Count;
+            using var source = new System.Threading.CancellationTokenSource();
+            var cancelled = CommandRegistry.InvokeCommandAsync(ToolName, ThreadProbe(), source.Token);
+            source.Cancel();
+            try
+            {
+                await cancelled;
+                Assert.Fail("Cancelled snippet executed.");
+            }
+            catch (OperationCanceledException) { }
+
+            var revoked = CommandRegistry.InvokeCommandAsync(ToolName, ThreadProbe());
+            Assert.IsTrue(consent.Service.Revoke(ToolName).DeniedInCurrentDomain);
+            try
+            {
+                await revoked;
+                Assert.Fail("Revoked snippet executed.");
+            }
+            catch (InvalidOperationException error)
+            {
+                StringAssert.Contains("disabled", error.Message);
+            }
+            Assert.AreEqual(before, cache.Count);
+            Assert.AreEqual(0, GetHistoryTotal());
+        }
+#endif
+
         [Test]
         public void SubstantialSnippetCompilesAndRetainedHistoryStaysBounded()
         {

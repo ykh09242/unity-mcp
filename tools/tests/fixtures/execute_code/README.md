@@ -10,6 +10,16 @@ The runner compiles the selected **actual `ExecuteCode.cs`** together with the r
 
 Use `-SourcePath '<absolute path to baseline ExecuteCode.cs>'` to test an unchanged source snapshot with the same assertions. Optional `-CaseFilter 'performance'` selects case names by a case-insensitive substring; no matching cases returns exit code 2. A failing behavior returns exit code 1; setup/compilation failures throw. Output includes the selected source path/hash, runtime identity, every case and an aggregate result.
 
+The `performance` filter also measures 20 distinct Roslyn bodies against the
+installed Mono System libraries, then repeats with one unavailable reference.
+It prints times and thread allocations without machine-dependent thresholds.
+The `failed metadata` case supplies the missing file after the first read,
+checks reference order and identity, then resets the compiler cache. The
+runtime fixture exercises the synchronous entry point. The registered async
+path, interruption and batch ordering require the Editor tests in
+`ExecuteCodeTests.cs`. Run the explicit Roslyn case only in the disposable
+Unity 6 Mono QA project. It loads the bundled compiler until domain reload.
+
 The runner also executes the actual `ExecuteCodeResultSafetyTests` NUnit methods against the production result serializer and bounded response writer. Use `-CaseFilter 'result safety'` for these cases: unfinished root/nested Task and ValueTask rejection, completed awaitable rejection, early disposal at the node budget, scalar/depth limits (including handled errors), normal Unity values and string fallback, returned/history error status, and a streaming history preview. Unfinished-task probes have a bounded wait and complete their task in `finally`, so the baseline reports a failure without leaving a blocked worker. Native Editor signals are not used by these methods.
 
 The preview allocation regression uses 16 MiB strings and property names with a final escaped character, ensuring the small preview is bounded before Json.NET allocates an escaping buffer. Another case preserves exact small JSON, including escapes and nulls. Allocations are measured after warmup, with the original input retained unchanged.

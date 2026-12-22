@@ -247,6 +247,71 @@ internal static class ExecuteCodeRegressionHarness
                     + (allocationMethod == null ? "unavailable" : allocated.ToString(System.Globalization.CultureInfo.InvariantCulture))
             );
         });
+        Check("roslyn: failed metadata retries without reopening valid references", () =>
+        {
+            Require(RoslynCompiler.IsAvailable, "Roslyn unavailable");
+            var getReferences = typeof(RoslynCompiler).GetMethod("GetMetadataReferences", BindingFlags.NonPublic | BindingFlags.Static);
+            string missing = Path.Combine(work, "delayed-" + Guid.NewGuid().ToString("N") + ".dll");
+            string[] paths = { typeof(object).Assembly.Location, missing, typeof(JObject).Assembly.Location };
+            Array Read() => (Array)getReferences.Invoke(null, new object[] { paths });
+            try
+            {
+                var partial = Read();
+                Require(partial.Length == 2, "Expected a partial reference set");
+                File.Copy(typeof(ExecuteCode).Assembly.Location, missing);
+                var recovered = Read();
+                Require(recovered.Length == 3, "Missing reference did not recover");
+                Require(ReferenceEquals(partial.GetValue(0), recovered.GetValue(0)), "First reference reopened");
+                Require(ReferenceEquals(partial.GetValue(1), recovered.GetValue(2)), "Last reference reopened or reordered");
+                Require(ReferenceEquals(recovered, Read()), "Recovered reference array not cached");
+                RoslynCompiler.ResetCache();
+                Require(RoslynCompiler.IsAvailable && !ReferenceEquals(Read().GetValue(0), recovered.GetValue(0)), "Reset kept old metadata");
+            }
+            finally
+            {
+                RoslynCompiler.ResetCache();
+            }
+        });
+        Check("roslyn: reference set performance", () =>
+        {
+            var field = typeof(ExecuteCode).GetField("_cachedAssemblyPaths", BindingFlags.Static | BindingFlags.NonPublic);
+            var accessor = typeof(ExecuteCode).GetMethod("GetAssemblyPaths", BindingFlags.Static | BindingFlags.NonPublic);
+            Result(Execute("return 388;", "roslyn"));
+            Result(Execute("return 389;", "roslyn"));
+            var original = (string[])accessor.Invoke(null, null);
+            var extras = Directory
+                .GetFiles(Path.GetDirectoryName(typeof(object).Assembly.Location), "System*.dll")
+                .Where(path =>
+                    !original.Any(previous => string.Equals(Path.GetFileName(path), Path.GetFileName(previous), StringComparison.OrdinalIgnoreCase))
+                );
+            var many = original.Concat(extras).ToArray();
+            try
+            {
+                foreach (bool missing in new[] { false, true })
+                {
+                    var paths = missing ? many.Concat(new[] { Path.Combine(work, "never-present.dll") }).ToArray() : many;
+                    field.SetValue(null, paths);
+                    int start = missing ? 6100 : 5100;
+                    Result(Execute("return " + (start - 1) + ";", "roslyn"));
+                    var measure = typeof(GC).GetMethod("GetAllocatedBytesForCurrentThread", BindingFlags.Static | BindingFlags.Public);
+                    long before = (long)measure.Invoke(null, null);
+                    var watch = Stopwatch.StartNew();
+                    for (int i = 0; i < 20; i++)
+                        Require(Result(Execute("return " + (start + i) + ";", "roslyn")).Value<int>() == start + i, "Wrong result");
+                    watch.Stop();
+                    long allocated = (long)measure.Invoke(null, null) - before;
+                    Require(ReferenceEquals(paths, accessor.Invoke(null, null)), "Unexpected reference change");
+                    Console.WriteLine(
+                        $"OBSERVATION: references={paths.Length} missing={missing} 20 new snippets time={watch.Elapsed.TotalMilliseconds:F1} ms allocation={allocated}"
+                    );
+                }
+            }
+            finally
+            {
+                field.SetValue(null, original);
+                RoslynCompiler.ResetCache();
+            }
+        });
         Check("invalid compiler rejected without execution/history", () =>
         {
             var response = Execute("return ++ExecuteCodeRegressionState.Executions;", "typo");
