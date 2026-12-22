@@ -1,6 +1,6 @@
 """Resumable bounded filesystem fingerprinting; no file inventory grows with file count."""
 
-from hashlib import blake2b
+from hashlib import blake2b, sha256 as content_digest
 import os
 from pathlib import Path
 from stat import S_ISDIR, S_ISLNK, S_ISREG
@@ -185,7 +185,7 @@ class ScanCursor:
     def _file(self, path, before):
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
         flags |= getattr(os, "O_NONBLOCK", 0)
-        digest = blake2b(digest_size=32)
+        digest = content_digest()
         offset = 0
         stamp = self._stamp(before)
         last_handle_time = None

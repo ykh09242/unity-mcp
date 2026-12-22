@@ -59,6 +59,7 @@ async def preflight(
     wait_for_no_compile: bool = False,
     refresh_if_dirty: bool = False,
     max_wait_s: float = 30.0,
+    scan_deadline: float | None = None,
 ) -> MCPResponse | None:
     """
     Server-side preflight guard used by tools so they behave safely even if the client never reads resources.
@@ -87,6 +88,7 @@ async def preflight(
             wait_for_no_compile=wait_for_no_compile,
             refresh_if_dirty=refresh_if_dirty,
             max_wait_s=max_wait_s,
+            scan_deadline=scan_deadline,
         )
         # Only an unresponsive diagnostic is derived from the last observation.
         # Keep its ownership through delivery; internal snapshots and local busy
@@ -104,9 +106,12 @@ async def _preflight(
     wait_for_no_compile: bool,
     refresh_if_dirty: bool,
     max_wait_s: float,
+    scan_deadline: float | None = None,
 ) -> MCPResponse | None:
     if requires_no_tests and wait_for_no_compile:
-        return await _preflight_test_run(ctx, observations, refresh_if_dirty, max_wait_s)
+        return await _preflight_test_run(
+            ctx, observations, refresh_if_dirty, max_wait_s, scan_deadline
+        )
 
     # Load canonical editor state (server enriches advice + staleness).
     try:
@@ -215,11 +220,30 @@ async def _preflight(
     return None
 
 
-async def _preflight_test_run(ctx, observations, refresh_if_dirty, max_wait_s):
+def _scan_progress(assets: dict) -> tuple[int, int, int] | None:
+    started = assets.get("external_changes_scan_started_unix_ms")
+    entries = assets.get("external_changes_scan_processed_entries")
+    size = assets.get("external_changes_scan_processed_bytes")
+    if all(type(value) is int and value >= 0 for value in (started, entries, size)):
+        return started, entries, size
+    return None
+
+
+def _scan_advanced(previous: tuple[int, int, int], current: tuple[int, int, int]) -> bool:
+    _, entries, size = previous
+    return current[1] >= entries and current[2] >= size and current != previous
+
+
+async def _preflight_test_run(ctx, observations, refresh_if_dirty, max_wait_s, scan_deadline):
     """Require a fresh, stable native-ready window before admitting a new test run."""
     from services.resources.editor_state import get_editor_state_authoritative
 
     deadline = time.monotonic() + max_wait_s
+    if scan_deadline is not None:
+        deadline = min(deadline, scan_deadline)
+    progress: tuple[int, int, int] | None = None
+    pending_scan = None
+    scan_delay = 0.5
     stable_since = None
     stable_identity = None
     refreshed = False
@@ -229,7 +253,12 @@ async def _preflight_test_run(ctx, observations, refresh_if_dirty, max_wait_s):
         # A zero wait budget still performs one bounded observation, as before;
         # it disables subsequent polling rather than fabricating an unknown state.
         timeout = 1.0 if first and max_wait_s <= 0 else max(0.0, deadline - time.monotonic())
+        if scan_deadline is not None:
+            timeout = min(timeout, scan_deadline - time.monotonic())
+            if timeout <= 0:
+                break
         first = False
+        poll_delay = 0.25
         data = None
         try:
             response = await observations.fetch(
@@ -248,6 +277,8 @@ async def _preflight_test_run(ctx, observations, refresh_if_dirty, max_wait_s):
         except Exception:
             pass  # Reload may temporarily disconnect observation; it never grants admission.
         ready = False
+        pending_scan = None
+        reason = "editor_state_unavailable"
         if isinstance(data, dict):
             unresponsive = _unresponsive(data)
             if unresponsive is not None:
@@ -302,6 +333,24 @@ async def _preflight_test_run(ctx, observations, refresh_if_dirty, max_wait_s):
                     reason = "external_changes_scan_limited"
                 elif assets.get("external_changes_scan_in_progress") is True:
                     reason = "external_changes_scan_pending"
+                    if scan_deadline is not None and not config.http_remote_hosted:
+                        pending_scan = {
+                            key: value
+                            for key, value in assets.items()
+                            if key.startswith("external_changes_scan_")
+                        }
+                        # The scanner owns its worker between observations. Give a
+                        # moving pass time within the existing test admission budget,
+                        # without extending on elapsed time or a restart alone.
+                        current = _scan_progress(assets)
+                        if current and progress and current[0] == progress[0]:
+                            if _scan_advanced(progress, current):
+                                deadline = min(scan_deadline, time.monotonic() + max_wait_s)
+                                progress = current
+                        else:
+                            progress = current
+                        poll_delay = scan_delay
+                        scan_delay = min(2.0, scan_delay * 2)
                 else:
                     reason = "external_changes_scan_unknown"
                 if reason != "external_changes_scan_pending":
@@ -357,6 +406,8 @@ async def _preflight_test_run(ctx, observations, refresh_if_dirty, max_wait_s):
                     return MCPResponse(success=False, error="refresh_failed", message=str(exc))
                 refreshed = True
                 stable_since = None
+                progress = None
+                scan_delay = 0.5
                 # Always observe again: the snapshot preceding refresh cannot admit tests.
                 continue
             if ready:
@@ -375,10 +426,24 @@ async def _preflight_test_run(ctx, observations, refresh_if_dirty, max_wait_s):
                 elif time.monotonic() - stable_since >= 0.75:
                     return None
                 reason = "editor_stabilizing"
+        if pending_scan is None:
+            progress = None
+            scan_delay = 0.5
         if not ready:
             stable_since = None
             stable_identity = None
         remaining = deadline - time.monotonic()
         if remaining > 0:
-            await asyncio.sleep(min(0.25, remaining))
+            await asyncio.sleep(min(poll_delay, remaining))
+    if pending_scan is not None:
+        return MCPResponse(
+            success=False,
+            error="busy",
+            message=(
+                "Local change scan still pending. No test job was created. "
+                "Inspect scan progress before retrying. Each new run requires a fresh scan."
+            ),
+            hint="inspect_editor_state",
+            data={"reason": reason, "test_job_created": False, "scan": pending_scan},
+        )
     return _busy(reason, 500)

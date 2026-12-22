@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-from hashlib import blake2b
 import json
 import time
 import asyncio
@@ -17,7 +16,7 @@ from typing import Awaitable, Callable, Iterable
 from urllib.request import url2pathname
 
 from core.config import config
-from services.state.external_changes_walk import ScanCursor
+from services.state.external_changes_walk import ScanCursor, content_digest
 
 
 # One clock for request and pass order, independent of wall-clock resolution.
@@ -37,8 +36,16 @@ _force_scan: ContextVar[ScanRequest | None] = ContextVar("force_external_scan", 
 
 @contextmanager
 def force_external_scan(request: ScanRequest | None = None):
-    """Bypass routine backoff for the first observation of a refresh or test admission."""
-    token = _force_scan.set(request or ScanRequest())
+    """A refresh nested in test admission also advances its caller's coverage floor."""
+    if request is None:
+        request = ScanRequest()
+        parent = _force_scan.get()
+        if parent is not None:
+            # A ready Editor may return from refresh before its scan finishes.
+            # Stabilization must then wait for that pass, not the pre-import one.
+            parent.after = request.after
+            parent.pending = True
+    token = _force_scan.set(request)
     try:
         yield
     finally:
@@ -414,7 +421,7 @@ class ExternalChangesScanner:
             if len(raw) > self._max_manifest_bytes:
                 st.manifest_limited_reason = "manifest_byte_limit"
                 raise ValueError("Local package manifest exceeds scanner budget")
-            digest = blake2b(raw, digest_size=32).digest()
+            digest = content_digest(raw).digest()
             if cached and st.extra_roots is not None and st.manifest_content_hash == digest:
                 return self._existing_directory_roots(st.extra_roots)
             st.manifest_content_hash = digest

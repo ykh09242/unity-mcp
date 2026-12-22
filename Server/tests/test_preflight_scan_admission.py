@@ -65,6 +65,102 @@ async def admit():
     )
 
 
+def pending_scan(entries, size, started=1000):
+    return {
+        "external_changes_scan_complete": False,
+        "external_changes_scan_in_progress": True,
+        "external_changes_scan_started_unix_ms": started,
+        "external_changes_scan_processed_entries": entries,
+        "external_changes_scan_processed_bytes": size,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fresh", [False, True])
+@pytest.mark.parametrize("refresh", [False, True])
+async def test_large_project_test_start_keeps_progress_and_checks_sources(
+    admission, monkeypatch, fresh, refresh
+):
+    from services import source_freshness
+    from services.tools import run_tests as starts
+    from tests.test_source_freshness_contracts import current
+
+    # An older pass finishes first. The requested pass then spends 35s reading one file.
+    def observe():
+        if admission.now < 10:
+            return pending_scan(int(admission.now * 100), 0)
+        if admission.now < 45:
+            return pending_scan(0, int((admission.now - 10) * 1024), 11000)
+        return {"external_changes_scan_complete": True}
+
+    admission.states = [observe]
+    monkeypatch.setattr(starts, "time", preflight.time)
+    monkeypatch.setattr(starts, "get_unity_instance_from_context", AsyncMock(return_value="Main"))
+    monkeypatch.setattr(preflight, "remote_operation_allowed", AsyncMock(return_value=True))
+    evidence = current()
+    if not fresh:
+        evidence.update(status="incomplete", reason="reload_requires_observation")
+    check = AsyncMock(return_value=source_freshness.parse_freshness(evidence))
+    monkeypatch.setattr(source_freshness, "ensure_source_freshness", check)
+    dispatch = AsyncMock(
+        return_value={"success": True, "data": {"job_id": "one", "status": "running"}}
+    )
+    monkeypatch.setattr(starts.unity_transport, "send_with_unity_instance", dispatch)
+
+    reply = await starts.run_tests(object(), refresh_if_dirty=refresh)
+
+    assert 45.75 <= admission.now < 48
+    assert admission.observations < 60
+    assert check.await_args.kwargs["deadline"] == 300
+    assert check.await_args.kwargs["refresh_policy"] == ("if_needed" if refresh else "never")
+    if fresh:
+        assert reply.data.job_id == "one"
+        dispatch.assert_awaited_once()
+        assert dispatch.await_args.args[3]["source_token"] == evidence["source_token"]
+        assert dispatch.await_args.kwargs["retry_on_reload"] is False
+    else:
+        assert reply.error == "source_freshness_required"
+        dispatch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("progress", "expected"),
+    [
+        (lambda t: pending_scan(0, 0, int(t * 1000)), 30),
+        (lambda t: pending_scan(0, True), 30),
+        (lambda t: pending_scan(int(t * 100), 0), 50),
+        (lambda t: pending_scan(0, int(t * 100)), 50),
+    ],
+)
+async def test_pending_scan_wait_needs_real_progress_and_has_a_hard_limit(
+    admission, progress, expected
+):
+    admission.states = [lambda: progress(admission.now)]
+    result = await preflight.preflight(
+        None, requires_no_tests=True, wait_for_no_compile=True, scan_deadline=50
+    )
+    assert admission.now == expected
+    assert result.error == "busy"
+    assert result.data["reason"] == "external_changes_scan_pending"
+    assert result.data["test_job_created"] is False
+    assert result.data["scan"]["external_changes_scan_in_progress"]
+    assert result.hint == "inspect_editor_state"
+
+
+@pytest.mark.asyncio
+async def test_scan_progress_does_not_extend_compilation_or_other_callers(admission):
+    admission.states = [lambda: pending_scan(int(admission.now * 100), 0)]
+    assert (await admit()).error == "busy"
+    assert admission.now == 3
+    admission.compiling = True
+    result = await preflight.preflight(
+        None, requires_no_tests=True, wait_for_no_compile=True, max_wait_s=3, scan_deadline=50
+    )
+    assert result.data["reason"] == "compiling"
+    assert admission.now == 6
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("owner_reason", ["recovery_required", "native_job_active"])
 async def test_recovery_preflight_preserves_only_matching_owner(
@@ -203,6 +299,74 @@ def test_resource_scan_guidance_distinguishes_progress_and_native_priority(
     assert result["recommended_next_action"] == ("retry_later" if compiling else expected)
     if not compiling and not progress:
         assert result["recommended_retry_after_ms"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [True, False])
+async def test_test_start_waits_for_the_pass_started_by_automatic_refresh(
+    local_scanner, admission, monkeypatch, changed
+):
+    from services import source_freshness
+    from services.tools import run_tests as starts
+    from tests.test_source_freshness_contracts import current
+
+    scanner, root = local_scanner
+    path = root / "Assets" / "payload.bin"
+    path.write_bytes(b"a" * 512)
+    assert scanner.update_and_get("owned")["external_changes_scan_complete"]
+    path.write_bytes(b"b" * 512)
+    scanner._max_scan_bytes = 32
+    admission.states = [lambda: scanner.update_and_get("owned")]
+
+    async def refresh(*_args, **_kwargs):
+        before = scanner.capture_dirty_state("owned")
+        if changed:
+            path.write_bytes(b"c" * 512)
+        # Native readiness can return immediately while the new pass is incomplete.
+        with scanner_module.force_external_scan():
+            assert scanner.update_and_get("owned")["external_changes_scan_in_progress"]
+        scanner.clear_dirty("owned", expected=before)
+        return {"success": True}
+
+    refreshed = AsyncMock(side_effect=refresh)
+    monkeypatch.setattr("services.tools.refresh_unity.refresh_unity", refreshed)
+    monkeypatch.setattr(starts, "time", preflight.time)
+    monkeypatch.setattr(starts, "get_unity_instance_from_context", AsyncMock(return_value="owned"))
+    monkeypatch.setattr(preflight, "remote_operation_allowed", AsyncMock(return_value=True))
+    check = AsyncMock(return_value=source_freshness.parse_freshness(current()))
+    monkeypatch.setattr(source_freshness, "ensure_source_freshness", check)
+    dispatch = AsyncMock(
+        return_value={"success": True, "data": {"job_id": "one", "status": "running"}}
+    )
+    monkeypatch.setattr(starts.unity_transport, "send_with_unity_instance", dispatch)
+    reply = await starts.run_tests(object())
+    refreshed.assert_awaited_once()
+    assert scanner._states["owned"].cursor is None
+    if changed:
+        assert reply.data["reason"] == "external_changes_after_refresh"
+        check.assert_not_awaited()
+        dispatch.assert_not_awaited()
+    else:
+        assert reply.data.job_id == "one"
+        dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_lost_observation_supersedes_last_scan_progress(admission, monkeypatch):
+    original = editor_state.get_editor_state_authoritative
+    admission.states = [lambda: pending_scan(0, 500)]
+
+    async def disconnect(ctx):
+        if admission.observations:
+            return {"success": False, "error": "no_unity_session"}
+        return await original(ctx)
+
+    monkeypatch.setattr(editor_state, "get_editor_state_authoritative", disconnect)
+    result = await preflight.preflight(
+        None, requires_no_tests=True, wait_for_no_compile=True, max_wait_s=3, scan_deadline=50
+    )
+    assert result.data["reason"] == "editor_state_unavailable"
+    assert "scan" not in result.data
 
 
 @pytest.mark.asyncio

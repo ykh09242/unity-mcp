@@ -1,7 +1,7 @@
 ---
 title: run_tests
 sidebar_label: run_tests
-description: "Starts a Unity test run asynchronously and returns a job_id immediately."
+description: "Checks project changes and loaded sources before starting a Unity test job."
 ---
 
 # `run_tests`
@@ -14,7 +14,7 @@ description: "Starts a Unity test run asynchronously and returns a job_id immedi
 
 ## Description
 
-Starts a Unity test run asynchronously and returns a job_id immediately. Poll with get_test_job for progress.
+Checks project changes and loaded sources before starting a Unity test job. Large local scans can take minutes and consume the initial wait_timeout observation budget. Poll get_test_job with the returned job_id.
 
 ## Parameters
 

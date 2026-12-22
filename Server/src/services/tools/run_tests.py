@@ -563,7 +563,9 @@ def test_job_response(response: dict[str, Any]) -> GetTestJobResponse:
 
 @mcp_for_unity_tool(
     group="testing",
-    description="Starts a Unity test run asynchronously and returns a job_id immediately. Poll with get_test_job for progress.",
+    description="Checks project changes and loaded sources before starting a Unity test job. "
+    "Large local scans can take minutes and consume the initial wait_timeout observation budget. "
+    "Poll get_test_job with the returned job_id.",
     annotations=ToolAnnotations(
         title="Run Tests",
         destructiveHint=True,
@@ -678,7 +680,11 @@ async def run_tests(
 
     with force_external_scan():
         gate = await preflight(
-            ctx, requires_no_tests=True, wait_for_no_compile=True, refresh_if_dirty=refresh_if_dirty
+            ctx,
+            requires_no_tests=True,
+            wait_for_no_compile=True,
+            refresh_if_dirty=refresh_if_dirty,
+            scan_deadline=admission_deadline,
         )
     if isinstance(gate, MCPResponse):
         return gate

@@ -1,6 +1,6 @@
 import asyncio
 import time
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 
@@ -49,7 +49,11 @@ async def test_test_start_without_refresh_still_requires_current_sources(transpo
     ctx = object()
     result = await starts.run_tests(ctx, refresh_if_dirty=False)
     gate.assert_awaited_once_with(
-        ctx, requires_no_tests=True, wait_for_no_compile=True, refresh_if_dirty=False
+        ctx,
+        requires_no_tests=True,
+        wait_for_no_compile=True,
+        refresh_if_dirty=False,
+        scan_deadline=ANY,
     )
     assert result.error == "source_freshness_required"
     assert [call.args[2] for call in transport.await_args_list] == ["get_compile_job"]
