@@ -212,6 +212,29 @@ def test_unassigned_pools_finish_at_the_decision_deadline(monkeypatch, summary):
     assert "No verified Apple Silicon runner admission" in summary.read_text()
 
 
+@pytest.mark.parametrize("conclusion", ["cancelled", "skipped", "failure"])
+def test_unassigned_jobs_report_their_conclusion_without_qualifying(
+    monkeypatch, summary, conclusion
+):
+    jobs = [
+        {
+            **pending(pool),
+            "status": "completed",
+            "conclusion": conclusion,
+            "steps": None,
+            "id": index,
+        }
+        for index, pool in enumerate(gate.POOLS, 123)
+    ]
+    records(monkeypatch, jobs)
+    with pytest.raises(SystemExit, match="No successful exact-SHA"):
+        gate.report()
+    report = summary.read_text()
+    for job in jobs:
+        assert f"completed, {conclusion}, job {job['id']}" in report
+    assert "No verified Apple Silicon runner admission" in report
+
+
 def test_unreadable_primary_and_fallback_do_not_qualify(monkeypatch, summary):
     def unreadable(_):
         raise subprocess.TimeoutExpired("gh", 12)

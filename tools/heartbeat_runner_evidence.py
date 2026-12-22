@@ -42,17 +42,20 @@ def jobs_for(run):
 
 
 def native_state(job, sha):
-    steps = {step["name"]: step.get("conclusion") for step in job.get("steps", [])}
+    steps = {step["name"]: step.get("conclusion") for step in job.get("steps") or ()}
     admitted = (
         job.get("runner_id")
         or job.get("runner_name")
         or any(outcome in {"success", "failure"} for outcome in steps.values())
     )
     if not admitted:
-        status = job.get("status", "job pending")
-        return (
-            "unassigned" if status == "completed" else "queued"
-        ), f"no runner admission observed ({status})"
+        state = "unassigned" if job.get("status") == "completed" else "queued"
+        detail = job.get("status", "job pending")
+        if job.get("conclusion"):
+            detail += f", {job['conclusion']}"
+        if job.get("id"):
+            detail += f", job {job['id']}"
+        return state, f"no runner admission observed ({detail})"
     if job["status"] != "completed":
         return "running", "runner admitted; native checks in progress"
     required = ["Record runner admission", f"Verify checkout {sha}", CORECLR, MONO]
