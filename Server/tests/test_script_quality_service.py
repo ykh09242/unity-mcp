@@ -849,3 +849,55 @@ async def test_impact_reads_only_retained_metadata(quality, monkeypatch):
     )
     assert response["success"]
     assert inspect.await_args.args[1:3] == (current, current)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "data", [None, {"reason": "asset_limit"}], ids=["fault_with_null_data", "structured_refusal"]
+)
+async def test_impact_keeps_graph_references_when_the_native_observation_fails(quality, data):
+    service, target, send = quality
+    identity = "e" * 32
+    current = {
+        "source_token": "a" * 64,
+        "project_id": "p",
+        "selected_files": [{"path": "Assets/C.cs", "guid": "b" * 32, "bytes_sha256": "c" * 64}],
+        "declarations": [],
+    }
+    service.jobs[identity] = SimpleNamespace(owner=target.scope.key, retained=True)
+    service.results.reserve(identity, target.scope.key)
+    service.results.complete(identity, target.scope.key, current)
+    page = {
+        "success": True,
+        "data": {
+            "revision": 4,
+            "scope": "graph-scope",
+            "edges": [{"id": "edge", "source_path": "Assets/C.prefab", "provider": "unity"}],
+            "next_cursor": None,
+            "graph_status": {"current": True},
+        },
+    }
+    graph = SimpleNamespace(execute=AsyncMock(return_value=page))
+    ctx = SimpleNamespace(fastmcp=SimpleNamespace(_reference_graph_service=graph))
+
+    async def respond(*args, **kwargs):
+        if args[2] == "get_compile_job":
+            return {
+                "success": True,
+                "source_freshness": {
+                    "source_token": "a" * 64,
+                    "project_id": "p",
+                    "coverage": {"complete": True},
+                },
+            }
+        assert args[2] == "manage_script_quality" and args[3]["action"] == "impact"
+        return {"success": False, "message": None, "error": "Asset exceeds 2 MiB", "data": data}
+
+    send.side_effect = respond
+    response = await service.execute(ctx, "impact", {"analysis_id": identity})
+    assert response["success"] is True
+    assert "serialized_observation_unavailable" in response["data"]["coverage_gaps"]
+    assert response["data"]["complete"] is False
+    (finding,) = response["data"]["findings"]
+    assert finding["asset_path"] == "Assets/C.prefab"
+    assert finding["certainty"] == "potential_reference"

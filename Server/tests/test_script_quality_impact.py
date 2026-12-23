@@ -440,3 +440,44 @@ async def test_last_page_retains_earlier_coverage_gaps(reason):
     assert terminal["next_cursor"] is None
     assert terminal["complete"] is (reason is None)
     assert terminal["coverage_gaps"] == ([reason] if reason else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reply",
+    [
+        # Dispatcher and handler faults normalize to a failed reply whose data is null.
+        {"success": False, "message": None, "error": "Asset exceeds 2 MiB", "data": None},
+        # A typed failure serialized without empty fields carries no data key.
+        {"success": False, "error": "Asset exceeds 2 MiB"},
+        # A structured refusal keeps its data object and its own coverage gaps.
+        {
+            "success": False,
+            "error": "script_quality_unavailable",
+            "data": {"reason": "asset_limit", "coverage_gaps": ["asset_limit"]},
+        },
+    ],
+    ids=["null_data", "missing_data", "structured_refusal"],
+)
+async def test_failed_native_observation_keeps_graph_findings_with_a_coverage_gap(reply):
+    graph = SimpleNamespace(execute=AsyncMock(return_value=graph_page()))
+    page = await inspect_script_impact(
+        None,
+        result("total"),
+        result(),
+        options={"analysis_id": "e" * 32},
+        owner=("u", "p"),
+        secret=b"secret",
+        graph=graph,
+        native=AsyncMock(return_value=reply),
+    )
+    expected = {"serialized_observation_unavailable"}
+    if isinstance(reply.get("data"), dict):
+        expected.add("asset_limit")
+    assert set(page["coverage_gaps"]) == expected
+    assert not page["complete"]
+    (finding,) = page["findings"]
+    assert finding["asset_path"] == "Assets/C.prefab"
+    assert finding["certainty"] == "potential_reference"
+    assert finding["member_evidence"] == []
+    assert finding["changed_members"][0]["change"] == "field_removed_or_renamed"

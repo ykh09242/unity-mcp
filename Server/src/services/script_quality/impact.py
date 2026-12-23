@@ -245,7 +245,10 @@ async def inspect_script_impact(ctx, current, baseline, *, options, owner, secre
                 ],
             }
         )
-        data = observation.get("data", {})
+        data = observation.get("data")
+        if not isinstance(data, dict):
+            # A faulted reply carries the key with a null value, so a default is not used.
+            data = {}
         if observation.get("success") is not True:
             gaps.append("serialized_observation_unavailable")
         gaps.extend(data.get("coverage_gaps", []))
