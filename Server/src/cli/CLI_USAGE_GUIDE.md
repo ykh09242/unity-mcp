@@ -1362,7 +1362,7 @@ unity-mcp [GLOBAL_OPTIONS] command subcommand [ARGS] [OPTIONS]
 
 ## Test completion exit codes
 
-`editor tests --wait N` and `editor poll-test JOB --wait N` with a positive wait return exit code **0** only when the job succeeds within that wait. Failed or cancelled jobs, invalid observations and command failures return **1**. An expired CLI wait returns **124**, with `code: "test_wait_timeout"` and the last observed job data. A response arriving at or after the deadline does not make the wait successful, even when its observed job status is terminal.
+`editor tests --wait N` and `editor poll-test JOB --wait N` with a positive wait return exit code **0** only when the job succeeds within that wait. Failed or cancelled jobs, invalid observations and answered command failures return **1**. A status read that provably did not reach the Editor, or whose reply was lost, does not end the wait: the CLI reads the same job again until the wait expires. An expired CLI wait returns **124**, with `code: "test_wait_timeout"`, the last observed job data and, when the final read got no answer, `last_read_error`. A response arriving at or after the deadline does not make the wait successful, even when its observed job status is terminal.
 
 A wait timeout does not cancel or restart the Unity job. Poll its existing identity before deciding on another action. `--run-timeout-ms` remains a separate opt-in native job deadline. No workload or duration limits were reduced.
 

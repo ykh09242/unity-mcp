@@ -11,9 +11,11 @@ from typing import Optional, Any, assert_never
 
 from pydantic import ValidationError
 from models.editor_readiness import PlayReadinessJob
+from models.unity_response import result_delivery_uncertain
 from services.test_selectors import (
     TERMINAL_TEST_STATUSES,
     checked_test_job_observation,
+    lost_test_job_read,
     native_run_mode,
 )
 
@@ -25,6 +27,7 @@ from cli.utils.connection import (
     run_command,
     run_list_custom_tools,
     handle_unity_errors,
+    not_dispatched,
     UnityConnectionError,
     UnityCommandError,
     UnityCommandTimeoutError,
@@ -77,8 +80,14 @@ def play(wait_until: str | None, timeout_seconds: int):
                     raise
             except UnityCommandError as error:
                 response = error.response
-                if response.get("hint") != "retry":
+                # A request that never reached the Editor, or whose reply was lost, says nothing
+                # about the job. A start that was never sent left no job to read.
+                if not_dispatched(response) or response.get("hint") == "retry":
+                    if first_request:
+                        raise
+                elif not result_delivery_uncertain(response.get("data")):
                     raise
+                result = response
             else:
                 if time.monotonic() >= deadline:
                     raise UnityCommandError(
@@ -722,18 +731,27 @@ def _poll_test_job(
     else:
         deadline = time.monotonic() + wait
         last_data = {"job_id": job_id}
+        unanswered = None
         while (remaining := deadline - time.monotonic()) > 0:
             try:
                 result = _run_test_job_command(
                     "get_test_job", params, config, timeout=min(config.timeout, remaining)
                 )
             except UnityCommandError as error:
+                if not_dispatched(error.response) or lost_test_job_read(error.response.get("data")):
+                    # The read got no answer, which says nothing about the job: read it again.
+                    unanswered = str(error)
+                    remaining = deadline - time.monotonic()
+                    if remaining > 0:
+                        time.sleep(min(2.0, remaining))
+                    continue
                 if (
                     not isinstance(error.__cause__, UnityCommandTimeoutError)
                     or time.monotonic() < deadline
                 ):
                     raise
                 continue
+            unanswered = None
             if not result.get("success"):
                 break
             data = result.get("data")
@@ -763,6 +781,8 @@ def _poll_test_job(
                 "data": last_data,
                 "hint": "Only the CLI wait expired; the Unity job was not cancelled. Poll its status before deciding what to do next.",
             }
+            if unanswered:
+                result["last_read_error"] = unanswered
             exit_code = 124
     if not result.get("success") and exit_code == 0:
         exit_code = 1

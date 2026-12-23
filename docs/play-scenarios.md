@@ -561,6 +561,12 @@ executing effects are never replayed. The CLI poll interval defaults to 0.5 seco
 wait defaults to 360 seconds. If observation cannot finish, the exported receipt reports that limit
 instead of inventing a successful terminal result.
 
+A status read that provably did not reach the Editor, or whose reply was lost, says nothing about the
+suite. The CLI reads the same suite ID again until its deadline and does not cancel. When the start
+reply is lost, the CLI prints the suite ID it submitted on standard error and observes that ID. A
+cancel that did not reach the Editor is sent again within the cleanup wait; a cancel whose reply was
+lost is not sent twice. A second Ctrl+C during cleanup ends the wait.
+
 When a child would exceed the 16 MiB suite history limit, its entry carries a compact
 `report_summary` and a project-relative `report_ref`. The suite retains this full child JSON
 until the suite's own history entry expires. Read it with `suite_status` and both `suite_id`

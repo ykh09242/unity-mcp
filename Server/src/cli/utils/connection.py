@@ -247,6 +247,44 @@ def _raise_known_no_editor(response: httpx.Response) -> None:
         raise UnityCommandError(expected)
 
 
+def _raise_known_not_dispatched(response: httpx.Response) -> None:
+    """Keep the server's proof that nothing reached the Editor; never echo HTTP diagnostics."""
+    if response.status_code != 503 or len(response.content) > 4096:
+        return
+    try:
+        failure = response.json()
+    except (ValueError, RecursionError):
+        return
+    data = failure.get("data") if isinstance(failure, dict) else None
+    if (
+        isinstance(data, dict)
+        and failure.get("success") is False
+        and data.get("reason") == "command_not_dispatched"
+        and data.get("dispatch") == "not_dispatched"
+    ):
+        raise UnityCommandError(
+            {
+                "success": False,
+                "error": "The command was not dispatched to Unity.",
+                "hint": "retry",
+                "data": {"reason": "command_not_dispatched", "dispatch": "not_dispatched"},
+            }
+        )
+
+
+def not_dispatched(response: Dict[str, Any]) -> bool:
+    """Whether a failed request provably never reached the Editor, so it may be sent again.
+
+    A refusal that names another project is an answer, not a gap, and stays final.
+    """
+    from models.unity_response import start_was_refused
+
+    data = response.get("data")
+    if isinstance(data, dict) and data.get("reason") == "project_context_mismatch":
+        return False
+    return start_was_refused(response)
+
+
 def _validate_finite_numbers(value: object, path: str = "params") -> None:
     """Reject non-JSON numeric values locally without restricting signed finite values."""
     if isinstance(value, float) and not math.isfinite(value):
@@ -548,6 +586,7 @@ async def send_command(
             ):
                 raise UnityCommandError(rejected) from e
             raise uncertain_test_start(type(e).__name__, e.response.status_code) from e
+        _raise_known_not_dispatched(e.response)
         if guarded:
             raise UnityConnectionError(
                 "Project context request refused; verify the selected local server supports guarded commands."
