@@ -69,11 +69,13 @@ def scenario_summary(data):
         summary["cleanup_failures_truncated"] = len(cleanup) > 10
     steps = data.get("steps")
     if isinstance(steps, list):
+        # The step states PlayScenarioEngine writes. A run succeeds; its steps pass.
         counts = {
             state: 0
             for state in (
-                "succeeded",
+                "passed",
                 "failed",
+                "timed_out",
                 "cancelled",
                 "running",
                 "pending",
@@ -89,7 +91,7 @@ def scenario_summary(data):
                 state = "unknown"
                 valid = False
             counts[state] += 1
-            if state == "failed" and len(failures) < 10:
+            if state in ("failed", "timed_out") and len(failures) < 10:
                 failures.append(
                     _fields(
                         step,
@@ -103,7 +105,9 @@ def scenario_summary(data):
                 "step_counts": counts,
                 "step_counts_exact": len(steps) <= 256 and valid,
                 "failed_steps": failures,
-                "failed_steps_truncated": len(steps) > 256 or counts["failed"] > 10 or not valid,
+                "failed_steps_truncated": len(steps) > 256
+                or counts["failed"] + counts["timed_out"] > 10
+                or not valid,
             }
         )
     return summary
@@ -157,6 +161,7 @@ def attach_summary(response, kind):
         "timed_out",
         "interrupted",
         "stopped",
+        "limit_reached",
         "expired",
     }:
         return response
