@@ -178,6 +178,20 @@ def reject_member_routing(values):
         raise ValueError("Set unity_instance on the outer batch only.")
 
 
+def unsupported_key_error(entry: dict, supported: tuple[str, ...]) -> str | None:
+    """Name the keys an adapter would otherwise drop, so the Editor's defaults are not silent."""
+    unsupported = [repr(key) for key in entry if key not in supported]
+    if not unsupported:
+        return None
+    return (
+        f"unsupported key{'s' if len(unsupported) > 1 else ''} {', '.join(unsupported)}. "
+        f"Supported keys: {', '.join(repr(name) for name in supported)}."
+    )
+
+
+BATCH_ENTRY_KEYS = ("tool", "params")
+
+
 def prepare_raw_command(tool: str, params: dict) -> dict:
     """Keep native paths and mutation guards intact for CLI and direct local HTTP callers."""
     from utils.script_paths import mark_script_directory, mark_script_member
@@ -195,19 +209,21 @@ def prepare_raw_command(tool: str, params: dict) -> dict:
     if not isinstance(commands, list):
         return params
 
-    def prepare(member):
+    def prepare(index, member):
         if not isinstance(member, dict):
             return member
         name, values = member.get("tool"), member.get("params")
         reject_member_routing(member)
         reject_member_routing(values)
+        if reason := unsupported_key_error(member, BATCH_ENTRY_KEYS):
+            raise ValueError(f"Command at index {index} has {reason}")
         if reason := refused_member_input(name, values):
             raise ValueError(reason)
         if direct := direct_only_member(name, values):
             raise ValueError(f"Call {direct} directly.")
         return mark_script_member(member)
 
-    return {**params, "commands": [prepare(member) for member in commands]}
+    return {**params, "commands": [prepare(index, member) for index, member in enumerate(commands)]}
 
 
 def check_raw_batch(reply, params):

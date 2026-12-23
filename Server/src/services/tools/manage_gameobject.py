@@ -4,7 +4,7 @@ from fastmcp import Context
 from mcp.types import ToolAnnotations
 from pydantic import StrictInt
 
-from services.batch_member_checks import gameobject_input_error
+from services.batch_member_checks import gameobject_input_error, unsupported_key_error
 from services.registry.capability_adapter import capability_command
 from services.registry.action_contracts import used_by_actions
 from services.registry import mcp_for_unity_tool
@@ -48,6 +48,8 @@ def _normalize_components_to_add(
                 normalized.append(item)
                 continue
             if isinstance(item, dict):
+                if reason := unsupported_key_error(item, ("typeName", "type_name", "properties")):
+                    return None, f"components_to_add entry has {reason}"
                 type_name = item.get("typeName") or item.get("type_name")
                 if not isinstance(type_name, str) or not type_name:
                     return None, (

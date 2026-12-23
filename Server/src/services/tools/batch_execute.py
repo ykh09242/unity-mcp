@@ -16,10 +16,12 @@ from services.credential_lease import CredentialLeaseError, require_credential_l
 from services.command_progress import claim_command_progress
 from services.animator_actions import guarded_animator_batch_member
 from services.batch_member_checks import (
+    BATCH_ENTRY_KEYS,
     reject_member_routing,
     check_batch_members,
     direct_only_member,
     refused_member_input,
+    unsupported_key_error,
 )
 from services.batch_preview_receipt import preview_reply_is_exact as _preview_reply_is_exact
 from services.operation_permissions import (
@@ -236,6 +238,8 @@ async def batch_execute(
             )
 
         reject_member_routing(command)
+        if reason := unsupported_key_error(command, BATCH_ENTRY_KEYS):
+            raise ValueError(f"Command at index {index} has {reason}")
         tool_name = command.get("tool")
         params = command.get("params", {})
 

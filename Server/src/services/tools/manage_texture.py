@@ -11,6 +11,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from core.config import config
+from services.batch_member_checks import unsupported_key_error
 from services.registry.action_contracts import used_by_actions
 from services.registry import mcp_for_unity_tool
 from services.texture_actions import IMAGE_GENERATORS, checked_texture_parameters
@@ -214,6 +215,10 @@ def _normalize_sprite_settings(value: Any) -> tuple[dict | None, str | None]:
         value = parse_json_payload(value)
 
     if isinstance(value, dict):
+        if reason := unsupported_key_error(
+            value, ("pivot", "pixels_per_unit", "pixelsPerUnit", "spritePixelsPerUnit")
+        ):
+            return None, f"as_sprite has {reason}"
         result = {}
         if "pivot" in value:
             pivot, error = _normalize_pivot(value["pivot"], "sprite pivot")
