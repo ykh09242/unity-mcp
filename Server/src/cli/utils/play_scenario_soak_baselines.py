@@ -102,7 +102,9 @@ def _known(history: SavedSoak) -> None:
 
 def _capture(directory: Path, name: str) -> tuple[BaselineEntry, SavedSoak]:
     _unlinked(directory)
-    root = directory.absolute()
+    # The Editor reader requires this text to equal .NET Path.GetFullPath, which collapses
+    # '..' and drops a trailing Windows dot. Path.absolute() keeps both.
+    root = Path(os.path.abspath(directory))
     captured = {}
     saved = read_saved_soak(root, file_digests=captured)
     _known(saved)
@@ -132,7 +134,8 @@ def validate_entry(entry: BaselineEntry) -> SavedSoak:
         current.evidence_sha256 != entry.evidence_sha256
         or current.files != entry.files
         or current.provenance != entry.provenance
-        or current.snapshot_file != entry.snapshot_file
+        # An entry written before the root was collapsed keeps its spelling.
+        or current.snapshot_file != os.path.abspath(entry.snapshot_file)
     ):
         raise BaselineError(f"Registered baseline evidence changed: {entry.name}")
     return saved
@@ -235,6 +238,10 @@ def set_baseline_pin(selected: Path, name: str, change: tuple[bool, str]) -> Bas
     validate_entry(entry)
     previous = [pin.name for pin in registry.pins]
     pinned, reason = change
+    # The Editor reader bounds this text in UTF-16 units and refuses the whole file. The
+    # model keeps its code-point bound so that a registry written before this check loads.
+    if len(reason.encode("utf-16-le", errors="surrogatepass")) // 2 > 512:
+        raise BaselineError("Reason must be at most 512 UTF-16 units")
     if (name in previous) == pinned:
         raise BaselineError("Pin state is already the requested value")
     pins = sorted([*previous, name]) if pinned else [item for item in previous if item != name]

@@ -2,6 +2,7 @@
 
 from typing import Annotated, Literal, assert_never
 from hashlib import sha256
+import os
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
@@ -39,11 +40,12 @@ class BaselineEntry(BaseModel):
     @model_validator(mode="after")
     def manifest(self) -> "BaselineEntry":
         """Require a canonical explicit snapshot and complete immutable file manifest."""
-        directory = Path(self.directory)
+        # Collapsed forms are compared, so an entry stored with '..' still loads.
+        directory, snapshot = Path(self.directory), Path(self.snapshot_file)
         if (
             not directory.is_absolute()
-            or str(directory.absolute()) != self.directory
-            or self.snapshot_file != str(directory / "soak.json")
+            or not snapshot.is_absolute()
+            or os.path.abspath(snapshot) != os.path.join(os.path.abspath(directory), "soak.json")
         ):
             raise BaselineSchemaError(
                 "Baseline paths must identify an absolute root and its soak.json"
