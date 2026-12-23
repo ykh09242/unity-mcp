@@ -773,3 +773,85 @@ def test_invalid_nested_item_is_blocked_before_transport(mode):
         anyio.run(scenario)
     """
     run_sdk_regression(source.replace("__MODE__", repr(mode)))
+
+
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+def test_rich_tool_with_python_keyword_parameter_names_registers_and_keeps_its_payload(mode):
+    # A version-one tool passes its arguments as one mapping, so a C# member named
+    # @from or @class is never a Python argument name.
+    source = """
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fastmcp import FastMCP, Client
+        from models.models import ToolDefinitionModel
+        import services.custom_tool_service as module
+        async def scenario():
+            app = FastMCP("keyword-parameter-names")
+            service = module.CustomToolService(app)
+            module.get_unity_instance_from_context = AsyncMock(return_value="A@a")
+            module.resolve_project_id_for_unity_instance = lambda _: "shared"
+            module.send_with_unity_instance = AsyncMock(return_value={"success": True, "data": {}})
+            keyword = {"name": "copy_range", "schema_version": 1,
+                "parameters": [{"name": "from", "type": "string", "required": True},
+                    {"name": "class", "type": "integer", "required": False, "default_value": "2"}],
+                "input_schema": {"type": "object", "additionalProperties": False,
+                    "properties": {"from": {"type": "string"}, "class": {"type": "integer", "default": 2}},
+                    "required": ["from"]}}
+            ordinary = {"name": "ordinary", "schema_version": 1,
+                "parameters": [{"name": "mode", "type": "string", "required": True}],
+                "input_schema": {"type": "object", "additionalProperties": False,
+                    "properties": {"mode": {"enum": ["a", "b"]}}, "required": ["mode"]}}
+            # One snapshot: a refused row would also keep the valid row unpublished.
+            service.register_global_tools(
+                [ToolDefinitionModel.model_validate(keyword), ToolDefinitionModel.model_validate(ordinary)])
+            async with Client(app, mode=__MODE__) as client:
+                assert sorted(tool.name for tool in await client.list_tools()) == ["copy_range", "ordinary"]
+                assert (await client.call_tool("copy_range", {"from": "A1"})).structured_content["success"]
+                assert module.send_with_unity_instance.call_args.args[3] == {"from": "A1", "class": 2}
+                assert (await client.call_tool("ordinary", {"mode": "b"})).structured_content["success"]
+                assert module.send_with_unity_instance.call_args.args[3] == {"mode": "b"}
+                refused = await client.call_tool("copy_range", {"from": 7}, raise_on_error=False)
+                assert refused.is_error and module.send_with_unity_instance.await_count == 2
+            # A legacy tool turns each parameter into a Python argument, so the name is still refused.
+            legacy_app = FastMCP("legacy-keyword-parameter-name")
+            legacy = module.CustomToolService(legacy_app)
+            try:
+                legacy.register_global_tools([ToolDefinitionModel.model_validate(
+                    {"name": "copy_range", "parameters": [{"name": "from", "type": "string", "required": True}]})])
+            except ValueError as error:
+                assert "'from'" in str(error)
+            else:
+                raise AssertionError("A legacy keyword parameter name was admitted")
+            assert await legacy_app.list_tools() == []
+        asyncio.run(scenario())
+    """
+    run_sdk_regression(source.replace("__MODE__", repr(mode)))
+
+
+def test_rich_tool_with_python_keyword_parameter_name_runs_through_the_direct_route():
+    # execute_custom_tool validates against the schema; it only needed the catalog to publish.
+    source = """
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fastmcp import FastMCP
+        from models.models import ToolDefinitionModel
+        import services.custom_tool_service as module
+        async def scenario():
+            service = module.CustomToolService(FastMCP("keyword-direct"), project_scoped_tools=False)
+            module.send_with_unity_instance = AsyncMock(return_value={"success": True, "data": {}})
+            keyword = ToolDefinitionModel.model_validate({"name": "copy_range", "schema_version": 1,
+                "parameters": [{"name": "from", "type": "string", "required": True},
+                    {"name": "class", "type": "integer", "required": False, "default_value": "2"}],
+                "input_schema": {"type": "object", "additionalProperties": False,
+                    "properties": {"from": {"type": "string"}, "class": {"type": "integer", "default": 2}},
+                    "required": ["from"]}})
+            service.replace_project_catalog("a", [keyword], kind="manual", publish_global=True)
+            sent = await service.execute_tool("a", "copy_range", "A@a", {"from": "A1"})
+            assert sent.success, sent
+            assert module.send_with_unity_instance.call_args.args[3] == {"from": "A1", "class": 2}
+            refused = await service.execute_tool("a", "copy_range", "A@a", {"from": 7})
+            assert refused.code == "invalid_custom_tool_parameters", refused
+            assert module.send_with_unity_instance.await_count == 1
+        asyncio.run(scenario())
+    """
+    run_sdk_regression(source)

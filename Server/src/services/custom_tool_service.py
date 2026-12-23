@@ -1561,16 +1561,18 @@ class CustomToolService:
 
         if definition.schema_version == 1:
             # Rich schemas can accept keys that are Python runtime argument names.
-            # Keep their payload in a separate mapping all the way to validation.
+            # Keep their payload in a separate mapping all the way to validation,
+            # and keep this signature: the parameter list names C# members, not arguments.
             async def schema_handler(context: Context, parameters: dict) -> MCPResponse:
                 return await invoke(context, parameters)
 
             _handler = schema_handler
+        else:
+            _handler.__signature__ = self._build_signature(definition)
+            _handler.__annotations__ = self._build_annotations(definition)
 
         _handler.__name__ = f"custom_tool_{definition.name}"
         _handler.__doc__ = definition.description or ""
-        _handler.__signature__ = self._build_signature(definition)
-        _handler.__annotations__ = self._build_annotations(definition)
         return _handler
 
     def _build_signature(self, definition: ToolDefinitionModel) -> inspect.Signature:
