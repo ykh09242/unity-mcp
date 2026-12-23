@@ -28,9 +28,20 @@ UPSTREAM_PKG_NAME = "com.coplaydev.unity-mcp"
 BRIDGE_SUBPATH = "MCPForUnity"
 
 
+def git_program() -> str:
+    # A bare name lets Windows start a git.exe in the current directory, which can be the
+    # target Unity project, before PATH. A relative PATH entry does the same on any platform.
+    name = "git.exe" if os.name == "nt" else "git"
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        program = pathlib.Path(entry, name)
+        if pathlib.Path(entry).is_absolute() and program.is_file() and os.access(program, os.X_OK):
+            return str(program)
+    raise FileNotFoundError("Git was not found on a fully qualified PATH entry.")
+
+
 def run_git(repo: pathlib.Path, *args: str, env: dict[str, str] | None = None) -> str:
     result = subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, encoding="utf-8", env=env
+        [git_program(), "-C", str(repo), *args], capture_output=True, encoding="utf-8", env=env
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or f"git {' '.join(args)} failed")

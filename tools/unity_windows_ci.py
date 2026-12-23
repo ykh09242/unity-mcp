@@ -54,8 +54,17 @@ def verify_installer_signature(installer: Path) -> None:
             "if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'Unity Technologies') { exit 1 }"
         )
     )
+    # A bare name lets Windows start a powershell.exe in the current directory first. Its exit
+    # code 0 would pass for a valid signature.
+    powershell = os.path.join(
+        os.environ.get("SystemRoot") or r"C:\Windows",
+        "System32",
+        "WindowsPowerShell",
+        "v1.0",
+        "powershell.exe",
+    )
     signature = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+        [powershell, "-NoProfile", "-NonInteractive", "-Command", script],
         check=False,
         timeout=60,
         stdout=subprocess.DEVNULL,

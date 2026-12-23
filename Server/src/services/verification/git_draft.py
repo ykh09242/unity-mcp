@@ -54,6 +54,17 @@ class _GitFailed(ValueError):
     """A bounded Git command exited unsuccessfully."""
 
 
+def _git_program():
+    # A bare name lets Windows start a git.exe in the caller's current directory before PATH,
+    # and lets any platform start one from a relative PATH entry.
+    name = "git.exe" if os.name == "nt" else "git"
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        program = Path(entry, name)
+        if Path(entry).is_absolute() and program.is_file() and os.access(program, os.X_OK):
+            return str(program)
+    raise ValueError("candidate_git_not_found: Git was not found on a fully qualified PATH entry.")
+
+
 class _Git:
     def __init__(self, project, *, environment=None):
         self.project = project
@@ -86,7 +97,7 @@ class _Git:
         env.update(self.environment)
         with subprocess.Popen(
             [
-                "git",
+                _git_program(),
                 "--no-pager",
                 "-c",
                 "core.fsmonitor=false",

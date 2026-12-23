@@ -140,14 +140,24 @@ def _is_disabled() -> bool:
     return disable in enabled_values or enable not in enabled_values
 
 
+def _windows_powershell() -> str:
+    # A bare name lets Windows start a powershell.exe in the server's current directory first.
+    return os.path.join(
+        os.environ.get("SystemRoot") or r"C:\Windows",
+        "System32",
+        "WindowsPowerShell",
+        "v1.0",
+        "powershell.exe",
+    )
+
+
 def _is_available() -> bool:
     """Check if focus nudging is available on this platform."""
     system = platform.system()
     if system == "Darwin":
         return shutil.which("osascript") is not None
     elif system == "Windows":
-        # PowerShell is typically available on Windows
-        return shutil.which("powershell") is not None
+        return os.path.isfile(_windows_powershell())
     elif system == "Linux":
         return shutil.which("xdotool") is not None
     return False
@@ -471,7 +481,7 @@ $sb = New-Object System.Text.StringBuilder $length
 """
         )
         result = _run_process(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            [_windows_powershell(), "-NoProfile", "-NonInteractive", "-Command", script],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -536,7 +546,7 @@ $processes = @(Get-CimInstance Win32_Process -Filter "Name = 'Unity.exe'" | ForE
 ConvertTo-Json -InputObject $processes -Depth 3 -Compress
 """
         result = _run_process(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            [_windows_powershell(), "-NoProfile", "-NonInteractive", "-Command", script],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -670,7 +680,7 @@ exit 0
 """
         )
         result = _run_process(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            [_windows_powershell(), "-NoProfile", "-NonInteractive", "-Command", script],
             capture_output=True,
             text=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

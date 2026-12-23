@@ -19,6 +19,7 @@ from player_e2e_artifacts import write_json
 def test_signature_child_rebuilds_native_module_path_without_changing_parent(monkeypatch, tmp_path):
     monkeypatch.setenv("PSModulePath", "fixture-pwsh-modules")
     monkeypatch.setenv("MCP_SIGNATURE_ROUTING_FIXTURE", "preserved")
+    monkeypatch.setenv("SystemRoot", str(tmp_path / "Windows"))
     calls = []
 
     def run(command, **kwargs):
@@ -28,7 +29,10 @@ def test_signature_child_rebuilds_native_module_path_without_changing_parent(mon
     monkeypatch.setattr(windows.subprocess, "run", run)
     windows.verify_installer_signature(tmp_path / "module.exe")
     command, options = calls[0]
-    assert command[0] == "powershell"
+    # Never a bare name: Windows would try the current directory before PATH.
+    assert command[0] == os.path.join(
+        str(tmp_path / "Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"
+    )
     assert "Get-AuthenticodeSignature" in command[-1]
     assert "'Valid'" in command[-1] and "Unity Technologies" in command[-1]
     assert not any(key.casefold() == "psmodulepath" for key in options["env"])
