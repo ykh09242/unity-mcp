@@ -37,6 +37,27 @@ Use the existing Python environment and relevant checks. `tools/lint_python.py` 
 - Read the latest disposition and the underlying case in [the improvement record](docs/improvements.md) before retesting. In the update, distinguish the last independent review, the last tested implementation and the current checkout. Carry forward each prior control, the new counterexample or blocker, and the next observable check. Keep a review-only entry distinct from a fixing revision.
 - Before closing a shared cause, compare the caller inventory with the regression cases. Include aliases, generated adapters, batch members and supported older peers even when their files did not change. Record where each case was exercised, mark simulated boundaries, and explain every exclusion. A passing helper test cannot close an untested public route.
 
+### Reading and updating the record
+
+- Take an item's state from its own newest dated row. Roll-up sentences and carried-forward lists are orientation: check them against that row and the code before reporting an item as open or closed. Record a changed state as a new dated row under the same ID in the current entry and name the earlier passage that it makes outdated. Leave the earlier text as written.
+- Refer to the record by item ID and entry heading, never by line number: every new entry moves the lines. Give each new heading a text that no existing heading has, because a repeated heading takes over the anchor of the older section. After adding an entry, check that every internal link still opens the intended section.
+- Search for IDs as the record spells them (`EDIT-04`, `MENU-02`; only `DEPS-`, `RELEASE-` and `SDK-` use one digit). Take the next free number of a family from the whole record. An ID can head more than one section, because the oldest reviews record further variants under the original ID: read every heading and row of an ID before stating what it covers.
+- Give each repository-wide review entry a ledger snapshot: every earlier ID that is open, partly fixed, unconfirmed or optional and not implemented at the reviewed revision, with its state there, what remains and the next check. Count items that are fixed with evidence still missing separately from closed items, and say which groups were not rechecked. A review of one area lists the IDs of that area the same way.
+- State coverage so that it can be recomputed: the inventory rule and, per area, the files read in full, read in part and not opened, and how many of them no earlier entry names. List what did not run (native Unity, hosted CI, other platforms, pinned dependency versions) and any rule that an investigator broke.
+- Record a delegated finding as confirmed only after a second reader who did not write it has opened the cited code or repeated the reproduction. Keep the candidates that this check narrowed, lowered or refuted, with the reason.
+- Keep five classes apart: confirmed defects, likely defects that need native or platform evidence, contract questions that a test or document pins and a maintainer has to decide, unconfirmed candidates, and optional improvements. Besides the fields named above, give each defect its cause, impact and completion condition.
+- Record one item per mechanism that a single change with its tests can close at every listed site. Split a finding whose parts need separate changes, and say in each part where the others are.
+
+### Same-type completion criteria
+
+These criteria extend the same-type completion check above.
+
+- Run the scan when a finding is recorded, not only when it is fixed. Record the search expressions, the scope and the number of sites opened. Classify each site as affected, different contract with the reason, passing control, or unknown with the evidence that would decide it. When the entry lists only some of the affected sites, name the others or the expression that finds them.
+- Count the MCP tool, the CLI command (a separate implementation), the `batch_execute` member, direct C# callers, generated reference or skill text, and persisted or resumed state as separate entry points of one contract. A fix at one of them leaves the others open until each is classified.
+- Before closing an item, run its recorded search expressions again at the fixing revision and after integration, and compare the result with the recorded scan. Classify every new site. An item with a site still unknown stays open and names that site with its next check.
+- Search for hand-kept lists, copied constants, documents, tool descriptions and generated references that state the changed behavior, and update or regenerate them in the same change.
+- Close the item in its own dated row and in the ledger snapshot, with the fixing revision, the rerun scan and the evidence label of each check.
+
 ## Tool guidance
 
 - Put reusable decision rules in shared server instructions: scope, ownership/lifetime, state preservation, bounded observation and recovery after uncertain results. Keep tool descriptions focused on their capabilities and actual contracts.
