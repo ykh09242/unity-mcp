@@ -10,6 +10,7 @@ from cli.utils.followup import followup_command
 from cli.utils.output import format_output, print_success, print_warning
 from cli.utils.input_errors import CLIInputError
 from cli.utils.connection import run_command, handle_unity_errors
+from cli.utils.parsers import refuse_blank
 
 
 @click.group()
@@ -22,6 +23,7 @@ def scene():
 @click.option(
     "--parent",
     default=None,
+    callback=refuse_blank,
     help="Parent GameObject to list children of (name, path, or instance ID).",
 )
 @click.option("--max-depth", "-d", default=None, type=int, help="Only one level is supported (1).")
@@ -64,7 +66,7 @@ def hierarchy(
         "cursor": cursor,
     }
 
-    if parent:
+    if parent is not None:
         params["parent"] = parent
     if max_depth is not None:
         params["maxDepth"] = max_depth
@@ -121,7 +123,9 @@ def load(scene: str, by_index: bool):
 
 
 @scene.command("save")
-@click.option("--path", default=None, help="Path to save the scene to (Save As).")
+@click.option(
+    "--path", default=None, callback=refuse_blank, help="Path to save the scene to (Save As)."
+)
 @click.option(
     "--allow-overwrite", is_flag=True, help="Allow Save As to replace another existing scene."
 )
@@ -138,7 +142,7 @@ def save(path: Optional[str], allow_overwrite: bool):
     config = get_config()
 
     params: dict[str, Any] = {"action": "save"}
-    if path:
+    if path is not None:
         params["path"] = path
     if allow_overwrite:
         params["allow_overwrite"] = True

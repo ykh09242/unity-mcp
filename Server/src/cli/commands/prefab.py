@@ -9,7 +9,7 @@ from typing import Optional, Any
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_error, print_success
 from cli.utils.connection import run_command, handle_unity_errors
-from cli.utils.parsers import parse_value_safe
+from cli.utils.parsers import parse_value_safe, refuse_blank
 
 
 @click.group()
@@ -433,9 +433,9 @@ def _parse_property(prop_str: str) -> tuple[str, str, Any]:
 @prefab.command("modify")
 @click.argument("path")
 @click.option("--target", "-t", help="Target object name/path within prefab (default: root)")
-@click.option("--position", "-p", help="New local position as 'x,y,z'")
-@click.option("--rotation", "-r", help="New local rotation as 'x,y,z'")
-@click.option("--scale", "-s", help="New local scale as 'x,y,z'")
+@click.option("--position", "-p", callback=refuse_blank, help="New local position as 'x,y,z'")
+@click.option("--rotation", "-r", callback=refuse_blank, help="New local rotation as 'x,y,z'")
+@click.option("--scale", "-s", callback=refuse_blank, help="New local scale as 'x,y,z'")
 @click.option("--name", "-n", help="New name for target")
 @click.option("--tag", help="New tag")
 @click.option("--layer", help="New layer")
@@ -519,11 +519,11 @@ def modify(
         if not target.strip():
             raise click.BadParameter("Cannot be blank.", param_hint="--target")
         params["target"] = target
-    if position:
+    if position is not None:
         params["position"] = _parse_vector3(position)
-    if rotation:
+    if rotation is not None:
         params["rotation"] = _parse_vector3(rotation)
-    if scale:
+    if scale is not None:
         params["scale"] = _parse_vector3(scale)
     if name:
         params["name"] = name

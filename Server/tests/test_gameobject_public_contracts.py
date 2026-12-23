@@ -62,10 +62,6 @@ def test_gameobject_cli_lifecycle_transforms_and_single_json(tmp_path):
                 {'action': 'create', 'name': 'Fixture', 'componentsToAdd': ['BoxCollider', 'Rigidbody']},
             ),
             (
-                ['create', 'Fixture', '--components', ''],
-                {'action': 'create', 'name': 'Fixture'},
-            ),
-            (
                 ['create', 'Fixture', '--components', ', BoxCollider,'],
                 {'action': 'create', 'name': 'Fixture', 'componentsToAdd': ['', 'BoxCollider', '']},
             ),
@@ -175,6 +171,7 @@ def test_gameobject_cli_lifecycle_transforms_and_single_json(tmp_path):
 
         for args in (
             ['create', 'Fixture', '--position', 'bad', '0', '0'],
+            ['create', 'Fixture', '--components', ''],
             ['modify', 'Fixture', '--search-method', 'bad'],
             ['move', 'Fixture', '--reference', 'Reference', '--direction', 'bad'],
         ):

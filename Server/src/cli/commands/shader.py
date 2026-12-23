@@ -11,6 +11,7 @@ from cli.utils.config import get_config
 from cli.utils.output import format_output, print_success
 from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.confirmation import confirm_destructive_action
+from cli.utils.parsers import refuse_blank
 from cli.utils.source_input import read_source_input
 from cli.utils.input_errors import CLIInputError
 
@@ -109,6 +110,7 @@ def read_shader(path: str, offset: int, limit: int, encoding: str):
     "file_path",
     default=None,
     type=click.Path(dir_okay=False, readable=False),
+    callback=refuse_blank,
     help="Read shader code from file.",
 )
 @handle_unity_errors
@@ -124,7 +126,7 @@ def create_shader(name: str, path: str, contents: Optional[str], file_path: Opti
     config = get_config()
 
     # Get contents from file, option, or stdin
-    if file_path:
+    if file_path is not None:
         shader_contents = read_source_input(file_path)
     elif contents is not None:
         shader_contents = contents
@@ -196,6 +198,7 @@ def create_shader(name: str, path: str, contents: Optional[str], file_path: Opti
     "file_path",
     default=None,
     type=click.Path(dir_okay=False, readable=False),
+    callback=refuse_blank,
     help="Read shader code from file.",
 )
 @click.option(
@@ -220,7 +223,7 @@ def update_shader(
     name, directory = _shader_file_parts(path)
 
     # Get contents from file, option, or stdin
-    if file_path:
+    if file_path is not None:
         shader_contents = read_source_input(file_path)
     elif contents is not None:
         shader_contents = contents

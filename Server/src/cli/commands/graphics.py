@@ -4,7 +4,7 @@ import struct
 import click
 from cli.utils.connection import handle_unity_errors, run_command, get_config
 from cli.utils.output import format_output
-from cli.utils.parsers import load_finite_json, NonFiniteJsonError
+from cli.utils.parsers import load_finite_json, NonFiniteJsonError, refuse_blank
 
 
 @click.group("graphics")
@@ -95,7 +95,9 @@ def ping():
 
 
 @graphics.command("volume-create")
-@click.option("--name", "-n", default=None, help="Name for the Volume GameObject.")
+@click.option(
+    "--name", "-n", default=None, callback=refuse_blank, help="Name for the Volume GameObject."
+)
 @click.option("--global/--local", "is_global", default=True, help="Global or local Volume.")
 @click.option("--weight", "-w", type=float, default=None, help="Volume weight (0-1).")
 @click.option("--priority", "-p", type=float, default=None, help="Volume priority.")
@@ -105,7 +107,7 @@ def volume_create(name, is_global, weight, priority, profile_path):
     """Create a Volume GameObject with a profile."""
     config = get_config()
     params = {"action": "volume_create", "is_global": is_global}
-    if name:
+    if name is not None:
         params["name"] = name
     if weight is not None:
         params["weight"] = weight
@@ -379,14 +381,14 @@ def bake_set_settings(setting):
 
 
 @graphics.command("bake-create-probes")
-@click.option("--name", "-n", default=None, help="Name for the probe group.")
+@click.option("--name", "-n", default=None, callback=refuse_blank, help="Name for the probe group.")
 @click.option("--spacing", "-s", type=float, default=None, help="Grid spacing.")
 @handle_unity_errors
 def bake_create_probes(name, spacing):
     """Create a light probe group with grid layout."""
     config = get_config()
     params = {"action": "bake_create_light_probe_group"}
-    if name:
+    if name is not None:
         params["name"] = name
     if spacing is not None:
         params["spacing"] = spacing
@@ -395,19 +397,21 @@ def bake_create_probes(name, spacing):
 
 
 @graphics.command("bake-create-reflection")
-@click.option("--name", "-n", default=None, help="Name for the reflection probe.")
+@click.option(
+    "--name", "-n", default=None, callback=refuse_blank, help="Name for the reflection probe."
+)
 @click.option("--resolution", "-r", type=int, default=None, help="Probe resolution.")
-@click.option("--mode", "-m", default=None, help="Baked/Realtime/Custom.")
+@click.option("--mode", "-m", default=None, callback=refuse_blank, help="Baked/Realtime/Custom.")
 @handle_unity_errors
 def bake_create_reflection(name, resolution, mode):
     """Create a reflection probe."""
     config = get_config()
     params = {"action": "bake_create_reflection_probe"}
-    if name:
+    if name is not None:
         params["name"] = name
     if resolution is not None:
         params["resolution"] = resolution
-    if mode:
+    if mode is not None:
         params["mode"] = mode
     result = run_command("manage_graphics", params, config)
     click.echo(format_output(result, config.format))
@@ -494,13 +498,13 @@ def feature_list(target, renderer_index):
     required=True,
     help="Feature type (e.g., FullScreenPassRendererFeature).",
 )
-@click.option("--name", "-n", default=None, help="Display name.")
+@click.option("--name", "-n", default=None, callback=refuse_blank, help="Display name.")
 @handle_unity_errors
 def feature_add(feature_type, name, target, renderer_index):
     """Add a renderer feature."""
     config = get_config()
     params = {"action": "feature_add", "type": feature_type}
-    if name:
+    if name is not None:
         params["name"] = name
     if target is not None:
         params["target"] = target
@@ -523,7 +527,7 @@ def feature_add(feature_type, name, target, renderer_index):
     help="Pipeline renderer index; -1 uses its default.",
 )
 @click.option("--index", "-i", type=int, default=None, help="Feature index.")
-@click.option("--name", "-n", default=None, help="Feature name.")
+@click.option("--name", "-n", default=None, callback=refuse_blank, help="Feature name.")
 @handle_unity_errors
 def feature_remove(index, name, target, renderer_index):
     """Remove a renderer feature."""
@@ -531,7 +535,7 @@ def feature_remove(index, name, target, renderer_index):
     params = {"action": "feature_remove"}
     if index is not None:
         params["index"] = index
-    if name:
+    if name is not None:
         params["name"] = name
     if target is not None:
         params["target"] = target
@@ -554,7 +558,7 @@ def feature_remove(index, name, target, renderer_index):
     help="Pipeline renderer index; -1 uses its default.",
 )
 @click.option("--index", "-i", type=int, default=None, help="Feature index.")
-@click.option("--name", "-n", default=None, help="Feature name.")
+@click.option("--name", "-n", default=None, callback=refuse_blank, help="Feature name.")
 @click.option(
     "--prop", "-p", multiple=True, type=(str, str), required=True, help="Property key-value pair."
 )
@@ -566,7 +570,7 @@ def feature_configure(index, name, prop, target, renderer_index):
     params = {"action": "feature_configure", "properties": properties}
     if index is not None:
         params["index"] = index
-    if name:
+    if name is not None:
         params["name"] = name
     if target is not None:
         params["target"] = target
@@ -627,7 +631,7 @@ def feature_reorder(order, target, renderer_index):
     help="Pipeline renderer index; -1 uses its default.",
 )
 @click.option("--index", "-i", type=int, default=None, help="Feature index.")
-@click.option("--name", "-n", default=None, help="Feature name.")
+@click.option("--name", "-n", default=None, callback=refuse_blank, help="Feature name.")
 @click.option("--active/--inactive", default=True, help="Enable or disable.")
 @handle_unity_errors
 def feature_toggle(index, name, active, target, renderer_index):
@@ -636,7 +640,7 @@ def feature_toggle(index, name, active, target, renderer_index):
     params = {"action": "feature_toggle", "active": active}
     if index is not None:
         params["index"] = index
-    if name:
+    if name is not None:
         params["name"] = name
     if target is not None:
         params["target"] = target

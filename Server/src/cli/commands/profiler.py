@@ -1,6 +1,7 @@
 import click
 from cli.utils.connection import handle_unity_errors, run_command, get_config
 from cli.utils.output import format_output
+from cli.utils.parsers import refuse_blank
 
 
 @click.group("profiler")
@@ -125,7 +126,12 @@ def memory_snapshot(path):
 
 
 @profiler.command("memory-list")
-@click.option("--search-path", default=None, help="Directory to search for snapshots.")
+@click.option(
+    "--search-path",
+    default=None,
+    callback=refuse_blank,
+    help="Directory to search for snapshots.",
+)
 @click.option(
     "--limit", type=click.IntRange(1, 128), default=None, help="Maximum rows per page (default 64)."
 )
@@ -137,7 +143,7 @@ def memory_list(search_path, limit, cursor):
     """List snapshots in filesystem order. Follow next_cursor; directory changes may affect results."""
     config = get_config()
     params = {"action": "memory_list_snapshots"}
-    if search_path:
+    if search_path is not None:
         params["search_path"] = search_path
     if limit is not None:
         params["snapshot_limit"] = limit

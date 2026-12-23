@@ -8,7 +8,7 @@ from typing import Optional
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_success
 from cli.utils.connection import run_command, handle_unity_errors, UnityCommandError
-from cli.utils.parsers import admit_json_inputs
+from cli.utils.parsers import admit_json_inputs, refuse_blank
 
 
 @click.group()
@@ -138,7 +138,7 @@ def create_button(name: str, parent: str, text: str):
 @ui.command("create-image")
 @click.argument("name")
 @click.option("--parent", "-p", required=True, help="Parent Canvas or UI element.")
-@click.option("--sprite", "-s", default=None, help="Sprite asset path.")
+@click.option("--sprite", "-s", default=None, callback=refuse_blank, help="Sprite asset path.")
 @handle_unity_errors
 def create_image(name: str, parent: str, sprite: Optional[str]):
     """Create a UI Image.
@@ -150,7 +150,7 @@ def create_image(name: str, parent: str, sprite: Optional[str]):
     """
     config = get_config()
     params = {"action": "create_cli", "element_type": "image", "name": name, "parent": parent}
-    if sprite:
+    if sprite is not None:
         params["sprite"] = sprite
     result = run_command("manage_ugui", params, config)
     _created_instance_id(result)

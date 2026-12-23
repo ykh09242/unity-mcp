@@ -7,7 +7,7 @@ from typing import Optional, Any
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_error, print_success
 from cli.utils.connection import run_command, handle_unity_errors
-from cli.utils.parsers import parse_json_dict_or_exit, parse_json_list_or_exit
+from cli.utils.parsers import parse_json_dict_or_exit, parse_json_list_or_exit, refuse_blank
 from cli.utils.constants import SEARCH_METHOD_CHOICE_BASIC
 
 
@@ -105,8 +105,10 @@ def brain_status(brain):
     ),
     help="Camera preset (Cinemachine only).",
 )
-@click.option("--follow", default=None, help="Follow target (name/path/ID).")
-@click.option("--look-at", default=None, help="LookAt target (name/path/ID).")
+@click.option("--follow", default=None, callback=refuse_blank, help="Follow target (name/path/ID).")
+@click.option(
+    "--look-at", default=None, callback=refuse_blank, help="LookAt target (name/path/ID)."
+)
 @click.option("--priority", type=int, default=None, help="Camera priority.")
 @click.option("--fov", type=float, default=None, help="Field of view.")
 @handle_unity_errors
@@ -124,9 +126,9 @@ def create(name, preset, follow, look_at, priority, fov):
         props["name"] = name
     if preset:
         props["preset"] = preset
-    if follow:
+    if follow is not None:
         props["follow"] = follow
-    if look_at:
+    if look_at is not None:
         props["lookAt"] = look_at
     if priority is not None:
         props["priority"] = priority
@@ -525,8 +527,13 @@ def release_override():
 
 
 @camera.command("screenshot")
-@click.option("--camera-ref", default=None, help="Camera to capture from (name/path/ID).")
-@click.option("--file-name", default=None, help="Output file name.")
+@click.option(
+    "--camera-ref",
+    default=None,
+    callback=refuse_blank,
+    help="Camera to capture from (name/path/ID).",
+)
+@click.option("--file-name", default=None, callback=refuse_blank, help="Output file name.")
 @click.option("--super-size", type=int, default=None, help="Supersize multiplier.")
 @click.option("--include-image/--no-include-image", default=None, help="Return inline base64 PNG.")
 @click.option("--max-resolution", type=int, default=None, help="Max resolution for inline image.")
@@ -542,6 +549,7 @@ def release_override():
 @click.option(
     "--view-target",
     default=None,
+    callback=refuse_blank,
     help="Target to focus on (name/path/ID or [x,y,z]). Aims camera (game_view) or frames Scene View (scene_view).",
 )
 @click.option(
@@ -574,9 +582,9 @@ def screenshot(
     """
     config = get_config()
     params: dict[str, Any] = {"action": "screenshot"}
-    if camera_ref:
+    if camera_ref is not None:
         params["camera"] = camera_ref
-    if file_name:
+    if file_name is not None:
         params["fileName"] = file_name
     if super_size is not None:
         params["superSize"] = super_size
@@ -590,7 +598,7 @@ def screenshot(
         params["batch"] = batch
     # Unity reads a JSON array as a position and any other value as a GameObject; the
     # option arrives as text, so "[x,y,z]" is parsed to reach Unity as an array.
-    if view_target:
+    if view_target is not None:
         params["viewTarget"] = (
             parse_json_list_or_exit(view_target, "view-target")
             if view_target.lstrip().startswith("[")
@@ -605,7 +613,10 @@ def screenshot(
 @camera.command("screenshot-multiview")
 @click.option("--max-resolution", type=int, default=None, help="Max resolution per tile.")
 @click.option(
-    "--view-target", default=None, help="Center target: GameObject name/path/ID or [x,y,z]."
+    "--view-target",
+    default=None,
+    callback=refuse_blank,
+    help="Center target: GameObject name/path/ID or [x,y,z].",
 )
 @click.option(
     "--output-folder",
@@ -626,7 +637,7 @@ def screenshot_multiview(max_resolution, view_target, output_folder):
     params: dict[str, Any] = {"action": "screenshot_multiview"}
     if max_resolution is not None:
         params["maxResolution"] = max_resolution
-    if view_target:
+    if view_target is not None:
         params["viewTarget"] = (
             parse_json_list_or_exit(view_target, "view-target")
             if view_target.lstrip().startswith("[")

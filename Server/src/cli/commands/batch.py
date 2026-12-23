@@ -9,7 +9,12 @@ from core.batch_limits import ABSOLUTE_MAX_COMMANDS_PER_BATCH
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_error, print_success, print_info
 from cli.utils.connection import run_command, handle_unity_errors
-from cli.utils.parsers import admit_json_inputs, parse_json_dict_or_exit, parse_batch_commands
+from cli.utils.parsers import (
+    admit_json_inputs,
+    parse_json_dict_or_exit,
+    parse_batch_commands,
+    refuse_blank,
+)
 from cli.utils.input_errors import CLIInputError
 
 
@@ -186,7 +191,13 @@ def batch_inline(commands_json: str, parallel: bool, fail_fast: bool):
 
 
 @batch.command("template")
-@click.option("--output", "-o", type=click.Path(), help="Output file (default: stdout)")
+@click.option(
+    "--output",
+    "-o",
+    type=click.Path(),
+    callback=refuse_blank,
+    help="Output file (default: stdout)",
+)
 def batch_template(output: Optional[str]):
     """Generate a sample batch commands file.
 
@@ -218,7 +229,7 @@ def batch_template(output: Optional[str]):
 
     json_output = json.dumps(template, indent=2)
 
-    if output:
+    if output is not None:
         try:
             with open(output, "w", encoding="utf-8") as f:
                 f.write(json_output)

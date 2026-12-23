@@ -79,7 +79,8 @@ def availability() -> None:
 @handle_unity_errors
 def start(audit_id: str | None) -> None:
     """Start one audit of the current build target; may compile Player code."""
-    audit_id = audit_id or uuid4().hex
+    if audit_id is None:
+        audit_id = uuid4().hex
     _validate_id(audit_id)
     _send({"action": "start", "audit_id": audit_id})
 

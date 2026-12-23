@@ -152,6 +152,13 @@ def json_input_diagnostic(value: str | None, context: str, error: ValueError) ->
     )
 
 
+def refuse_blank(_context, _parameter, value: str | None) -> str | None:
+    """Option callback: Click passes "" for an explicit empty value and None for an omitted one."""
+    if value is not None and not value.strip():
+        raise click.BadParameter("Cannot be blank.")
+    return value
+
+
 def _repair_json_token(match: re.Match[str]) -> str:
     token = match.group()
     if token in ("True", "False"):

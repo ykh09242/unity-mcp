@@ -11,6 +11,7 @@ from cli.utils.output import format_output, format_search_output, print_error, p
 from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.constants import SEARCH_METHOD_CHOICE_FULL, SEARCH_METHOD_CHOICE_TAGGED
 from cli.utils.confirmation import confirm_destructive_action
+from cli.utils.parsers import refuse_blank
 
 
 @click.group()
@@ -150,7 +151,12 @@ def find(
 )
 @click.option("--tag", "-t", default=None, help="Tag to assign.")
 @click.option("--layer", default=None, help="Layer to assign.")
-@click.option("--components", default=None, help="Comma-separated list of components to add.")
+@click.option(
+    "--components",
+    default=None,
+    callback=refuse_blank,
+    help="Comma-separated list of components to add.",
+)
 @click.option("--save-prefab", is_flag=True, help="Save as prefab after creation.")
 @click.option(
     "--prefab-path", default=None, help="Path for prefab (e.g., Assets/Prefabs/MyPrefab.prefab)."
@@ -207,7 +213,7 @@ def create(
         params["saveAsPrefab"] = True
     if prefab_path:
         params["prefabPath"] = prefab_path
-    if components:
+    if components is not None:
         params["componentsToAdd"] = [c.strip() for c in components.split(",")]
 
     _explicit_transform_options(params, space, world_position_stays, sibling_index, scale)
@@ -258,9 +264,17 @@ def create(
 @click.option(
     "--static/--no-static", default=None, help="Set static flag (all StaticEditorFlags on/off)."
 )
-@click.option("--add-components", default=None, help="Comma-separated list of components to add.")
 @click.option(
-    "--remove-components", default=None, help="Comma-separated list of components to remove."
+    "--add-components",
+    default=None,
+    callback=refuse_blank,
+    help="Comma-separated list of components to add.",
+)
+@click.option(
+    "--remove-components",
+    default=None,
+    callback=refuse_blank,
+    help="Comma-separated list of components to remove.",
 )
 @click.option(
     "--search-method",
@@ -326,9 +340,9 @@ def modify(
         params["setActive"] = active
     if static is not None:
         params["isStatic"] = static
-    if add_components:
+    if add_components is not None:
         params["componentsToAdd"] = [c.strip() for c in add_components.split(",")]
-    if remove_components:
+    if remove_components is not None:
         params["componentsToRemove"] = [c.strip() for c in remove_components.split(",")]
     if search_method:
         params["searchMethod"] = search_method

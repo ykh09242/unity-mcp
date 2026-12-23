@@ -10,6 +10,7 @@ from typing import Optional
 from cli.utils.followup import followup_command
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_info
+from cli.utils.parsers import refuse_blank
 from cli.utils.connection import (
     UnityCommandError,
     UnityConnectionError,
@@ -94,15 +95,17 @@ def _build_params(
     action, target, output_path, development, scripting_backend, subtarget, profile, clean, auto_run
 ):
     params = {"action": action}
+    if target:
+        params["target"] = target
     for name, value in (
-        ("target", target),
         ("output_path", output_path),
         ("scripting_backend", scripting_backend),
         ("subtarget", subtarget),
-        ("profile", profile),
     ):
-        if value:
+        if value is not None:
             params[name] = value
+    if profile:
+        params["profile"] = profile
     if development:
         params["development"] = True
     options = []
@@ -117,7 +120,7 @@ def _build_params(
 
 @build.command("plan")
 @click.option("--target", "-t", help="Build target: windows64, osx, linux64, android, ios, webgl")
-@click.option("--output", "-o", "output_path", help="Output path")
+@click.option("--output", "-o", "output_path", callback=refuse_blank, help="Output path")
 @click.option("--development", "-d", is_flag=True, help="Development build")
 @click.option(
     "--backend",
@@ -153,7 +156,7 @@ def plan_build(target, output_path, development, scripting_backend, subtarget, c
 
 @build.command("run")
 @click.option("--target", "-t", help="Build target: windows64, osx, linux64, android, ios, webgl")
-@click.option("--output", "-o", "output_path", help="Output path")
+@click.option("--output", "-o", "output_path", callback=refuse_blank, help="Output path")
 @click.option("--development", "-d", is_flag=True, help="Development build")
 @click.option(
     "--backend",
@@ -352,7 +355,7 @@ def profiles_cmd(profile: Optional[str], activate: bool):
 @build.command("batch")
 @click.option("--targets", "-t", help="Comma-separated targets: windows64,linux64,webgl")
 @click.option("--profiles", "-p", "profile_paths", help="Comma-separated Build Profile asset paths")
-@click.option("--output-dir", "-o", help="Base output directory")
+@click.option("--output-dir", "-o", callback=refuse_blank, help="Base output directory")
 @click.option("--development", "-d", is_flag=True, help="Development build for all")
 @handle_unity_errors
 def batch(targets, profile_paths, output_dir, development):
@@ -370,7 +373,7 @@ def batch(targets, profile_paths, output_dir, development):
         params["targets"] = [t.strip() for t in targets.split(",")]
     if profile_paths:
         params["profiles"] = [p.strip() for p in profile_paths.split(",")]
-    if output_dir:
+    if output_dir is not None:
         params["output_dir"] = output_dir
     if development:
         params["development"] = True
