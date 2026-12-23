@@ -146,6 +146,7 @@ from transport.legacy.stdio_auth import (
     StdioAuthentication,
     StdioAuthenticationError,
     StdioAuthenticatedSession,
+    StdioLaunchMismatch,
     authenticate_stdio_session,
 )
 from transport.legacy.stdio_credentials import read_stdio_token
@@ -627,7 +628,7 @@ class UnityConnection:
                     )
                     if text.startswith("WELCOME UNITY-MCP 2") or "AUTH=" in text:
                         if self.selected_target is not None and expected is None:
-                            raise StdioAuthenticationError(
+                            raise StdioLaunchMismatch(
                                 "Selected Unity project has no authenticated listener generation"
                             )
                         session = authenticate_stdio_session(
@@ -650,7 +651,7 @@ class UnityConnection:
                             self.selected_target is not None
                             and self.selected_target.status == "reloading"
                         ):
-                            raise StdioAuthenticationError(
+                            raise StdioLaunchMismatch(
                                 "Selected Unity project has not advertised a ready legacy listener"
                             )
                         if not self.allow_legacy_auth:
@@ -1085,6 +1086,7 @@ class UnityConnection:
         )
         requested_timeout = requested_command_timeout(params)
         command_sent = False
+        launch_followed = False
 
         def check_cancelled():
             if _cancelled is not None and _cancelled.is_set():
@@ -1185,12 +1187,37 @@ class UnityConnection:
                         return refusal
                     # Ensure connected (handshake occurs within connect())
                     t_conn_start = time.time()
-                    if not self.sock and not self.connect(
+                    connected = bool(self.sock) or self.connect(
                         self._cap_to_deadline(config.connection_timeout, deadline),
                         deadline=deadline,
+                    )
+                    pool = None if connected or self._pool_owner is None else self._pool_owner()
+                    if (
+                        pool is not None
+                        and not launch_followed
+                        and isinstance(self._handshake_failure, StdioLaunchMismatch)
                     ):
-                        if self._handshake_failure is not None:
-                            raise self._handshake_failure
+                        # Selection could not own this wire and kept an endpoint that the
+                        # listener has since replaced. Observe the project once per command.
+                        launch_followed = True
+                        selection = _ConnectionSelection(deadline)
+                        if _cancelled is not None:
+                            selection.cancelled = _cancelled
+                        target = selection.run(pool._follow_launch, self.selected_target, selection)
+                        self.port = target.port
+                        self.selected_target = target
+                        connected = self.connect(
+                            self._cap_to_deadline(config.connection_timeout, deadline),
+                            deadline=deadline,
+                        )
+                    if not connected:
+                        failure = self._handshake_failure
+                        if pool is not None and isinstance(failure, StdioLaunchMismatch):
+                            raise _StdioTargetUnavailable(
+                                str(failure), "stale_connection"
+                            ) from failure
+                        if failure is not None:
+                            raise failure
                         raise ConnectionError("Could not connect to Unity")
                     logger.info(
                         "[TIMING-STDIO] connect took %.3fs command=%s",
@@ -1497,7 +1524,7 @@ class UnityConnection:
                         with self._command_lock(deadline, _cancelled):
                             previous = getattr(self.selected_target, "listener_generation", None)
                             if previous and target.listener_generation is None:
-                                raise StdioAuthenticationError(
+                                raise StdioLaunchMismatch(
                                     "Authenticated project lost its listener generation"
                                 )
                             if self.port != target.port or previous != target.listener_generation:
@@ -1657,11 +1684,16 @@ class UnityConnectionPool:
         with selection.lock(self._scan_lock):
             now = time.monotonic()
 
-            # Return cached results if valid
+            # Return cached results if valid. A reload ends inside the cache window, so a
+            # reloading record is observed again.
             if (
                 not force_refresh
                 and self._last_full_scan is not None
                 and (now - self._last_full_scan) < self._scan_interval
+                and not any(
+                    getattr(item, "status", None) == "reloading"
+                    for item in self._known_instances.values()
+                )
             ):
                 logger.debug(
                     f"Returning cached Unity instances (age: {now - self._last_full_scan:.1f}s)"
@@ -1804,6 +1836,12 @@ class UnityConnectionPool:
             selection = _connection_selection.get() or _ConnectionSelection(None)
             with selection.lock(self._scan_lock):
                 now = time.monotonic()
+                if any(
+                    getattr(item, "status", None) == "reloading"
+                    and matches_project_id(identifier, item)
+                    for item in self._known_instances.values()
+                ):
+                    force_refresh = True
                 if (
                     not force_refresh
                     and self._last_full_scan is not None
@@ -1894,6 +1932,28 @@ class UnityConnectionPool:
                     if key in self._connections:
                         self._missing_since.setdefault(key, time.monotonic())
             self._last_full_scan = None
+
+    def _follow_launch(
+        self, stale: UnityInstanceInfo, selection: _ConnectionSelection
+    ) -> UnityInstanceInfo:
+        """Replace discovery evidence a listener disproved with one fresh look at that project."""
+        # Bind a new snapshot and target together, as every resolution attempt does.
+        selection.resolved = None
+        selection.inventory = None
+        fresh = self.resolve_instance(stale.id, force_refresh=True)
+        if fresh.id != stale.id or fresh.path != stale.path:
+            raise _StdioTargetUnavailable(
+                f"Unity instance '{stale.id}' is now advertised by another project",
+                "stale_connection",
+            )
+        if fresh.status != "running" or (
+            stale.listener_generation and not fresh.listener_generation
+        ):
+            raise _StdioTargetUnavailable(
+                f"Unity instance '{stale.id}' has not published a ready listener"
+            )
+        selection.resolved = fresh
+        return fresh
 
     def _resolve_instance_id(
         self, instance_identifier: str | None, instances: list[UnityInstanceInfo]
@@ -2081,13 +2141,22 @@ class UnityConnectionPool:
                         conn.selected_target = target
                         conn._ensure_live_connection()
                         reconnecting = not conn.sock
-                        if reconnecting and not conn.connect(
-                            **(
-                                {"deadline": selection.deadline}
-                                if selection.deadline is not None
-                                else {}
-                            )
+                        limit = (
+                            {"deadline": selection.deadline}
+                            if selection.deadline is not None
+                            else {}
+                        )
+                        connected = not reconnecting or conn.connect(**limit)
+                        if not connected and isinstance(
+                            conn._handshake_failure, StdioLaunchMismatch
                         ):
+                            # Discovery named a launch that the listener has since replaced.
+                            selection.check()
+                            target = self._follow_launch(target, selection)
+                            conn.port = target.port
+                            conn.selected_target = target
+                            connected = conn.connect(**limit)
+                        if not connected:
                             selection.check()
                             message = (
                                 f"Failed to connect to Unity instance '{target.id}' "
@@ -2099,7 +2168,9 @@ class UnityConnectionPool:
                             if failure is not None:
                                 raise _StdioTargetUnavailable(
                                     message,
-                                    "auth_required"
+                                    "stale_connection"
+                                    if isinstance(failure, StdioLaunchMismatch)
+                                    else "auth_required"
                                     if isinstance(failure, StdioAuthenticationError)
                                     else "stdio_protocol_error",
                                 ) from failure
@@ -3868,8 +3939,10 @@ async def _async_send_command_attempt(
             )
 
         return result
-    except (NativeNotStarted, CommandResumeInterrupted):
+    except (NativeNotStarted, CommandResumeInterrupted, _StdioTargetUnavailable):
         raise
+    except StdioLaunchMismatch as e:
+        raise _StdioTargetUnavailable(str(e)) from e
     except Exception as e:
         if isinstance(e, TimeoutError) and _resume_owner is not None and _resume_owner.invocation:
             raise

@@ -55,6 +55,19 @@ When a pool is shared by live event loops, retirement requests cancellation on
 each owner's loop and drains a thread-safe completion proxy before disposal.
 Concurrent close callers share the same cleanup owner across those loops.
 
+Each bridge start is a new launch with its own listener generation. The server keeps a
+discovered endpoint for up to five seconds, so the first command after a reload can still
+name the previous launch. When the listener's greeting does not match that launch, or the
+cached record has no generation, the server offers no credential. It observes that project
+once more and reconnects only when the project ID and path are unchanged and a ready
+heartbeat names the listening launch. Otherwise the command is refused before any frame is
+sent: `stale_connection` when the ID is now advertised by another project path or the launch
+changed again, `no_unity_session` while the project has no ready listener. Both are
+retryable. A wrong or missing generation is not reported as `auth_required`. A cached record
+that says the Editor is reloading is observed again instead of being reused. A GameObject
+resource read stays bound to the connection it resolved first and answers
+`gameobject_identity_unavailable` after a launch change.
+
 An ordinary command response retains its socket timeout policy after reconnect,
 capped by the original command's remaining deadline. Explicit request timeouts and
 Blender response budgets retain their existing handling. Connection retries honor

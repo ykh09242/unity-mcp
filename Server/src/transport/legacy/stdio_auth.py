@@ -27,6 +27,10 @@ class StdioAuthenticationError(RuntimeError):
     """Authentication failed permanently; no downgrade or command retry is safe."""
 
 
+class StdioLaunchMismatch(StdioAuthenticationError):
+    """Discovery and the listener disagree about the project's launch. No credential was offered."""
+
+
 @dataclass(frozen=True, slots=True)
 class StdioAuthentication:
     token_provider: Callable[[str], str | None]
@@ -104,7 +108,7 @@ def authenticate_stdio_session(
         raise StdioAuthenticationError("Unsupported stdio authentication greeting")
     generation, challenge = match.groups()
     if options.expected_generation is not None and generation != options.expected_generation:
-        raise StdioAuthenticationError("Stdio listener does not match the selected project launch")
+        raise StdioLaunchMismatch("Stdio listener does not match the selected project launch")
     token = options.token_provider(generation)
     if token is None or not 32 <= len(token) <= 256:
         raise StdioAuthenticationError("Stdio launch credential unavailable")

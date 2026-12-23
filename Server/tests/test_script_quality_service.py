@@ -302,7 +302,7 @@ async def test_completed_collection_recovers_without_restarting(quality, interru
         "missing",
         "refused",
         "scheduler",
-        "auth",
+        "replaced_launch",
         "changed_generation",
         "unframed",
         "invalid_encoding",
@@ -355,7 +355,7 @@ async def test_stdio_collection_keeps_exact_editor_through_selection_loss(monkey
                 "unframed": b"WELCOME UNITY-MCP 1\n",
                 "invalid_encoding": b"\xff\n",
                 "interrupted_greeting": b"WELCOME UNITY-MCP 1 FRAM",
-                "auth": b"WELCOME UNITY-MCP 2 FRAMING=1 AUTH=HMAC-SHA256\n",
+                "replaced_launch": b"WELCOME UNITY-MCP 2 FRAMING=1 AUTH=HMAC-SHA256\n",
             }.get(failure, greeting)
         chunks = iter(bytes([value]) for value in greeting)
         sock = Mock()
@@ -397,7 +397,7 @@ async def test_stdio_collection_keeps_exact_editor_through_selection_loss(monkey
         job_id = start["data"]["job_id"]
         options = {"job_id": job_id}
         first = await service.execute(None, "status", options)
-        if failure in {"auth", "unframed", "invalid_encoding"}:
+        if failure in {"unframed", "invalid_encoding"}:
             assert first["code"] == "analysis_result_inconsistent"
             assert job_id not in service.results.active
             recovered = True
