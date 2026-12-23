@@ -2,11 +2,16 @@
 
 From a clean verifier source checkout and a clean checkout of the Unity project, run the following command on the operating system targeted by the two Players. The project Git repository must contain both reviewed commits and the verifier repository must contain the recorded MCP package commits. The command uses the server's locked environment. The Editor, a connected MCP server and a Unity license are unnecessary.
 
-On Windows, both the approved build producer and the team member reproducing the result should create their verifier and project checkouts with automatic line-ending conversion disabled. This clone command applies the setting to the initial checkout and saves it in that clone. Run it for each repository, substituting its URL and a new directory.
+On Windows, both the approved build producer and the team member reproducing the result should create their verifier and project checkouts so that Git writes the committed bytes. `core.autocrlf=false` alone does not do this. A `.gitattributes` rule such as `* text=auto` or `*.cs text eol=crlf` still converts line endings, and `core.eol` does not override an `eol` rule. Clone without checking out, write an override to `.git/info/attributes`, which takes precedence over `.gitattributes`, and then check out. Run these commands for each repository, substituting its URL and a new directory.
 
 ```sh
-git -c core.autocrlf=false clone --config core.autocrlf=false <repository-url> <new-directory>
+git clone --no-checkout --config core.autocrlf=false <repository-url> <new-directory>
+cd <new-directory>
+printf '* -text\n' > .git/info/attributes
+git checkout
 ```
+
+Use Git Bash or another POSIX shell for these commands. Redirection in Windows PowerShell 5.1 writes UTF-16, and Git does not apply an attributes file in that encoding. A project that the verifier materializes from `project.bundle` needs none of this: the verifier writes the same override before its checkout, together with `-ident`, `-working-tree-encoding` and `-filter`.
 
 The verifier hashes the exact committed and working-tree bytes, including Unity `.meta` files. A checkout filter or explicit `.gitattributes` rule that changes those bytes can leave Git status clean while the proof fails. The hosted Windows jobs configure their disposable runner before checkout.
 
@@ -14,7 +19,7 @@ An unavailable reproduction can include `checkout_diagnostics` before either Pla
 
 | Diagnostic | What to re-materialize or review |
 | --- | --- |
-| `line_endings` | The files agree after LF/CRLF normalization. Recreate the checkout with byte-preserving Git settings and matching `.gitattributes`. |
+| `line_endings` | The files agree after LF/CRLF normalization. Recreate the checkout with the `.git/info/attributes` override above; `core.autocrlf=false` and `core.eol` do not override an `eol` rule. |
 | `unhydrated_lfs_pointer` | The checkout contains the committed Git LFS pointer for the reviewed object's SHA-256. Provision that object through the trusted LFS workflow and verify the proof and commit are compatible with exact-byte admission. |
 | `content_mismatch` | The checked-out bytes differ beyond LF/CRLF. Compare the reported digests and materialize the reviewed source or restore the build producer's checkout rules. |
 | `missing`, `committed_mismatch` | Restore the missing input or review the source proof against the recorded commit's Git blob. |

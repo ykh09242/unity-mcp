@@ -27,8 +27,10 @@ _Kind = Literal[
 
 _HINTS: dict[_Kind, str] = {
     "line_endings": (
-        "Check .gitattributes and core.autocrlf. Use a fresh checkout with core.autocrlf=false "
-        "and the same byte-preserving attributes as the build producer."
+        "A .gitattributes text or eol rule, a user attributes file or core.autocrlf converted "
+        "this file; core.autocrlf=false and core.eol do not override an eol rule. In a fresh "
+        "clone made with --no-checkout, write the line '* -text' to .git/info/attributes, "
+        "which outranks .gitattributes, and then check out."
     ),
     "unhydrated_lfs_pointer": (
         "Provision the reviewed LFS object through your trusted Git LFS workflow, then verify "

@@ -43,6 +43,14 @@ def materialize(directory, baseline, candidate, digest, destination):
     )
     git.read("init", "--template=", "--quiet")
     git.read("config", "--local", "core.autocrlf", "false")
+    # Admission compares each working file with its committed blob. This file outranks the
+    # project's .gitattributes, so no text, eol, ident, encoding or filter rule converts one.
+    # The user's attributes file is not read, and a path beyond 260 characters checks out.
+    git.read("config", "--local", "core.attributesFile", os.devnull)
+    git.read("config", "--local", "core.longpaths", "true")
+    attributes = destination / ".git" / "info" / "attributes"
+    attributes.parent.mkdir(exist_ok=True)
+    attributes.write_bytes(b"* -text -ident -working-tree-encoding -filter\n")
     git.read("bundle", "verify", str(bundle))
     git.read(
         "-c",

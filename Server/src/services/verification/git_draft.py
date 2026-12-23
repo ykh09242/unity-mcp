@@ -108,7 +108,13 @@ class _Git:
                 if monotonic() >= self.deadline:
                     raise ValueError("candidate_git_deadline")
                 if returncode not in accepted:
-                    raise _GitFailed(f"candidate_git_{args[0]}_failed")
+                    # Name the subcommand, not a leading option such as -c or its value.
+                    name = next(
+                        word
+                        for word, before in zip(args, ("", *args))
+                        if before != "-c" and not word.startswith("-")
+                    )
+                    raise _GitFailed(f"candidate_git_{name}_failed")
             finally:
                 timer.cancel()
                 if process.poll() is None:
