@@ -86,7 +86,8 @@ def read_shader(path: str, offset: int, limit: int, encoding: str):
         and isinstance(data, dict)
         and data.get("contents")
     ):
-        click.echo(result["data"]["contents"])
+        # UTF-8 bytes: a Windows text stream would expand each LF and use its own code page.
+        click.echo(result["data"]["contents"].encode("utf-8"))
     else:
         click.echo(format_output(result, config.format))
     if (

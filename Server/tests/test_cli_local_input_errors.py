@@ -277,7 +277,7 @@ def test_source_file_failures_are_local_and_private(
 def test_valid_source_file_preserves_contents(requests, tmp_path, command, bom):
     path = tmp_path / "source.cs"
     source = '// 한글\nreturn "quoted";\n'
-    path.write_text(source, encoding="utf-8-sig" if bom else "utf-8")
+    path.write_bytes(source.encode("utf-8-sig" if bom else "utf-8"))
     result = CliRunner().invoke(cli, ["--format", "json", *command, "--file", str(path)])
     assert result.exit_code == 0, (result.output, result.exception)
     assert result.stderr == ""

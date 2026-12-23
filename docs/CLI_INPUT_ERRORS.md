@@ -38,7 +38,9 @@ use this structured contract even when the consuming callback has no error decor
 
 JSON `@file` and stdin sources retain their 4 MiB encoded-input limit and accept
 UTF-8 with one optional leading BOM. Code/shader source reads also accept an
-optional UTF-8 BOM and retain their existing size behavior. Typed input diagnostics never
+optional UTF-8 BOM and retain their existing size behavior. They are decoded from
+bytes, so CRLF and lone CR line endings are sent as the file or stdin holds them.
+Typed input diagnostics never
 include external source contents, file paths or raw operating-system exceptions.
 Inline JSON syntax diagnostics report line and column without quoting input.
 Human syntax diagnostics retain the shell-quoting example and tip.

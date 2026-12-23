@@ -37,7 +37,10 @@ unity-mcp shader read Assets/Shaders/Generated.shader --limit 65536
 unity-mcp --format json shader read Assets/Shaders/Generated.shader --offset 65536
 ```
 
-Human-readable CLI output reports a continuation notice on stderr. JSON output
+Human-readable CLI output reports a continuation notice on stderr. It writes the
+page as UTF-8 bytes with the source's own line endings, followed by one LF, whatever
+the console code page; `shader create` and `shader update` send `--file` and stdin
+source with its line endings unchanged. JSON output
 retains the complete page metadata in one document. Pages are separate reads,
 not an immutable snapshot; restart traversal if another tool edits the source.
 Save the complete source only after assembling all pages. The reader does not
