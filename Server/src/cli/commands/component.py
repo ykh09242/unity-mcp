@@ -187,6 +187,12 @@ def remove(
     default=None,
     help="Nonzero live component instance ID; cannot be combined with --component-index.",
 )
+@click.option(
+    "--text",
+    is_flag=True,
+    help="Send VALUE as text, unchanged. Use it for a string member whose text is JSON, "
+    "such as 1.10, true or null.",
+)
 @handle_unity_errors
 def set_property(
     target: str,
@@ -197,8 +203,13 @@ def set_property(
     component_index: Optional[int],
     strict_selection: bool,
     component_instance_id: int | None,
+    text: bool,
 ):
     """Set a single property on a component.
+
+    VALUE is read as JSON when it is JSON (5.0, true, null, "[0, 5, 0]") and is sent as
+    text otherwise (007, +5, hello). To send JSON-looking text to a string member, pass
+    --text or quote it as a JSON string: '"1.10"'.
 
     \b
     Examples:
@@ -206,12 +217,13 @@ def set_property(
         unity-mcp component set "Enemy" Transform position "[0, 5, 0]"
         unity-mcp component set --search-method by_id -- -81840 Light intensity 2.5
         unity-mcp component set "Player" BoxCollider size "[2,2,2]" --component-index 1
+        unity-mcp component set "Label" TMP_Text text 1.10 --text
     """
     command = _component_command(component_index, strict_selection, component_instance_id)
     config = get_config()
 
-    # Try to parse value as JSON for complex types
-    parsed_value = parse_value_safe(value)
+    # The member's type is unknown here, so text that is not JSON is left for the Editor to convert.
+    parsed_value = value if text else parse_value_safe(value, float_fallback=False)
 
     params: dict[str, Any] = {
         "action": "set_property",
@@ -234,7 +246,8 @@ def set_property(
     result = run_command(command, params, config)
     click.echo(format_output(result, config.format))
     if result.get("success") and config.format != "json":
-        print_success(f"Set {component_type}.{property_name} = {value}")
+        sent = json.dumps(parsed_value, ensure_ascii=False)
+        print_success(f"Set {component_type}.{property_name} = {sent}")
 
 
 @component.command("modify")

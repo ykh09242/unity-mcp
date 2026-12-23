@@ -553,6 +553,9 @@ unity-mcp component remove "Cube" Rigidbody --force  # Skip confirmation
 unity-mcp component set "Cube" Rigidbody mass 5
 unity-mcp component set "Cube" Rigidbody useGravity false
 unity-mcp component set "Cube" Light intensity 2.5
+unity-mcp component set "Label" TMP_Text text 007            # Not JSON: sent as the text 007
+unity-mcp component set "Label" TMP_Text text 1.10 --text    # JSON-looking text, sent unchanged
+unity-mcp component set "Label" TMP_Text text '"1.10"'       # The same, quoted as a JSON string
 
 # Set multiple properties at once
 unity-mcp component modify "Cube" Rigidbody --properties '{"mass": 5, "drag": 0.5}'
@@ -786,6 +789,7 @@ unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --target Weapon --positio
 unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --delete-child Child1 --delete-child "Turret/Barrel"
 unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --set-property "Rigidbody.mass=5"
 unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --set-property "RectTransform::m_AnchoredPosition.x=42"
+unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --set-text-property "Label::m_text=1.10"
 unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --add-component BoxCollider --remove-component SphereCollider
 unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --create-child '{"name":"Spawn","primitive_type":"Sphere"}'
 unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --name NewName --tag Player --layer UI
@@ -798,6 +802,12 @@ namespace-qualified, for example `UnityEngine.RectTransform::m_AnchoredPosition.
 The legacy `Component.prop=value` form remains supported and splits at the final dot;
 use `::` whenever the property itself contains dots. Repeat `--set-property` for
 multiple edits.
+
+A `--set-property` value, like the VALUE of `component set`, is typed when it is JSON
+(`5`, `1.10`, `true`, `null`, `[0,5,0]`) and is sent as text otherwise (`007`, `+5`).
+For a string member whose text looks like JSON, use `--set-text-property` (or
+`component set --text`), which sends the value unchanged, or quote it as a JSON string:
+`Label::m_text="1.10"`.
 
 ### UI Commands
 
@@ -930,6 +940,7 @@ unity-mcp graphics pipeline-info
 unity-mcp graphics pipeline-settings
 unity-mcp graphics pipeline-set-quality --level "High"
 unity-mcp graphics pipeline-set-settings -s renderScale 1.5 -s msaaSampleCount 4
+unity-mcp graphics pipeline-set-settings --text-setting buildLabel 007  # Text, unchanged
 
 # --- Light Baking ---
 unity-mcp graphics bake-start
@@ -953,6 +964,7 @@ unity-mcp graphics feature-list
 unity-mcp graphics feature-add --type "ScreenSpaceAmbientOcclusion" --name "SSAO"
 unity-mcp graphics feature-remove --name "SSAO"
 unity-mcp graphics feature-configure --name "SSAO" -p Intensity 1.5 -p Radius 0.3
+unity-mcp graphics feature-configure --name "Outline" --text-prop passTag 007  # Text, unchanged
 unity-mcp graphics feature-reorder --order "0,2,1,3"
 unity-mcp graphics feature-toggle --name "SSAO" --active
 unity-mcp graphics feature-toggle --name "SSAO" --inactive

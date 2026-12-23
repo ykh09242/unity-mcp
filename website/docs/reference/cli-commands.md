@@ -1358,7 +1358,7 @@ Remove a component from a GameObject. Examples: unity-mcp component remove "Play
 
 ## `unity-mcp component set`
 
-Set a single property on a component. Examples: unity-mcp component set "Player" Rigidbody mass 5.0 unity-mcp component set "Enemy" Transform position "[0, 5, 0]" unity-mcp component set --search-method by_id -- -81840 Light intensity 2.5 unity-mcp component set "Player" BoxCollider size "[2,2,2]" --component-index 1
+Set a single property on a component. VALUE is read as JSON when it is JSON (5.0, true, null, "[0, 5, 0]") and is sent as text otherwise (007, +5, hello). To send JSON-looking text to a string member, pass --text or quote it as a JSON string: '"1.10"'. Examples: unity-mcp component set "Player" Rigidbody mass 5.0 unity-mcp component set "Enemy" Transform position "[0, 5, 0]" unity-mcp component set --search-method by_id -- -81840 Light intensity 2.5 unity-mcp component set "Player" BoxCollider size "[2,2,2]" --component-index 1 unity-mcp component set "Label" TMP_Text text 1.10 --text
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -1370,6 +1370,7 @@ Set a single property on a component. Examples: unity-mcp component set "Player"
 | --component-index / -i | integer | optional | nargs=1 | — | — | Zero-based index when multiple components of the same type exist. |
 | --strict-selection | boolean | optional | nargs=1, flag | — | — | Require a unique target and component unless an index or component ID selects it. |
 | --component-instance-id | integer range: [-2147483648..2147483647] | optional | nargs=1 | — | — | Nonzero live component instance ID; cannot be combined with --component-index. |
+| --text | boolean | optional | nargs=1, flag | — | — | Send VALUE as text, unchanged. Use it for a string member whose text is JSON, such as 1.10, true or null. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp custom_tool`
@@ -1903,7 +1904,8 @@ Configure properties on a renderer feature.
 | --renderer-index | integer range: [-1..None] | optional | nargs=1 | — | — | Pipeline renderer index; -1 uses its default. |
 | --index / -i | integer | optional | nargs=1 | — | — | Feature index. |
 | --name / -n | text | optional | nargs=1 | — | — | Feature name. |
-| --prop / -p | tuple: text, text | required | nargs=2, repeatable | — | — | Property key-value pair. |
+| --prop / -p | tuple: text, text | optional | nargs=2, repeatable | — | — | Property key-value pair. The value is read as a boolean or a number when it looks like one. |
+| --text-prop | tuple: text, text | optional | nargs=2, repeatable | — | — | Property key-value pair whose value is sent as text, unchanged (e.g. 007 or 1.10). |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp graphics feature-list`
@@ -1993,7 +1995,8 @@ Set pipeline asset settings.
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
-| --setting / -s | tuple: text, text | required | nargs=2, repeatable | — | — | Setting key-value pair (e.g., -s renderScale 0.5 -s supportsHDR true). |
+| --setting / -s | tuple: text, text | optional | nargs=2, repeatable | — | — | Setting key-value pair (e.g., -s renderScale 0.5 -s supportsHDR true). The value is read as a boolean or a number when it looks like one. |
+| --text-setting | tuple: text, text | optional | nargs=2, repeatable | — | — | Setting key-value pair whose value is sent as text, unchanged (e.g. 007 or 1.10). |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp graphics pipeline-settings`
@@ -3300,7 +3303,7 @@ Get information about a prefab asset. Examples: unity-mcp prefab info "Assets/Pr
 
 ## `unity-mcp prefab modify`
 
-Modify a prefab's contents (headless, no UI). Examples: unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --delete-child Child1 unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --delete-child "Turret/Barrel" --delete-child Bullet unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --target Weapon --position "0,1,2" unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --set-property "Rigidbody.mass=5" unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --set-property "RectTransform::m_AnchoredPosition.x=42" unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --create-child '&#123;"name":"Spawn","primitive_type":"Sphere"&#125;'
+Modify a prefab's contents (headless, no UI). Examples: unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --delete-child Child1 unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --delete-child "Turret/Barrel" --delete-child Bullet unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --target Weapon --position "0,1,2" unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --set-property "Rigidbody.mass=5" unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --set-property "RectTransform::m_AnchoredPosition.x=42" unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --set-text-property "Label::m_text=1.10" unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --create-child '&#123;"name":"Spawn","primitive_type":"Sphere"&#125;'
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -3316,7 +3319,8 @@ Modify a prefab's contents (headless, no UI). Examples: unity-mcp prefab modify 
 | --parent | text | optional | nargs=1 | — | — | New parent object name/path |
 | --add-component | text | optional | nargs=1, repeatable | — | — | Component type to add (repeatable) |
 | --remove-component | text | optional | nargs=1, repeatable | — | — | Component type to remove (repeatable) |
-| --set-property | text | optional | nargs=1, repeatable | — | — | Property as 'Component::property.path=value'; legacy 'Component.prop=value' also accepted (repeatable). |
+| --set-property | text | optional | nargs=1, repeatable | — | — | Property as 'Component::property.path=value'; legacy 'Component.prop=value' also accepted (repeatable). A JSON value is typed (5, true, null); other text is sent as text (007). Quote JSON-looking text as a JSON string: 'Label::m_text="1.10"'. |
+| --set-text-property | text | optional | nargs=1, repeatable | — | — | Same form as --set-property; the value is sent as text, unchanged (repeatable). |
 | --delete-child | text | optional | nargs=1, repeatable | — | — | Child name/path to remove (repeatable) |
 | --create-child | text | optional | nargs=1 | — | — | JSON object for child creation Accepts @file or -/@- stdin. |
 | --preview-only | boolean | optional | nargs=1, flag | — | — | Inspect serialized changes without saving. |

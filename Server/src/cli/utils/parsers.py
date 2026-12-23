@@ -175,7 +175,7 @@ def _repair_json_token(match: re.Match[str]) -> str:
     return f'"{contents}"'
 
 
-def parse_value_safe(value: str) -> Any:
+def parse_value_safe(value: str, *, float_fallback: bool = True) -> Any:
     """Parse a value, trying JSON → float → string fallback.
 
     This is used for property values that could be JSON objects/arrays,
@@ -183,6 +183,8 @@ def parse_value_safe(value: str) -> Any:
 
     Args:
         value: The string value to parse
+        float_fallback: Read text that is not JSON but that float() accepts, such as
+            007, +5 or 1_000, as a number. Pass False when the target may be a string member.
 
     Returns:
         Parsed JSON object/array, float, or original string
@@ -194,6 +196,8 @@ def parse_value_safe(value: str) -> Any:
         3.14
         >>> parse_value_safe('hello')
         'hello'
+        >>> parse_value_safe('007', float_fallback=False)
+        '007'
     """
     try:
         return load_finite_json(value)
@@ -206,7 +210,7 @@ def parse_value_safe(value: str) -> Any:
             return value
         if not math.isfinite(number):
             _json_input_error("Invalid value: non-finite number.")
-        return number
+        return number if float_fallback else value
     except (ValueError, RecursionError):
         _json_input_error("Invalid JSON value: non-finite number or excessive nesting.")
 

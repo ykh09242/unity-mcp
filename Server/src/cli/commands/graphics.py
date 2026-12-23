@@ -285,14 +285,22 @@ def pipeline_settings():
     "-s",
     multiple=True,
     type=(str, str),
-    required=True,
-    help="Setting key-value pair (e.g., -s renderScale 0.5 -s supportsHDR true).",
+    help="Setting key-value pair (e.g., -s renderScale 0.5 -s supportsHDR true). "
+    "The value is read as a boolean or a number when it looks like one.",
+)
+@click.option(
+    "--text-setting",
+    multiple=True,
+    type=(str, str),
+    help="Setting key-value pair whose value is sent as text, unchanged (e.g. 007 or 1.10).",
 )
 @handle_unity_errors
-def pipeline_set_settings(setting):
+def pipeline_set_settings(setting, text_setting):
     """Set pipeline asset settings."""
+    if not setting and not text_setting:
+        raise click.UsageError("Provide --setting or --text-setting.")
     config = get_config()
-    settings = {key: _coerce_cli_value(val) for key, val in setting}
+    settings = {key: _coerce_cli_value(val) for key, val in setting} | dict(text_setting)
     params = {"action": "pipeline_set_settings", "settings": settings}
     result = run_command("manage_graphics", params, config)
     click.echo(format_output(result, config.format))
@@ -560,13 +568,25 @@ def feature_remove(index, name, target, renderer_index):
 @click.option("--index", "-i", type=int, default=None, help="Feature index.")
 @click.option("--name", "-n", default=None, callback=refuse_blank, help="Feature name.")
 @click.option(
-    "--prop", "-p", multiple=True, type=(str, str), required=True, help="Property key-value pair."
+    "--prop",
+    "-p",
+    multiple=True,
+    type=(str, str),
+    help="Property key-value pair. The value is read as a boolean or a number when it looks like one.",
+)
+@click.option(
+    "--text-prop",
+    multiple=True,
+    type=(str, str),
+    help="Property key-value pair whose value is sent as text, unchanged (e.g. 007 or 1.10).",
 )
 @handle_unity_errors
-def feature_configure(index, name, prop, target, renderer_index):
+def feature_configure(index, name, prop, text_prop, target, renderer_index):
     """Configure properties on a renderer feature."""
+    if not prop and not text_prop:
+        raise click.UsageError("Provide --prop or --text-prop.")
     config = get_config()
-    properties = {key: _coerce_cli_value(val) for key, val in prop}
+    properties = {key: _coerce_cli_value(val) for key, val in prop} | dict(text_prop)
     params = {"action": "feature_configure", "properties": properties}
     if index is not None:
         params["index"] = index

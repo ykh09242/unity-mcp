@@ -397,7 +397,7 @@ def _parse_vector3(value: str) -> list[float]:
         raise click.BadParameter(f"All components must be numeric, got: '{value}'") from e
 
 
-def _parse_property(prop_str: str) -> tuple[str, str, Any]:
+def _parse_property(prop_str: str, text: bool = False) -> tuple[str, str, Any]:
     """Parse explicit 'Component::path=value' or legacy 'Component.prop=value'."""
     if "=" not in prop_str:
         raise click.BadParameter(
@@ -416,6 +416,8 @@ def _parse_property(prop_str: str) -> tuple[str, str, Any]:
         )
     if not component.strip() or not prop.strip():
         raise click.BadParameter(f"Component and property must be non-empty in '{comp_prop}'")
+    if text:
+        return component.strip(), prop.strip(), val_str
 
     val_str = val_str.strip()
 
@@ -425,7 +427,8 @@ def _parse_property(prop_str: str) -> tuple[str, str, Any]:
     elif val_str.lower() == "false":
         parsed_value = False
     else:
-        parsed_value = parse_value_safe(val_str)
+        # The member's type is unknown here, so text that is not JSON is left for the Editor.
+        parsed_value = parse_value_safe(val_str, float_fallback=False)
 
     return component.strip(), prop.strip(), parsed_value
 
@@ -446,7 +449,14 @@ def _parse_property(prop_str: str) -> tuple[str, str, Any]:
 @click.option(
     "--set-property",
     multiple=True,
-    help="Property as 'Component::property.path=value'; legacy 'Component.prop=value' also accepted (repeatable).",
+    help="Property as 'Component::property.path=value'; legacy 'Component.prop=value' also accepted (repeatable). "
+    "A JSON value is typed (5, true, null); other text is sent as text (007). "
+    "Quote JSON-looking text as a JSON string: 'Label::m_text=\"1.10\"'.",
+)
+@click.option(
+    "--set-text-property",
+    multiple=True,
+    help="Same form as --set-property; the value is sent as text, unchanged (repeatable).",
 )
 @click.option("--delete-child", multiple=True, help="Child name/path to remove (repeatable)")
 @click.option("--create-child", help="JSON object for child creation Accepts @file or -/@- stdin.")
@@ -471,6 +481,7 @@ def modify(
     add_component: tuple,
     remove_component: tuple,
     set_property: tuple,
+    set_text_property: tuple,
     delete_child: tuple,
     create_child: Optional[str],
     preview_only: bool = False,
@@ -485,13 +496,14 @@ def modify(
         unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --target Weapon --position "0,1,2"
         unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --set-property "Rigidbody.mass=5"
         unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --set-property "RectTransform::m_AnchoredPosition.x=42"
+        unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --set-text-property "Label::m_text=1.10"
         unity-mcp prefab modify "Assets/Prefabs/Player.prefab" --create-child '{"name":"Spawn","primitive_type":"Sphere"}'
     """
     create_child = admit_json_inputs(create_child=create_child)["create_child"]
     if preview_scope is not None and not preview_only:
         raise click.BadParameter("--preview-scope requires --preview-only")
     if preview_scope == "components" and (
-        not set_property
+        not (set_property or set_text_property)
         or any(
             value is not None
             for value in (position, rotation, scale, name, tag, layer, active, parent, create_child)
@@ -501,7 +513,8 @@ def modify(
         or delete_child
     ):
         raise click.BadParameter(
-            "--preview-scope components accepts only --set-property edits and an optional --target"
+            "--preview-scope components accepts only --set-property and --set-text-property "
+            "edits and an optional --target"
         )
 
     config = get_config()
@@ -539,13 +552,14 @@ def modify(
         params["componentsToAdd"] = list(add_component)
     if remove_component:
         params["componentsToRemove"] = list(remove_component)
-    if set_property:
+    if set_property or set_text_property:
         component_properties: dict[str, dict[str, Any]] = {}
-        for prop in set_property:
-            comp, name_p, val = _parse_property(prop)
-            if comp not in component_properties:
-                component_properties[comp] = {}
-            component_properties[comp][name_p] = val
+        for text, properties in ((False, set_property), (True, set_text_property)):
+            for prop in properties:
+                comp, name_p, val = _parse_property(prop, text)
+                if comp not in component_properties:
+                    component_properties[comp] = {}
+                component_properties[comp][name_p] = val
         params["componentProperties"] = component_properties
     if delete_child:
         params["deleteChild"] = list(delete_child)
