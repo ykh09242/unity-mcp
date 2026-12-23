@@ -201,8 +201,10 @@ def _natural(launch: _Launch, session: _Session) -> None:
 
 
 def _command(inputs: _Inputs, policy: Path) -> list[str]:
+    # -P: the CLI comes from PYTHONPATH, never from a package in the current directory.
     return [
         sys.executable,
+        "-P",
         "-m",
         "cli.main",
         "--format",

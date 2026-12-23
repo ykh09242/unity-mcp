@@ -94,8 +94,10 @@ def build_players(args: argparse.Namespace) -> tuple[Path, Path]:
 
 def cli_command(bundle_root: Path, directory: Path, revision: str) -> list[str]:
     """Invoke the repository's actual CLI entry point under the selected existing environment."""
+    # -P: the CLI comes from PYTHONPATH, never from a package in the current directory.
     return [
         sys.executable,
+        "-P",
         "-m",
         "cli.main",
         "--format",
@@ -203,6 +205,7 @@ def run_case(
         mode = "compare" if case == "cli-session" else "fresh-process"
         command = [
             sys.executable,
+            "-P",
             "-m",
             "cli.main",
             "--format",

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 
@@ -11,14 +12,24 @@ from pydantic import JsonValue
 from cli.utils.config import get_config
 from cli.utils.output import format_output
 
+# The parent's package root is added only when the child lacks it, which is the case for a run
+# from a source checkout. An installed root stays where it is, behind the standard library.
+_WORKER = """\
+import os, sys
+root = sys.argv[1]
+if os.path.normcase(root) not in map(os.path.normcase, sys.path):
+    sys.path.insert(0, root)
+from cli.commands.docs import _run_lookup_worker
+_run_lookup_worker()
+"""
+
 
 def _worker_command() -> list[str]:
     """Use the same installed distribution and interpreter as the CLI."""
-    return [
-        sys.executable,
-        "-c",
-        "from cli.commands.docs import _run_lookup_worker; _run_lookup_worker()",
-    ]
+    # -P keeps the caller's current directory off the child's module search path. Without it a
+    # folder holding cli, click.py or utils.py would answer for the server's own modules.
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return [sys.executable, "-P", "-c", _WORKER, root]
 
 
 def _run_lookup_worker() -> None:

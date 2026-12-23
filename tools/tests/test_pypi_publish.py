@@ -124,8 +124,8 @@ def test_publisher_passes_only_selected_artifacts_to_upload(
         + "\n".join(f"  printf 'fixture' > {shlex.quote('dist/' + name)}" for name in outputs)
         + "\n}\n"
         + "python3() {\n"
-        + '  if [[ "${1:-}" == "-m" && "${2:-}" == "twine" ]]; then\n'
-        + '    if [[ "${3:-}" == "upload" ]]; then\n'
+        + '  if [[ "${1:-}" == "-P" && "${2:-}" == "-m" && "${3:-}" == "twine" ]]; then\n'
+        + '    if [[ "${4:-}" == "upload" ]]; then\n'
         + f"      printf '%s\\n' \"$@\" > {shlex.quote(uploads.as_posix())}\n"
         + "    fi\n    return 0\n  fi\n"
         + f'  {shlex.quote(Path(sys.executable).as_posix())} "$@"\n'
@@ -148,18 +148,113 @@ def test_publisher_passes_only_selected_artifacts_to_upload(
     if current_artifacts:
         assert result.returncode == 0, result.stderr
         arguments = uploads.read_text(encoding="utf-8").splitlines()
-        assert arguments[:5] == [
+        # -P: a twine folder in the current directory must not run with the credentials.
+        assert arguments[:6] == [
+            "-P",
             "-m",
             "twine",
             "upload",
             "--repository",
             "testpypi" if test_repository else "pypi",
         ]
-        assert {Path(argument).name for argument in arguments[5:]} == {wheel, sdist}
+        assert {Path(argument).name for argument in arguments[6:]} == {wheel, sdist}
     else:
         assert result.returncode == 2
         assert "No distribution files match" in result.stderr
         assert not uploads.exists()
+
+
+def test_publisher_stops_before_build_when_python_lacks_the_isolation_option(tmp_path):
+    bash = shutil.which("bash")
+    if bash is None and os.name == "nt":
+        candidate = Path("C:/Program Files/Git/bin/bash.exe")
+        if candidate.is_file():
+            bash = str(candidate)
+    if bash is None:
+        pytest.skip("Bash is required for the offline publisher fixture")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    script = tools / "pypi_publish.sh"
+    shutil.copyfile(HELPER.with_name("pypi_publish.sh"), script)
+    record = tmp_path / "commands"
+    fixture = tmp_path / "offline-publisher.sh"
+    # The version probe fails as it does on Python 3.10, which rejects -P as an unknown option.
+    fixture.write_text(
+        "uv() { printf 'uv\\n' >> \"$PUBLISH_TEST_RECORD\"; }\n"
+        "python3() {\n"
+        '  if [[ "${1:-}" == "-c" ]]; then return 1; fi\n'
+        '  printf \'python3 %s\\n\' "$*" >> "$PUBLISH_TEST_RECORD"\n'
+        "}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    env = {
+        key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if key in os.environ
+    }
+    env.update(
+        BASH_ENV=fixture.as_posix(),
+        PUBLISH_TEST_RECORD=record.as_posix(),
+        TWINE_USERNAME="fixture",
+        TWINE_PASSWORD="fixture",
+    )
+    result = subprocess.run(
+        [bash, script.as_posix()], env=env, capture_output=True, text=True, check=False, timeout=20
+    )
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "python3 must be Python 3.11 or later" in result.stderr
+    assert not record.exists()
+
+
+def test_publisher_does_not_run_a_twine_package_from_the_current_directory(tmp_path):
+    bash = shutil.which("bash")
+    if bash is None and os.name == "nt":
+        candidate = Path("C:/Program Files/Git/bin/bash.exe")
+        if candidate.is_file():
+            bash = str(candidate)
+    if bash is None:
+        pytest.skip("Bash is required for the offline publisher fixture")
+    tools = tmp_path / "repository" / "tools"
+    tools.mkdir(parents=True)
+    (tools.parent / "Server").mkdir()
+    script = tools / "pypi_publish.sh"
+    shutil.copyfile(HELPER.with_name("pypi_publish.sh"), script)
+    shutil.copyfile(HELPER, tools / HELPER.name)
+    # The folder the publisher is started in holds a package named like the upload module.
+    started_in = tmp_path / "started in"
+    planted = started_in / "twine"
+    planted.mkdir(parents=True)
+    ran = tmp_path / "planted-twine-ran"
+    (planted / "__init__.py").write_text("", encoding="utf-8")
+    (planted / "__main__.py").write_text(
+        f"import os\nopen({str(ran)!r}, 'w').write(os.environ['TWINE_PASSWORD'])\n",
+        encoding="utf-8",
+    )
+    fixture = tmp_path / "offline-publisher.sh"
+    # The real interpreter resolves the module. No build runs and nothing can be uploaded.
+    fixture.write_text(
+        "uv() { return 0; }\n"
+        "python3() {\n"
+        '  if [[ " $* " == *" upload "* ]]; then return 1; fi\n'
+        f'  {shlex.quote(Path(sys.executable).as_posix())} "$@"\n'
+        "}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    env = {
+        key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if key in os.environ
+    }
+    env.update(BASH_ENV=fixture.as_posix(), TWINE_USERNAME="fixture", TWINE_PASSWORD="fixture")
+    result = subprocess.run(
+        [bash, script.as_posix()],
+        cwd=started_in,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert not ran.exists()
 
 
 @pytest.mark.parametrize(

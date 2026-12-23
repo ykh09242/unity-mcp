@@ -32,8 +32,10 @@ def soak_command(
 ) -> tuple[list[str], str]:
     """Use the real CLI, one native child and a bounded explicit soak request."""
     iterations, mode, policy, runtime = CASES[case]
+    # -P: the CLI comes from PYTHONPATH, never from a package in the current directory.
     command = [
         sys.executable,
+        "-P",
         "-m",
         "cli.main",
         "--format",

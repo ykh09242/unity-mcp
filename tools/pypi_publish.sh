@@ -3,7 +3,7 @@
 # Build and upload the Python package to PyPI (manual).
 #
 # Requirements:
-# - Python 3 available on PATH.
+# - Python 3.11 or later available on PATH as python3.
 # - `uv` installed (used to build the sdist and wheel).
 # - `twine` installed (used to upload to PyPI / TestPyPI).
 # - Credentials provided via environment variables:
@@ -55,7 +55,14 @@ if ! command -v uv >/dev/null 2>&1; then
   exit 2
 fi
 
-python3 -m twine --version >/dev/null 2>&1 || {
+# -P keeps the current directory off the module search path, so a `twine` folder there cannot
+# run with the upload credentials. The option exists from Python 3.11.
+python3 -c 'import sys; raise SystemExit(sys.version_info < (3, 11))' >/dev/null 2>&1 || {
+  echo "Error: python3 must be Python 3.11 or later." >&2
+  exit 2
+}
+
+python3 -P -m twine --version >/dev/null 2>&1 || {
   echo "Error: twine is not installed. Install it (e.g. python3 -m pip install --upgrade twine) and retry." >&2
   exit 2
 }
@@ -84,4 +91,4 @@ if (( ${#FILES[@]} == 0 )); then
   exit 2
 fi
 
-python3 -m twine upload --repository "$REPOSITORY" "${FILES[@]}"
+python3 -P -m twine upload --repository "$REPOSITORY" "${FILES[@]}"

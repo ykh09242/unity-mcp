@@ -13,7 +13,8 @@ def iteration_command(
     case: str, build: Path, directory: Path, revision: str
 ) -> tuple[list[str], str, int | None]:
     """Run a bounded shared batch or one repeat with the maintained fixture mode."""
-    command = [sys.executable, "-m", "cli.main", "--format", "json", "play-scenario"]
+    # -P: the CLI comes from PYTHONPATH, never from a package in the current directory.
+    command = [sys.executable, "-P", "-m", "cli.main", "--format", "json", "play-scenario"]
     if case in ("iteration-cancel", "iteration-timeout"):
         command += ["player-run", str(build), "--repeat-count", "3", "--require-verified-payload"]
         mode = case
