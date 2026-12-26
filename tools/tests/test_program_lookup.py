@@ -106,6 +106,20 @@ def test_source_switcher_starts_git_on_a_path_entry_with_spaces(marker, tmp_path
     assert ran.exists()
 
 
+def test_source_switcher_defaults_only_an_absent_posix_path(repository, monkeypatch):
+    monkeypatch.setattr(os, "defpath", str(Path(shutil.which("git")).parent))
+    monkeypatch.delenv("PATH")
+    if WINDOWS:
+        with pytest.raises(FileNotFoundError, match="Git was not found"):
+            mcp_source.run_git(repository, "rev-parse", "--is-inside-work-tree")
+    else:
+        assert mcp_source.run_git(repository, "rev-parse", "--is-inside-work-tree") == "true"
+    for path in ("", "."):
+        monkeypatch.setenv("PATH", path)
+        with pytest.raises(FileNotFoundError, match="Git was not found"):
+            mcp_source.run_git(repository, "rev-parse", "--is-inside-work-tree")
+
+
 def test_source_switcher_names_a_missing_git(repository, tmp_path, monkeypatch):
     empty = tmp_path / "empty"
     empty.mkdir()
