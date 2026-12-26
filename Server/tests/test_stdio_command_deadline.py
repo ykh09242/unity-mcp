@@ -139,7 +139,7 @@ except (TimeoutError, ConnectionError):
     assert case in ("connect", "handshake"), "Dispatched failure lost outcome-unknown response"
 else:
     assert result.success is False, "Exhausted deadline returned success"
-    assert result.data == {{"reason": "outcome_unknown", "command": "fixture_query"}}
+    assert result.data == {{"reason": "outcome_unknown", "command": "fixture_query", "cause": "timeout"}}
     assert result.hint == "inspect_state_before_retry"
     assert result.error
 # Then I/O ends within budget and the unusable socket is discarded.
@@ -429,7 +429,7 @@ conn.sock = sock
 # When a long overall deadline still receives a wedged first-attempt response.
 result = conn.send_command("fixture_query", {}, max_attempts=2, deadline=90.0)
 assert result.success is False
-assert result.data == {"reason": "outcome_unknown", "command": "fixture_query"}
+assert result.data == {"reason": "outcome_unknown", "command": "fixture_query", "cause": "timeout"}
 assert result.hint == "inspect_state_before_retry"
 # Then the previous configured receive timeout remains effective and restored.
 assert clock.now == 5.0 and sock.closed and sock.timeout == 5.0

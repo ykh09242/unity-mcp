@@ -501,7 +501,10 @@ class TestBlenderLegacyTimeouts:
             assert result.get("hint") != "inspect_state_before_retry"
             sock.sendall.assert_not_called()
         else:
-            assert result["data"] == {"reason": "outcome_unknown", "command": COMMAND}
+            expected = {"reason": "outcome_unknown", "command": COMMAND}
+            if failure_stage == "response_timeout":
+                expected["cause"] = "timeout"
+            assert result["data"] == expected
             assert result["hint"] == "inspect_state_before_retry"
             sock.sendall.assert_called_once()
             receive.assert_called_once()
