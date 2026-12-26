@@ -2,8 +2,11 @@
 
 The `windows_hermetic` job in `python-tests.yml` runs
 `tools/check_windows_regressions.py` independently of Unity licenses. Its explicit
-inventory requires **70 executed tests**, with no skipped, failed or errored cases.
+inventory requires **71 executed tests**, with no skipped, failed or errored cases.
 The JUnit gate also rejects missing, extra or duplicate case counts.
+
+The HTTP subprocess ownership test runs three variants, including the Windows-only
+case where the controller exits successfully after redirecting descendant output.
 
 The release evidence export boundary selects
 `test_linked_destination_parent_is_rejected[junction]` explicitly. This creates an

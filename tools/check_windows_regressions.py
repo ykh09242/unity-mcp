@@ -31,7 +31,7 @@ CASES: Final = {
     "Server/tests/test_http_security_wrapper.py::test_worker_progress_updates_while_windows_reader_holds_current_snapshot": 1,
     "Server/tests/test_http_security_wrapper.py::test_owned_subprocess_preserves_exit_and_captured_text": 1,
     "Server/tests/test_http_security_wrapper.py::test_owned_subprocess_timeout_preserves_both_output_streams": 2,
-    "Server/tests/test_http_security_wrapper.py::test_timeout_terminates_owned_controller_worker_and_grandchild": 2,
+    "Server/tests/test_http_security_wrapper.py::test_timeout_terminates_owned_controller_worker_and_grandchild": 3,
     "tools/tests/test_native_preference_process.py::test_controller_process_contract": 22,
     "tools/tests/test_process_observation.py::test_owned_windows_sampler_captures_and_closes_on_every_path": 4,
     "tools/tests/test_play_scenario_player_e2e.py::test_actual_owned_timeout_reaps_process": 1,
