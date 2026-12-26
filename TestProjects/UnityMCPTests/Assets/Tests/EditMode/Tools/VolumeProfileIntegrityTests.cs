@@ -487,11 +487,42 @@ namespace MCPForUnityTests.Editor.Tools
         {
             // Keep the serialized malformed token confined even against the old coercion behavior.
             var token = new JObject { ["ownedPath"] = assetRoot + "/Fresh/Profile.asset" };
-            var response = Send(action, new JObject { ["name"] = UniqueName(), [parameter] = token });
+            var request = new JObject { [parameter] = token };
+            if (action == "volume_create")
+                request["name"] = UniqueName();
+            var response = Send(action, request);
             Assert.IsFalse(response.Value<bool>("success"), response.ToString());
             StringAssert.Contains("'" + parameter + "'", response.Value<string>("error"));
             Assert.AreEqual(0, ownedScene.rootCount);
             Assert.IsFalse(Directory.Exists(FullPath(assetRoot + "/Fresh")));
+        }
+
+        [Test]
+        public void CreationRejectsUnappliedInputsBeforeAllocatingVolumesOrProfiles()
+        {
+            var response = Send(
+                "volume_create",
+                new JObject
+                {
+                    ["name"] = UniqueName(),
+                    ["is_global"] = false,
+                    ["position"] = new JArray(0, 5, 0),
+                    ["size"] = new JArray(10, 10, 10),
+                }
+            );
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            StringAssert.Contains("position, size", response.Value<string>("error"));
+            Assert.AreEqual(0, ownedScene.rootCount);
+
+            string path = assetRoot + "/Fresh/Fog.asset";
+            foreach (string field in new[] { "name", "effects" })
+            {
+                var request = new JObject { ["path"] = path, [field] = field == "name" ? (JToken)"Custom Fog" : new JArray() };
+                response = Send("volume_create_profile", request);
+                Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+                StringAssert.Contains(field, response.Value<string>("error"));
+                Assert.IsFalse(Directory.Exists(FullPath(assetRoot + "/Fresh")));
+            }
         }
 
         [Test]

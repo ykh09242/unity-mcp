@@ -202,8 +202,13 @@ namespace MCPForUnity.Editor.Tools.Graphics
             return index < names.Length ? names[prop.enumValueIndex] : (object)prop.enumValueIndex;
         }
 
+        internal static bool ContainsNull(JToken value) =>
+            value == null || value.Type == JTokenType.Null || value is JArray array && array.Any(item => item.Type == JTokenType.Null);
+
         internal static bool SetSerializedValue(SerializedProperty prop, JToken value)
         {
+            if (ContainsNull(value) && prop.propertyType != SerializedPropertyType.ObjectReference)
+                return false;
             try
             {
                 switch (prop.propertyType)
@@ -221,7 +226,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
                         prop.floatValue = ParamCoercion.CoerceFloat(value, 0f);
                         return true;
                     case SerializedPropertyType.String:
-                        prop.stringValue = value.ToString();
+                        prop.stringValue = Runtime.Serialization.JsonScalarConversion.InvariantText(value);
                         return true;
                     case SerializedPropertyType.Enum:
                         if (value.Type == JTokenType.String)

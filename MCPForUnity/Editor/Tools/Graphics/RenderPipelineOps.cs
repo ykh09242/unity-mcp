@@ -185,6 +185,16 @@ namespace MCPForUnity.Editor.Tools.Graphics
             };
         }
 
+        private static SerializedProperty FindSetting(SerializedObject serialized, string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return null;
+            if (name.StartsWith("m_", StringComparison.Ordinal))
+                return serialized.FindProperty(name);
+            string path = $"m_{char.ToUpperInvariant(name[0])}{name.Substring(1)}";
+            return serialized.FindProperty(path) ?? serialized.FindProperty(name);
+        }
+
         // === pipeline_set_settings ===
         // Write pipeline asset settings via public properties + SerializedObject fallback
         internal static object SetSettings(JObject @params)
@@ -207,6 +217,20 @@ namespace MCPForUnity.Editor.Tools.Graphics
 
             using (var so = new SerializedObject(pipelineAsset))
             {
+                // Public setters write immediately. Check the entire request before the first setter.
+                foreach (var field in settingsToken.Properties())
+                {
+                    if (!GraphicsHelpers.ContainsNull(field.Value))
+                        continue;
+                    var property = pipelineAsset.GetType().GetProperty(field.Name, BindingFlags.Public | BindingFlags.Instance);
+                    using var serialized = FindSetting(so, field.Name);
+                    bool reference =
+                        property != null && property.CanWrite
+                            ? typeof(UnityEngine.Object).IsAssignableFrom(property.PropertyType)
+                            : serialized?.propertyType == SerializedPropertyType.ObjectReference;
+                    if (!reference || field.Value.Type != JTokenType.Null)
+                        return new ErrorResponse($"'{field.Name}' cannot contain null.");
+                }
                 foreach (var prop in settingsToken.Properties())
                 {
                     string propName = prop.Name;
@@ -235,8 +259,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
                     }
 
                     // Try SerializedObject fallback (for m_ prefixed properties)
-                    string serializedPath = propName.StartsWith("m_") ? propName : $"m_{char.ToUpper(propName[0])}{propName.Substring(1)}";
-                    using var sProp = so.FindProperty(serializedPath) ?? (!propName.StartsWith("m_") ? so.FindProperty(propName) : null);
+                    using var sProp = FindSetting(so, propName);
 
                     if (sProp != null)
                     {
@@ -285,7 +308,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (targetType == typeof(float))
                 return ParamCoercion.CoerceFloat(value, 0f);
             if (targetType == typeof(string))
-                return value.ToString();
+                return Runtime.Serialization.JsonScalarConversion.InvariantText(value);
             if (targetType.IsEnum)
             {
                 string str = value.ToString();

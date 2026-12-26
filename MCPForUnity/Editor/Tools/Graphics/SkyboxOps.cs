@@ -185,6 +185,13 @@ namespace MCPForUnity.Editor.Tools.Graphics
                         }
                     }
 
+                    if (GraphicsHelpers.ContainsNull(kvp.Value))
+                    {
+                        int index = skyMat.shader.FindPropertyIndex(propName);
+                        if (index < 0 || skyMat.shader.GetPropertyType(index) != ShaderPropertyType.Texture || kvp.Value.Type != JTokenType.Null)
+                            return new ErrorResponse($"'{kvp.Key}' cannot contain null.");
+                    }
+
                     if (SetMaterialProperty(preview, propName, kvp.Value))
                     {
                         requested[propName] = kvp.Value;

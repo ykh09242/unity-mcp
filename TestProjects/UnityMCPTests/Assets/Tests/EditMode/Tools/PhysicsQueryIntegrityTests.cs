@@ -537,6 +537,45 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase("2d", "overlap", "{direction:'diagonal'}")]
+        [TestCase("2d", "shapecast", "{direction:'diagonal'}")]
+        [TestCase("3d", "overlap", "{direction:3}")]
+        [TestCase("2d", "overlap", "{widht:2}")]
+        [TestCase("2d", "shapecast", "{widht:2}")]
+        [TestCase("3d", "overlap", "{raduis:2}")]
+        public void CapsuleRejectsUnknownGeometry(string dimension, string action, string size)
+        {
+            var request = Query(action, "capsule");
+            request["dimension"] = dimension;
+            request["size"] = JObject.Parse(size);
+            var response = Call(request);
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            StringAssert.Contains("size", response.Value<string>("error"));
+        }
+
+        [TestCase("{point1:[0,0,0]}", false)]
+        [TestCase("{point2:[0,1,0]}", false)]
+        [TestCase("{point1:[0,0,0],point2:[0,1]}", false)]
+        [TestCase("{point1:null,point2:null}", false)]
+        [TestCase("{point1:[0,0,null],point2:[0,1,0]}", false)]
+        [TestCase("{point1:[0,0,0],point2:[0,1,0],height:1}", false)]
+        [TestCase("{point1:[0,0,0],point2:[0,1,0],capsuleDirection:0}", false)]
+        [TestCase("{capsule_direction:3}", false)]
+        [TestCase("{point1:[0,0,0],point2:[0,1,0]}", true)]
+        [TestCase("{height:1,capsule_direction:2}", true)]
+        public void CapsuleCastUsesOnlyCompleteUnambiguousGeometry(string geometry, bool accepted)
+        {
+            var request = Query("shapecast", "capsule");
+            request["dimension"] = "3d";
+            request["origin"] = new JArray(0, 0, 0);
+            request["direction"] = new JArray(1, 0, 0);
+            request["size"] = 0.1f;
+            foreach (var field in JObject.Parse(geometry).Properties())
+                request[field.Name] = field.Value;
+            var response = Call(request);
+            Assert.AreEqual(accepted, response.Value<bool>("success"), response.ToString());
+        }
+
         private JObject Query(string action, string shape = null)
         {
             JToken size =

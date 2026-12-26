@@ -491,6 +491,9 @@ namespace MCPForUnity.Editor.Tools.Graphics
 
             using var serialized = new SerializedObject(feature);
             var result = StageFeatureProperties(serialized, propertiesToken);
+            foreach (string key in result.failed)
+                if (GraphicsHelpers.ContainsNull(propertiesToken[key]))
+                    return new ErrorResponse($"'{key}' cannot contain null.");
             if (result.changed.Count > 0)
             {
                 ownershipError = GraphicsMutationGuard.Validate(rendererData, protectFile: true) ?? GraphicsMutationGuard.Validate(feature, protectFile: true);

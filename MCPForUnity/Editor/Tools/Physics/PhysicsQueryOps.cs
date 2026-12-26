@@ -142,6 +142,45 @@ namespace MCPForUnity.Editor.Tools.Physics
             };
         }
 
+        private static bool TryCapsuleAxis(JToken token, out int axis)
+        {
+            axis = 1;
+            if (token == null || token.Type == JTokenType.Null)
+                return true;
+            return (token.Type == JTokenType.Integer || token.Type == JTokenType.String) && int.TryParse(token.ToString(), out axis) && axis >= 0 && axis <= 2;
+        }
+
+        private static ErrorResponse ReadCapsule2D(JObject size, out CapsuleDirection2D direction)
+        {
+            direction = CapsuleDirection2D.Vertical;
+            try
+            {
+                ToolParams.CheckKeys(size, "size", "width", "height", "direction");
+                string axis = ToolParams.Choice(size["direction"], "size.direction", "vertical", "vertical", "horizontal");
+                if (axis == "horizontal")
+                    direction = CapsuleDirection2D.Horizontal;
+                return PhysicsValidationOps.RejectNullValues(size);
+            }
+            catch (ArgumentException ex)
+            {
+                return new ErrorResponse(ex.Message);
+            }
+        }
+
+        private static bool TryEndpoint(JToken token, out Vector3 endpoint)
+        {
+            endpoint = default;
+            if (token is not JArray values || values.Count != 3)
+                return false;
+            for (int i = 0; i < 3; i++)
+            {
+                if (values[i].Type is not (JTokenType.Integer or JTokenType.Float) || !PhysicsValidationOps.TryReadFloat(values[i], out float component))
+                    return false;
+                endpoint[i] = component;
+            }
+            return true;
+        }
+
         public static object Overlap(JObject @params)
         {
             var p = new ToolParams(@params);
@@ -207,9 +246,20 @@ namespace MCPForUnity.Editor.Tools.Physics
                 {
                     if (sizeToken is JObject capsuleObj)
                     {
+                        try
+                        {
+                            ToolParams.CheckKeys(capsuleObj, "size", "radius", "height", "direction");
+                        }
+                        catch (ArgumentException ex)
+                        {
+                            return new ErrorResponse(ex.Message);
+                        }
+                        if (PhysicsValidationOps.RejectNullValues(capsuleObj) is ErrorResponse error)
+                            return error;
+                        if (!TryCapsuleAxis(capsuleObj["direction"], out int direction))
+                            return new ErrorResponse("'size.direction' must be 0, 1 or 2.");
                         float radius = capsuleObj["radius"]?.ReadScalar<float?>() ?? 0.5f;
                         float height = capsuleObj["height"]?.ReadScalar<float?>() ?? 2f;
-                        int direction = capsuleObj["direction"]?.ReadScalar<int?>() ?? 1;
 
                         Vector3 point0,
                             point1;
@@ -283,12 +333,10 @@ namespace MCPForUnity.Editor.Tools.Physics
                 {
                     if (sizeToken is JObject capsuleObj)
                     {
+                        if (ReadCapsule2D(capsuleObj, out var dir) is ErrorResponse error)
+                            return error;
                         float sizeX = capsuleObj["width"]?.ReadScalar<float?>() ?? 1f;
                         float sizeY = capsuleObj["height"]?.ReadScalar<float?>() ?? 2f;
-                        var dir = CapsuleDirection2D.Vertical;
-                        string dirStr = capsuleObj["direction"]?.ToString();
-                        if (dirStr != null && dirStr.ToLowerInvariant() == "horizontal")
-                            dir = CapsuleDirection2D.Horizontal;
                         Physics2D.SyncTransforms();
                         count = Physics2D.OverlapCapsule(position, new Vector2(sizeX, sizeY), dir, 0f, filter, results);
                     }
@@ -387,6 +435,12 @@ namespace MCPForUnity.Editor.Tools.Physics
 
             float maxDistance = p.GetFloat("max_distance") ?? Mathf.Infinity;
 
+            if (dimension != "3d" || !shape.Equals("capsule", StringComparison.OrdinalIgnoreCase))
+            {
+                var ignored = p.RefuseIgnored("This shapecast", "point1", "point2", "height", "capsule_direction");
+                if (ignored != null)
+                    return ignored;
+            }
             if (dimension == "2d")
                 return ValidateTriggerOverride2D(p) ?? Shapecast2D(shape, originArr, dirArr, maxDistance, p);
 
@@ -458,18 +512,18 @@ namespace MCPForUnity.Editor.Tools.Physics
                     Vector3 pt1,
                         pt2;
 
-                    var pt1Arr = p.GetRaw("point1") as JArray;
-                    var pt2Arr = p.GetRaw("point2") as JArray;
-
-                    if (pt1Arr != null && pt1Arr.Count >= 3 && pt2Arr != null && pt2Arr.Count >= 3)
+                    if (p.Has("point1") || p.Has("point2"))
                     {
-                        pt1 = new Vector3(pt1Arr[0].ReadScalar<float>(), pt1Arr[1].ReadScalar<float>(), pt1Arr[2].ReadScalar<float>());
-                        pt2 = new Vector3(pt2Arr[0].ReadScalar<float>(), pt2Arr[1].ReadScalar<float>(), pt2Arr[2].ReadScalar<float>());
+                        if (!TryEndpoint(p.GetRaw("point1"), out pt1) || !TryEndpoint(p.GetRaw("point2"), out pt2))
+                            return new ErrorResponse("'point1' and 'point2' must both be [x, y, z] with finite numbers.");
+                        if (p.RefuseIgnored("Capsule endpoints", "height", "capsule_direction") is ErrorResponse ignored)
+                            return ignored;
                     }
                     else
                     {
+                        if (!TryCapsuleAxis(p.GetRaw("capsule_direction"), out int capsuleDirection))
+                            return new ErrorResponse("'capsule_direction' must be 0, 1 or 2.");
                         float height = p.GetFloat("height") ?? 2f;
-                        int capsuleDirection = p.GetInt("capsule_direction") ?? 1;
                         float halfHeight = Mathf.Max(0, height / 2f - radius);
 
                         switch (capsuleDirection)
@@ -576,11 +630,9 @@ namespace MCPForUnity.Editor.Tools.Physics
                 {
                     if (sizeToken is JObject sizeObj)
                     {
+                        if (ReadCapsule2D(sizeObj, out var capsuleDir) is ErrorResponse error)
+                            return error;
                         var capsuleSize = new Vector2(sizeObj["width"]?.ReadScalar<float?>() ?? 1f, sizeObj["height"]?.ReadScalar<float?>() ?? 2f);
-                        var capsuleDir = CapsuleDirection2D.Vertical;
-                        string dirStr = sizeObj["direction"]?.ToString();
-                        if (dirStr != null && dirStr.ToLowerInvariant() == "horizontal")
-                            capsuleDir = CapsuleDirection2D.Horizontal;
                         Physics2D.SyncTransforms();
                         hit = triggerFilter.HasValue
                             ? Physics2D.defaultPhysicsScene.CapsuleCast(origin, capsuleSize, capsuleDir, angle, direction, maxDistance, triggerFilter.Value)

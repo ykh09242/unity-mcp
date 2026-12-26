@@ -98,6 +98,8 @@ namespace MCPForUnity.Editor.Tools.Physics
 
             if (settings == null || settings.Count == 0)
                 return new ErrorResponse("'settings' parameter is required and must be a non-empty object.");
+            if (PhysicsValidationOps.RejectNullValues(settings) is ErrorResponse error)
+                return error;
 
             if (dimension != "3d" && dimension != "2d")
                 return new ErrorResponse($"Invalid dimension: '{dimension}'. Use '3d' or '2d'.");

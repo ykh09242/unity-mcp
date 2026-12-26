@@ -20,6 +20,8 @@ namespace MCPForUnity.Editor.Tools.Graphics
         internal static object CreateVolume(JObject @params)
         {
             var p = new ToolParams(@params);
+            if (p.RefuseIgnored("volume_create", "position", "size") is ErrorResponse ignored)
+                return ignored;
             var nameError = ValidateStringParameter(p, "name");
             if (nameError != null)
                 return nameError;
@@ -469,16 +471,27 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (GameObjectLookup.EligibleSceneObject(volume.gameObject, true, restrictToCurrentStage: false) == null)
                 return new ErrorResponse("Volume properties require a component in a loaded scene.");
 
-            // Unpack "properties" dict into top-level params so callers can use either style
-            var propsDict = p.GetRaw("properties") as JObject;
-            if (propsDict != null)
+            if (p.GetRaw("properties") is JToken input && input.Type != JTokenType.Null)
             {
-                foreach (var prop in propsDict.Properties())
+                if (input is not JObject properties)
+                    return new ErrorResponse("'properties' must be an object.");
+                try
                 {
-                    if (@params[prop.Name] == null)
-                        @params[prop.Name] = prop.Value;
+                    ToolParams.CheckKeys(properties, "properties", "weight", "priority", "is_global", "isGlobal", "blend_distance", "blendDistance");
                 }
-                p = new ToolParams(@params);
+                catch (ArgumentException ex)
+                {
+                    return new ErrorResponse(ex.Message);
+                }
+
+                var merged = new JObject(@params);
+                p = new ToolParams(merged);
+                foreach (var prop in properties.Properties())
+                {
+                    if (p.Has(prop.Name) && !JToken.DeepEquals(p.GetRaw(prop.Name), prop.Value))
+                        return new ErrorResponse($"Conflicting values for '{prop.Name}'.");
+                    merged[prop.Name] = prop.Value;
+                }
             }
 
             var weight = p.GetFloat("weight");
@@ -551,6 +564,8 @@ namespace MCPForUnity.Editor.Tools.Graphics
         internal static object CreateProfile(JObject @params)
         {
             var p = new ToolParams(@params);
+            if (p.RefuseIgnored("volume_create_profile", "name", "effects") is ErrorResponse ignored)
+                return ignored;
             var pathError = ValidateStringParameter(p, "path");
             if (pathError != null)
                 return pathError;

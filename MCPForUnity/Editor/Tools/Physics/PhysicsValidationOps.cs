@@ -35,6 +35,31 @@ namespace MCPForUnity.Editor.Tools.Physics
             return token == null || token.Type == JTokenType.Null || TryReadFloat(token, out value);
         }
 
+        internal static ErrorResponse RejectNullValues(JObject values)
+        {
+            foreach (var field in values.Properties())
+                if (field.Value.Type == JTokenType.Null || (field.Value is JArray array && array.Any(item => item.Type == JTokenType.Null)))
+                    return new ErrorResponse($"'{field.Path}' cannot contain null.");
+            return null;
+        }
+
+        // Inactive colliders may have no attachedRigidbody. Stop at the closest body,
+        // even if it is not a Rigidbody, so we never use a more distant dynamic body.
+        private static Component OwningBody(Transform current)
+        {
+            // A CharacterController supplies its own collider. It does not own child colliders.
+            if (current.TryGetComponent<CharacterController>(out var controller))
+                return controller;
+            for (; current != null; current = current.parent)
+            {
+                if (current.TryGetComponent<Rigidbody>(out var body))
+                    return body;
+                if (current.TryGetComponent<ArticulationBody>(out var articulation))
+                    return articulation;
+            }
+            return null;
+        }
+
         internal static JObject Observe(Component target, JObject requested = null)
         {
             try
@@ -83,8 +108,7 @@ namespace MCPForUnity.Editor.Tools.Physics
                     has2D |= component is Rigidbody2D || component is Collider2D;
                     if (component is MeshCollider mesh && !mesh.convex)
                     {
-                        var body = target.gameObject.GetComponent<Rigidbody>();
-                        if (body != null && !body.isKinematic)
+                        if (OwningBody(mesh.transform) is Rigidbody body && !body.isKinematic)
                             findings.Add(new JObject { ["code"] = "non_convex_dynamic_mesh", ["component_id"] = mesh.GetInstanceIDCompat() });
                         if (mesh.isTrigger)
                             findings.Add(new JObject { ["code"] = "non_convex_trigger", ["component_id"] = mesh.GetInstanceIDCompat() });
@@ -96,7 +120,7 @@ namespace MCPForUnity.Editor.Tools.Physics
                     if (findings.Count < PostEditVerification.MaxFindings)
                         findings.Add(finding.DeepClone());
                 var report = PostEditVerification.Summary(
-                    "exact_physics_target; max16_component_slots; no_simulation",
+                    "exact_physics_target; max16_component_slots; child_colliders_not_inspected; no_simulation",
                     fields["observed_values"],
                     findings,
                     complete && (bool)fields["complete"]
@@ -176,7 +200,15 @@ namespace MCPForUnity.Editor.Tools.Physics
         public static object Validate(JObject @params)
         {
             var p = new ToolParams(@params);
-            string dimension = (p.Get("dimension") ?? "both").ToLowerInvariant();
+            string dimension;
+            try
+            {
+                dimension = ToolParams.Choice(p.GetRaw("dimension"), "dimension", "both", "3d", "2d", "both");
+            }
+            catch (ArgumentException ex)
+            {
+                return new ErrorResponse(ex.Message);
+            }
             string targetStr = p.Get("target");
             string searchMethod = p.Get("search_method");
             if (
@@ -300,24 +332,22 @@ namespace MCPForUnity.Editor.Tools.Physics
             if (check3D)
             {
                 rb = go.GetComponent<Rigidbody>();
-                if (rb != null && !rb.isKinematic)
+                colliders3D = go.GetComponents<Collider>();
+                var owner = colliders3D.Length > 0 ? OwningBody(go.transform) : null;
+                if (owner is Rigidbody body && !body.isKinematic)
                 {
-                    foreach (var mc in go.GetComponents<MeshCollider>())
+                    foreach (var collider in colliders3D)
                     {
-                        if (!mc.convex)
+                        if (collider is MeshCollider mc && !mc.convex)
                         {
                             warnings.Add(() => $"MeshCollider on '{go.name}' must be Convex for non-kinematic Rigidbody.");
                             categoryCounts[Cat_NonConvexMesh]++;
                         }
                     }
                 }
-            }
 
-            // Check 2: Collider without Rigidbody on non-static object
-            if (check3D)
-            {
-                colliders3D = go.GetComponents<Collider>();
-                if (colliders3D.Length > 0 && rb == null && GameObjectUtility.GetStaticEditorFlags(go) == 0)
+                // Check 2: Collider without a body on a non-static object
+                if (colliders3D.Length > 0 && owner == null && GameObjectUtility.GetStaticEditorFlags(go) == 0)
                 {
                     bool hasAnimator = go.GetComponent<Animator>() != null || HasAnimatorInParent(go);
                     if (hasAnimator)
@@ -335,7 +365,7 @@ namespace MCPForUnity.Editor.Tools.Physics
             if (check2D)
             {
                 colliders2D = go.GetComponents<Collider2D>();
-                if (colliders2D.Length > 0 && go.GetComponent<Rigidbody2D>() == null && GameObjectUtility.GetStaticEditorFlags(go) == 0)
+                if (colliders2D.Length > 0 && go.GetComponentInParent<Rigidbody2D>(true) == null && GameObjectUtility.GetStaticEditorFlags(go) == 0)
                 {
                     bool hasAnimator = go.GetComponent<Animator>() != null || HasAnimatorInParent(go);
                     if (hasAnimator)

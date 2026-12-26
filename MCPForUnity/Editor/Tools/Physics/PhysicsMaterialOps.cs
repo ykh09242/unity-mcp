@@ -36,6 +36,13 @@ namespace MCPForUnity.Editor.Tools.Physics
             if (dimension != "3d" && dimension != "2d")
                 return new ErrorResponse($"Invalid dimension: '{dimension}'. Use '3d' or '2d'.");
 
+            var ignored =
+                dimension == "2d"
+                    ? p.RefuseIgnored("2D create_physics_material", "dynamic_friction", "static_friction", "friction_combine", "bounce_combine", "properties")
+                    : p.RefuseIgnored("3D create_physics_material", "friction", "properties");
+            if (ignored != null)
+                return ignored;
+
             AssetPathUtility.GetFullAssetPath($"{folder}/{name}" + (dimension == "2d" ? ".physicsMaterial2D" : ".physicMaterial"));
 
             if (dimension == "2d")
@@ -57,6 +64,18 @@ namespace MCPForUnity.Editor.Tools.Physics
             path = AssetPathUtility.GetContainedAssetPath(path);
             if (string.IsNullOrEmpty(path))
                 return new ErrorResponse("Invalid asset path.");
+
+            var ignored = p.RefuseIgnored(
+                "configure_physics_material",
+                "friction",
+                "dynamic_friction",
+                "static_friction",
+                "bounciness",
+                "friction_combine",
+                "bounce_combine"
+            );
+            if (ignored != null)
+                return ignored;
 
             var properties = p.GetRaw("properties") as JObject;
             if (properties == null || properties.Count == 0)

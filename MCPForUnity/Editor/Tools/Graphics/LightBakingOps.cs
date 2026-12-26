@@ -94,6 +94,8 @@ namespace MCPForUnity.Editor.Tools.Graphics
         // === bake_clear ===
         internal static object ClearBake(JObject @params)
         {
+            if (new ToolParams(@params).RefuseIgnored("bake_clear", "target") is ErrorResponse ignored)
+                return ignored;
             if (IsBakeRunning())
                 return BakeInProgress();
             Lightmapping.Clear();
@@ -230,6 +232,8 @@ namespace MCPForUnity.Editor.Tools.Graphics
             var prepared = new List<(string name, Func<LightingSettings, bool> apply)>();
             foreach (var prop in settingsToken.Properties())
             {
+                if (prop.Value.Type == JTokenType.Null)
+                    return new ErrorResponse($"'{prop.Name}' cannot be null.");
                 Func<LightingSettings, bool> apply = null;
                 try
                 {
@@ -311,6 +315,18 @@ namespace MCPForUnity.Editor.Tools.Graphics
             };
         }
 
+        private static ErrorResponse ReadProbeTriple(ToolParams p, string key, out JArray values)
+        {
+            var token = p.GetRaw(key);
+            values = token as JArray;
+            if (token != null && (values == null || values.Count < 3 || values.Take(3).Any(value => value.Type == JTokenType.Null)))
+                return new ErrorResponse($"'{key}' requires at least three non-null components [x, y, z].");
+            return null;
+        }
+
+        private static Vector3 ProbeVector(JArray values, Vector3 fallback) =>
+            values == null ? fallback : new Vector3(values[0].ReadScalar<float>(), values[1].ReadScalar<float>(), values[2].ReadScalar<float>());
+
         // === bake_create_light_probe_group ===
         // Params: name, position, grid_size, spacing
         internal static object CreateLightProbeGroup(JObject @params)
@@ -319,16 +335,14 @@ namespace MCPForUnity.Editor.Tools.Graphics
             string name = p.Get("name") ?? "Light Probes";
             float spacing = p.GetFloat("spacing") ?? 2.0f;
 
-            var posToken = p.GetRaw("position") as JArray;
-            Vector3 position =
-                posToken != null && posToken.Count >= 3
-                    ? new Vector3(posToken[0].ReadScalar<float>(), posToken[1].ReadScalar<float>(), posToken[2].ReadScalar<float>())
-                    : Vector3.zero;
-
-            var gridToken = p.GetRaw("grid_size") as JArray;
-            int gridX = gridToken != null && gridToken.Count >= 1 ? gridToken[0].ReadScalar<int>() : 3;
-            int gridY = gridToken != null && gridToken.Count >= 2 ? gridToken[1].ReadScalar<int>() : 2;
-            int gridZ = gridToken != null && gridToken.Count >= 3 ? gridToken[2].ReadScalar<int>() : 3;
+            if (ReadProbeTriple(p, "position", out var posToken) is ErrorResponse positionError)
+                return positionError;
+            if (ReadProbeTriple(p, "grid_size", out var gridToken) is ErrorResponse gridError)
+                return gridError;
+            Vector3 position = ProbeVector(posToken, Vector3.zero);
+            int gridX = gridToken?[0].ReadScalar<int>() ?? 3;
+            int gridY = gridToken?[1].ReadScalar<int>() ?? 2;
+            int gridZ = gridToken?[2].ReadScalar<int>() ?? 3;
             if (!FitsProbeGrid(gridX, gridY, gridZ))
                 return new ErrorResponse($"grid_size must contain positive dimensions with at most {MaxProbeCount} probes in total.");
 
@@ -395,17 +409,12 @@ namespace MCPForUnity.Editor.Tools.Graphics
             bool boxProjection = p.GetBool("box_projection", false);
             string modeStr = p.Get("mode") ?? "Baked";
 
-            var posToken = p.GetRaw("position") as JArray;
-            Vector3 position =
-                posToken != null && posToken.Count >= 3
-                    ? new Vector3(posToken[0].ReadScalar<float>(), posToken[1].ReadScalar<float>(), posToken[2].ReadScalar<float>())
-                    : Vector3.zero;
-
-            var sizeToken = p.GetRaw("size") as JArray;
-            Vector3 size =
-                sizeToken != null && sizeToken.Count >= 3
-                    ? new Vector3(sizeToken[0].ReadScalar<float>(), sizeToken[1].ReadScalar<float>(), sizeToken[2].ReadScalar<float>())
-                    : new Vector3(10f, 10f, 10f);
+            if (ReadProbeTriple(p, "position", out var posToken) is ErrorResponse positionError)
+                return positionError;
+            if (ReadProbeTriple(p, "size", out var sizeToken) is ErrorResponse sizeError)
+                return sizeError;
+            Vector3 position = ProbeVector(posToken, Vector3.zero);
+            Vector3 size = ProbeVector(sizeToken, new Vector3(10f, 10f, 10f));
 
             if (!Enum.TryParse<ReflectionProbeMode>(modeStr, true, out var mode) || !Enum.IsDefined(typeof(ReflectionProbeMode), mode))
                 return new ErrorResponse($"Invalid mode '{modeStr}'. Valid values: Baked, Realtime, Custom.");

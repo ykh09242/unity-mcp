@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Tools.Profiler;
 using Newtonsoft.Json.Linq;
 using Unity.Profiling;
 using Unity.Profiling.LowLevel.Unsafe;
@@ -212,16 +213,12 @@ namespace MCPForUnity.Editor.Tools.Graphics
         internal static object ListCounters(JObject @params)
         {
             var p = new ToolParams(@params);
-            string categoryName = p.Get("category");
+            string categoryName = p.GetRaw("category")?.Type == JTokenType.Null ? "Render" : p.Get("category", "Render").Trim();
+            var category = CounterOps.ResolveCategory(categoryName, out string error);
+            if (!category.HasValue)
+                return new ErrorResponse(error);
 
-            // Default to "Render" category to avoid massive payloads (all categories = 300K+ chars)
-            ProfilerCategory category = ProfilerCategory.Render;
-            if (!string.IsNullOrEmpty(categoryName))
-            {
-                category = TryResolveCategory(categoryName);
-            }
-
-            string resolvedCategoryName = category.Name;
+            string resolvedCategoryName = category.Value.Name;
             var allHandles = new List<ProfilerRecorderHandle>();
             ProfilerRecorderHandle.GetAvailable(allHandles);
             var counters = allHandles
@@ -305,47 +302,6 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 message = "Memory stats captured.",
                 data,
             };
-        }
-
-        // --- Helper: Try to resolve a ProfilerCategory by name ---
-        private static ProfilerCategory TryResolveCategory(string name)
-        {
-            // ProfilerCategory has static properties for well-known categories
-            switch (name.ToLowerInvariant())
-            {
-                case "render":
-                    return ProfilerCategory.Render;
-                case "scripts":
-                    return ProfilerCategory.Scripts;
-                case "memory":
-                    return ProfilerCategory.Memory;
-                case "physics":
-                    return ProfilerCategory.Physics;
-                case "animation":
-                    return ProfilerCategory.Animation;
-                case "audio":
-                    return ProfilerCategory.Audio;
-                case "lighting":
-                    return ProfilerCategory.Lighting;
-                case "network":
-                    return ProfilerCategory.Network;
-                case "gui":
-                    return ProfilerCategory.Gui;
-                case "ai":
-                    return ProfilerCategory.Ai;
-                case "video":
-                    return ProfilerCategory.Video;
-                case "loading":
-                    return ProfilerCategory.Loading;
-                case "input":
-                    return ProfilerCategory.Input;
-                case "vr":
-                    return ProfilerCategory.Vr;
-                case "internal":
-                    return ProfilerCategory.Internal;
-                default:
-                    return ProfilerCategory.Render;
-            }
         }
     }
 }

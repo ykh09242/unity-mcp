@@ -1,6 +1,7 @@
 #if MCP_FOR_UNITY_PHYSICS && MCP_FOR_UNITY_PHYSICS2D
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Runtime.Helpers;
@@ -210,6 +211,8 @@ namespace MCPForUnity.Editor.Tools.Physics
                 var token = p.GetRaw(section);
                 if (token != null && token.Type != JTokenType.Null && token is not JObject)
                     return new ErrorResponse($"'{section}' must be an object.");
+                if (section != "properties" && token is JObject fields && PhysicsValidationOps.RejectNullValues(fields) is ErrorResponse error)
+                    return error;
             }
 
             var changes = new List<Action>();
@@ -514,6 +517,8 @@ namespace MCPForUnity.Editor.Tools.Physics
                     continue;
                 Type valueType = member is PropertyInfo writable ? writable.PropertyType : ((FieldInfo)member).FieldType;
                 JToken input = prop.Value;
+                if (valueType.IsValueType && (input.Type == JTokenType.Null || input is JArray array && array.Any(item => item.Type == JTokenType.Null)))
+                    throw new ArgumentException($"'{prop.Path}' cannot contain null.");
                 bool patch = PropertyConversion.IsPatch(input, valueType);
                 // Validate every field, including nested keys, before AddComponent or the
                 // first setter. Overlay patches on Unity defaults and preceding sections.

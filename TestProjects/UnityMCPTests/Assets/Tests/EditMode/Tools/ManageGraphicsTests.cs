@@ -618,6 +618,27 @@ namespace MCPForUnityTests.Editor.Tools
             UnityEngine.TestTools.LogAssert.NoUnexpectedReceived();
         }
 
+        [Test]
+        public void VolumeSetProperties_RejectsUnknownKeyBeforeSettingKnownKey()
+        {
+            RequireVolumeSystem();
+            const string name = "GfxTest_UnknownProp";
+            CreateTestVolume(name);
+            var request = new JObject { ["action"] = "volume_get_info", ["target"] = name };
+            var before = ToJObject(ManageGraphics.HandleCommand(request))["data"]["priority"];
+            var update = new JObject
+            {
+                ["action"] = "volume_set_properties",
+                ["target"] = name,
+                ["properties"] = JObject.Parse("{priority:4,weigth:0}"),
+            };
+            var result = ToJObject(ManageGraphics.HandleCommand(update));
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains("weigth", result.Value<string>("error"));
+            Assert.AreEqual(before, ToJObject(ManageGraphics.HandleCommand(request))["data"]["priority"]);
+            Assert.IsNull(update["priority"]);
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void VolumeSetProperties_NullNumericValuesSkipAndNullBooleanSetsFalse(bool nested)
@@ -866,6 +887,19 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsNotNull(result["data"]["draw_calls"]);
             Assert.IsNotNull(result["data"]["batches"]);
             Assert.IsNotNull(result["data"]["triangles"]);
+        }
+
+        [TestCase("Bogus", false)]
+        [TestCase("", false)]
+        [TestCase("paRTicles", true)]
+        public void StatsListCounters_DoesNotSubstituteRender(string category, bool accepted)
+        {
+            var result = ToJObject(ManageGraphics.HandleCommand(new JObject { ["action"] = "stats_list_counters", ["category"] = category }));
+            Assert.AreEqual(accepted, result.Value<bool>("success"), result.ToString());
+            if (accepted)
+                StringAssert.Contains(Unity.Profiling.ProfilerCategory.Particles.Name, result.Value<string>("message"));
+            else
+                StringAssert.Contains("category", result.Value<string>("error"));
         }
 
         [Test]

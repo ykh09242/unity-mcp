@@ -4,6 +4,7 @@ from fastmcp import Context
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from services.physics_graphics_inputs import operation_input_error
 from services.registry.capability_adapter import capability_command
 from services.registry.capability_catalog import JOINT_GUIDANCE
 from services.registry import mcp_for_unity_tool
@@ -67,7 +68,9 @@ ALL_ACTIONS: list[str] = list(get_args(PhysicsAction))
 async def manage_physics(
     ctx: Context,
     action: Annotated[PhysicsAction, "The physics action to perform."],
-    dimension: Annotated[Optional[str], "Physics dimension: '3d' (default) or '2d'."] = None,
+    dimension: Annotated[
+        Optional[str], "Physics dimension '3d' or '2d'. validate also supports 'both' (default)."
+    ] = None,
     settings: Annotated[Optional[dict[str, Any]], "Key-value settings for set_settings."] = None,
     layer_a: Annotated[Optional[str], "Layer name or index for collision matrix."] = None,
     layer_b: Annotated[Optional[str], "Layer name or index for collision matrix."] = None,
@@ -76,8 +79,8 @@ async def manage_physics(
     ] = None,
     name: Annotated[Optional[str], "Name for new physics material."] = None,
     path: Annotated[Optional[str], "Asset path for materials."] = None,
-    dynamic_friction: Annotated[Optional[float], "Dynamic friction (0-1)."] = None,
-    static_friction: Annotated[Optional[float], "Static friction (0-1)."] = None,
+    dynamic_friction: Annotated[Optional[float], "Dynamic friction for 3D materials (0-1)."] = None,
+    static_friction: Annotated[Optional[float], "Static friction for 3D materials (0-1)."] = None,
     bounciness: Annotated[Optional[float], "Bounciness (0-1)."] = None,
     friction: Annotated[Optional[float], "Friction for 2D materials."] = None,
     friction_combine: Annotated[
@@ -301,8 +304,6 @@ async def manage_physics(
                 + ".",
             }
 
-    unity_instance = await get_unity_instance_from_context(ctx)
-
     params_dict: dict[str, Any] = {"action": action_lower}
 
     param_map = {
@@ -372,6 +373,9 @@ async def manage_physics(
         if val is not None:
             params_dict[key] = val
 
+    if reason := operation_input_error("manage_physics", action_lower, params_dict):
+        return {"success": False, "message": reason}
+    unity_instance = await get_unity_instance_from_context(ctx)
     result = await send_with_unity_instance(
         async_send_command_with_retry,
         unity_instance,

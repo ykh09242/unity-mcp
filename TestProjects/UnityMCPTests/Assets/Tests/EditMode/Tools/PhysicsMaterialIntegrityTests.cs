@@ -87,6 +87,31 @@ namespace MCPForUnityTests.Editor.Tools
 
         private static JObject Call(JObject parameters) => JObject.FromObject(ManagePhysics.HandleCommand(parameters));
 
+        [TestCase("3d", "friction")]
+        [TestCase("2d", "dynamic_friction")]
+        [TestCase("2d", "staticFriction")]
+        [TestCase("2d", "friction_combine")]
+        [TestCase("2d", "bounceCombine")]
+        public void MaterialRefusesUnappliedFieldsBeforeCreationOrConfiguration(string dimension, string field)
+        {
+            EnsureOwnedRoot();
+            var request = new JObject
+            {
+                ["dimension"] = dimension,
+                ["path"] = assetRoot + "/Nested",
+                ["name"] = "Fixture",
+                [field] = 0,
+            };
+            foreach (var action in new[] { "create_physics_material", "configure_physics_material" })
+            {
+                request["action"] = action;
+                var response = Call(request);
+                Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+                StringAssert.Contains("does not apply", response.Value<string>("error"));
+                Assert.IsFalse(AssetDatabase.IsValidFolder(assetRoot + "/Nested"));
+            }
+        }
+
         [TestCase("3d", ".physicMaterial", false)]
         [TestCase("3d", ".physicMaterial", true)]
         [TestCase("2d", ".physicsMaterial2D", false)]

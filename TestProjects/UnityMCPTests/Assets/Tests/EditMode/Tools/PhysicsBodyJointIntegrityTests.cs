@@ -27,6 +27,36 @@ namespace MCPForUnityTests.Editor.Tools
             sceneFixture.Create("McpPhysicsBodyJoint_", Guid.NewGuid().ToString("N"));
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RigidbodyNullFailsBeforeAnySetter(bool twoD)
+        {
+            var go = Body(twoD);
+            var before = Send(go, "get_rigidbody", new JObject())["data"];
+            var properties = JObject.Parse(twoD ? "{gravityScale:3,mass:null}" : "{useGravity:false,mass:null}");
+            var result = Send(go, "configure_rigidbody", new JObject { ["properties"] = properties });
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains("mass", result.Value<string>("error"));
+            Assert.IsTrue(JToken.DeepEquals(before, Send(go, "get_rigidbody", new JObject())["data"]));
+        }
+
+        [TestCase("motor", "force")]
+        [TestCase("limits", "min")]
+        [TestCase("spring", "damper")]
+        [TestCase("properties", "breakForce")]
+        public void JointNullFailsBeforeAnySetter(string section, string key)
+        {
+            var go = Body();
+            var joint = go.AddComponent<HingeJoint>();
+            int dirty = EditorUtility.GetDirtyCount(joint);
+            if (section == "properties")
+                LogAssert.Expect(LogType.Error, new Regex(@"\[ManagePhysics\] Action 'configure_joint' failed:"));
+            var result = Send(go, "configure_joint", new JObject { [section] = new JObject { [key] = JValue.CreateNull() } });
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains(key, result.Value<string>("error"));
+            Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(joint));
+        }
+
         [Test]
         public void RigidbodySnapshotReadsTheInstalledMaximumVelocityProperty()
         {

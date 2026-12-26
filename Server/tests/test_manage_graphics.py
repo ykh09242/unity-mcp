@@ -245,19 +245,50 @@ def test_volume_list_effects_sends_target(mock_unity):
     assert mock_unity["params"]["action"] == "volume_list_effects"
 
 
+@pytest.mark.parametrize(
+    ("action", "params", "key", "tool"),
+    [
+        ("volume_create_profile", {"name": "Custom"}, "name", "manage_render_volumes"),
+        (
+            "volume_create_profile",
+            {"effects": [{"type": "Bloom"}]},
+            "effects",
+            "manage_render_volumes",
+        ),
+        (
+            "volume_create",
+            {"position": [0, 5, 0], "size": [10] * 3},
+            "position, size",
+            "manage_render_volumes",
+        ),
+        ("bake_clear", {"target": "OnlyMe"}, "target", "manage_light_baking"),
+        ("bake_create_light_probe_group", {"grid_size": [4]}, "grid_size", "manage_light_baking"),
+        ("bake_create_light_probe_group", {"position": [0, 1]}, "position", "manage_light_baking"),
+        ("bake_create_reflection_probe", {"position": [0]}, "position", "manage_light_baking"),
+        ("bake_create_reflection_probe", {"size": [5]}, "size", "manage_light_baking"),
+    ],
+)
+def test_rejects_unapplied_graphics_inputs_before_transport(mock_unity, action, params, key, tool):
+    from services.batch_member_checks import refused_member_input
+
+    result = asyncio.run(manage_graphics(SimpleNamespace(), action=action, **params))
+    assert not result["success"] and key in result["message"]
+    assert not mock_unity
+    for name in ("manage_graphics", tool):
+        assert key in refused_member_input(name, {"action": action, **params})
+
+
 def test_volume_create_profile_sends_path(mock_unity):
     result = asyncio.run(
         manage_graphics(
             SimpleNamespace(),
             action="volume_create_profile",
             path="Assets/Profiles/NewProfile.asset",
-            effects=[{"type": "Bloom"}],
         )
     )
     assert result["success"] is True
     assert mock_unity["params"]["action"] == "volume_create_profile"
     assert mock_unity["params"]["path"] == "Assets/Profiles/NewProfile.asset"
-    assert len(mock_unity["params"]["effects"]) == 1
 
 
 # ---------------------------------------------------------------------------

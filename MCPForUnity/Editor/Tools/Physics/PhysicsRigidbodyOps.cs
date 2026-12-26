@@ -185,6 +185,8 @@ namespace MCPForUnity.Editor.Tools.Physics
             var properties = p.GetRaw("properties") as JObject;
             if (properties == null || properties.Count == 0)
                 return new ErrorResponse("'properties' parameter is required and must be a non-empty object.");
+            if (PhysicsValidationOps.RejectNullValues(properties) is ErrorResponse error)
+                return error;
 
             string searchMethod = p.Get("search_method");
             string dimensionParam = p.Get("dimension")?.ToLowerInvariant();

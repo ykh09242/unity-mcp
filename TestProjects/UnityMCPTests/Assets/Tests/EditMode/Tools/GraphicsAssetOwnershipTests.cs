@@ -98,6 +98,23 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void NullSkyboxScalarDoesNotSaveOtherChanges()
+        {
+            var material = Track(new Material(RequireShader()));
+            string path = PathFor(false, "NullScalar.mat");
+            AssetDatabase.CreateAsset(material, path);
+            AssetDatabase.SaveAssetIfDirty(material);
+            RenderSettings.skybox = material;
+            string before = EditorJsonUtility.ToJson(material);
+            byte[] bytes = File.ReadAllBytes(Full(path));
+            var result = Send("skybox_set_properties", new JObject { ["properties"] = JObject.Parse("{_Color:[0,1,0,1],_Glossiness:null}") });
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains("_Glossiness", result.Value<string>("error"));
+            Assert.AreEqual(before, EditorJsonUtility.ToJson(material));
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(Full(path)));
+        }
+
+        [Test]
         public void ImportedSkyboxPropertiesAreRefusedBeforeTheModelMaterialChanges()
         {
             string path = PathFor(false, "Triangle.obj");
@@ -202,6 +219,24 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(path, AssetDatabase.GetAssetPath(RenderSettings.skybox));
             CollectionAssert.AreEqual(metadata, File.ReadAllBytes(Full(path) + ".meta"));
             Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(material));
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(Full(path)));
+        }
+
+        [TestCase("renderScale")]
+        [TestCase("m_RenderScale")]
+        public void PipelineNullRefusesBeforePublicOrSerializedWrites(string key)
+        {
+            var renderer = Track(ScriptableObject.CreateInstance(RequireType("UniversalRendererData")));
+            AssetDatabase.CreateAsset(renderer, PathFor(false, "Renderer.asset"));
+            var pipeline = NewPipeline(renderer, false);
+            string path = AssetDatabase.GetAssetPath(pipeline);
+            byte[] bytes = File.ReadAllBytes(Full(path));
+            string before = EditorJsonUtility.ToJson(pipeline);
+            var changes = new JObject { ["name"] = "NotRenamed", [key] = JValue.CreateNull() };
+            var result = Send("pipeline_set_settings", new JObject { ["settings"] = changes });
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains(key, result.Value<string>("error"));
+            Assert.AreEqual(before, EditorJsonUtility.ToJson(pipeline));
             CollectionAssert.AreEqual(bytes, File.ReadAllBytes(Full(path)));
         }
 
@@ -504,6 +539,22 @@ namespace MCPForUnityTests.Editor.Tools
             }
             Assert.AreEqual(1, bloomMatches, "Reload must preserve the exact hidden child identity.");
             Assert.AreEqual(1, survivorMatches, "The unrelated effect identity must survive reload.");
+        }
+
+        [Test]
+        public void RendererFeatureNullRefusesBeforeApplyingStagedName()
+        {
+            var renderer = NewRenderer(false);
+            var feature = AddFeature(renderer);
+            string path = AssetDatabase.GetAssetPath(renderer);
+            AssetDatabase.SaveAssetIfDirty(renderer);
+            string before = EditorJsonUtility.ToJson(feature);
+            byte[] bytes = File.ReadAllBytes(Full(path));
+            var result = Send("feature_configure", new JObject { ["index"] = 0, ["properties"] = JObject.Parse("{m_Name:'NotRenamed',m_Active:null}") });
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains("m_Active", result.Value<string>("error"));
+            Assert.AreEqual(before, EditorJsonUtility.ToJson(feature));
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(Full(path)));
         }
 
         [TestCase("feature_add", false)]

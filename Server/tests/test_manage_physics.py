@@ -72,6 +72,43 @@ def test_set_collision_matrix_forwards(mock_unity):
     assert mock_unity["params"]["collide"] is False
 
 
+@pytest.mark.parametrize(
+    ("action", "params", "key", "tool"),
+    [
+        ("validate", {"dimension": "all"}, "dimension", "diagnose_physics"),
+        ("create_physics_material", {"friction": 0}, "friction", "manage_physics_materials"),
+        (
+            "create_physics_material",
+            {"dimension": "2d", "dynamic_friction": 0},
+            "dynamic_friction",
+            "manage_physics_materials",
+        ),
+        ("configure_physics_material", {"bounciness": 0}, "bounciness", "manage_physics_materials"),
+        ("shapecast", {"shape": "capsule", "point1": [0, 0, 0]}, "point2", "query_physics"),
+        (
+            "shapecast",
+            {"shape": "capsule", "point1": [0, 0, 0], "point2": [1, 2]},
+            "point2",
+            "query_physics",
+        ),
+        (
+            "shapecast",
+            {"shape": "capsule", "point1": [0, 0, 0], "point2": [0, 1, 0], "capsule_direction": 0},
+            "capsule_direction",
+            "query_physics",
+        ),
+    ],
+)
+def test_refuses_unapplied_physics_inputs(mock_unity, action, params, key, tool):
+    from services.batch_member_checks import refused_member_input
+
+    result = asyncio.run(manage_physics(SimpleNamespace(), action=action, **params))
+    assert not result["success"] and key in result["message"]
+    assert not mock_unity
+    for name in ("manage_physics", tool):
+        assert key in refused_member_input(name, {"action": action, **params})
+
+
 def test_create_material_forwards(mock_unity):
     result = asyncio.run(
         manage_physics(

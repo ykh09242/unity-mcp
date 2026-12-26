@@ -4,6 +4,7 @@ from fastmcp import Context
 from mcp.types import ToolAnnotations
 from pydantic import AliasChoices, Field
 
+from services.physics_graphics_inputs import operation_input_error
 from services.registry.capability_adapter import capability_command
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
@@ -122,7 +123,7 @@ async def manage_graphics(
     parameters: Annotated[Optional[dict[str, Any]], "Dict of parameter values."] = None,
     properties: Annotated[Optional[dict[str, Any]], "Dict of properties to set."] = None,
     settings: Annotated[Optional[dict[str, Any]], "Dict of settings (bake/pipeline)."] = None,
-    name: Annotated[Optional[str], "Name for created objects."] = None,
+    name: Annotated[Optional[str], "Object name. For volume_create_profile use path only."] = None,
     is_global: Annotated[Optional[bool], "Whether Volume is global (default true)."] = None,
     weight: Annotated[Optional[float], "Volume weight (0-1)."] = None,
     priority: Annotated[Optional[float], "Volume priority."] = None,
@@ -132,10 +133,12 @@ async def manage_graphics(
     ] = None,
     path: Annotated[Optional[str], "Asset path for volume_create_profile."] = None,
     level: Annotated[Optional[str], "Quality level name or index."] = None,
-    position: Annotated[Optional[list[float]], "Position [x,y,z]."] = None,
+    position: Annotated[
+        Optional[list[float]], "Light or reflection probe position [x,y,z]."
+    ] = None,
     grid_size: Annotated[Optional[list[int]], "Probe grid size [x,y,z]."] = None,
     spacing: Annotated[Optional[float], "Probe grid spacing."] = None,
-    size: Annotated[Optional[list[float]], "Probe/volume size [x,y,z]."] = None,
+    size: Annotated[Optional[list[float]], "Reflection probe size [x,y,z]."] = None,
     resolution: Annotated[Optional[int], "Probe resolution."] = None,
     mode: Annotated[Optional[str], "Probe mode or debug mode."] = None,
     hdr: Annotated[Optional[bool], "HDR for reflection probes."] = None,
@@ -189,8 +192,6 @@ async def manage_graphics(
             "message": f"Unknown action '{action}'. Valid actions: {', '.join(ALL_ACTIONS)}",
         }
 
-    unity_instance = await get_unity_instance_from_context(ctx)
-
     params_dict: dict[str, Any] = {"action": action_lower}
 
     # Map all non-None params
@@ -243,6 +244,9 @@ async def manage_graphics(
         if val is not None:
             params_dict[key] = val
 
+    if reason := operation_input_error("manage_graphics", action_lower, params_dict):
+        return {"success": False, "message": reason}
+    unity_instance = await get_unity_instance_from_context(ctx)
     result = await send_with_unity_instance(
         async_send_command_with_retry,
         unity_instance,

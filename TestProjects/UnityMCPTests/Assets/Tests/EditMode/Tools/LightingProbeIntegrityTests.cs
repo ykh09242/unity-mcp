@@ -143,6 +143,38 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreSame(before, after);
         }
 
+        [TestCase("bake_create_light_probe_group", "grid_size", "[4]")]
+        [TestCase("bake_create_light_probe_group", "gridSize", "{}")]
+        [TestCase("bake_create_light_probe_group", "position", "[1,2]")]
+        [TestCase("bake_create_light_probe_group", "position", "1")]
+        [TestCase("bake_create_reflection_probe", "position", "[1,2]")]
+        [TestCase("bake_create_reflection_probe", "position", "null")]
+        [TestCase("bake_create_reflection_probe", "size", "[5]")]
+        [TestCase("bake_create_reflection_probe", "size", "[5,null,2]")]
+        [TestCase("bake_create_reflection_probe", "size", "{}")]
+        public void ProbeRequiresCompleteTriplesBeforeCreation(string action, string field, string json)
+        {
+            var result = Send(action, new JObject { ["name"] = UniqueName(), [field] = JToken.Parse(json) });
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains(field == "gridSize" ? "grid_size" : field, result.Value<string>("error"));
+            Assert.AreEqual(0, ownedScene.rootCount);
+        }
+
+        [TestCase("bounceCount")]
+        [TestCase("bounce_count")]
+        [TestCase("maxBounces")]
+        [TestCase("max_bounces")]
+        public void NullBounceCountRefusesBeforeEarlierSetting(string key)
+        {
+            var settings = OwnedLightingSettings();
+            string before = EditorJsonUtility.ToJson(settings);
+            var changes = new JObject { ["lightmapResolution"] = settings.lightmapResolution + 1, [key] = JValue.CreateNull() };
+            var result = Send("bake_set_settings", new JObject { ["settings"] = changes });
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains(key, result.Value<string>("error"));
+            Assert.AreEqual(before, EditorJsonUtility.ToJson(settings));
+        }
+
         [Test]
         public void DefaultLightProbeGridIsCenteredInLocalSpace()
         {
@@ -213,6 +245,12 @@ namespace MCPForUnityTests.Editor.Tools
             try
             {
                 LightBakingOps.IsBakeRunning = () => true;
+                if (action == "bake_clear")
+                {
+                    var targeted = Send(action, new JObject { ["target"] = "OneProbe" });
+                    Assert.IsFalse(targeted.Value<bool>("success"));
+                    StringAssert.Contains("target", targeted.Value<string>("error"));
+                }
                 var result = Send(action, new JObject());
                 Assert.IsFalse(result.Value<bool>("success"), result.ToString());
                 Assert.AreEqual("light_bake_active", (string)result["data"]["reason"]);

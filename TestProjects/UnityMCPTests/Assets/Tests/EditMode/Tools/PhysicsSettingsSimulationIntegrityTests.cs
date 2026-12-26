@@ -24,6 +24,8 @@ namespace MCPForUnityTests.Editor.Tools
 
         [TestCase("queriesHitTriggers", "'bad'", true)]
         [TestCase("gravity", "[1,2]", false)]
+        [TestCase("gravity", "[1,null,3]", false)]
+        [TestCase("autoSyncTransforms", "null", false)]
         [TestCase("defaultSolverIterations", "'bad'", true)]
         [TestCase("simulationMode", "'bad'", false)]
         [TestCase("simulationMode", "'99'", false)]
@@ -60,6 +62,8 @@ namespace MCPForUnityTests.Editor.Tools
 
         [TestCase("queriesHitTriggers", "'bad'", true)]
         [TestCase("gravity", "[1]", false)]
+        [TestCase("gravity", "[1,null]", false)]
+        [TestCase("autoSyncTransforms", "null", false)]
         [TestCase("positionIterations", "'bad'", true)]
         [TestCase("autoSyncTransforms", "'bad'", true)]
         public void RejectedTwoDSettings_PreserveGlobalState(string key, string value, bool logsError)

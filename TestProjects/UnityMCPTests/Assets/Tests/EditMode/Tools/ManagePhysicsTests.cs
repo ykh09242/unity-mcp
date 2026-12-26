@@ -980,6 +980,71 @@ namespace MCPForUnityTests.Editor.Tools
         // =====================================================================
 
         [Test]
+        public void Validate_RefusesUnknownDimension()
+        {
+            var result = ToJObject(ManagePhysics.HandleCommand(new JObject { ["action"] = "validate", ["dimension"] = "all" }));
+            Assert.IsFalse(result.Value<bool>("success"));
+            StringAssert.Contains("dimension", result.Value<string>("error"));
+        }
+
+        [TestCase("dynamic", true)]
+        [TestCase("dynamic", false)]
+        [TestCase("kinematic", true)]
+        [TestCase("2d", true)]
+        [TestCase("2d", false)]
+        [TestCase("articulation", true)]
+        [TestCase("controller", true)]
+        public void Validate_UsesOwningBodyForChildAndScene(string owner, bool active)
+        {
+            var parent = new GameObject("PhysTest_Owner");
+            try
+            {
+                if (owner == "2d")
+                    parent.AddComponent<Rigidbody2D>();
+                else if (owner == "articulation")
+                    parent.AddComponent<ArticulationBody>();
+                else if (owner != "controller")
+                    parent.AddComponent<Rigidbody>().isKinematic = owner == "kinematic";
+
+                var request = new JObject { ["action"] = "validate", ["dimension"] = "BoTh" };
+                var baseline = ToJObject(ManagePhysics.HandleCommand(request))["data"]["summary"];
+                var child = new GameObject("PhysTest_FastChild");
+                child.transform.SetParent(parent.transform);
+                child.SetActive(active);
+                GameObjectUtility.SetStaticEditorFlags(child, 0);
+                if (owner == "controller")
+                    child.AddComponent<CharacterController>();
+                else if (owner == "2d")
+                    child.AddComponent<BoxCollider2D>();
+                else if (owner == "articulation")
+                    child.AddComponent<BoxCollider>();
+                else
+                {
+                    var mesh = child.AddComponent<MeshCollider>();
+                    mesh.convex = false;
+                    var observed = PhysicsValidationOps.Observe(mesh);
+                    Assert.AreEqual(owner == "dynamic", observed["findings"].ToString().Contains("non_convex_dynamic_mesh"));
+                }
+
+                int expected = owner == "dynamic" ? 1 : 0;
+                var scene = ToJObject(ManagePhysics.HandleCommand(request))["data"]["summary"];
+                Assert.AreEqual(baseline.Value<int>("missing_rigidbody"), scene.Value<int>("missing_rigidbody"));
+                Assert.AreEqual(baseline.Value<int>("non_convex_mesh") + expected, scene.Value<int>("non_convex_mesh"));
+                request["target"] = child.name;
+                var result = ToJObject(ManagePhysics.HandleCommand(request));
+                Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                var summary = result["data"]["summary"];
+                Assert.AreEqual(0, summary.Value<int>("missing_rigidbody"));
+                Assert.AreEqual(expected, summary.Value<int>("non_convex_mesh"));
+                Assert.AreEqual(0, summary.Value<int>("fast_object_discrete"));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(parent);
+            }
+        }
+
+        [Test]
         public void Validate_DetectsMeshColliderWithoutConvex()
         {
             var go = new GameObject("PhysTest_BadMesh");
