@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Editor.Tools.GameObjects;
 using MCPForUnity.Editor.Tools.Graphics;
 using MCPForUnity.Runtime.Helpers;
@@ -934,7 +935,7 @@ namespace MCPForUnity.Editor.Tools
                 {
                     try
                     {
-                        properties = JObject.Parse(propsToken.ToString());
+                        properties = TransportJson.ParseObject(propsToken.ToString());
                     }
                     catch (Exception ex)
                     {

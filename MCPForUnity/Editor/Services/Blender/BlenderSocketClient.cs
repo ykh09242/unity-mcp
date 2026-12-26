@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using MCPForUnity.Editor.Services.Transport;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -300,7 +301,7 @@ namespace MCPForUnity.Editor.Services.Blender
         {
             try
             {
-                obj = JObject.Parse(Encoding.UTF8.GetString(buffer, 0, length));
+                obj = TransportJson.ParseObject(Encoding.UTF8.GetString(buffer, 0, length));
                 return true;
             }
             catch

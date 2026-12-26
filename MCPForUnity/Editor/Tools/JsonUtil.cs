@@ -1,4 +1,5 @@
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Services.Transport;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 
@@ -19,7 +20,7 @@ namespace MCPForUnity.Editor.Tools
             {
                 try
                 {
-                    var parsed = JObject.Parse(token.ToString());
+                    var parsed = TransportJson.ParseObject(token.ToString());
                     @params[paramName] = parsed;
                 }
                 catch (Newtonsoft.Json.JsonReaderException e)

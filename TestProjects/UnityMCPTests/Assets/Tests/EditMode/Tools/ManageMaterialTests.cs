@@ -290,6 +290,29 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void MissingNestedShaderRetainsTimestampText(bool stringify)
+        {
+            string path = $"{TempRoot}/MissingNestedShader.mat";
+            const string shader = "2026-12-23T10:00:00+05:30";
+            var properties = new JObject { ["shader"] = shader };
+            var result = ToJObject(
+                ManageMaterial.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "create",
+                        ["materialPath"] = path,
+                        ["properties"] = stringify ? (JToken)new JValue(properties.ToString()) : properties,
+                    }
+                )
+            );
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains(shader, result.Value<string>("error"));
+            Assert.IsFalse(File.Exists(path));
+            Assert.IsFalse(File.Exists(path + ".meta"));
+        }
+
         [Test]
         public void CreateMaterial_RejectsMissingShaderBeforeWriting()
         {

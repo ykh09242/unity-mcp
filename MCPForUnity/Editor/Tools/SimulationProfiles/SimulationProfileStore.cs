@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -51,7 +52,7 @@ namespace MCPForUnity.Editor.Tools.SimulationProfiles
             {
                 if (new FileInfo(path).Length > MaximumBytes)
                     throw new InvalidOperationException("Simulation profile metadata exceeds the bounded storage limit; no settings changed.");
-                loaded = JObject.Parse(File.ReadAllText(path, Utf8));
+                loaded = TransportJson.ParseObject(File.ReadAllText(path, Utf8));
                 if (
                     loaded["format"]?.Type != JTokenType.Integer
                     || loaded["format"].ToString() != "1"

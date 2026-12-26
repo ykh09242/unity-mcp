@@ -40,6 +40,27 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase("insert_method", "top")]
+        [TestCase("anchor_insert", "end")]
+        public void UnsupportedPositionIsRefusedWithoutChangingScript(string mode, string position)
+        {
+            var request = Structural("insert_method");
+            if (mode == "anchor_insert")
+                request["edits"][0] = new JObject
+                {
+                    ["mode"] = mode,
+                    ["anchor"] = "public void Anchor",
+                    ["text"] = "public int inserted; ",
+                };
+            request["edits"][0]["position"] = position;
+            var before = File.ReadAllBytes(_path);
+            var mtime = File.GetLastWriteTimeUtc(_path);
+            var result = Send(request);
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            StringAssert.Contains("position", result.ToString());
+            AssertUnchanged(before, mtime);
+        }
+
         [TestCase("replace_method")]
         [TestCase("insert_method")]
         [TestCase("replace_class")]

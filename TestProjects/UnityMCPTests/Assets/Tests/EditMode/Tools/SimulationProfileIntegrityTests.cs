@@ -341,6 +341,24 @@ namespace MCPForUnityTests.EditMode.Tools
         }
 
         [Test]
+        public void TimestampShapedNameBesideOrdinaryProfileSurvivesStoreReload()
+        {
+            string ordinary = Capture(new JObject());
+            string name = DateTime.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+            JObject captured = Send("capture", new JObject { ["name"] = name, ["domains"] = new JArray("time") });
+            Assert.IsTrue((bool)captured["success"], captured.ToString());
+            ownedNames.Add(name);
+            Type store = typeof(MCPForUnity.Editor.Tools.ManagePackages).Assembly.GetType("MCPForUnity.Editor.Tools.SimulationProfiles.SimulationProfileStore");
+            store.GetMethod("Reload", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, null);
+            JObject read = Send("get", new JObject { ["name"] = name });
+            Assert.IsTrue((bool)read["success"], read.ToString());
+            Assert.AreEqual(JTokenType.String, read["data"]["created_utc"].Type);
+            Assert.AreEqual(name, (string)read["data"]["name"]);
+            Assert.AreEqual(captured["data"]["created_utc"], read["data"]["created_utc"]);
+            Assert.IsTrue((bool)Send("get", new JObject { ["name"] = ordinary })["success"]);
+        }
+
+        [Test]
         public void DomainCapabilitiesAndNamedProfileSurviveStoreReload()
         {
             JObject capabilities = Send("capabilities");

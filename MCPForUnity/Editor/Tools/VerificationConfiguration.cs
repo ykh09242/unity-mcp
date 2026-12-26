@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services.ScriptQuality;
+using MCPForUnity.Editor.Services.Transport;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.Compilation;
@@ -92,7 +93,7 @@ namespace MCPForUnity.Editor.Tools
             string text = ScriptSelection.Text(bytes);
             if (imported.text.Replace("\r\n", "\n") != text.Replace("\r\n", "\n"))
                 throw new InvalidOperationException("assembly_definition_import_unsettled");
-            JObject definition = JObject.Parse(text);
+            JObject definition = TransportJson.ParseObject(text);
             string name = (string)definition["name"];
             string ownerPath = CompilationPipeline.GetAssemblyDefinitionFilePathFromScriptPath(source);
             if (

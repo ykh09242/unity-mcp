@@ -12,6 +12,16 @@ namespace MCPForUnityTests.Editor.Tools
 {
     public class ReadConsoleTests
     {
+        [TestCase("'warning'")]
+        [TestCase("['error','bogus']")]
+        [TestCase("['all',null]")]
+        public void UnsupportedSeverityIsRejectedBeforeReadingConsole(string json)
+        {
+            var response = ToJObject(ReadConsole.HandleCommand(new JObject { ["action"] = "get", ["types"] = JToken.Parse(json) }));
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            StringAssert.Contains("types", response.Value<string>("error"));
+        }
+
         [TestCase("", "plain")]
         [TestCase("", "PLAIN")]
         [TestCase("", "DETAILED")]

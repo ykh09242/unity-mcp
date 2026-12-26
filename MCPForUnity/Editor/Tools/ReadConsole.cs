@@ -171,7 +171,21 @@ namespace MCPForUnity.Editor.Tools
                 else if (action == "get")
                 {
                     // Extract parameters for 'get'
-                    var types = (p.GetRaw("types") as JArray)?.Select(t => t.ToString().ToLowerInvariant()).ToList() ?? new List<string> { "error", "warning" };
+                    var rawTypes = p.GetRaw("types");
+                    if (rawTypes != null && rawTypes.Type != JTokenType.Null && rawTypes is not JArray)
+                        return new ErrorResponse("'types' must be an array of log severities.");
+                    var types = new List<string>();
+                    if (rawTypes is JArray requestedTypes)
+                    {
+                        foreach (var entry in requestedTypes)
+                        {
+                            if (entry.Type != JTokenType.String)
+                                return new ErrorResponse("Each 'types' entry must be a log severity.");
+                            types.Add(ToolParams.Choice(entry, "types", null, "error", "warning", "log", "exception", "assert", "all"));
+                        }
+                    }
+                    else
+                        types.AddRange(new[] { "error", "warning" });
                     int? count = p.GetInt("count");
                     int? pageSize = p.GetInt("pageSize");
                     int? cursor = p.GetInt("cursor");
@@ -229,6 +243,10 @@ namespace MCPForUnity.Editor.Tools
                 {
                     return new ErrorResponse($"Unknown action: '{action}'. Valid actions are 'get' or 'clear'.");
                 }
+            }
+            catch (ArgumentException e)
+            {
+                return new ErrorResponse(e.Message);
             }
             catch (Exception e)
             {

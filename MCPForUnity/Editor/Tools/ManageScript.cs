@@ -205,7 +205,29 @@ namespace MCPForUnity.Editor.Tools
                 contents = p.Get("contents");
             }
 
-            string scriptType = p.Get("scriptType"); // For templates/validation
+            string scriptType = null;
+            string validationLevel = null;
+            try
+            {
+                if (action == "create")
+                    scriptType = ToolParams.Choice(
+                        p.GetRaw("scriptType"),
+                        "script_type",
+                        null,
+                        "Plain",
+                        "C#",
+                        "MonoBehaviour",
+                        "ScriptableObject",
+                        "Editor",
+                        "EditorWindow"
+                    );
+                if (action == "validate")
+                    validationLevel = ToolParams.Choice(p.GetRaw("level"), "level", "standard", "basic", "standard", "strict", "comprehensive");
+            }
+            catch (ArgumentException error)
+            {
+                return new ErrorResponse(error.Message);
+            }
             string namespaceName = p.Get("namespace"); // For organizing code
             // Basic name validation (alphanumeric, underscores, cannot start with number)
             if (!Regex.IsMatch(name, @"^[a-zA-Z_][a-zA-Z0-9_]*$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2)))
@@ -264,7 +286,7 @@ namespace MCPForUnity.Editor.Tools
                 }
                 case "validate":
                 {
-                    string level = p.Get("level", "standard").ToLowerInvariant();
+                    string level = validationLevel;
                     var chosen = level switch
                     {
                         "basic" => ValidationLevel.Basic,
@@ -2423,6 +2445,21 @@ namespace MCPForUnity.Editor.Tools
                     || new[] { "startLine", "startCol", "endLine", "endCol", "range" }.Any(key => edit.Property(key) != null)
                 )
                     return new ErrorResponse("invalid_edit", "Structured edits cannot include text coordinates or conflicting operations.");
+                string mode = (edit.Value<string>("mode") ?? edit.Value<string>("op") ?? string.Empty).ToLowerInvariant();
+                if ((mode is "anchor_insert" or "insert_method") && edit["position"] != null)
+                {
+                    try
+                    {
+                        edit["position"] =
+                            mode == "anchor_insert"
+                                ? ToolParams.Choice(edit["position"], "position", "before", "before", "after")
+                                : ToolParams.Choice(edit["position"], "position", "end", "start", "end", "before", "after");
+                    }
+                    catch (ArgumentException error)
+                    {
+                        return new ErrorResponse("invalid_edit", error.Message);
+                    }
+                }
                 var anchorName = string.Equals((edit["position"] as JValue)?.Value as string, "before", StringComparison.OrdinalIgnoreCase)
                     ? "beforeMethodName"
                     : "afterMethodName";
@@ -2500,7 +2537,6 @@ namespace MCPForUnity.Editor.Tools
                         }
                     }
                 }
-                string mode = (edit.Value<string>("mode") ?? edit.Value<string>("op") ?? string.Empty).ToLowerInvariant();
                 switch (mode)
                 {
                     case "replace_class":
@@ -2835,7 +2871,7 @@ namespace MCPForUnity.Editor.Tools
                         case "insert_method":
                         {
                             string className = op.Value<string>("className");
-                            string position = (op.Value<string>("position") ?? "end").ToLowerInvariant();
+                            string position = ToolParams.Choice(op["position"], "position", "end", "start", "end", "before", "after");
                             string afterMethodName = op.Value<string>("afterMethodName");
                             string afterReturnType = op.Value<string>("afterReturnType");
                             string afterParameters = op.Value<string>("afterParametersSignature");
@@ -2914,7 +2950,7 @@ namespace MCPForUnity.Editor.Tools
                         case "anchor_insert":
                         {
                             string anchor = op.Value<string>("anchor");
-                            string position = (op.Value<string>("position") ?? "before").ToLowerInvariant();
+                            string position = ToolParams.Choice(op["position"], "position", "before", "before", "after");
                             string text = op.Value<string>("text") ?? ExtractReplacement(op);
                             if (string.IsNullOrWhiteSpace(anchor))
                                 return new ErrorResponse("anchor_insert requires 'anchor' (regex).");
