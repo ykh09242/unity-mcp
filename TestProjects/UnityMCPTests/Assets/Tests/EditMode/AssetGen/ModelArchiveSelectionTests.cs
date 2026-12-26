@@ -628,6 +628,21 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.AreEqual("model.glb", (string)result["data"]["archive_selection"]["selected_path"]);
         }
 
+        [TestCase("Textures/a.png", "textures/b.png")]
+        [TestCase("Textures/", "textures/")]
+        [TestCase("Textures/a.png", "textures/")]
+        [TestCase("root/Textures/a.png", "root/textures/b.png")]
+        public void FolderSpellingConflictIsRejectedBeforeExtraction(string first, string second)
+        {
+            var evidence = new JObject();
+            var failure = Assert.Catch(() => Select(new[] { "model.obj", first, second }, null, evidence));
+            Assert.AreEqual("archive_entry_conflict", (string)evidence["selection_error_code"]);
+            StringAssert.Contains("Textures", failure.Message);
+            StringAssert.Contains("textures", failure.Message);
+            Assert.IsFalse((bool)evidence["candidates_complete"]);
+            Assert.AreEqual("model.obj", Select(new[] { "model.obj", first, second.Replace("textures", "Textures") }, null, new JObject()));
+        }
+
         private static string Select(string[] entries, string requested, JObject evidence, int candidates = 128, int bytes = 512, int depth = 32)
         {
             Type type = typeof(ModelImportPipeline).Assembly.GetType("MCPForUnity.Editor.Services.AssetGen.Import.ModelArchiveSelection");

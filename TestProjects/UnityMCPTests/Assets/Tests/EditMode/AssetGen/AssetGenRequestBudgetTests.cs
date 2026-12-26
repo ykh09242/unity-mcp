@@ -116,6 +116,38 @@ namespace MCPForUnityTests.Editor.AssetGen
             return (IHttpTransport)method.Invoke(null, new object[] { id });
         }
 
+        [TestCase("[]")]
+        [TestCase("null")]
+        [TestCase(" ")]
+        [TestCase("404 page not found")]
+        [TestCase("{\"detail\":\"x\",")]
+        [TestCase("{\"error\":\"fixture-only\"}")]
+        [TestCase("{\"error\":{\"message\":\"fixture-only\"}}")]
+        [TestCase("<html/>")]
+        [TestCase("")]
+        public void MalformedProviderErrorsKeepStatusAndRedactCredentials(string body)
+        {
+            const string key = "fixture-only";
+            const string url = "https://queue.fal.run/test/image/requests/fixture";
+            var fake = new FakeHttpTransport { Handler = _ => new HttpResult { Status = 401, Text = body } };
+            var calls = new Func<Task>[]
+            {
+                () => new FalAdapter().SubmitAsync(new ImageGenRequest { Prompt = "cat" }, key, fake, default),
+                () => new FalAudioAdapter().PollAsync(url, key, fake, default),
+                () => new MeshyAdapter().SubmitAsync(new ModelGenRequest { Prompt = "cat" }, key, fake, default),
+                () => new OpenRouterAdapter().SubmitAsync(Image(), key, fake, default),
+                () => new SketchfabAdapter().ResolveDownloadUrlAsync(new string('a', 32), key, fake, default),
+                () => new TripoAdapter().PollAsync("receipt", key, fake, default),
+            };
+            foreach (var call in calls)
+            {
+                var failure = Assert.Catch(() => call().GetAwaiter().GetResult());
+                StringAssert.Contains("401", failure.Message);
+                StringAssert.DoesNotContain(key, failure.Message);
+            }
+            Assert.AreEqual(calls.Length, fake.RecordedRequests.Count);
+        }
+
         [Test]
         public void DirectSynchronousImageRequest_AllowsTheGenerationBudget()
         {

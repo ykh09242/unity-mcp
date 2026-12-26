@@ -37,7 +37,8 @@ from transport.legacy.unity_connection import async_send_command_with_retry
         "path and 32 segments. Status archive_selection reports candidates, chosen paths and extraction "
         "state; failed selection/import retains evidence and never falls back to another model. "
         "target_size applies only when Auto-Normalize Imported Models is enabled; finite zero or negative values preserve imported scale. Successful normalization of a model without ModelImporter may return a prefab variant while retaining its source model.\n"
-        "- status: Poll an async import job by job_id -> { state, progress, assetPath?, error? }.\n"
+        "- status: Poll an async import job by job_id for state, progress_detail, asset_path, recovery_state "
+        "and recovery_code. On checkpoint_write_failed, retry cancel with the same job_id before restarting Unity.\n"
         "- cancel: Cancel an in-flight import by job_id.\n"
         "- list_providers: List configured marketplace providers (no key values)."
     ),

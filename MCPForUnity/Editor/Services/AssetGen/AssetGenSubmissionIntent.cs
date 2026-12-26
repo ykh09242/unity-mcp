@@ -26,6 +26,9 @@ namespace MCPForUnity.Editor.Services.AssetGen
         public ImageGenRequest Image;
         public AudioGenRequest Audio;
         public string ConfigurationHash;
+
+        // Null keeps the original comparison for older session records and static providers.
+        public bool? VerifiedConfiguration;
         public string InputPath;
         public long InputLength;
         public string InputHash;
@@ -36,7 +39,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
 
         internal static T Copy<T>(T request)
         {
-            T copy = JsonConvert.DeserializeObject<T>(JsonConvert.SerializeObject(request));
+            T copy = PersistedJson.Deserialize<T>(PersistedJson.Serialize(request));
             if (request is ModelGenRequest model && copy is ModelGenRequest copiedModel)
                 copiedModel.CatalogEntry = CopyCatalog(model.CatalogEntry);
             if (request is ImageGenRequest image && copy is ImageGenRequest copiedImage)
@@ -46,7 +49,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
             return copy;
         }
 
-        private static ModelEntry CopyCatalog(ModelEntry entry) => entry == null ? null : JObject.FromObject(entry).ToObject<ModelEntry>();
+        private static ModelEntry CopyCatalog(ModelEntry entry) =>
+            entry == null ? null : JObject.FromObject(entry, JsonSerializer.Create()).ToObject<ModelEntry>(JsonSerializer.Create());
 
         internal static AssetGenSubmissionIntent Capture(AssetGenJob job, object request)
         {
@@ -83,13 +87,16 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     if (intent.Image != null)
                         intent.Image.ImagePath = intent.InputPath;
                 }
-                intent.ConfigurationHash = Configuration(
-                    intent.ModelId,
-                    intent.Model?.CatalogEntry ?? intent.Image?.CatalogEntry ?? intent.Audio?.CatalogEntry
-                );
+                var entry = intent.Model?.CatalogEntry ?? intent.Image?.CatalogEntry ?? intent.Audio?.CatalogEntry;
+                if (intent.Provider == "fal" || intent.Provider == "openrouter")
+                {
+                    entry ??= AssetGenModelCatalog.ForProvider(intent.Provider, intent.Kind).FirstOrDefault(e => e.Id == intent.ModelId);
+                    intent.VerifiedConfiguration = intent.HasVerifiedProfile(entry);
+                }
+                intent.ConfigurationHash = intent.VerifiedConfiguration == true ? intent.ProfileHash(entry) : Configuration(intent.ModelId, entry);
                 if (!intent.Valid(job))
                     throw new InvalidDataException("submission_intent_unsupported");
-                string json = JsonConvert.SerializeObject(intent);
+                string json = PersistedJson.Serialize(intent);
                 if (Encoding.UTF8.GetByteCount(json) > MaxBytes)
                     throw new InvalidDataException("submission_intent_too_large");
             }
@@ -114,7 +121,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
             checkpoint.SubmissionRefusalCode = Refusal;
             if (Refusal != null)
                 return;
-            string json = JsonConvert.SerializeObject(this);
+            string json = PersistedJson.Serialize(this);
             if (Encoding.UTF8.GetByteCount(json) > MaxBytes)
                 throw new InvalidDataException("submission_intent_too_large");
             SessionState.SetString(KeyPrefix + JobId, json);
@@ -185,7 +192,14 @@ namespace MCPForUnity.Editor.Services.AssetGen
         {
             if (!AssetGenPaths.TryGetAssetsFolder(checkpoint.OutputFolder, out string output) || output != checkpoint.OutputFolder)
                 throw new InvalidDataException("submission_output_changed");
-            if (Configuration(ModelId) != ConfigurationHash || verified != null && Configuration(ModelId, verified) != ConfigurationHash)
+            // Live providers perform a fresh endpoint check before dispatch. A shared catalog
+            // snapshot can be bundled, unpinned, or refreshed independently while queued.
+            if (VerifiedConfiguration == true && verified != null && (!HasVerifiedProfile(verified) || ProfileHash(verified) != ConfigurationHash))
+                throw new InvalidDataException("submission_configuration_changed");
+            if (
+                VerifiedConfiguration == null
+                && (Configuration(ModelId) != ConfigurationHash || verified != null && Configuration(ModelId, verified) != ConfigurationHash)
+            )
                 throw new InvalidDataException("submission_configuration_changed");
             if (InputPath == null)
                 return;
@@ -204,12 +218,72 @@ namespace MCPForUnity.Editor.Services.AssetGen
             }
         }
 
+        private string Mode => string.Equals(Model?.Mode ?? Image?.Mode, "image", StringComparison.OrdinalIgnoreCase) ? "image" : "text";
+
+        private bool HasVerifiedProfile(ModelEntry entry) =>
+            entry?.VerifiedAt != null
+            && entry.Id == ModelId
+            && entry.Provider == Provider
+            && entry.Kind == Kind
+            && entry.Modes?.Contains(Mode) == true
+            && (Provider != "openrouter" || !string.IsNullOrEmpty(entry.RouterProviderTag))
+            && (Provider != "fal" || Kind != "image" || Mode != "image" || !string.IsNullOrEmpty(entry.EditModelId));
+
+        private string ProfileHash(ModelEntry entry)
+        {
+            var profile = new JObject { ["id"] = entry.Id, ["mode"] = Mode };
+            if (Provider == "openrouter")
+            {
+                profile["provider"] = entry.RouterProviderTag;
+                profile["format"] = entry.OutputFormat;
+                if (Image.Width > 0)
+                    profile["size"] = entry.RouterParameters?["size"] != null;
+            }
+            else
+            {
+                profile["prompt"] = entry.PromptField;
+                if (Mode == "image")
+                {
+                    profile["input"] = entry.ImageInputField;
+                    profile["array"] = entry.ImageInputIsArray;
+                }
+                if (Kind == "model")
+                {
+                    profile["texture"] = entry.TextureField;
+                    profile["output"] = entry.ModelOutputField;
+                }
+                else if (Kind == "audio")
+                {
+                    profile["duration"] = entry.DurationField;
+                    profile["default"] = entry.DefaultDurationSeconds;
+                    profile["minimum"] = entry.MinDurationSeconds;
+                    profile["maximum"] = entry.MaxDurationSeconds;
+                    profile["scale"] = entry.DurationScale;
+                    profile["integer"] = entry.DurationIsInteger;
+                }
+                else if (Mode == "image")
+                {
+                    profile["endpoint"] = entry.EditModelId;
+                    profile["count"] = entry.EditSupportsNumImages;
+                    profile["format"] = entry.EditOutputFormat;
+                }
+                else
+                {
+                    profile["count"] = entry.SupportsNumImages;
+                    profile["format"] = entry.OutputFormat;
+                    if (Image.Width > 0)
+                        profile["size"] = entry.SupportsImageSize;
+                }
+            }
+            return Hash(Encoding.UTF8.GetBytes(profile.ToString(Formatting.None)));
+        }
+
         // Hash only request-affecting catalog fields. Descriptions, prices and refresh timestamps
         // must not prevent a continuation; endpoint/input/output schema changes must prevent it.
         private static string Configuration(string id, ModelEntry verified = null)
         {
             ModelEntry entry = verified ?? AssetGenModelCatalog.Find(id);
-            var value = entry == null ? new JObject() : JObject.FromObject(entry);
+            var value = entry == null ? new JObject() : JObject.FromObject(entry, JsonSerializer.Create());
             foreach (string field in new[] { "Label", "UseCase", "PriceLabel", "CommercialNote", "LicenseType", "ModelUrl", "VerifiedAt" })
                 value.Remove(field);
             return Hash(Encoding.UTF8.GetBytes(value.ToString(Formatting.None)));

@@ -29,7 +29,8 @@ from transport.legacy.unity_connection import async_send_command_with_retry
         "prompt, image_path|image_url, format (glb|fbx|obj|usdz), target_size, texture, "
         "tier, model, name, output_folder, allow_image_upload. Every provider requires "
         "allow_image_upload=true to transmit local image original bytes including metadata for potentially billable generation. "
-        "Hosted image_url takes precedence and does not upload the local file. Tripo supports GLB generation only; omit tier. "
+        "Hosted image_url takes precedence and does not upload the local file. Tripo supports GLB generation only. "
+        "Omit tier for all current providers. "
         "Tripo texture=false requires v3.0-20250812, v3.1-20260211, or P1-20260311. "
         "Other formats require a separate conversion workflow, which this tool does not submit. "
         "target_size applies only when Auto-Normalize Imported Models is enabled; finite zero or negative values preserve imported scale. Successful normalization of a model without ModelImporter may return a prefab variant while retaining its source model.\n"
@@ -83,7 +84,8 @@ async def generate_model(
     ]
     | None = None,
     tier: Annotated[
-        str, "Provider quality/cost tier. Omit for Tripo; nonblank values are unsupported."
+        str,
+        "Reserved for provider quality/cost tiers. Current providers do not support nonblank values.",
     ]
     | None = None,
     model: Annotated[
@@ -99,6 +101,16 @@ async def generate_model(
     limit: Annotated[int, "Model page size (1..200; default 50)."] | None = None,
     offset: Annotated[int, "Model page offset (default 0)."] | None = None,
 ) -> dict[str, Any]:
+    if (
+        action.lower() == "generate"
+        and (provider or "").lower() == "meshy"
+        and tier
+        and tier.strip()
+    ):
+        return {
+            "success": False,
+            "error": "Meshy does not support 'tier'. Omit it to use the default.",
+        }
     unity_instance = await get_unity_instance_from_context(ctx)
 
     params_dict = {

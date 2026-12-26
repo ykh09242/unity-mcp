@@ -872,6 +872,43 @@ namespace MCPForUnityTests.Editor.AssetGen
         }
 
         [Test]
+        public void TextVerificationPreservesEditEndpointUntilNegativeImageCheck()
+        {
+            const string id = "test/image-v2";
+            Serve(Endpoint(id, "image"), Endpoint(id + "/edit", "image", edit: true));
+            Assert.IsTrue(Refresh("image"));
+            var profile = FalModelCatalog.VerifyForGeneration(id, "image", "text", CancellationToken.None).Result;
+            Assert.IsNull(profile.EditModelId);
+            for (int i = 0; i < 2; i++)
+            {
+                var shared = AssetGenModelCatalog.Find(id);
+                CollectionAssert.AreEqual(new[] { "text", "image" }, shared.Modes);
+                Assert.AreEqual(id + "/edit", shared.EditModelId);
+                Assert.AreEqual(id, AssetGenModelCatalog.DefaultModelId("fal", "image"));
+                FalModelCatalog.ReloadCacheForTests();
+            }
+            Serve(Endpoint(id, "image"));
+            Assert.Throws<InvalidOperationException>(() =>
+                FalModelCatalog.VerifyForGeneration(id, "image", "image", CancellationToken.None).GetAwaiter().GetResult()
+            );
+            FalModelCatalog.ReloadCacheForTests();
+            CollectionAssert.AreEqual(new[] { "text" }, AssetGenModelCatalog.Find(id).Modes);
+        }
+
+        [TestCase("[]")]
+        [TestCase("404 page not found")]
+        [TestCase("<html/>")]
+        [TestCase("{\"error\":\"x\"}")]
+        public void Malformed404StillReportsStatus(string body)
+        {
+            http.Handler = _ => new HttpResult { Status = 404, Text = body };
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                FalModelCatalog.VerifyForGeneration(Music, "audio", "text", CancellationToken.None).GetAwaiter().GetResult()
+            );
+            StringAssert.Contains("404", error.Message);
+        }
+
+        [Test]
         public void ImageRefresh_AdvertisesOnlyVerifiedEditing_AndShapesRequest()
         {
             const string imageId = "test/image-v2";

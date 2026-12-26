@@ -323,7 +323,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     ["owner"] = owner,
                     ["ids"] = new JArray(next),
                     ["displaced"] = new JArray(removed),
-                    ["retired"] = JObject.FromObject(pending),
+                    ["retired"] = JObject.FromObject(pending, JsonSerializer.Create()),
                 };
                 // Existing jobs are already discoverable. Persist a transition before it
                 // can displace an older receipt, even when cancellation must be retried.
@@ -340,7 +340,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
                             ["owner"] = owner,
                             ["ids"] = new JArray(staged),
                             ["displaced"] = new JArray(publishedRetirements.Where(old => !staged.Contains(old, StringComparer.OrdinalIgnoreCase))),
-                            ["retired"] = JObject.FromObject(retired),
+                            ["retired"] = JObject.FromObject(retired, JsonSerializer.Create()),
                         };
                         indexHash = Publish("index.json", provisional.ToString(Formatting.None), indexHash, AssetGenJobCheckpoint.MaxIndexBytes);
                         ids = staged;

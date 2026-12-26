@@ -268,7 +268,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
 
         internal static void WriteResume(JObject record, AssetGenJobCheckpoint checkpoint)
         {
-            var token = JObject.FromObject(checkpoint);
+            var token = JObject.FromObject(checkpoint, JsonSerializer.Create());
             token.Remove(nameof(ReadRetries));
             token.Remove(nameof(ReadNotBefore));
             if (Encoding.UTF8.GetByteCount(token.ToString(Formatting.None)) > MaxCheckpointBytes)

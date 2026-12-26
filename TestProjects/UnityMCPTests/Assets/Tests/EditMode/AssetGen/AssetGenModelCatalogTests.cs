@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using MCPForUnity.Editor.Services.AssetGen;
 using MCPForUnity.Editor.Services.AssetGen.Providers;
+using Newtonsoft.Json;
 using NUnit.Framework;
 
 namespace MCPForUnityTests.Editor.AssetGen
@@ -17,6 +18,37 @@ namespace MCPForUnityTests.Editor.AssetGen
 
         [TearDown]
         public void TearDown() => AssetGenModelCatalog.ResetForTests();
+
+        [Test]
+        [Parallelizable(ParallelScope.None)]
+        public void SubmissionConfigurationHashIgnoresProjectSerializerSettings()
+        {
+            var model = AssetGenModelCatalog.ForProvider("fal", "audio")[0];
+            var configuration = typeof(AssetGenSubmissionIntent).GetMethod(
+                "Configuration",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic
+            );
+            object Hash() => configuration.Invoke(null, new object[] { model.Id, model });
+            var previous = JsonConvert.DefaultSettings;
+            try
+            {
+                JsonConvert.DefaultSettings = null;
+                object expected = Hash();
+                JsonConvert.DefaultSettings = () =>
+                    new JsonSerializerSettings
+                    {
+                        DefaultValueHandling = DefaultValueHandling.Ignore,
+                        NullValueHandling = NullValueHandling.Ignore,
+                        TypeNameHandling = TypeNameHandling.All,
+                        PreserveReferencesHandling = PreserveReferencesHandling.Objects,
+                    };
+                Assert.AreEqual(expected, Hash());
+            }
+            finally
+            {
+                JsonConvert.DefaultSettings = previous;
+            }
+        }
 
         [Test]
         public void Curated_HasAllFourAudioModels()

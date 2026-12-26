@@ -345,8 +345,12 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
                     throw new InvalidDataException("Tripo " + phase + " returned an invalid response.");
                 json = BoundedJson.ParseObject(text, new BoundedJson.Limits { MaxDepth = 16, MaxCharacters = MaxEnvelopeBytes });
             }
-            catch (Exception error) when (error is JsonException || error is DecoderFallbackException)
+            catch (Exception error) when (error is JsonException || error is DecoderFallbackException || error is InvalidDataException)
             {
+                if (result?.Ok != true)
+                    throw new InvalidOperationException("Tripo " + phase + " failed (status=" + (result?.Status ?? 0) + ", code=-1).");
+                if (error is InvalidDataException)
+                    throw;
                 throw new InvalidDataException("Tripo " + phase + " returned an invalid response.");
             }
             int code = NumericCode(json?["code"]);

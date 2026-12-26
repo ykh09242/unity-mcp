@@ -17,6 +17,18 @@ namespace MCPForUnityTests.Editor.AssetGen
     /// </summary>
     public class MeshyAdapterTests
     {
+        [Test]
+        public void UnsupportedTierIsRejectedBeforeSubmit()
+        {
+            var http = new FakeHttpTransport();
+            var request = new ModelGenRequest { Tier = "premium", Prompt = "cat" };
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                new MeshyAdapter().SubmitAsync(request, "fixture", http, CancellationToken.None).GetAwaiter().GetResult()
+            );
+            StringAssert.Contains("tier", error.Message);
+            Assert.IsEmpty(http.RecordedRequests);
+        }
+
         private static string ProjectRoot()
         {
             string dp = Application.dataPath.Replace('\\', '/');

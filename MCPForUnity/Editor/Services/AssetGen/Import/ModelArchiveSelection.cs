@@ -108,7 +108,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
             evidence["candidate_count"] = 0;
             evidence["candidates_complete"] = false;
             string requested = NormalizeSelector(requestedPath);
-            var destinations = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            var destinations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var candidates = new List<string>();
             foreach (ZipArchiveEntry entry in archive.Entries)
             {
@@ -141,13 +141,19 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                     && !allowedExtensions.Contains(Path.GetExtension(path).ToLowerInvariant())
                 )
                     continue;
-                if (destinations.TryGetValue(path, out bool existingDirectory))
+                // Record implicit parents as well as explicit ZIP directories. Private staging
+                // owns the exact spelling it created, even on a case-insensitive volume.
+                for (int i = 0; i < segments.Length; i++)
                 {
-                    if (!directory || !existingDirectory)
+                    bool folder = directory || i < segments.Length - 1;
+                    string destination = i == segments.Length - 1 ? path : string.Join("/", segments, 0, i + 1);
+                    if (!destinations.TryGetValue(destination, out string spelling))
+                        destinations.Add(destination, folder ? destination : null);
+                    else if (!folder || spelling == null)
                         throw Failure(evidence, "archive_entry_conflict", "Archive contains duplicate or conflicting entry destinations.");
+                    else if (spelling != destination)
+                        throw Failure(evidence, "archive_entry_conflict", $"Archive folder spellings conflict: '{spelling}' and '{destination}'.");
                 }
-                else
-                    destinations.Add(path, directory);
                 if (!directory && IsModel(path))
                 {
                     if (candidates.Count == maxCandidates)
@@ -158,13 +164,6 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                         );
                     candidates.Add(path);
                 }
-            }
-            foreach (var destination in destinations)
-            {
-                string path = destination.Key;
-                for (int slash = path.IndexOf('/'); slash >= 0; slash = path.IndexOf('/', slash + 1))
-                    if (destinations.TryGetValue(path.Substring(0, slash), out bool parentDirectory) && !parentDirectory)
-                        throw Failure(evidence, "archive_entry_conflict", "An archive file conflicts with another entry's parent directory.");
             }
             candidates.Sort((a, b) => Group(a) != Group(b) ? Group(a).CompareTo(Group(b)) : StringComparer.Ordinal.Compare(a, b));
             evidence["candidates"] = new JArray(candidates);

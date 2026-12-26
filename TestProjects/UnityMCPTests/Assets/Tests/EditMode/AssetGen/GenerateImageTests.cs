@@ -191,6 +191,50 @@ namespace MCPForUnityTests.Editor.AssetGen
             }
         }
 
+        [TestCase("fal", "width")]
+        [TestCase("fal", "height")]
+        [TestCase("openrouter", "width")]
+        [TestCase("openrouter", "height")]
+        public void IncompleteDimensionsAreRefusedBeforeJobCreation(string provider, string dimension)
+        {
+            _store.Set(provider, "fixture-only");
+            var http = new FakeHttpTransport();
+            AssetGenJobManager.TransportOverrideForTests = http;
+            var response = Call(
+                new JObject
+                {
+                    ["action"] = "generate",
+                    ["provider"] = provider,
+                    ["prompt"] = "cat",
+                    [dimension] = 512,
+                }
+            );
+            Assert.IsFalse((bool)response["success"]);
+            StringAssert.Contains("width", (string)response["error"]);
+            StringAssert.Contains("height", (string)response["error"]);
+            Assert.IsEmpty(AssetGenJobManager.RecentJobs());
+            Assert.IsEmpty(http.RecordedRequests);
+        }
+
+        [TestCase("list_models")]
+        [TestCase("refresh_models")]
+        public void CatalogModeIsCaseInsensitiveAndRejectsUnknownValues(string action)
+        {
+            var request = new JObject
+            {
+                ["action"] = action,
+                ["provider"] = "fal",
+                ["mode"] = "invalid",
+            };
+            var response = Call(request);
+            Assert.IsFalse((bool)response["success"]);
+            StringAssert.Contains("mode", (string)response["error"]);
+            request["mode"] = "TeXt";
+            var valid = Call(request);
+            Assert.IsTrue((bool)valid["success"]);
+            Assert.IsNotEmpty((JArray)valid["data"]["models"]);
+        }
+
         [TestCase("fal", "garbage")]
         [TestCase("openrouter", "text_typo")]
         public void Generate_UnknownMode_DoesNotCreateJobOrSubmit(string provider, string mode)

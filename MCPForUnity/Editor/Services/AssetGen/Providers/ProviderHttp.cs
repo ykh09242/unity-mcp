@@ -163,6 +163,30 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
             return text;
         }
 
+        internal static JObject ErrorObject(string text)
+        {
+            try
+            {
+                return string.IsNullOrEmpty(text) ? null : BoundedJson.ParseObject(text);
+            }
+            catch (Exception error) when (error is JsonException || error is InvalidDataException)
+            {
+                // Error documents are optional. A malformed one must not hide the HTTP status.
+                return null;
+            }
+        }
+
+        internal static JObject ParseOk(HttpResult response, string apiKey, string operation)
+        {
+            string text = BodyText(response);
+            if (response?.Ok == true)
+                return string.IsNullOrEmpty(text) ? new JObject() : BoundedJson.ParseObject(text);
+            JObject json = ErrorObject(text);
+            JToken error = json?["error"];
+            string detail = (json?["detail"] ?? json?["message"] ?? (error as JObject)?["message"] ?? error)?.ToString() ?? text;
+            throw new Exception($"{operation} failed (status={response?.Status}): {Truncate(SecretRedactor.Scrub(detail ?? "", apiKey))}");
+        }
+
         /// <summary>Cap a (possibly null) string at 500 chars for inclusion in an error message.</summary>
         public static string Truncate(string s)
         {

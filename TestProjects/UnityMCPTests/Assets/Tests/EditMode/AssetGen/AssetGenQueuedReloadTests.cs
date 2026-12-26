@@ -277,29 +277,67 @@ namespace MCPForUnityTests.Editor.AssetGen
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void QueuedFalImageChecksLiveProfileBeforeSubmission(bool changed)
+        {
+            const string id = FalAdapter.DefaultModel;
+            var endpoint = FalModelCatalogTests.Endpoint(id, "image");
+            var catalog = new FakeHttpTransport
+            {
+                Handler = _ => new HttpResult { Status = 200, Text = new JObject { ["models"] = new JArray(endpoint) }.ToString() },
+            };
+            FalModelCatalog.TransportOverrideForTests = catalog;
+            var request = new ImageGenRequest
+            {
+                Provider = "fal",
+                Prompt = Prompt,
+                Mode = "text",
+                Model = id,
+                OutputFolder = root,
+            };
+            if (changed)
+            {
+                request.CatalogEntry = FalModelSchema.Parse(endpoint, "image", "fixture");
+                request.CatalogEntry.OutputFormat = "jpeg";
+            }
+            var job = AssetGenJobManager.StartImageGeneration(request);
+            Reload();
+            AssetGenJobManager.SkipModelVerificationForTests = false;
+            Pump(job.JobId, 5);
+            Assert.AreEqual(1, catalog.RecordedRequests.Count);
+            Assert.AreEqual(changed ? 0 : 1, http.RecordedRequests.Count(r => r.Method == "POST"));
+            if (changed)
+                Assert.AreEqual("submission_configuration_changed", AssetGenJobManager.GetJob(job.JobId).RecoveryCode);
+        }
+
         [Test]
         public void ChangedAudioDurationPolicy_RefusesBeforeProviderRequest()
         {
+            var entry = FalModelSchema.Parse(FalModelCatalogTests.Endpoint(FalAudioAdapter.DefaultModel), "audio", "fixture");
+            entry.DurationField = "duration";
+            entry.MaxDurationSeconds = 120;
             var job = AssetGenJobManager.StartAudioGeneration(
                 new AudioGenRequest
                 {
                     Provider = "fal",
+                    Model = entry.Id,
+                    CatalogEntry = entry,
                     Prompt = Prompt,
                     OutputFolder = root,
                     Name = "owned",
                 }
             );
-            ModelEntry entry = AssetGenModelCatalog.Find(FalAudioAdapter.DefaultModel);
-            bool prior = entry.FromRefresh;
-            try
+            var endpoint = FalModelCatalogTests.Endpoint(entry.Id);
+            FalModelCatalog.TransportOverrideForTests = new FakeHttpTransport
             {
-                entry.FromRefresh = !prior;
-                Refused(job.JobId, "submission_configuration_changed");
-            }
-            finally
-            {
-                entry.FromRefresh = prior;
-            }
+                Handler = _ => new HttpResult { Status = 200, Text = new JObject { ["models"] = new JArray(endpoint) }.ToString() },
+            };
+            Reload();
+            AssetGenJobManager.SkipModelVerificationForTests = false;
+            Pump(job.JobId, 5);
+            Assert.AreEqual("submission_configuration_changed", AssetGenJobManager.GetJob(job.JobId).RecoveryCode);
+            Assert.IsEmpty(http.RecordedRequests);
         }
 
         [Test]

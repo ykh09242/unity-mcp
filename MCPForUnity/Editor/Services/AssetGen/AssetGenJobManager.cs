@@ -222,7 +222,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 try
                 {
                     JObject record = AssetGenJobCheckpoint.ParseRecord(SessionState.GetString(JobKeyPrefix + id, string.Empty));
-                    job = record.ToObject<AssetGenJob>();
+                    job = record.ToObject<AssetGenJob>(JsonSerializer.Create());
                     if (job == null || job.JobId != id || !Enum.IsDefined(typeof(AssetGenJobState), job.State))
                         continue;
                     Jobs[id] = job;
@@ -544,6 +544,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
         {
             if (req == null)
                 throw new ArgumentNullException(nameof(req));
+            if (string.Equals(req.Provider, "meshy", StringComparison.OrdinalIgnoreCase))
+                MeshyAdapter.ValidateOptions(req);
             if (string.Equals(req.Mode, "image", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(req.ImageUrl) && !req.AllowImageUpload)
                 throw new InvalidOperationException(LocalImage.ConsentError);
             EnsureCapacity();
@@ -601,6 +603,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
         {
             if (req == null)
                 throw new ArgumentNullException(nameof(req));
+            req.ValidateDimensions();
             if (string.Equals(req.Mode, "image", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(req.ImageUrl) && !req.AllowImageUpload)
                 throw new InvalidOperationException(LocalImage.ConsentError);
             EnsureCapacity();
@@ -1243,7 +1246,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 if (phase == "refine_admit")
                     return;
                 // Validate a detached candidate before any provider-controlled value can enter the stored checkpoint.
-                var candidate = JObject.FromObject(r.Checkpoint).ToObject<AssetGenJobCheckpoint>();
+                var candidate = JObject.FromObject(r.Checkpoint, JsonSerializer.Create()).ToObject<AssetGenJobCheckpoint>(JsonSerializer.Create());
                 candidate.Meshy = state;
                 candidate.Phase = phase;
                 if (!candidate.Validate(r.Job.JobId, Now()))
@@ -1320,7 +1323,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
             if (r.Job.Kind == "model")
             {
                 ModelGenRequest request = r.Submission.Model;
-                request.CatalogEntry = AssetGenModelCatalog.Find(request.Model);
+                if (r.Job.Provider != "fal" || SkipModelVerificationForTests)
+                    request.CatalogEntry = AssetGenModelCatalog.Find(request.Model);
                 r.ModelAdapter = AssetGenProviders.Model(r.Job.Provider);
                 AttachMeshyCheckpoint(r);
                 r.SubmitFn = async ct =>
@@ -1338,7 +1342,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
             else if (r.Job.Kind == "image")
             {
                 ImageGenRequest request = r.Submission.Image;
-                request.CatalogEntry = AssetGenModelCatalog.Find(request.Model);
+                if (SkipModelVerificationForTests)
+                    request.CatalogEntry = AssetGenModelCatalog.Find(request.Model);
                 var adapter = AssetGenProviders.Image(r.Job.Provider);
                 r.SubmitFn = async ct =>
                 {
@@ -1356,7 +1361,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
             else if (r.Job.Kind == "audio")
             {
                 AudioGenRequest request = r.Submission.Audio;
-                request.CatalogEntry = AssetGenModelCatalog.Find(request.Model);
+                if (SkipModelVerificationForTests)
+                    request.CatalogEntry = AssetGenModelCatalog.Find(request.Model);
                 var adapter = AssetGenProviders.Audio(r.Job.Provider);
                 r.SubmitFn = async ct =>
                 {

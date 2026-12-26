@@ -85,6 +85,16 @@ namespace MCPForUnityTests.Editor.AssetGen
         }
 
         [Test]
+        public void Search_PreservesIsoTextFromProvider()
+        {
+            _store.Set("sketchfab", "fixture-only");
+            const string date = "2026-08-01T00:00:00.000+09:00";
+            ImportModel.TransportOverrideForTests = new FakeHttpTransport { Handler = _ => Json(new JObject { ["value"] = date }.ToString()) };
+            var result = JObject.FromObject(ImportModel.HandleCommand(new JObject { ["action"] = "search", ["query"] = "castle" }).GetAwaiter().GetResult());
+            Assert.AreEqual(date, (string)result["data"]["results"]["value"]);
+        }
+
+        [Test]
         public void Search_NoKey_ReturnsError()
         {
             JObject resp = Call(new JObject { ["action"] = "search", ["query"] = "castle" });

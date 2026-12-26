@@ -178,7 +178,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 throw new InvalidOperationException("OpenRouter catalog changed during verification. Retry with the current model selection.");
             var endpoints = (JArray)json["endpoints"];
             // Each job owns its capabilities; neither mode selection nor caller mutation may alter cached data.
-            var entry = JsonConvert.DeserializeObject<ModelEntry>(JsonConvert.SerializeObject(model));
+            var entry = PersistedJson.Deserialize<ModelEntry>(PersistedJson.Serialize(model));
             foreach (JObject endpoint in endpoints)
             {
                 var parameters = endpoint["supported_parameters"] as JObject;
@@ -191,17 +191,33 @@ namespace MCPForUnity.Editor.Services.AssetGen
                 entry.OutputFormat = format;
                 entry.Modes = Modes(parameters);
                 entry.VerifiedAt = (verification.Expires - EndpointLifetime).ToString("O");
-                Load();
-                int index = snapshot?.Entries.FindIndex(e => e.Id == id) ?? -1;
-                if (index >= 0 && JsonConvert.SerializeObject(snapshot.Entries[index]) != JsonConvert.SerializeObject(entry))
-                {
-                    snapshot.Entries[index] = JsonConvert.DeserializeObject<ModelEntry>(JsonConvert.SerializeObject(entry));
-                    Save();
-                    Changed?.Invoke();
-                }
+                UpdateMode(model, mode, entry.VerifiedAt);
                 return entry;
             }
+            UpdateMode(model, mode, null);
             throw new InvalidOperationException($"OpenRouter model '{id}' has no compatible '{mode}' endpoint.");
+        }
+
+        private static void UpdateMode(ModelEntry model, string mode, string verifiedAt)
+        {
+            // Provider pins, output format and parameters belong to one job. Keep discovery
+            // metadata for the other mode until that mode is independently checked.
+            var modes = (model.Modes ?? Array.Empty<string>()).ToList();
+            if (verifiedAt == null)
+            {
+                if (!modes.Remove(mode))
+                    return;
+            }
+            else if (!modes.Contains(mode))
+                modes.Add(mode);
+            else if (model.VerifiedAt == verifiedAt && model.RouterProviderTag == null)
+                return;
+            model.Modes = modes.ToArray();
+            model.VerifiedAt = verifiedAt ?? model.VerifiedAt;
+            model.RouterProviderTag = null;
+            model.OutputFormat = null;
+            Save();
+            Changed?.Invoke();
         }
 
         private static EndpointCheck GetSharedEndpoints(string id)
@@ -312,13 +328,16 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     );
                     return;
                 }
-                var candidate = JsonConvert.DeserializeObject<Snapshot>(File.ReadAllText(CachePath));
+                var candidate = PersistedJson.Deserialize<Snapshot>(File.ReadAllText(CachePath));
                 if (
                     candidate?.Version != 1
                     || candidate.Entries == null
                     || candidate.CheckedAt.Kind != DateTimeKind.Utc
                     || candidate.CheckedAt > UtcNow().AddMinutes(5)
-                    || candidate.Entries.Any(e => e == null || e.Kind != "image" || e.Provider != "openrouter" || !FalModelSchema.SafeId(e.Id))
+                    // Older caches replaced model-wide discovery with the last job's endpoint.
+                    || candidate.Entries.Any(e =>
+                        e == null || e.Kind != "image" || e.Provider != "openrouter" || !FalModelSchema.SafeId(e.Id) || e.RouterProviderTag != null
+                    )
                 )
                     return;
                 snapshot = candidate;
@@ -331,7 +350,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
         {
             try
             {
-                GuardedFileSystem.WriteAllTextAtomic(CachePath, JsonConvert.SerializeObject(snapshot));
+                GuardedFileSystem.WriteAllTextAtomic(CachePath, PersistedJson.Serialize(snapshot));
             }
             catch (Exception ex)
             {

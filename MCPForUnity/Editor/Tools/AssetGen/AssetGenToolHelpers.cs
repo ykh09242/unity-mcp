@@ -32,6 +32,9 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                 case "generate_model":
                     result = GenerateModel.HandleWithParent(parameters, parent);
                     return true;
+                case "import_model":
+                    result = Status(new ToolParams(parameters), "marketplace", 3.0, parent);
+                    return true;
                 default:
                     result = null;
                     return false;
@@ -49,8 +52,10 @@ namespace MCPForUnity.Editor.Tools.AssetGen
             AssetGenJob job = AssetGenJobManager.GetJobForStatus(jobId, kind);
             if (job == null)
                 return new ErrorResponse($"No job found with ID '{jobId}'.");
+            bool import = kind == "marketplace";
             string kindLabel =
-                kind == "audio" ? "Audio"
+                import ? "Import"
+                : kind == "audio" ? "Audio"
                 : kind == "image" ? "Image"
                 : "3D model";
 
@@ -58,7 +63,7 @@ namespace MCPForUnity.Editor.Tools.AssetGen
             {
                 case AssetGenJobState.Done:
                     return new SuccessResponse(
-                        $"{kindLabel} generated: {job.AssetPath}",
+                        import ? $"Import complete: {job.AssetPath}" : $"{kindLabel} generated: {job.AssetPath}",
                         new
                         {
                             state = "done",
@@ -78,7 +83,7 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                     );
                 case AssetGenJobState.Failed:
                     return new ErrorResponse(
-                        job.Error ?? "Generation failed.",
+                        job.Error ?? (import ? "Import failed." : "Generation failed."),
                         new
                         {
                             state = "failed",
@@ -98,7 +103,7 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                     if (job.RecoveryCode == "checkpoint_write_failed")
                         return CancellationCheckpointFailure(job);
                     return new SuccessResponse(
-                        "Generation canceled.",
+                        import ? "Import canceled." : "Generation canceled.",
                         new
                         {
                             state = "canceled",
@@ -147,7 +152,7 @@ namespace MCPForUnity.Editor.Tools.AssetGen
             }
             using (lease)
             {
-                lease.Describe("generate_" + requestedKind, true, default);
+                lease.Describe(requestedKind == "marketplace" ? "import_model" : "generate_" + requestedKind, true, default);
                 return ImportObservation.Read(job.AssetPath, job.AssetGuid, job.Kind);
             }
         }
@@ -218,7 +223,9 @@ namespace MCPForUnity.Editor.Tools.AssetGen
             if (forceRefresh && !providers.Any(info => info.Id == "fal" || info.Id == "openrouter" && kind == "image"))
                 return new ErrorResponse("Live refresh supports fal and OpenRouter images. Tripo and Meshy use bundled models.");
             string search = p.Get("search") ?? "";
-            string mode = p.Get("mode");
+            string mode = p.Get("mode")?.ToLowerInvariant();
+            if (!string.IsNullOrEmpty(mode) && mode != "text" && mode != "image")
+                return new ErrorResponse("'mode' must be 'text' or 'image'.");
             int limit = p.GetInt("limit", 50) ?? 50,
                 offset = p.GetInt("offset", 0) ?? 0;
             if (limit < 1 || limit > 200 || offset < 0)

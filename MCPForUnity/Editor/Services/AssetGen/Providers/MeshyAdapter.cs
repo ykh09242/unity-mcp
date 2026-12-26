@@ -60,6 +60,12 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
             _refineSubmitted = state.RefineId != null;
         }
 
+        internal static void ValidateOptions(ModelGenRequest req)
+        {
+            if (!string.IsNullOrWhiteSpace(req.Tier))
+                throw new InvalidOperationException("Meshy does not support 'tier'. Omit it to use the default.");
+        }
+
         public async Task<string> SubmitAsync(ModelGenRequest req, string apiKey, IHttpTransport http, CancellationToken ct)
         {
             if (req == null)
@@ -67,6 +73,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
             if (http == null)
                 throw new ArgumentNullException(nameof(http));
 
+            ValidateOptions(req);
             _format = string.IsNullOrEmpty(req.Format) ? "glb" : req.Format.TrimStart('.').ToLowerInvariant();
             _wantTexture = req.Texture;
             _aiModel = string.IsNullOrEmpty(req.Model) ? DefaultModel : req.Model;
@@ -230,27 +237,6 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
             }
         }
 
-        private static JObject ParseOk(HttpResult res, string apiKey, string phase)
-        {
-            string text = ProviderHttp.BodyText(res);
-
-            JObject json = null;
-            if (!string.IsNullOrEmpty(text))
-            {
-                try
-                {
-                    json = BoundedJson.ParseObject(text);
-                }
-                catch (Newtonsoft.Json.JsonException) { /* non-JSON */ }
-            }
-
-            bool ok = res?.Ok == true;
-            if (!ok)
-            {
-                string detail = json?["message"]?.ToString() ?? json?["error"]?.ToString() ?? ProviderHttp.Truncate(text);
-                throw new Exception(SecretRedactor.Scrub($"Meshy {phase} failed (status={res?.Status}): {detail}", apiKey));
-            }
-            return json ?? new JObject();
-        }
+        private static JObject ParseOk(HttpResult res, string apiKey, string phase) => ProviderHttp.ParseOk(res, apiKey, "Meshy " + phase);
     }
 }

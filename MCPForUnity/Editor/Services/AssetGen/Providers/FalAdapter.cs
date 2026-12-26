@@ -32,6 +32,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
             if (http == null)
                 throw new ArgumentNullException(nameof(http));
 
+            req.ValidateDimensions();
             string model = string.IsNullOrEmpty(req.Model) ? DefaultModel : req.Model;
             bool image =
                 string.Equals(req.Mode, "image", StringComparison.OrdinalIgnoreCase)
@@ -197,27 +198,6 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
             return string.IsNullOrEmpty(single) ? null : single;
         }
 
-        private static JObject ParseOk(HttpResult res, string apiKey, string phase)
-        {
-            string text = ProviderHttp.BodyText(res);
-
-            JObject json = null;
-            if (!string.IsNullOrEmpty(text))
-            {
-                try
-                {
-                    json = BoundedJson.ParseObject(text);
-                }
-                catch (Newtonsoft.Json.JsonException) { /* non-JSON */ }
-            }
-
-            bool ok = res?.Ok == true;
-            if (!ok)
-            {
-                string detail = json?["detail"]?.ToString() ?? json?["error"]?.ToString() ?? ProviderHttp.Truncate(text);
-                throw new Exception(SecretRedactor.Scrub($"fal {phase} failed (status={res?.Status}): {detail}", apiKey));
-            }
-            return json ?? new JObject();
-        }
+        private static JObject ParseOk(HttpResult res, string apiKey, string phase) => ProviderHttp.ParseOk(res, apiKey, "fal " + phase);
     }
 }

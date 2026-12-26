@@ -27,7 +27,8 @@ from transport.legacy.unity_connection import async_send_command_with_retry
         "- generate: Submit an image job (text->image or image->image). Returns { job_id }; "
         "poll with the status action. Params: "
         "provider, mode (text|image), prompt, image_path|image_url, allow_image_upload, model, transparent, "
-        "width, height, name, output_folder. Local image input requires explicit allow_image_upload=true "
+        "width, height, name, output_folder. Provide positive width and height together or omit both. "
+        "Local image input requires explicit allow_image_upload=true "
         "to send original bytes including metadata to fal or OpenRouter and its model provider for potentially billable generation.\n"
         "- status: Poll an async job by job_id; includes recovery_state, recovery_code, provider_task_id and provider_phase. "
         "Recorded provider tasks can reconnect after a domain reload within the same Editor session and original two-hour budget. "
@@ -90,6 +91,15 @@ async def generate_image(
     offset: Annotated[int, "Model page offset (default 0)."] | None = None,
 ) -> dict[str, Any]:
     action_lower = action.lower()
+    if (
+        action_lower == "generate"
+        and (width or height)
+        and ((width or 0) <= 0 or (height or 0) <= 0)
+    ):
+        return {
+            "success": False,
+            "error": "Specify both 'width' and 'height' as positive pixel counts or omit both.",
+        }
     if action_lower == "remove_background":
         return {
             "success": False,

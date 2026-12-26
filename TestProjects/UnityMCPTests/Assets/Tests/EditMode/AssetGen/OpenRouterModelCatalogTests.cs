@@ -139,6 +139,29 @@ namespace MCPForUnityTests.Editor.AssetGen
         }
 
         [Test]
+        public void EndpointPinDoesNotReplaceModelDiscoveryOnDisk()
+        {
+            http.Handler = r =>
+                Json(
+                    r.Url.EndsWith("/endpoints")
+                        ? new JObject { ["id"] = Id, ["endpoints"] = new JArray(Endpoint(Parameters(1, 1), "image-only")) }
+                        : new JObject { ["data"] = new JArray(Model()) }
+                );
+            var entry = OpenRouterModelCatalog.VerifyForGeneration(Id, "image", CancellationToken.None).Result;
+            Assert.AreEqual("image-only", entry.RouterProviderTag);
+            CollectionAssert.AreEqual(new[] { "image" }, entry.Modes);
+            for (int i = 0; i < 2; i++)
+            {
+                var shared = AssetGenModelCatalog.Find(Id);
+                CollectionAssert.AreEqual(new[] { "text", "image" }, shared.Modes);
+                Assert.AreEqual(Id, AssetGenModelCatalog.DefaultModelId("openrouter", "image"));
+                Assert.IsNull(shared.RouterProviderTag);
+                Assert.AreEqual(0, (int)shared.RouterParameters["input_references"]["min"]);
+                OpenRouterModelCatalog.ReloadCacheForTests();
+            }
+        }
+
+        [Test]
         public void EndpointVerification_UsesDefinitiveCapabilities_AndPinsCompatibleProvider()
         {
             http.Handler = r =>

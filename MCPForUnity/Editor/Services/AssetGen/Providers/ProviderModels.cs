@@ -64,6 +64,13 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
         public bool AsSprite = true; // import as Sprite (2D/UI) vs Default texture
         public int Width;
         public int Height;
+
+        internal void ValidateDimensions()
+        {
+            if ((Width != 0 || Height != 0) && (Width <= 0 || Height <= 0))
+                throw new System.ArgumentException("Specify both 'width' and 'height' as positive pixel counts or omit both.");
+        }
+
         public string Name;
         public string OutputFolder;
     }

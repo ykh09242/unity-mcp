@@ -147,6 +147,21 @@ class TestGenerateImageRouting:
         assert source.read_bytes() == original
         assert not output.exists()
 
+    @pytest.mark.parametrize("provider", ["fal", "openrouter"])
+    @pytest.mark.parametrize(
+        "dimensions", [{"width": 512}, {"height": 512}, {"width": 512, "height": 0}]
+    )
+    def test_incomplete_dimensions_stop_before_dispatch(self, provider, dimensions):
+        with patch.object(generate_image_module, "get_unity_instance_from_context") as resolve:
+            result = asyncio.run(
+                generate_image(
+                    MagicMock(), action="generate", prompt="cat", provider=provider, **dimensions
+                )
+            )
+        assert not result["success"]
+        assert "width" in result["error"] and "height" in result["error"]
+        resolve.assert_not_called()
+
     def test_status_and_job_id_mapping(self):
         _, sent = _call_tool(action="status", job_id="j5")
         assert _sent_params(sent) == {"action": "status", "jobId": "j5"}

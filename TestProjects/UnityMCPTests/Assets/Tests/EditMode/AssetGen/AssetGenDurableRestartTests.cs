@@ -483,6 +483,36 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.AreEqual(calls, http.RecordedRequests.Count);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void MarketplaceStatusRequiresDurableCancellation(bool published)
+        {
+            var job = AssetGenJobManager.StartMarketplaceImport(new string('a', 32), 0, "owned", "Assets/Generated");
+            var journal = (AssetGenJobJournal)typeof(AssetGenJobManager).GetProperty("Journal", Flags).GetValue(null);
+            var parameters = new JObject { ["job_id"] = job.JobId };
+            JObject Call(string action)
+            {
+                parameters["action"] = action;
+                return JObject.FromObject(ImportModel.HandleCommand(parameters).GetAwaiter().GetResult());
+            }
+            InjectCancellationWriteFailure(job, journal, published);
+            Assert.IsFalse((bool)Call("cancel")["success"]);
+            var status = Call("status");
+            Assert.IsFalse((bool)status["success"]);
+            Assert.AreEqual("checkpoint_write_failed", (string)status["data"]["recovery_code"]);
+            Assert.IsTrue((bool)status["data"]["retryable"]);
+            Assert.IsTrue(AssetGenToolHelpers.TryInvokeComposedStatus("import_model", parameters, null, out var composed));
+            Assert.IsTrue(JToken.DeepEquals(status["data"], JObject.FromObject(composed)["data"]));
+            AssetGenJobManager.BeforeCheckpointWriteForTests = null;
+            journal.AfterPublicationForTests = null;
+            Assert.IsTrue((bool)Call("cancel")["success"]);
+            Restart();
+            status = Call("status");
+            Assert.IsTrue((bool)status["success"]);
+            Assert.AreEqual("canceled", (string)status["data"]["recovery_code"]);
+            Assert.IsEmpty(http.RecordedRequests);
+        }
+
         private static void InjectCancellationWriteFailure(AssetGenJob job, AssetGenJobJournal journal, bool published)
         {
             if (published)

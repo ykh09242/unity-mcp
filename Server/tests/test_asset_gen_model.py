@@ -155,6 +155,19 @@ class TestGenerateModelRouting:
         for snake in ("image_path", "image_url", "target_size", "output_folder", "job_id"):
             assert snake not in params
 
+    def test_meshy_tier_rejected_before_dispatch(self):
+        with patch.object(generate_model_module, "get_unity_instance_from_context") as resolve:
+            result = asyncio.run(
+                generate_model(
+                    MagicMock(), action="generate", provider="Meshy", prompt="cat", tier="standard"
+                )
+            )
+        assert not result["success"]
+        assert "tier" in result["error"]
+        resolve.assert_not_called()
+        _, sent = _call_tool(action="generate", provider="meshy", prompt="cat")
+        assert "tier" not in _sent_params(sent)
+
     def test_model_param_passthrough(self):
         _, sent = _call_tool(action="generate", provider="tripo", prompt="x", model="v3.1-20260211")
         params = _sent_params(sent)

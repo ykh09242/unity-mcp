@@ -6,7 +6,7 @@ A single-phase task has one initial generation POST. Meshy text generation with 
 
 ## Status evidence
 
-The existing `generate_model`, `generate_image`, and `generate_audio` status actions add:
+The `generate_model`, `generate_image`, `generate_audio` and `import_model` status actions report the following evidence.
 
 | Field | Meaning |
 |---|---|
@@ -14,10 +14,15 @@ The existing `generate_model`, `generate_image`, and `generate_audio` status act
 | `recovery_code` | A bounded reason such as `resumed`, `submission_outcome_unknown`, `refine_outcome_unknown`, `import_outcome_unknown`, or `saved_asset_identity_changed`. |
 | `provider_task_id` | A safe provider task identifier when recorded; never a signed download URL. |
 | `provider_phase` | The last relevant submit/poll/preview/refine/download/saved/import phase. |
+| `progress_detail` | Phase and progress evidence when available. |
+
+If cancel or status returns `checkpoint_write_failed` with `state=canceled`, local execution stopped but the Editor could not confirm the cancellation on disk. Retry cancel with the same `job_id` before restarting the Editor. A confirmed cancellation returns success. A completed import reports `asset_path`, `asset_guid` and `verification`.
 
 Existing asset path, GUID, import-stage and archive-selection evidence remains available. A retained file or registered GUID does not prove the model is usable. The model pipeline still requires its usable-mesh evidence and preserves its existing normalization/archive policies.
 
 ## Supported continuations
+
+A queued fal or OpenRouter job rechecks the requested endpoint before submission. A bundled or discovered model uses its first live verification. If a verified request profile was already captured, a change to its request or output schema stops submission with `submission_configuration_changed`. A refresh of unrelated modes alone does not block the job.
 
 - Tripo reconnects to a recorded task ID. Fal model/image/audio reconnect to a supported queue response receipt. Meshy restores its endpoint, output format and preview/refine state.
 - Fal recovery accepts the exact supported `https://queue.fal.run/<owner>/<app>/requests/<id>` route. Unsupported receipt forms remain nonresumable; the implementation does not repair or reinterpret provider URLs.

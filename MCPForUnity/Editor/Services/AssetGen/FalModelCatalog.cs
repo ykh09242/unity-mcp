@@ -180,12 +180,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
                         var edit = FalModelSchema.Parse(editModel, "image", checkedAt, edit: true);
                         if (edit != null)
                         {
-                            entry.EditModelId = edit.Id;
-                            entry.ImageInputField = edit.ImageInputField;
-                            entry.ImageInputIsArray = edit.ImageInputIsArray;
-                            entry.EditSupportsNumImages = edit.SupportsNumImages;
-                            entry.EditOutputFormat = edit.OutputFormat;
-                            entry.Modes = new[] { "text", "image" };
+                            AttachEdit(entry, edit);
                         }
                     }
                     entries.Add(entry);
@@ -367,8 +362,8 @@ namespace MCPForUnity.Editor.Services.AssetGen
             // missing edit endpoints are an expected negative discovery result, not an outage.
             if (allowMissing && response?.Status == 404)
             {
-                var missing = BoundedJson.ParseObject(ProviderHttp.BodyText(response));
-                if ((string)missing["error"]?["type"] == "not_found")
+                var missing = ProviderHttp.ErrorObject(ProviderHttp.BodyText(response));
+                if (missing?["error"] is JObject error && error["type"]?.Type == JTokenType.String && (string)error["type"] == "not_found")
                     return new JObject { ["models"] = new JArray(), ["has_more"] = false };
             }
             // Do not persist provider error bodies or credentials.
@@ -382,6 +377,16 @@ namespace MCPForUnity.Editor.Services.AssetGen
 
         private static Task Delay(TimeSpan duration, CancellationToken ct) => DelayOverrideForTests?.Invoke(duration, ct) ?? Task.Delay(duration, ct);
 
+        private static void AttachEdit(ModelEntry entry, ModelEntry edit)
+        {
+            entry.EditModelId = edit.Id;
+            entry.ImageInputField = edit.ImageInputField;
+            entry.ImageInputIsArray = edit.ImageInputIsArray;
+            entry.EditSupportsNumImages = edit.SupportsNumImages;
+            entry.EditOutputFormat = edit.OutputFormat;
+            entry.Modes = new[] { "text", "image" };
+        }
+
         /// <summary>Recheck the exact endpoint before a paid submit, and capture its live profile.</summary>
         internal static async Task<ModelEntry> VerifyForGeneration(string id, string kind, string mode, CancellationToken ct, string apiKey = null)
         {
@@ -391,6 +396,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
             timeout.CancelAfter(TimeSpan.FromSeconds(60));
             var deadline = UtcNow().AddSeconds(60);
             var known = AssetGenModelCatalog.ForProvider("fal", kind).FirstOrDefault(e => e.Id == id);
+            Snapshots.TryGetValue(kind, out var observed);
             bool directImage = known?.Modes?.SequenceEqual(new[] { "image" }) == true;
             var ids = kind == "image" && mode == "image" && !directImage ? new[] { id, id + "/edit" } : new[] { id };
             var models = await Details(ids, TransportOverrideForTests ?? new UnityWebRequestTransport(), timeout.Token, deadline, apiKey, foreground: true);
@@ -402,28 +408,35 @@ namespace MCPForUnity.Editor.Services.AssetGen
             if (kind == "image" && mode == "image" && !entry.Modes.Contains("image"))
             {
                 var edit = models.TryGetValue(id + "/edit", out var editModel) ? FalModelSchema.Parse(editModel, "image", entry.VerifiedAt, edit: true) : null;
-                if (edit == null)
-                    throw new InvalidOperationException($"Model '{id}' has no compatible image editing endpoint.");
-                entry.EditModelId = edit.Id;
-                entry.ImageInputField = edit.ImageInputField;
-                entry.ImageInputIsArray = edit.ImageInputIsArray;
-                entry.EditSupportsNumImages = edit.SupportsNumImages;
-                entry.EditOutputFormat = edit.OutputFormat;
-                entry.Modes = new[] { "text", "image" };
+                if (edit != null)
+                    AttachEdit(entry, edit);
             }
-            if (!entry.Modes.Contains(string.IsNullOrEmpty(mode) ? "text" : mode))
-                throw new InvalidOperationException($"Model '{id}' does not support '{mode}' mode.");
-            Load();
-            if (Snapshots.TryGetValue(kind, out var snapshot))
+            if (Snapshots.TryGetValue(kind, out var snapshot) && ReferenceEquals(observed, snapshot))
             {
                 int index = snapshot.Entries.FindIndex(e => e.Id == id);
                 if (index >= 0)
                 {
-                    snapshot.Entries[index] = entry;
+                    var shared = PersistedJson.Deserialize<ModelEntry>(PersistedJson.Serialize(entry));
+                    var previous = snapshot.Entries[index];
+                    // A text check never requested /edit. Only a negative image check can retire it.
+                    if (kind == "image" && mode != "image" && shared.Modes.Contains("text") && previous.EditModelId == id + "/edit")
+                    {
+                        shared.EditModelId = previous.EditModelId;
+                        shared.ImageInputField = previous.ImageInputField;
+                        shared.ImageInputIsArray = previous.ImageInputIsArray;
+                        shared.EditSupportsNumImages = previous.EditSupportsNumImages;
+                        shared.EditOutputFormat = previous.EditOutputFormat;
+                        shared.Modes = new[] { "text", "image" };
+                    }
+                    snapshot.Entries[index] = shared;
                     Save();
                     Changed?.Invoke(kind);
                 }
             }
+            if (kind == "image" && mode == "image" && !entry.Modes.Contains("image"))
+                throw new InvalidOperationException($"Model '{id}' has no compatible image editing endpoint.");
+            if (!entry.Modes.Contains(string.IsNullOrEmpty(mode) ? "text" : mode))
+                throw new InvalidOperationException($"Model '{id}' does not support '{mode}' mode.");
             return entry;
         }
 
@@ -445,7 +458,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
                     McpLog.Warn($"fal model cache exceeds {MaxCacheBytes / (1024 * 1024)} MB and was ignored; models are re-fetched after each reload.");
                     return;
                 }
-                var cache = JsonConvert.DeserializeObject<Cache>(File.ReadAllText(CachePath));
+                var cache = PersistedJson.Deserialize<Cache>(File.ReadAllText(CachePath));
                 if (cache?.Version != 2 || cache.Snapshots == null)
                     return;
                 foreach (var snapshot in cache.Snapshots)
@@ -469,7 +482,7 @@ namespace MCPForUnity.Editor.Services.AssetGen
         {
             try
             {
-                GuardedFileSystem.WriteAllTextAtomic(CachePath, JsonConvert.SerializeObject(new Cache { Snapshots = Snapshots.Values.ToList() }));
+                GuardedFileSystem.WriteAllTextAtomic(CachePath, PersistedJson.Serialize(new Cache { Snapshots = Snapshots.Values.ToList() }));
             }
             catch (Exception ex)
             {

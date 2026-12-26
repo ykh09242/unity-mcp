@@ -2,9 +2,7 @@ using System;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using MCPForUnity.Editor.Security;
 using MCPForUnity.Editor.Services.AssetGen.Http;
-using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace MCPForUnity.Editor.Services.AssetGen.Providers
@@ -36,6 +34,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
                 throw new ArgumentNullException(nameof(req));
             if (http == null)
                 throw new ArgumentNullException(nameof(http));
+            req.ValidateDimensions();
             _inlineData = null;
             _downloadUrl = null;
             _error = null;
@@ -204,27 +203,6 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
             return null;
         }
 
-        private static JObject ParseOk(HttpResult res, string apiKey)
-        {
-            string text = ProviderHttp.BodyText(res);
-
-            JObject json = null;
-            if (!string.IsNullOrEmpty(text))
-            {
-                try
-                {
-                    json = BoundedJson.ParseObject(text);
-                }
-                catch (Newtonsoft.Json.JsonException) { /* non-JSON */ }
-            }
-
-            bool ok = res?.Ok == true;
-            if (!ok)
-            {
-                string detail = json?["error"]?["message"]?.ToString() ?? json?["error"]?.ToString() ?? ProviderHttp.Truncate(text);
-                throw new Exception(SecretRedactor.Scrub($"OpenRouter request failed (status={res?.Status}): {detail}", apiKey));
-            }
-            return json ?? new JObject();
-        }
+        private static JObject ParseOk(HttpResult res, string apiKey) => ProviderHttp.ParseOk(res, apiKey, "OpenRouter request");
     }
 }

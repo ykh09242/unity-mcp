@@ -8,6 +8,7 @@ using MCPForUnity.Editor.Services.AssetGen;
 using MCPForUnity.Editor.Services.AssetGen.Http;
 using MCPForUnity.Editor.Services.AssetGen.Import;
 using MCPForUnity.Editor.Services.AssetGen.Providers;
+using MCPForUnity.Editor.Services.Transport;
 using Newtonsoft.Json.Linq;
 
 namespace MCPForUnity.Editor.Tools.AssetGen
@@ -47,7 +48,7 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                     case "import":
                         return Import(p);
                     case "status":
-                        return Status(p);
+                        return AssetGenToolHelpers.Status(p, "marketplace", 3.0);
                     case "cancel":
                         return AssetGenToolHelpers.Cancel(p, "marketplace");
                     case "list_providers":
@@ -155,59 +156,6 @@ namespace MCPForUnity.Editor.Tools.AssetGen
             );
         }
 
-        private static object Status(ToolParams p)
-        {
-            string jobId = p.Get("job_id");
-            if (string.IsNullOrEmpty(jobId))
-                return new ErrorResponse("'job_id' is required for status.");
-            AssetGenJob job = AssetGenJobManager.GetJobForStatus(jobId, "marketplace");
-            if (job == null)
-                return new ErrorResponse($"No job found with ID '{jobId}'.");
-
-            switch (job.State)
-            {
-                case AssetGenJobState.Done:
-                    return new SuccessResponse(
-                        $"Import complete: {job.AssetPath}",
-                        new
-                        {
-                            state = "done",
-                            asset_path = job.AssetPath,
-                            asset_guid = job.AssetGuid,
-                            model_import_stage = job.ModelImportStage,
-                            archive_selection = job.ArchiveSelection,
-                            progress = 1f,
-                        }
-                    );
-                case AssetGenJobState.Failed:
-                    return new ErrorResponse(
-                        job.Error ?? "Import failed.",
-                        new
-                        {
-                            state = "failed",
-                            asset_path = job.AssetPath,
-                            asset_guid = job.AssetGuid,
-                            model_import_stage = job.ModelImportStage,
-                            archive_selection = job.ArchiveSelection,
-                            model_import_error_code = job.ModelImportErrorCode,
-                        }
-                    );
-                case AssetGenJobState.Canceled:
-                    return new SuccessResponse("Import canceled.", new { state = "canceled" });
-                default:
-                    return new PendingResponse(
-                        $"Import {job.State.ToString().ToLowerInvariant()} ({job.Progress:P0}).",
-                        pollIntervalSeconds: 3.0,
-                        data: new
-                        {
-                            job_id = job.JobId,
-                            state = job.State.ToString().ToLowerInvariant(),
-                            progress = job.Progress,
-                        }
-                    );
-            }
-        }
-
         private static object ListProviders()
         {
             var list = new List<object>();
@@ -236,7 +184,7 @@ namespace MCPForUnity.Editor.Tools.AssetGen
                 return null;
             try
             {
-                return JToken.Parse(json);
+                return TransportJson.ParseToken(json);
             }
             catch
             {
