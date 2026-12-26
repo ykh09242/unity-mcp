@@ -74,6 +74,32 @@ def test_real_cli_register_pin_list_compare_check_and_audited_history(
     }
 
 
+def test_unreleased_evidence_is_never_a_budget_failure(tmp_path):
+    path = tmp_path / "baselines.json"
+    left = _known_evidence(tmp_path / "left", [0, 1, 2])
+    right = _known_evidence(tmp_path / "right", [0, 2, 3])
+    policy = _policy(tmp_path / "policy.json")
+    baselines.register_baseline(path, "stable", left)
+    baselines.set_baseline_pin(path, "stable", (True, "reviewed"))
+    before = path.read_bytes()
+    run = left / "run.json"
+    run.write_text(json.dumps({**json.loads(run.read_bytes()), "runner_resources_released": False}))
+    for args in (
+        ("register", "other", left),
+        ("list",),
+        ("pin", "stable", "--reason", "test"),
+        ("unpin", "stable", "--reason", "test"),
+        ("compare", right, "--name", "stable"),
+        ("check", right, "--name", "stable", "--policy", policy),
+    ):
+        result = _invoke(cli, path, *args)
+        assert result.exit_code == (2 if args[0] in ("compare", "check") else 1)
+        assert isinstance(result.exception, SystemExit)
+        assert "resource release proof" in result.output
+        assert path.read_bytes() == before
+    assert _invoke(cli, path, "history").exit_code == 0
+
+
 def test_registered_name_never_overwrites_original_reference(tmp_path):
     registry = tmp_path / "registry.json"
     left = _known_evidence(tmp_path / "left", [0, 1, 2])
@@ -197,6 +223,151 @@ def test_concurrent_writers_never_lose_an_accepted_update(tmp_path, monkeypatch)
     assert len(accepted) == 1
     assert [entry.name for entry in stored.entries] == accepted
     assert stored.revision == 1 and not registry.with_name(registry.name + ".lock").exists()
+
+
+@pytest.mark.parametrize("action", ["register", "pin", "unpin"])
+def test_same_revision_replacement_before_lock_is_refused(tmp_path, monkeypatch, action):
+    registry = tmp_path / "registry.json"
+    other = tmp_path / "other.json"
+    left = _known_evidence(tmp_path / "left", [0, 1, 2, 3])
+    right = _known_evidence(tmp_path / "right", [0, 30, 55, 70])
+    for path, evidence in ((registry, left), (other, right)):
+        baselines.register_baseline(path, "stable", evidence)
+        if action == "unpin":
+            baselines.set_baseline_pin(path, "stable", (True, "Initial"))
+    original = baselines.update_registry
+    replacement = other.read_bytes()
+
+    def replace_then_update(*args, **kwargs):
+        registry.write_bytes(replacement)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(baselines, "update_registry", replace_then_update)
+    args = (
+        ("register", "new", left)
+        if action == "register"
+        else (action, "stable", "--reason", "Reviewed")
+    )
+    result = _invoke(cli, registry, *args)
+    assert result.exit_code == 1 and "changed" in result.output, result.output
+    assert registry.read_bytes() == replacement
+
+
+def test_pin_publishes_only_the_entry_that_was_selected(tmp_path, monkeypatch):
+    path = tmp_path / "registry.json"
+    other = tmp_path / "other.json"
+    left = _known_evidence(tmp_path / "left", [0, 1, 2, 3])
+    right = _known_evidence(tmp_path / "right", [0, 30, 55, 70])
+    candidate = _known_evidence(tmp_path / "candidate", [0, 30, 55, 70])
+    policy = _policy(tmp_path / "policy.json")
+    baselines.register_baseline(path, "stable", left)
+    baselines.register_baseline(other, "stable", right)
+    original = path.read_bytes()
+    publishing = False
+    persist = baselines._persist
+
+    def publish(*args):
+        nonlocal publishing
+        publishing = True
+        return persist(*args)
+
+    opened = Path.open
+    reads = 0
+
+    def transient_file(self, mode="r", *args, **kwargs):
+        nonlocal reads
+        if self == path and mode == "rb":
+            reads += 1
+            # Simulate an alternate file only on a redundant model read under the lock.
+            if reads == 3 and not publishing:
+                return opened(other, mode, *args, **kwargs)
+        return opened(self, mode, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", transient_file)
+        patch.setattr(baselines, "_persist", publish)
+        result = _invoke(cli, path, "pin", "stable", "--reason", "Reviewed")
+    assert result.exit_code == 0, result.output
+    assert path.read_bytes() != original
+    assert Path(baselines.read_registry(path).entries[0].directory) == left
+    check = _invoke(cli, path, "check", candidate, "--name", "stable", "--policy", policy)
+    assert check.exit_code == 1 and "budget_exceeded" in check.output
+
+
+def test_directory_in_place_of_registry_cannot_redirect_registration(tmp_path):
+    nested = tmp_path / "baselines.json"
+    nested.mkdir()
+    path = nested / "baselines.json"
+    left = _known_evidence(tmp_path / "left", [0, 1, 2])
+    baselines.register_baseline(path, "stable", left)
+    before = path.read_bytes()
+    for args in (
+        ("register", "new", left),
+        ("list",),
+        ("history",),
+        ("pin", "stable", "--reason", "test"),
+    ):
+        assert _invoke(cli, tmp_path, *args).exit_code == 1
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("leaf", [{}, []])
+def test_registry_counts_empty_containers_in_editor_depth(tmp_path, leaf):
+    path = tmp_path / "baselines.json"
+    evidence = _known_evidence(tmp_path / "left", [0, 1, 2])
+    baselines.register_baseline(path, "stable", evidence)
+    raw = json.loads(path.read_bytes())
+    value = leaf
+    for _ in range(12):
+        value = {"child": value}
+    raw["entries"][0]["provenance"] = value
+    path.write_text(json.dumps(raw))
+    assert baselines.read_registry(path).revision == 1
+    raw["entries"][0]["provenance"] = {"one_more": value}
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="nesting"):
+        baselines.read_registry(path)
+    assert _invoke(cli, path, "history").exit_code == 1
+
+
+@pytest.mark.parametrize("failure", ["write", "flush", "close", "fsync", "replace"])
+def test_failed_pin_removes_staging_file(tmp_path, monkeypatch, failure):
+    path = tmp_path / "baselines.json"
+    left = _known_evidence(tmp_path / "left", [0, 1, 2])
+    baselines.register_baseline(tmp_path, "stable", left)
+    original = path.read_bytes()
+    files = set(tmp_path.iterdir())
+
+    def fail(*_args):
+        raise OSError("injected storage failure")
+
+    with monkeypatch.context() as patch:
+        if failure in ("fsync", "replace"):
+            patch.setattr(os, failure, fail)
+        else:
+            create = baselines.tempfile.NamedTemporaryFile
+
+            def faulted(**kwargs):
+                stream = create(**kwargs)
+                close = stream.close
+
+                def faulty_close():
+                    close()
+                    raise OSError("injected close failure")
+
+                if failure != "close":
+                    setattr(stream, failure, fail)
+                stream.close = faulty_close
+                return stream
+
+            patch.setattr(baselines.tempfile, "NamedTemporaryFile", faulted)
+        result = _invoke(cli, tmp_path, "pin", "stable", "--reason", "test")
+        assert result.exit_code == 1
+        assert (
+            "injected close failure" if failure == "close" else "injected storage failure"
+        ) in result.output
+    assert path.read_bytes() == original and set(tmp_path.iterdir()) == files
+    assert _invoke(cli, tmp_path, "pin", "stable", "--reason", "retry").exit_code == 0
 
 
 def test_uncooperative_writer_is_detected_before_atomic_replace(tmp_path, monkeypatch):

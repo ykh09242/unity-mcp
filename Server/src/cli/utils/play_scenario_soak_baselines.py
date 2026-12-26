@@ -1,6 +1,7 @@
 """Immutable references to explicitly selected successful saved Player soaks."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
 import os
@@ -12,7 +13,7 @@ from typing import Final, Iterator, Literal, assert_never
 
 from pydantic import JsonValue
 
-from cli.utils.play_scenario_soak import JOURNAL_LIMIT, read_soak_bytes, read_soak_json
+from cli.utils.play_scenario_soak import JOURNAL_LIMIT, parse_soak_json, read_soak_bytes
 from cli.utils.play_scenario_soak_baseline_models import (
     BaselineEntry,
     BaselineEvent,
@@ -45,7 +46,11 @@ class BaselineError(ValueError):
 def registry_path(selected: Path) -> Path:
     """An explicitly selected existing directory uses its baselines.json file."""
     _unlinked(selected)
-    return selected / "baselines.json" if selected.is_dir() else selected.absolute()
+    path = (selected / "baselines.json" if selected.is_dir() else selected).absolute()
+    _unlinked(path)
+    if path.exists() and not path.is_file():
+        raise BaselineError("Select a regular baseline registry file")
+    return path
 
 
 def _unlinked(path: Path) -> None:
@@ -58,19 +63,33 @@ def _unlinked(path: Path) -> None:
                 raise BaselineError("Registry and evidence paths must have unlinked ancestors")
 
 
-def read_registry(selected: Path) -> BaselineRegistry:
-    """Read only the selected registry, rejecting ambiguous or oversized JSON."""
+@dataclass(frozen=True)
+class _RegistrySnapshot:
+    path: Path
+    encoded: bytes | None
+    registry: BaselineRegistry
+
+
+def _snapshot(selected: Path, *, allow_missing: bool = False) -> _RegistrySnapshot:
+    """Bind the parsed event history to one file selection and the bytes it came from."""
     path = registry_path(selected)
     try:
-        raw = read_soak_json(path, REGISTRY_LIMIT)
+        if allow_missing and not path.exists():
+            return _RegistrySnapshot(path, None, BaselineRegistry())
+        encoded = read_soak_bytes(path, REGISTRY_LIMIT)
+        raw = parse_soak_json(encoded)
         if set(raw) != set(BaselineRegistry.model_fields):
             raise BaselineError("Registry fields disagree with schema version 1")
         if type(raw["schema_version"]) is not int or raw["schema_version"] != 1:
             raise BaselineError("Registry schema version must be integer 1")
         _require_depth(raw)
-        return BaselineRegistry.model_validate(raw)
+        return _RegistrySnapshot(path, encoded, BaselineRegistry.model_validate(raw))
     except (OSError, ValueError, RecursionError) as exc:
         raise BaselineError(f"Invalid baseline registry: {str(exc)[:512]}") from exc
+
+
+def read_registry(selected: Path) -> BaselineRegistry:
+    return _snapshot(selected).registry
 
 
 def _require_depth(raw: JsonValue) -> None:
@@ -78,7 +97,7 @@ def _require_depth(raw: JsonValue) -> None:
     pending = [(raw, 0)]
     while pending:
         value, depth = pending.pop()
-        if depth > 16:
+        if depth >= 16 and isinstance(value, (dict, list)):
             raise BaselineError("Registry JSON nesting exceeds its bound")
         match value:
             case dict():
@@ -168,33 +187,38 @@ def _persist(path: Path, registry: BaselineRegistry, before: bytes | None) -> No
     encoded = registry.model_dump_json(indent=2).encode() + b"\n"
     if len(encoded) > REGISTRY_LIMIT:
         raise BaselineError("Baseline registry exceeds its byte bound")
-    with tempfile.NamedTemporaryFile(
-        dir=path.parent, prefix=path.name + ".", delete=False
-    ) as stream:
-        temporary = Path(stream.name)
+    stream = tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", delete=False)
+    temporary = Path(stream.name)
+    try:
         stream.write(encoded)
         stream.flush()
         os.fsync(stream.fileno())
-    try:
+        stream.close()
+        _unlinked(path)
         observed = read_soak_bytes(path, REGISTRY_LIMIT) if path.exists() else None
         if observed != before:
             raise BaselineError("Registry changed outside its writer lock; refusing a lost update")
         os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    except BaseException:
+        with suppress(OSError):
+            stream.close()
+        with suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
 
 
 def update_registry(
-    selected: Path, event: BaselineEvent, entry: BaselineEntry | None = None
+    snapshot: _RegistrySnapshot, event: BaselineEvent, entry: BaselineEntry | None = None
 ) -> BaselineRegistry:
-    """Apply an explicitly reasoned mutation under a lock with revision protection."""
-    path = registry_path(selected)
+    """Never rebase a user's decision onto different bytes with the same revision."""
+    path, registry = snapshot.path, snapshot.registry
+    _unlinked(path)
     if not path.parent.is_dir():
         raise BaselineError("Select an existing registry parent directory")
     with _locked(path):
+        _unlinked(path)
         before = read_soak_bytes(path, REGISTRY_LIMIT) if path.exists() else None
-        registry = read_registry(path) if before is not None else BaselineRegistry()
-        if event.revision != registry.revision + 1:
+        if before != snapshot.encoded or event.revision != registry.revision + 1:
             raise BaselineError(
                 "Registry revision changed; reload and retry the explicit operation"
             )
@@ -214,8 +238,8 @@ def update_registry(
 def register_baseline(selected: Path, name: str, directory: Path) -> BaselineRegistry:
     """Register a unique name without copying, changing or replacing evidence."""
     entry, _ = _capture(directory, name)
-    path = registry_path(selected)
-    registry = read_registry(path) if path.exists() else BaselineRegistry()
+    snapshot = _snapshot(selected, allow_missing=True)
+    registry = snapshot.registry
     pins = [pin.name for pin in registry.pins]
     event = BaselineEvent(
         revision=registry.revision + 1,
@@ -226,12 +250,13 @@ def register_baseline(selected: Path, name: str, directory: Path) -> BaselineReg
         at_utc=entry.registered_utc,
         reason="Explicit saved soak registration",
     )
-    return update_registry(path, event, entry)
+    return update_registry(snapshot, event, entry)
 
 
 def set_baseline_pin(selected: Path, name: str, change: tuple[bool, str]) -> BaselineRegistry:
     """Pin or unpin one immutable name, retaining the supplied reason and prior pins."""
-    registry = read_registry(selected)
+    snapshot = _snapshot(selected)
+    registry = snapshot.registry
     entry = next((entry for entry in registry.entries if entry.name == name), None)
     if entry is None:
         raise BaselineError(f"Unknown baseline: {name}")
@@ -255,7 +280,7 @@ def set_baseline_pin(selected: Path, name: str, change: tuple[bool, str]) -> Bas
         at_utc=datetime.now(timezone.utc).isoformat(),
         reason=reason,
     )
-    return update_registry(selected, event)
+    return update_registry(snapshot, event)
 
 
 def select_baseline(selected: Path, candidate: Path, name: str | None = None) -> BaselineEntry:
