@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -243,7 +244,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
             {
                 try
                 {
-                    return JObject.Parse(token.Value<string>());
+                    return TransportJson.ParseObject(token.Value<string>());
                 }
                 catch (Newtonsoft.Json.JsonException ex)
                 {

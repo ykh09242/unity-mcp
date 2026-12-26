@@ -374,11 +374,11 @@ namespace MCPForUnityTests.Editor.Tools
             // The rig is also a persistent scene target, distinct from the camera's position.
             _cameraGo.transform.localPosition = new Vector3(-5, -2, -8);
             var request = PrefabRequest(
-                new JObject
+                setting switch
                 {
-                    ["fieldOfView"] = 37,
-                    ["priority"] = 17,
-                    ["lookAt"] = _rig.GetInstanceIDCompat(),
+                    "lens" => new JObject { ["fieldOfView"] = 37 },
+                    "priority" => new JObject { ["priority"] = 17 },
+                    _ => new JObject { ["lookAt"] = _rig.GetInstanceIDCompat() },
                 }
             );
             Undo.IncrementCurrentGroup();
@@ -577,7 +577,6 @@ namespace MCPForUnityTests.Editor.Tools
                 ["orthographicSize"] = 9,
             };
             properties[property] = JToken.Parse(invalidJson);
-            LogAssert.Expect(LogType.Error, new Regex("\\[ManageCamera\\].*" + property, RegexOptions.Singleline));
 
             var response = SetBasicLens(properties);
 
@@ -611,6 +610,28 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(size, _camera.orthographicSize);
         }
 
+        [TestCase("set_lens", "{fieldOfView:42,dutch:8}", "dutch")]
+        [TestCase("set_priority", "{prioritee:50}", "prioritee")]
+        [TestCase("set_priority", "{priority:null}", "priority")]
+        [TestCase("set_priority", "{}", "priority")]
+        public void UnknownOrMissingCameraSettingPreservesCamera(string action, string json, string key)
+        {
+            string before = EditorJsonUtility.ToJson(_camera);
+            int dirty = EditorUtility.GetDirtyCount(_camera);
+            var request = new JObject
+            {
+                ["action"] = action,
+                ["target"] = _cameraGo.GetInstanceIDCompat(),
+                ["searchMethod"] = "by_id",
+                ["properties"] = JObject.Parse(json),
+            };
+            var response = JObject.FromObject(ManageCamera.HandleCommand(request));
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            StringAssert.Contains(key, response.Value<string>("error"));
+            Assert.AreEqual(before, EditorJsonUtility.ToJson(_camera));
+            Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(_camera));
+        }
+
         [Test]
         public void BasicLensValidNumbersAndZeroAreApplied()
         {
@@ -639,7 +660,6 @@ namespace MCPForUnityTests.Editor.Tools
         public void InvalidPropertiesDoNotCreateDefaultCamera(string properties)
         {
             var before = UnityEngine.Resources.FindObjectsOfTypeAll<GameObject>();
-            LogAssert.Expect(LogType.Error, new Regex("\\[ManageCamera\\].*properties", RegexOptions.Singleline));
             GameObject[] created = null;
             try
             {

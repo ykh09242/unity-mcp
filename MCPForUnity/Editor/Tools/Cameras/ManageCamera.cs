@@ -213,6 +213,10 @@ namespace MCPForUnity.Editor.Tools.Cameras
             {
                 return new ErrorResponse(ex.Message);
             }
+            catch (ArgumentException ex)
+            {
+                return new ErrorResponse(ex.Message);
+            }
             catch (Exception ex)
             {
                 McpLog.Error($"[ManageCamera] Action '{action}' failed: {ex}");

@@ -178,6 +178,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
                 return new ErrorResponse("No CinemachineBrain found. Use 'ensure_brain' first.");
 
             var props = CameraHelpers.ExtractProperties(@params) ?? new JObject();
+            ToolParams.CheckKeys(props, "set_blend", "brain", "camera", "style", "duration");
             var error = WriteBlend(brain, ParamCoercion.CoerceString(props["style"], null), ParamCoercion.CoerceFloat(props["duration"], -1f));
             if (error != null)
                 return error;

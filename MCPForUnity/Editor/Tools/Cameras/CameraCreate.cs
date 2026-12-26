@@ -44,6 +44,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
         internal static object CreateBasicCamera(JObject @params)
         {
             var props = CameraHelpers.ExtractProperties(@params) ?? new JObject();
+            ToolParams.CheckKeys(props, "create_camera", "name", "fieldOfView", "nearClipPlane", "farClipPlane", "follow", "lookAt", "look_at");
             string name = ParamCoercion.CoerceString(props["name"], null) ?? "Camera";
             float fov = ParamCoercion.CoerceFloat(props["fieldOfView"], 60f);
             float near = ParamCoercion.CoerceFloat(props["nearClipPlane"], 0.3f);
@@ -96,6 +97,19 @@ namespace MCPForUnity.Editor.Tools.Cameras
         internal static object CreateCinemachineCamera(JObject @params)
         {
             var props = CameraHelpers.ExtractProperties(@params) ?? new JObject();
+            ToolParams.CheckKeys(
+                props,
+                "create_camera",
+                "name",
+                "preset",
+                "priority",
+                "fieldOfView",
+                "nearClipPlane",
+                "farClipPlane",
+                "follow",
+                "lookAt",
+                "look_at"
+            );
             string name = ParamCoercion.CoerceString(props["name"], null) ?? "CM Camera";
             string preset = ParamCoercion.CoerceString(props["preset"], null) ?? "follow";
             int priority = ParamCoercion.CoerceInt(props["priority"], 10);
@@ -197,6 +211,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
         {
             var props = CameraHelpers.ExtractProperties(@params) ?? new JObject();
 
+            ToolParams.CheckKeys(props, "ensure_brain", "camera", "defaultBlendStyle", "default_blend_style", "defaultBlendDuration", "default_blend_duration");
             string cameraRef = ParamCoercion.CoerceString(props["camera"], null);
             UnityEngine.Camera cam;
             if (cameraRef == null)

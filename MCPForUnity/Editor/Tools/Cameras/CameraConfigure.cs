@@ -24,6 +24,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
                 return new ErrorResponse($"No Camera component on '{go.name}'.");
 
             var props = CameraHelpers.ExtractProperties(@params) ?? new JObject();
+            ToolParams.CheckKeys(props, "set_target", "lookAt", "look_at", "follow");
             var lookAtToken = props["lookAt"] ?? props["look_at"] ?? props["follow"];
             if (lookAtToken == null)
                 return new ErrorResponse("'follow' or 'lookAt' property is required.");
@@ -58,6 +59,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
                 return new ErrorResponse($"No Camera component on '{go.name}'.");
 
             var props = CameraHelpers.ExtractProperties(@params) ?? new JObject();
+            ToolParams.CheckKeys(props, "set_lens", "fieldOfView", "nearClipPlane", "farClipPlane", "orthographicSize");
             float fieldOfView = ParamCoercion.CoerceFloat(props["fieldOfView"], cam.fieldOfView);
             float nearClipPlane = ParamCoercion.CoerceFloat(props["nearClipPlane"], cam.nearClipPlane);
             float farClipPlane = ParamCoercion.CoerceFloat(props["farClipPlane"], cam.farClipPlane);
@@ -94,7 +96,8 @@ namespace MCPForUnity.Editor.Tools.Cameras
                 return new ErrorResponse($"No Camera component on '{go.name}'.");
 
             var props = CameraHelpers.ExtractProperties(@params) ?? new JObject();
-            float depth = ParamCoercion.CoerceFloat(props["priority"], cam.depth);
+            ToolParams.CheckKeys(props, "set_priority", "priority");
+            float depth = ToolParams.RequireValue(props, "priority").ReadScalar<float>();
 
             Undo.RecordObject(cam, "Set Camera Depth");
             cam.depth = depth;
@@ -127,6 +130,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
             var props = CameraHelpers.ExtractProperties(@params) ?? new JObject();
 
             var targets = new List<KeyValuePair<string, JToken>>();
+            ToolParams.CheckKeys(props, "set_target", "follow", "lookAt", "look_at");
             if (props.ContainsKey("follow"))
                 targets.Add(new KeyValuePair<string, JToken>("Follow", props["follow"]));
             if (props.ContainsKey("lookAt") || props.ContainsKey("look_at"))
@@ -178,6 +182,7 @@ namespace MCPForUnity.Editor.Tools.Cameras
                 return new ErrorResponse("Target CinemachineCamera not found.");
 
             var props = CameraHelpers.ExtractProperties(@params) ?? new JObject();
+            ToolParams.CheckKeys(props, "set_lens", "fieldOfView", "nearClipPlane", "farClipPlane", "orthographicSize", "dutch");
             Undo.RecordObject(cmCamera, "Set Cinemachine Lens");
 
             // Lens is a struct field — use SerializedProperty for reliable setting
@@ -231,7 +236,8 @@ namespace MCPForUnity.Editor.Tools.Cameras
                 return new ErrorResponse("Target CinemachineCamera not found.");
 
             var props = CameraHelpers.ExtractProperties(@params) ?? new JObject();
-            int priority = ParamCoercion.CoerceInt(props["priority"], 10);
+            ToolParams.CheckKeys(props, "set_priority", "priority");
+            int priority = ToolParams.RequireValue(props, "priority").ReadScalar<int>();
 
             var error = SetPriority(cmCamera, priority);
             if (error != null)
