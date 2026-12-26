@@ -16,7 +16,7 @@ namespace MCPForUnityTests.EditMode.Tools.Input
         private static object Raw(PlayerInput player, string name)
         {
             FieldInfo field = typeof(PlayerInput).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
-            Assert.IsNotNull(field, "The selected Input System 1.20.1 fixture requires its actual lifecycle evidence field: " + name);
+            Assert.IsNotNull(field, $"Input System {InputSystem.version} is missing the lifecycle evidence field {name}.");
             return field.GetValue(player);
         }
 

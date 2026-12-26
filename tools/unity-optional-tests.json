@@ -87,6 +87,8 @@
       "requiredTests": [
         "MCPForUnityTests.EditMode.Tools.Input.InputSystemSimulationTests.KeyRemainsPressedForRequestedUpdatesThenReleases",
         "MCPForUnityTests.EditMode.Tools.Input.InputSystemSimulationTests.QueuedVirtualKeyTriggersRealInputActionAndCancellation",
+        "MCPForUnityTests.EditMode.Tools.Input.InputSystemSimulationTests.SimulatedHoldTriggersOnTheNextDynamicUpdate",
+        "MCPForUnityTests.EditMode.Tools.Input.InputSystemSimulationTests.BeforeRenderDoesNotConsumeSimulatedHold",
         "MCPForUnityTests.EditMode.Tools.Input.InputSystemSimulationTests.ChordReleasePreservesTheOtherHeldKey",
         "MCPForUnityTests.EditMode.Tools.Input.InputSystemSimulationTests.MouseMovePreservesHeldButtonsUntilTheirOwnRelease",
         "MCPForUnityTests.EditMode.Tools.Input.InputSystemSimulationTests.TwoTouchesHaveIndependentIdsAndAutomaticEndings",

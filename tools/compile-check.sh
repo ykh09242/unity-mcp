@@ -433,7 +433,7 @@ compile() {
     case "$name" in Unity.InputSystem|Unity.InputSystem.TestFramework)
       echo "-unsafe+"
       printf '%s\n' -define:ENABLE_INPUT_SYSTEM -define:UNITY_TESTS_FRAMEWORK -define:UNITY_INPUT_SYSTEM_ENABLE_UI
-      # VersionDefines of the verified 1.20.1 profile on Unity 6000.0.
+      # VersionDefines of the verified 1.20.2 profile on Unity 6000.0.
       printf '%s\n' -define:UNITY_INPUT_SYSTEM_PLATFORM_SCROLL_DELTA -define:UNITY_INPUT_SYSTEM_INPUT_MODULE_SCROLL_DELTA -define:UNITY_INPUT_SYSTEM_SENDPOINTERHOVERTOPARENT
       ;;
     esac

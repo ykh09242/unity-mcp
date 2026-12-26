@@ -1,6 +1,7 @@
 #if MCP_INPUT_SYSTEM && ENABLE_INPUT_SYSTEM
 using System;
 using System.Linq;
+using System.Reflection;
 using MCPForUnity.Editor.Tools.Input;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -69,6 +70,44 @@ namespace MCPForUnityTests.EditMode.Tools.Input
                 Assert.That(performed, Is.EqualTo(1));
                 Assert.That(canceled, Is.EqualTo(1));
             }
+        }
+
+        [Test]
+        public void SimulatedHoldTriggersOnTheNextDynamicUpdate() => VerifySimulatedHold(false);
+
+        [Test]
+        public void BeforeRenderDoesNotConsumeSimulatedHold()
+        {
+            if (InputApi.version < new Version(1, 20, 2))
+                Assert.Ignore("UUM-147719 was fixed in Input System 1.20.2.");
+            VerifySimulatedHold(true);
+        }
+
+        private void VerifySimulatedHold(bool beforeRender)
+        {
+            InputApi.RegisterLayout(@"{""name"":""RenderPad"",""extend"":""Gamepad"",""beforeRender"":""Update""}");
+            InputApi.AddDevice("RenderPad");
+            using var action = new InputAction(binding: "<Keyboard>/space", interactions: "hold(duration=0.5)");
+            action.Enable();
+            currentTime = 1;
+            Apply("{\"action\":\"key\",\"key\":\"Space\",\"frames\":2}");
+            InputApi.Update();
+            Assert.That(action.phase, Is.EqualTo(InputActionPhase.Started));
+
+            currentTime = 2;
+            if (beforeRender)
+            {
+                // The public Update() only drives the configured game update.
+                var update = typeof(InputApi).GetMethod("Update", BindingFlags.Static | BindingFlags.NonPublic, null, new[] { typeof(InputUpdateType) }, null);
+                Assert.That(update, Is.Not.Null);
+                update.Invoke(null, new object[] { InputUpdateType.BeforeRender });
+            }
+
+            InputApi.Update();
+            Assert.That(action.triggered, Is.True);
+            Assert.That(Keyboard.current.spaceKey.isPressed, Is.True);
+            InputApi.Update();
+            Assert.That(Keyboard.current.spaceKey.isPressed, Is.False);
         }
 
         [Test]

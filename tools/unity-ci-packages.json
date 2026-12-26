@@ -77,7 +77,7 @@
       "packages": {
         "com.unity.cinemachine": {"source": "registry", "version": "3.1.8"},
         "com.unity.probuilder": {"source": "registry", "version": "6.1.4"},
-        "com.unity.inputsystem": {"source": "registry", "version": "1.20.1"},
+        "com.unity.inputsystem": {"source": "registry", "version": "1.20.2"},
         "com.unity.splines": {"source": "registry", "version": "2.9.2"},
         "com.unity.settings-manager": {"source": "registry", "version": "2.1.2"},
         "com.unity.render-pipelines.core": {"source": "editor"},
