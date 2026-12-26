@@ -94,11 +94,17 @@ link a renamed file. Ambiguous moves, configuration/provider changes, missing
 baselines, stale inputs and partial results cannot prove resolution. A baseline
 captured now says that earlier edit history is unknown.
 
-Impact joins captured field/method declarations with the existing checked reference
-graph and bounded serialized text observations. It can identify referring assets,
-field removal/type change, `FormerlySerializedAs` evidence and supported persistent
-UnityEvent target/method references. An asset dependency alone is not a member
-reference. Binary assets, ambiguous/external file IDs, custom serialization,
+Impact joins captured declarations with the checked reference graph and bounded
+serialized text observations. It compares field types and fixed buffer lengths,
+base classes and explicit `[Serializable]` attributes. Serialized auto-properties
+use their stored field names, such as `<Health>k__BackingField`. Persistent
+UnityEvent calls can also refer to setters such as `set_Health`.
+
+Removing a `FormerlySerializedAs` name can affect assets that still contain the
+old key. Impact reports retired aliases even when the current name stays the
+same and looks for those keys alongside any renamed field. These observations
+identify potential migration work. Only a matching member in the serialized
+asset confirms a member reference. Binary assets, ambiguous/external file IDs, custom serialization,
 reflection and nested prefab override details remain explicit limitations.
 Pages bind to source and graph revision; changed revisions invalidate cursors.
 No scene/prefab is opened, saved or migrated by impact inspection.

@@ -47,14 +47,22 @@ def declaration_changes(before, after):
             same = [row for row in candidates if row["name"] == old["name"]]
             reason = None
             replacement = None
+            retired = []
             if old["kind"] == "field":
+                successor = None
                 if same:
                     if len(same) != 1:
                         return unavailable
                     if not same[0].get("serialized"):
                         reason = "field_no_longer_serialized"
-                    elif same[0]["type"] != old["type"]:
-                        reason = "serialized_type_changed"
+                    else:
+                        successor = same[0]
+                        if successor["type"] != old["type"]:
+                            reason = "serialized_type_changed"
+                        elif successor.get("serializable_attribute") != old.get(
+                            "serializable_attribute"
+                        ):
+                            reason = "field_type_serializability_changed"
                 else:
                     aliases = [
                         row
@@ -67,7 +75,23 @@ def declaration_changes(before, after):
                         else "field_removed_or_renamed"
                     )
                     if reason == "field_renamed_with_alias":
-                        replacement = aliases[0]["name"]
+                        successor = aliases[0]
+                        replacement = successor["name"]
+                retained = (
+                    {successor["name"], *successor.get("former_names", [])} if successor else set()
+                )
+                retired = sorted(set(old.get("former_names", [])) - retained - {old["name"]})
+                if retired and not reason:
+                    reason = "field_alias_removed"
+            elif old["kind"] == "type":
+                if len(same) > 1:
+                    return unavailable
+                if not same:
+                    reason = "type_removed_or_renamed"
+                elif same[0]["type"] != old["type"]:
+                    reason = "base_type_changed"
+                elif same[0].get("serializable_attribute") != old.get("serializable_attribute"):
+                    reason = "serializable_attribute_changed"
             elif not any(row["signature"] == old["signature"] for row in same):
                 reason = "method_signature_changed" if same else "method_removed_or_renamed"
             if reason:
@@ -79,6 +103,8 @@ def declaration_changes(before, after):
                 change = {**old, "path": path, "change": reason}
                 if replacement:
                     change["replacement_name"] = replacement
+                if retired:
+                    change["retired_aliases"] = retired
                 changes.append(change)
         return {"complete": True, "changes": changes, "reason": None}
     except (KeyError, TypeError, ValueError):
@@ -230,6 +256,23 @@ async def inspect_script_impact(ctx, current, baseline, *, options, owner, secre
         assets = sorted({edge["source_path"] for edge in edges if usable(edge)})
         if not all(map(usable, edges)):
             gaps.append("reference_source_unavailable")
+        members = {}
+        for change in changes:
+            kind = change["kind"]
+            if kind not in {"field", "method"}:
+                continue
+            names = [] if change["change"] == "field_alias_removed" else [change["name"]]
+            if kind == "field":
+                names.extend(
+                    change.get("former_names", [])
+                    if expected_missing
+                    else change.get("retired_aliases", [])
+                )
+            for name in names:
+                key = (kind, change["container"], name)
+                members[key] = {"name": name, "kind": kind, "container": change["container"]}
+        if len(members) > 128:
+            gaps.append("member_limit")
         observation = await native(
             {
                 "action": "impact",
@@ -238,11 +281,7 @@ async def inspect_script_impact(ctx, current, baseline, *, options, owner, secre
                 "source_hash": file["bytes_sha256"],
                 **({"expected_missing": True} if expected_missing else {}),
                 "assets": assets,
-                "members": [
-                    {"name": row["name"], "kind": row["kind"], "container": row["container"]}
-                    for row in changes
-                    if row["kind"] in {"field", "method"}
-                ],
+                "members": list(members.values())[:128],
             }
         )
         data = observation.get("data")

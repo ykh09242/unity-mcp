@@ -77,6 +77,60 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void OversizedInputPreservesAdjacentBackingFieldAndSetterEvidence(bool metadata)
+        {
+            string stem = "MCPBoundedImpact_" + Guid.NewGuid().ToString("N");
+            string large = stem + ".asset",
+                small = stem + ".prefab";
+            string script = Path.Combine(Application.dataPath, stem + ".cs");
+            string largeDisk = Path.Combine(Application.dataPath, large),
+                smallDisk = Path.Combine(Application.dataPath, small);
+            try
+            {
+                File.WriteAllText(largeDisk, Text);
+                File.WriteAllBytes(metadata ? largeDisk + ".meta" : largeDisk, new byte[(metadata ? 65536 : 2 * 1024 * 1024) + 1]);
+                File.WriteAllText(smallDisk, Text.Replace("count:", "<Health>k__BackingField:").Replace("Click", "set_Health"));
+                var members = Members;
+                members[0]["name"] = "<Health>k__BackingField";
+                members[1]["name"] = "set_Health";
+                foreach (var member in members)
+                    member["container"] = "global::" + stem;
+                var request = new JObject
+                {
+                    ["action"] = "impact",
+                    ["script_path"] = "Assets/" + stem + ".cs",
+                    ["script_guid"] = GuidValue,
+                    ["expected_missing"] = true,
+                    ["assets"] = new JArray("Assets/" + large, "Assets/" + small),
+                    ["members"] = members,
+                };
+                var response = JObject.FromObject(ManageScriptQuality.HandleCommand(request));
+                Assert.IsTrue((bool)response["success"], response.ToString());
+                var rows = response["data"]["assets"];
+                Assert.AreEqual("analysis_file_bytes_limit", (string)rows[0]["coverage_gaps"][0]);
+                Assert.AreEqual(2, rows[1]["members"].Count());
+                Assert.IsTrue(rows[1]["members"].All(row => (string)row["certainty"] == "confirmed_reference"));
+                members[0]["kind"] = "method";
+                Assert.IsFalse((bool)JObject.FromObject(ManageScriptQuality.HandleCommand(request))["success"]);
+                members[0]["kind"] = "field";
+                request["expected_missing"] = false;
+                File.WriteAllBytes(script, new byte[2 * 1024 * 1024 + 1]);
+                var refused = JObject.FromObject(ManageScriptQuality.HandleCommand(request));
+                Assert.IsFalse((bool)refused["success"]);
+                Assert.AreEqual("analysis_file_bytes_limit", (string)refused["data"]["reason"]);
+            }
+            finally
+            {
+                foreach (string path in new[] { largeDisk, smallDisk, script })
+                {
+                    File.Delete(path);
+                    File.Delete(path + ".meta");
+                }
+            }
+        }
+
         [TestCase(1)]
         [TestCase(5)]
         [TestCase(20)]

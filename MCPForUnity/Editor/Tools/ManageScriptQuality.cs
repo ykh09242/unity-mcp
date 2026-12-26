@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -75,9 +76,13 @@ namespace MCPForUnity.Editor.Tools
                 }
                 return new SuccessResponse("Observed script diagnostic job.", result);
             }
-            catch (Exception error) when (error is ArgumentException || error is InvalidOperationException)
+            catch (Exception error) when (error is ArgumentException || error is InvalidOperationException || error is InvalidDataException)
             {
                 return new ErrorResponse("script_quality_unavailable", new { reason = error.Message });
+            }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            {
+                return new ErrorResponse("script_quality_unavailable", new { reason = "analysis_file_unavailable" });
             }
         }
 

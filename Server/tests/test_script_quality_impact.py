@@ -47,6 +47,55 @@ def test_field_rename_with_migration_is_reported_without_claiming_safe_conversio
     )
 
 
+@pytest.mark.parametrize(
+    "kind,old,new,reason",
+    [
+        ("field", {"type": "int*[4]"}, {"type": "int*[8]"}, "serialized_type_changed"),
+        (
+            "field",
+            {"serializable_attribute": True},
+            {"serializable_attribute": False},
+            "field_type_serializability_changed",
+        ),
+        (
+            "type",
+            {"serializable_attribute": True},
+            {"serializable_attribute": False},
+            "serializable_attribute_changed",
+        ),
+        ("type", {"type": "A"}, {"type": "B"}, "base_type_changed"),
+    ],
+)
+def test_layout_changes_use_declared_facts(kind, old, new, reason):
+    before = result(kind=kind)
+    before["declarations"][0].update(old)
+    assert declaration_changes(before, before)["changes"] == []
+    after = deepcopy(before)
+    after["declarations"][0].update(new)
+    assert declaration_changes(before, after)["changes"][0]["change"] == reason
+
+
+@pytest.mark.parametrize(
+    "current,reason",
+    [
+        (result("<HitPoints>k__BackingField"), "field_removed_or_renamed"),
+        (
+            result("<HitPoints>k__BackingField", former=["<Health>k__BackingField"]),
+            "field_renamed_with_alias",
+        ),
+        (result("<Health>k__BackingField", type_name="string"), "serialized_type_changed"),
+    ],
+)
+def test_backing_field_changes_compare_the_stored_name(current, reason):
+    before = result("<Health>k__BackingField")
+    assert declaration_changes(before, current)["changes"][0]["change"] == reason
+    deleted = result()
+    deleted["declarations"] = []
+    assert (
+        declaration_changes(before, deleted)["changes"][0]["change"] == "field_removed_or_renamed"
+    )
+
+
 def test_method_rename_and_signature_changes_are_not_assumed_to_migrate_events():
     assert (
         declaration_changes(result("Click", "method"), result("Other", "method"))["changes"][0][
@@ -103,6 +152,43 @@ def graph_page(revision=4, cursor=None):
             },
         },
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "current,reason,names",
+    [
+        (result("total"), "field_alias_removed", ["count"]),
+        (result("sum", former=["total"]), "field_renamed_with_alias", ["total", "count"]),
+        (result("total", former=["count", "older"]), None, []),
+    ],
+)
+async def test_only_retired_aliases_request_old_yaml_evidence(current, reason, names):
+    before = result("total", former=["count"])
+    graph = SimpleNamespace(execute=AsyncMock(return_value=graph_page()))
+    native = AsyncMock(
+        return_value={
+            "success": True,
+            "data": {"assets": [{"path": "Assets/C.prefab", "members": []}]},
+        }
+    )
+    page = await inspect_script_impact(
+        None,
+        current,
+        before,
+        options={"analysis_id": "e" * 32},
+        owner=("u", "p"),
+        secret=b"test",
+        graph=graph,
+        native=native,
+    )
+    assert page["comparison_complete"]
+    if reason:
+        assert page["changes"][0]["change"] == reason
+        assert page["changes"][0]["retired_aliases"] == ["count"]
+    else:
+        assert page["changes"] == []
+    assert [row["name"] for row in native.call_args.args[0]["members"]] == names
 
 
 @pytest.mark.asyncio

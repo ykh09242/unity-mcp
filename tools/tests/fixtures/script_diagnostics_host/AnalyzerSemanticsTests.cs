@@ -21,6 +21,7 @@ public class AnalyzerSemanticsTests
             }
             public class MonoBehaviour : Object { }
             [System.AttributeUsage(System.AttributeTargets.Field)] public class SerializeField : System.Attribute { }
+            [System.AttributeUsage(System.AttributeTargets.Field)] public class SerializeReference : System.Attribute { }
         }
         """;
 
@@ -77,6 +78,52 @@ public class AnalyzerSemanticsTests
         Assert.That(result.Declarations.Any(d => d.Kind == "field" && d.Name == "transient" && d.Serialized), Is.False);
         Assert.That(result.Declarations.Any(d => d.Kind == "field" && d.Name == "shared" && d.Serialized), Is.False);
         Assert.That(result.Declarations.Single(d => d.Name == "Click").Signature, Does.Contain("int"));
+    }
+
+    [Test]
+    public async Task DeclarationRowsKeepStoredPropertyNamesSettersAndLayoutFacts()
+    {
+        var request = Request(
+            """
+            namespace UnityEngine.Serialization {
+                public class FormerlySerializedAsAttribute : System.Attribute {
+                    public FormerlySerializedAsAttribute(string name) {} }
+            }
+            [System.Serializable] public class Stats { }
+            public unsafe struct Data { public fixed int samples[4]; }
+            public partial class C : UnityEngine.MonoBehaviour {
+                [field: UnityEngine.SerializeField, UnityEngine.Serialization.FormerlySerializedAs("<Health>k__BackingField")]
+                public int HitPoints { get; private set; }
+                [field: UnityEngine.SerializeReference] public Stats Details { get; set; }
+                public int Transient { get; set; }
+            }
+            public partial class C { public int Count; }
+            """
+        );
+        var assembly = request.Assemblies.Single();
+        request = request with
+        {
+            Assemblies =
+            [
+                assembly with
+                {
+                    AllowUnsafe = true,
+                    Sources = [.. assembly.Sources, new SourceInput("Assets/Other.cs", "public partial class C { public int Unselected; }")],
+                },
+            ],
+        };
+        var result = await AnalyzerRunner.AnalyzeWithAsync(request, [], default);
+        Assert.That(result.DeclarationsComplete, Is.True, string.Join(",", result.DeclarationCoverageGaps.Concat(result.CoverageGaps)));
+        var field = result.Declarations.Single(row => row.Name == "<HitPoints>k__BackingField");
+        Assert.That(field.PropertyName, Is.EqualTo("HitPoints"));
+        Assert.That(field.Serialized, Is.True);
+        Assert.That(field.FormerNames, Is.EqualTo(new[] { "<Health>k__BackingField" }));
+        Assert.That(result.Declarations.Single(row => row.Name == "<Details>k__BackingField").SerializableAttribute, Is.True);
+        Assert.That(result.Declarations.Single(row => row.Name == "set_HitPoints").Signature, Is.EqualTo("set_HitPoints(int)"));
+        Assert.That(result.Declarations.Single(row => row.Name == "samples").Type, Does.EndWith("[4]"));
+        Assert.That(result.Declarations.Single(row => row.Kind == "type" && row.Name == "C").Type, Is.EqualTo("UnityEngine.MonoBehaviour"));
+        Assert.That(result.Declarations.Count(row => row.Name == "Count"), Is.EqualTo(1));
+        Assert.That(result.Declarations.Any(row => row.Name is "<Transient>k__BackingField" or "Unselected"), Is.False);
     }
 
     [TestCase(true, "string")]

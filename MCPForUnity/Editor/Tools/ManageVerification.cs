@@ -10,7 +10,9 @@ namespace MCPForUnity.Editor.Tools
     [McpForUnityTool("manage_verification", AutoRegister = false, Group = "testing")]
     public static class ManageVerification
     {
-        public static object HandleCommand(JObject parameters)
+        public static object HandleCommand(JObject parameters) => Handle(parameters, ScriptAnalysisHost.ProjectRoot);
+
+        internal static object Handle(JObject parameters, string projectRoot)
         {
             try
             {
@@ -28,20 +30,26 @@ namespace MCPForUnity.Editor.Tools
                 if (action == "observe_assembly" || action == "observe_texture")
                     return new SuccessResponse("Observed selected configuration inputs.", VerificationConfiguration.Observe(parameters));
                 if (action == "profiles")
-                    return new SuccessResponse("Observed project verification profiles.", VerificationProfileStore.Read(ScriptAnalysisHost.ProjectRoot));
+                    return new SuccessResponse("Observed project verification profiles.", VerificationProfileStore.Read(projectRoot));
                 if (parameters["profile_id"]?.Type != JTokenType.String || parameters["expected_hash"]?.Type != JTokenType.String)
                     throw new ArgumentException("profile_write_requires_identity_and_hash");
                 return new SuccessResponse(
                     "Updated project verification profile.",
                     VerificationProfileStore.Write(
-                        ScriptAnalysisHost.ProjectRoot,
+                        projectRoot,
                         (string)parameters["profile_id"],
                         parameters["profile"] as JObject,
                         (string)parameters["expected_hash"]
                     )
                 );
             }
-            catch (Exception error) when (error is ArgumentException || error is InvalidOperationException || error is IOException)
+            catch (Exception error)
+                when (error is ArgumentException
+                    || error is InvalidOperationException
+                    || error is IOException
+                    || error is InvalidDataException
+                    || error is UnauthorizedAccessException
+                )
             {
                 return new ErrorResponse("verification_profile_unavailable", new { reason = error.Message });
             }

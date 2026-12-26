@@ -87,7 +87,12 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                     || item.Properties().Any(p => !new[] { "name", "kind", "container" }.Contains(p.Name))
                     || item["name"]?.Type != JTokenType.String
                     || ((string)item["name"]).Length > 256
-                    || !Match((string)item["name"], @"^[\p{L}_][\p{L}\p{N}_]*$").Success
+                    || !Match(
+                        (string)item["name"],
+                        (string)item["kind"] == "field"
+                            ? @"^(?:[\p{L}_][\p{L}\p{N}_]*|<[\p{L}_][\p{L}\p{N}_]*>k__BackingField)\z"
+                            : @"^[\p{L}_][\p{L}\p{N}_]*\z"
+                    ).Success
                     || !new[] { "field", "method" }.Contains((string)item["kind"])
                     || item["container"]?.Type != JTokenType.String
                     || ((string)item["container"]).Length > 4096
@@ -175,6 +180,8 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                 }
                 catch (Exception error)
                     when (error is IOException
+                        || error is InvalidDataException
+                        || error is UnauthorizedAccessException
                         || error is ArgumentException
                         || error is InvalidOperationException
                         || error is DecoderFallbackException

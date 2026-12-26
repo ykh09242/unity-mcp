@@ -58,6 +58,8 @@ public sealed record DeclarationRow
     public string Signature { get; init; } = "";
     public bool Serialized { get; init; }
     public string[] FormerNames { get; init; } = [];
+    public string? PropertyName { get; init; }
+    public bool SerializableAttribute { get; init; }
 }
 
 public sealed record AnalysisResult

@@ -205,36 +205,71 @@ public static class AnalyzerRunner
         foreach (var tree in compilation.SyntaxTrees.Where(tree => selected.Contains(tree.FilePath)))
         {
             var model = compilation.GetSemanticModel(tree);
-            foreach (var node in tree.GetRoot(cancellation).DescendantNodes())
+            var types = tree.GetRoot(cancellation)
+                .DescendantNodes()
+                .OfType<TypeDeclarationSyntax>()
+                .Select(node => model.GetDeclaredSymbol(node, cancellation))
+                .Distinct(SymbolEqualityComparer.Default)
+                .OfType<INamedTypeSymbol>();
+            IEnumerable<ISymbol> Members(INamedTypeSymbol type)
             {
-                ISymbol? symbol = node is VariableDeclaratorSyntax or MethodDeclarationSyntax ? model.GetDeclaredSymbol(node, cancellation) : null;
-                if (symbol is not IFieldSymbol && symbol is not IMethodSymbol)
-                    continue;
-                if (rows.Count >= 512 || JsonSerializer.SerializeToUtf8Bytes(rows).Length > 192 * 1024)
+                // A partial declaration must not pull in members from unselected files.
+                yield return type;
+                foreach (var member in type.GetMembers())
                 {
-                    gaps.Add("declaration_limit");
-                    return;
+                    cancellation.ThrowIfCancellationRequested();
+                    if (!member.Locations.Any(location => location.SourceTree == tree))
+                        continue;
+                    if (
+                        member
+                        is IFieldSymbol { AssociatedSymbol: null or IPropertySymbol }
+                            or IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.PropertySet }
+                    )
+                        yield return member;
                 }
+            }
+            foreach (var symbol in types.SelectMany(Members))
+            {
                 var attributes = symbol.GetAttributes();
                 bool Has(string name) => attributes.Any(a => a.AttributeClass?.ToDisplayString() == name);
                 var field = symbol as IFieldSymbol;
+                var container = symbol as INamedTypeSymbol;
+                var setter = symbol as IMethodSymbol;
+                var property = field?.AssociatedSymbol as IPropertySymbol;
                 if (field != null && field.Type.TypeKind == TypeKind.Error)
                     gaps.Add("unresolved_field_type");
+                bool serialized =
+                    field != null
+                    && !field.IsStatic
+                    && !field.IsConst
+                    && !field.IsReadOnly
+                    && !Has("System.NonSerializedAttribute")
+                    && (field.DeclaredAccessibility == Accessibility.Public || Has("UnityEngine.SerializeField") || Has("UnityEngine.SerializeReference"));
+                if (property != null && !serialized)
+                    continue;
+                string displayType = field?.Type.ToDisplayString() ?? setter?.ReturnType.ToDisplayString() ?? container?.BaseType?.ToDisplayString() ?? "";
+                if (field is { IsFixedSizeBuffer: true })
+                    displayType += $"[{field.FixedSize}]";
+                if (property != null && field!.Name != $"<{property.Name}>k__BackingField")
+                    gaps.Add("unsupported_property_backing_field");
                 var row = new DeclarationRow
                 {
                     Path = Path.GetRelativePath(root, tree.FilePath).Replace('\\', '/'),
-                    Container = symbol.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                    Kind = field != null ? "field" : "method",
+                    Container = (container ?? symbol.ContainingType).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                    Kind =
+                        field != null ? "field"
+                        : container != null ? "type"
+                        : "method",
                     Name = symbol.Name,
-                    Type = field?.Type.ToDisplayString() ?? ((IMethodSymbol)symbol).ReturnType.ToDisplayString(),
-                    Signature = symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
-                    Serialized =
-                        field != null
-                        && !field.IsStatic
-                        && !field.IsConst
-                        && !field.IsReadOnly
-                        && !Has("System.NonSerializedAttribute")
-                        && (field.DeclaredAccessibility == Accessibility.Public || Has("UnityEngine.SerializeField") || Has("UnityEngine.SerializeReference")),
+                    PropertyName = property?.Name,
+                    Type = displayType,
+                    Signature =
+                        setter?.MethodKind == MethodKind.PropertySet
+                            ? setter.Name + "(" + string.Join(", ", setter.Parameters.Select(p => p.Type.ToDisplayString())) + ")"
+                            : symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
+                    Serialized = serialized,
+                    SerializableAttribute =
+                        (field?.Type ?? container)?.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.SerializableAttribute") == true,
                     FormerNames = attributes
                         .Where(a => a.AttributeClass?.ToDisplayString() == "UnityEngine.Serialization.FormerlySerializedAsAttribute")
                         .SelectMany(a => a.ConstructorArguments)
@@ -244,7 +279,8 @@ public static class AnalyzerRunner
                         .ToArray(),
                 };
                 if (
-                    JsonSerializer.SerializeToUtf8Bytes(row).Length > 8192
+                    rows.Count >= 512
+                    || JsonSerializer.SerializeToUtf8Bytes(row).Length > 8192
                     || JsonSerializer.SerializeToUtf8Bytes(rows).Length + JsonSerializer.SerializeToUtf8Bytes(row).Length > 192 * 1024
                 )
                 {
