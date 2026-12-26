@@ -5,6 +5,7 @@ Each adapter therefore names the key and the names it forwards, and sends nothin
 """
 
 import importlib
+import json
 from pathlib import Path
 import re
 from types import SimpleNamespace
@@ -171,6 +172,40 @@ def texture(monkeypatch):
     return module, captured
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "source",
+    [
+        '[{"typeName":"Light","typeName":"Camera"}]',
+        '{"type_name":"Camera","type_name":"Light"}',
+    ],
+)
+async def test_json_string_component_rejects_duplicate_names(gameobject, source):
+    module, captured = gameobject
+    result = await module.manage_gameobject(
+        SimpleNamespace(), action="create", name="Probe", components_to_add=source
+    )
+    assert not result["success"] and "duplicate" in result["message"].lower()
+    assert not captured
+
+
+@pytest.mark.asyncio
+async def test_json_string_component_properties_reject_repeated_keys_and_keep_distinct_names(
+    gameobject,
+):
+    module, captured = gameobject
+    request = {"action": "modify", "target": "Lamp"}
+    result = await module.manage_gameobject(
+        None, **request, component_properties='{"Light":{"enabled":true,"enabled":1}}'
+    )
+    assert not result["success"] and not captured
+    await module.manage_gameobject(
+        None, **request, component_properties='{"Light":{"typeName":true,"type_name":1}}'
+    )
+    props = captured["params"]["componentProperties"]["Light"]
+    assert props["typeName"] is True and type(props["type_name"]) is int
+
+
 BAD_ADDITIONS = [
     {"typeName": "Rigidbody", "type_name": "BoxCollider"},
     {"type_name": "BoxCollider", "typeName": "Rigidbody"},
@@ -237,6 +272,131 @@ async def test_prefab_child_unknown_field_recognized_on_every_route(batch):
     child["components_to_add"] = child.pop("components_to_ad")
     await runner.batch_execute(context, commands)
     assert sends[-1][1]["commands"] == commands
+
+
+@pytest.mark.parametrize("left,right", [(True, 1), (False, 0), (1, 1.0)])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_raw_component_and_child_aliases_compare_nested_json_types(left, right, reverse):
+    def additions(value):
+        return [{"typeName": "Light", "properties": {"nested": [value]}}]
+
+    def children(value):
+        return [{"name": "Lamp", "componentsToAdd": additions(value)}]
+
+    for tool, canonical, alias, make in (
+        ("gameobject_create", "componentsToAdd", "components_to_add", additions),
+        ("manage_gameobject", "componentsToAdd", "components_to_add", additions),
+        ("manage_prefabs", "componentsToAdd", "components_to_add", additions),
+        ("prefab_contents", "createChild", "create_child", children),
+    ):
+        first, second = (alias, canonical) if reverse else (canonical, alias)
+        conflict = {"name": "Lamp", first: make(left), second: make(right)}
+        with pytest.raises(ValueError, match="Conflicting aliases"):
+            prepare_raw_command(tool, conflict)
+        with pytest.raises(ValueError, match="Conflicting aliases"):
+            prepare_raw_command("batch_execute", {"commands": [{"tool": tool, "params": conflict}]})
+        same = {**conflict, second: make(left)}
+        assert prepare_raw_command(tool, same) == same
+
+
+@pytest.mark.parametrize(
+    "canonical,alias,left,right",
+    [
+        ("sourcePrefabPath", "source_prefab_path", "Assets/A.prefab", "Assets/B.prefab"),
+        ("primitiveType", "primitive_type", "Cube", "Sphere"),
+        ("setActive", "set_active", True, 1),
+    ],
+)
+def test_prefab_child_aliases_check_original_values(canonical, alias, left, right):
+    for first, second in ((canonical, alias), (alias, canonical)):
+        child = {"name": "Lamp", first: left, second: right}
+        params = {"action": "modify_contents", "create_child": child}
+        with pytest.raises(ValueError, match="Conflicting aliases"):
+            prepare_raw_command("prefab_contents", params)
+        child[second] = left
+        assert prepare_raw_command("prefab_contents", params) == params
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.asyncio
+async def test_prefab_child_retains_property_types_before_discarding_an_alias(
+    monkeypatch, batch, reverse
+):
+    module = importlib.import_module("services.tools.manage_prefabs")
+    send = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(module, "send_with_unity_instance", send)
+    monkeypatch.setattr(module, "get_unity_instance_from_context", AsyncMock(return_value="Editor"))
+    monkeypatch.setattr(module, "preflight", AsyncMock(return_value=None))
+    left, right = (1, True) if reverse else (True, 1)
+    child = {
+        "name": "Lamp",
+        "componentsToAdd": [{"typeName": "Light", "properties": {"enabled": left}}],
+        "components_to_add": [{"properties": {"enabled": right}, "typeName": "Light"}],
+    }
+    params = {"action": "modify_contents", "prefab_path": "Assets/A.prefab", "create_child": child}
+    result = await module.manage_prefabs(None, **params)
+    assert not result["success"] and "Conflicting aliases" in result["message"]
+    module.preflight.assert_not_awaited()
+    send.assert_not_awaited()
+    runner, context, sends = batch
+    with pytest.raises(ValueError, match="Conflicting aliases"):
+        await runner.batch_execute(context, [{"tool": "prefab_contents", "params": params}])
+    assert not sends
+    child["components_to_add"][0]["properties"]["enabled"] = left
+    assert (await module.manage_prefabs(None, **params))["success"]
+    sent = send.await_args.args[3]["createChild"]
+    assert "components_to_add" not in sent
+    assert type(sent["componentsToAdd"][0]["properties"]["enabled"]) is type(left)
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "gameobject_create",
+        "gameobject_edit",
+        "manage_gameobject",
+        "manage_prefabs",
+        "prefab_contents",
+    ],
+)
+def test_descriptor_duplicate_keys_are_checked_before_raw_decoders_erase_them(tool):
+    from cli.utils.parsers import CLIInputError, native_json_params, parse_batch_commands
+    from transport.rest_command_input import InputFailure, _decode_envelope
+
+    source = '{"componentsToAdd":[{"typeName":"Light","typeName":"Camera"}]}'
+    if "prefab" in tool:
+        source = '{"createChild":' + source + "}"
+    members = '[{"tool":"' + tool + '","params":' + source + "}]"
+    with pytest.raises(CLIInputError):
+        parse_batch_commands(members)
+    for name, body in (
+        (tool, source),
+        *(
+            (batch, '{"commands":' + members + "}")
+            for batch in ("batch_execute", "batch_validate", "batch_apply_preview")
+        ),
+    ):
+        with pytest.raises(CLIInputError):
+            native_json_params(name, body)
+        envelope = '{"type":"' + name + '","params":' + body + "}"
+        assert _decode_envelope(envelope, False) is InputFailure.INVALID
+        valid = envelope.replace(
+            '"typeName":"Camera"', '"properties":{"typeName":true,"type_name":1}'
+        )
+        assert _decode_envelope(valid, False) == json.loads(valid)
+        assert (
+            native_json_params(name, json.dumps(json.loads(valid)["params"]))
+            == json.loads(valid)["params"]
+        )
+
+
+def test_native_and_python_duplicate_admission_cover_the_same_commands():
+    from services.animator_actions import GUARDED_COMMANDS
+
+    transport = Path(__file__).resolve().parents[2] / "MCPForUnity/Editor/Services/Transport"
+    source = (transport / "TransportJson.cs").read_text(encoding="utf-8")
+    guarded = source.split("GuardedCommands =", 1)[1].split("};", 1)[0]
+    assert set(re.findall(r'"(\w+)"', guarded)) == GUARDED_COMMANDS
 
 
 def test_component_descriptor_and_prefab_child_readers_match_admission():

@@ -206,6 +206,23 @@ internal static class Program
             lease.Dispose();
             Check(budget.ReservedBytes == 0, "Adjusted lease was not fully released");
 #if PREPARED
+            foreach (string tool in new[] { "gameobject_create", "gameobject_edit", "manage_gameobject", "prefab_contents", "manage_prefabs" })
+            {
+                string parameters = "{componentsToAdd:[{typeName:'Light',typeName:'Camera'}]}";
+                if (tool.Contains("prefab"))
+                    parameters = "{createChild:[{name:'Lamp'}," + parameters + "]}";
+                string batch = "{commands:[{tool:'probe'},{params:" + parameters + ",tool:'" + tool + "'}]}";
+                foreach (string name in new[] { tool, "batch_execute", "batch_validate", "batch_apply_preview" })
+                {
+                    string raw = "{type:'" + name + "',params:" + (name == tool ? parameters : batch) + "}";
+                    int priorCalls = TransportCommandDispatcher.Calls;
+                    var refused = JObject.Parse(StdioBridgeHost.Run(Prepare(raw, out _)));
+                    Check(((string)refused["error"])?.Contains("Duplicate") == true, "Repeated descriptor not refused: " + raw);
+                    Check(TransportCommandDispatcher.Calls == priorCalls, "Invalid descriptor reached dispatch.");
+                    StdioBridgeHost.Run(Prepare(raw.Replace("typeName:'Camera'", "properties:{typeName:true,type_name:1}"), out _));
+                    Check(TransportCommandDispatcher.Calls == priorCalls + 1, "Distinct property names were refused.");
+                }
+            }
             int denseBytes = System.Text.Encoding.UTF8.GetByteCount(densePayload);
             var limited = new StdioFrameBudget(denseBytes * 5L + 1024, 1024, 1);
             var denied = limited.AcquireAsync(denseBytes, default).Result;

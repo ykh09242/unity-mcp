@@ -39,6 +39,11 @@ GUARDED_COMMANDS = {
     "script_apply_edits",
     "manage_audio",
     "manage_material",
+    "manage_gameobject",
+    "gameobject_create",
+    "gameobject_edit",
+    "manage_prefabs",
+    "prefab_contents",
 }
 
 

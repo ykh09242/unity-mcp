@@ -11,6 +11,7 @@ from cli.utils.output import format_output, print_error, print_success
 from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.parsers import parse_value_safe, refuse_blank
 from cli.utils.key_values import reject_repeated_key
+from services.animator_actions import unique_input_fields
 
 
 @click.group()
@@ -567,8 +568,8 @@ def modify(
         params["deleteChild"] = list(delete_child)
     if create_child is not None:
         try:
-            parsed = json.loads(create_child)
-        except json.JSONDecodeError as e:
+            parsed = json.loads(create_child, object_pairs_hook=unique_input_fields)
+        except (ValueError, RecursionError) as e:
             raise click.BadParameter(f"Invalid JSON for --create-child: {e}") from e
         if not isinstance(parsed, dict):
             raise click.BadParameter(

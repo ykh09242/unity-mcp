@@ -1,9 +1,11 @@
+import json
 from typing import Annotated, Any, Literal, get_args
 
 from fastmcp import Context
 from mcp.types import ToolAnnotations
 from pydantic import StrictInt
 
+from services.animator_actions import unique_input_fields
 from services.batch_member_checks import gameobject_input_error, normalize_component_entries
 from services.registry.capability_adapter import capability_command
 from services.registry.action_contracts import used_by_actions
@@ -59,17 +61,22 @@ def _normalize_components_to_add(
                 'like ["Item1", {"typeName": "Item2", "properties": {...}}]'
             )
 
-        looks_like_json = val_trimmed.startswith("[") or val_trimmed.startswith("{")
-        parsed = parse_json_payload(value)
+        if val_trimmed.startswith(("[", "{")):
+            try:
+                parsed = json.loads(value, object_pairs_hook=unique_input_fields)
+            except json.JSONDecodeError:
+                return (
+                    None,
+                    "components_to_add has invalid JSON syntax. Expected an array or object.",
+                )
+            except (ValueError, RecursionError):
+                return None, "components_to_add requires valid JSON without duplicate fields."
+        else:
+            parsed = parse_json_payload(value)
         if isinstance(parsed, list):
             return normalize_component_entries(parsed)
         if isinstance(parsed, dict):
             return normalize_component_entries([parsed])
-        if parsed == value and looks_like_json:
-            return None, (
-                f"components_to_add has invalid JSON syntax: '{value}'. Expected a valid JSON "
-                'array like ["item1", "item2"]'
-            )
         if parsed == value:
             # Treat as single-element list
             return [value], None
@@ -114,7 +121,10 @@ def _normalize_component_properties(
                 f'component_properties received invalid value: \'{value}\'. Expected a JSON object like {{"ComponentName": {{"property": value}}}}',
             )
 
-        parsed = parse_json_payload(value)
+        try:
+            parsed = json.loads(value, object_pairs_hook=unique_input_fields)
+        except (ValueError, RecursionError):
+            return None, "component_properties requires a JSON object without duplicate fields."
         if isinstance(parsed, dict):
             return _normalize_component_properties(parsed)
 

@@ -177,6 +177,8 @@ for group, args in (
     ('prefab', ['modify', 'Assets/Fixture.prefab', '--set-property', 'bad']),
     ('prefab', ['modify', 'Assets/Fixture.prefab', '--create-child', '[]']),
     ('prefab', ['modify', 'Assets/Fixture.prefab', '--create-child', '{']),
+    ('prefab', ['modify', 'Assets/Fixture.prefab', '--create-child',
+                '{"name":"Child","componentsToAdd":[{"typeName":"Light","typeName":"Camera"}]}']),
 ):
     before = len(requests)
     result = runner.invoke(cli, [group, *args])

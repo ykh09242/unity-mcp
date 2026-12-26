@@ -1203,9 +1203,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             JObject payload;
             try
             {
-                payload = TransportJson.ParseObject(message);
-                if ((string)payload["type"] == "execute")
-                    TransportJson.ValidateAnimationParameters(message, (string)payload["name"]);
+                payload = TransportJson.ParseWebSocketMessage(message);
             }
             catch (Exception ex)
             {

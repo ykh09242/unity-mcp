@@ -44,6 +44,43 @@ namespace MCPForUnityTests.Editor.Services
                 Assert.Throws<JsonException>(() => TransportJson.DeserializeCommand(raw.Replace("batch_execute", type)));
         }
 
+        [TestCase("manage_gameobject")]
+        [TestCase("gameobject_create")]
+        [TestCase("gameobject_edit")]
+        [TestCase("manage_prefabs")]
+        [TestCase("prefab_contents")]
+        public void GuardedCommandsRefuseDuplicateFieldsBeforeDispatch(string tool)
+        {
+            string fields = "{componentsToAdd:[{typeName:'Light',typeName:'Camera'}]}";
+            if (tool.Contains("prefab"))
+                fields = "{create_child:[{name:'First'}," + fields + "]}";
+            void Check(string command, string parameters)
+            {
+                string raw = "{type:'" + command + "',params:" + parameters + "}";
+                string socket = "{type:'execute',name:'" + command + "',params:" + parameters + "}";
+                Assert.Throws<JsonException>(() => TransportJson.DeserializeCommand(raw));
+                Assert.Throws<JsonException>(() => TransportJson.ParseWebSocketMessage(socket));
+                Assert.Throws<JsonException>(() => TransportJson.DeserializeCommand(raw.Replace("params:", "Params:/*comment*/")));
+                string Control(string json) => json.Replace("typeName:'Camera'", "properties:{typeName:true,type_name:1}");
+                var typed = TransportJson.DeserializeCommand(Control(raw));
+                var envelope = TransportJson.ParseWebSocketMessage(Control(socket));
+                Assert.IsTrue(JToken.DeepEquals(typed.@params, envelope["params"]));
+            }
+            Check(tool, fields);
+            foreach (string batch in new[] { "batch_execute", "batch_validate", "batch_apply_preview" })
+            {
+                Check(batch, "{commands:[{tool:'probe'},{params:" + fields + ",tool:/*comment*/'" + tool + "'}]}");
+                Check(batch, "{commands:[{tool:'" + tool + "',params:" + fields + "}]}");
+            }
+        }
+
+        [Test]
+        public void MixedBatchPreservesUnrelatedToolDuplicatePolicy()
+        {
+            const string json = "{type:'batch_execute',params:{commands:[{tool:'probe',params:{label:1,label:2}},{tool:'prefab_contents',params:{}}]}}";
+            Assert.AreEqual(2, (int)TransportJson.DeserializeCommand(json).@params["commands"][0]["params"]["label"]);
+        }
+
         private static void AssertLiteral(JObject value, string expected)
         {
             foreach (JToken token in new[] { value["text"], value["nested"]["items"][0], value["nested"]["items"][1]["text"] })

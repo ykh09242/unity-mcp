@@ -78,12 +78,139 @@ def selector_conflict(source, params):
     return None
 
 
+def normalize_component_entries(
+    items: Any,
+) -> tuple[list[str | dict[str, Any]] | None, str | None]:
+    """Check only addition descriptors. Component properties belong to the selected component."""
+    if not isinstance(items, list):
+        return None, "components_to_add must be an array."
+    normalized = []
+    for item in items:
+        if isinstance(item, str) and item.strip():
+            normalized.append(item)
+            continue
+        if not isinstance(item, dict):
+            return None, "components_to_add entries must be strings or objects with nonblank types."
+        if reason := unsupported_key_error(item, ("typeName", "type_name", "properties")):
+            return None, f"components_to_add entry has {reason}"
+        name = item.get("typeName", item.get("type_name"))
+        if "type_name" in item and item["type_name"] != name:
+            return None, "components_to_add entry has conflicting 'typeName' and 'type_name'."
+        if not isinstance(name, str) or not name.strip():
+            return (
+                None,
+                "components_to_add object entries must include a nonblank string 'typeName'.",
+            )
+        entry = {"typeName": name}
+        if (properties := item.get("properties")) is not None:
+            if not isinstance(properties, dict):
+                return None, f"components_to_add entry for '{name}' has a non-object 'properties'."
+            entry["properties"] = properties
+        normalized.append(entry)
+    return normalized, None
+
+
+def _same_alias_value(left: Any, right: Any) -> bool:
+    """Match JSON structure and scalar types, even for opaque nested properties."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(
+            _same_alias_value(value, right[key]) for key, value in left.items()
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_alias_value(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _alias_conflict(params: dict, canonical: str, alias: str) -> str | None:
+    if (
+        canonical in params
+        and alias in params
+        and not _same_alias_value(params[canonical], params[alias])
+    ):
+        return f"Conflicting aliases '{canonical}' and '{alias}'."
+    return None
+
+
+def normalize_addition_fields(params: dict) -> tuple[dict, str | None]:
+    result = dict(params)
+    for field in ("componentsToAdd", "components_to_add"):
+        if params.get(field) is not None:
+            result[field], error = normalize_component_entries(params[field])
+            if error:
+                return {}, error
+    if error := _alias_conflict(params, "componentsToAdd", "components_to_add"):
+        return {}, error
+    if "componentsToAdd" in result:
+        result.pop("components_to_add", None)
+    return result, None
+
+
+PREFAB_CHILD_KEYS = (
+    "name",
+    "parent",
+    "sourcePrefabPath",
+    "source_prefab_path",
+    "primitiveType",
+    "primitive_type",
+    "position",
+    "rotation",
+    "scale",
+    "componentsToAdd",
+    "components_to_add",
+    "tag",
+    "layer",
+    "setActive",
+    "set_active",
+)
+
+
+def normalize_prefab_child(child: dict) -> tuple[dict, str | None]:
+    if error := unsupported_key_error(child, PREFAB_CHILD_KEYS):
+        return {}, error
+    for canonical, alias in (
+        ("sourcePrefabPath", "source_prefab_path"),
+        ("primitiveType", "primitive_type"),
+        ("setActive", "set_active"),
+    ):
+        if error := _alias_conflict(child, canonical, alias):
+            return {}, error
+    return normalize_addition_fields(child)
+
+
+def _addition_error(source: str, params: dict) -> str | None:
+    # Raw callers and batches retain their original wire spelling for signed previews.
+    _, error = normalize_addition_fields(params)
+    if error or source != "manage_prefabs":
+        return error
+    for field in ("createChild", "create_child"):
+        if field not in params:
+            continue
+        children = params[field]
+        for index, child in enumerate(children if isinstance(children, list) else [children]):
+            if not isinstance(child, dict):
+                return f"{field}[{index}] must be an object."
+            _, error = normalize_prefab_child(child)
+            if error:
+                return f"{field}[{index}].{error}"
+    return _alias_conflict(params, "createChild", "create_child")
+
+
 def refused_member_input(tool, params):
     if not isinstance(tool, str) or not isinstance(params, dict):
         return None
     tool = tool.lower()
     source = next((feature.source for feature in CAPABILITIES if feature.name == tool), tool)
     action = str(params.get("action", "")).strip().lower()
+    if source in ("manage_graphics", "manage_physics"):
+        from services.physics_graphics_inputs import operation_input_error
+
+        if reason := operation_input_error(source, action, params):
+            return reason
+    if source in ("manage_gameobject", "manage_prefabs"):
+        if reason := _addition_error(source, params):
+            return reason
     if (
         source == "manage_vfx"
         and sum(isinstance(k, str) and k.lower() == "properties" for k in params) > 1
