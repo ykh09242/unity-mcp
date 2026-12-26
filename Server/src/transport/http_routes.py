@@ -37,8 +37,9 @@ from transport.blender_timeout import SERVER_RESPONSE_GRACE
 from transport.command_timeout import requested_command_timeout
 from transport.execution_receipts import encode_command_response, rest_receipt_control
 from transport.local_http_target import (
+    addresses_job,
     configured_default,
-    project_name_fallback,
+    matching_sessions,
     normalize_instance_token as _normalize_instance_token,
     select_local_session as _select_local_session,
 )
@@ -130,10 +131,12 @@ async def _read_inventory_target(request: Request) -> InventoryTarget | JSONResp
         return JSONResponse({"success": False}, status_code=400)
 
 
-def _local_target_refusal(sessions: SessionList, instance_token: str | None) -> JSONResponse:
+def _local_target_refusal(
+    sessions: SessionList, instance_token: str | None, *, job_target: bool = False
+) -> JSONResponse:
     """Expose selectable IDs without dispatching an ambiguous or absent target."""
     default = configured_default() if instance_token is None else None
-    fallback = project_name_fallback(instance_token, default)
+    matches = matching_sessions(sessions, instance_token, default=default, job_target=job_target)
     if instance_token is None:
         instance_token = default
     if instance_token is not None and (not isinstance(instance_token, str) or not instance_token):
@@ -145,19 +148,12 @@ def _local_target_refusal(sessions: SessionList, instance_token: str | None) -> 
             },
             status_code=400,
         )
-    _, target_hash = _normalize_instance_token(instance_token)
-    exists = not instance_token or any(
-        details.hash == target_hash or details.project == fallback
-        for details in sessions.sessions.values()
-    )
+    exists = not instance_token or bool(matches)
     instance_name, _ = _normalize_instance_token(instance_token)
     conflicting_name = bool(
         instance_token
         and "@" in instance_token
-        and any(
-            details.hash == target_hash and details.project != instance_name
-            for details in sessions.sessions.values()
-        )
+        and any(details.project != instance_name for _, details in matches)
     )
     if conflicting_name:
         error = (
@@ -495,11 +491,12 @@ def install_http_routes(
                         status_code=503,
                     )
 
+                job_target = not custom and addresses_job(command_type, params)
                 session_id, session_details = _select_local_session(
-                    sessions, unity_instance, default=configured_default()
+                    sessions, unity_instance, default=configured_default(), job_target=job_target
                 )
                 if not session_id:
-                    return _local_target_refusal(sessions, unity_instance)
+                    return _local_target_refusal(sessions, unity_instance, job_target=job_target)
 
             # Custom tool execution - must be checked BEFORE the final PluginHub.send_command call
             # This applies to both cases: with or without explicit unity_instance

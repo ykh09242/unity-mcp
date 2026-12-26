@@ -7,6 +7,59 @@ from transport.local_project_context import full_hash
 from transport.models import SessionDetails, SessionList
 
 
+_JOB_ACTIONS = {
+    "manage_editor": {"get_play_mode_job", "cancel_play_mode_job"},
+    "manage_scenario_recording": {"status", "cancel", "stop", "checkpoint"},
+    "manage_build": {"status", "cancel"},
+    "manage_packages": {"status"},
+    "manage_project_auditor": {"status", "issues"},
+    "manage_recording": {"status", "stop"},
+    "manage_play_scenario": {"status", "cancel", "suite_status", "suite_cancel"},
+    "manage_navigation": {"bake_status", "cancel_bake"},
+}
+
+
+def _addresses_job(command, params):
+    if not isinstance(command, str):
+        return False
+    command = command.lower()
+    if command in {"run_tests", "get_test_job", "cancel_test_job", "export_test_job"}:
+        return True
+    if not isinstance(params, dict):
+        return False
+    if command == "refresh_unity":
+        return any(
+            key.rstrip("_") == "compile" and isinstance(value, str) and value.lower() == "request"
+            for key, value in params.items()
+        )
+    if command == "get_compile_job":
+        # compile_follow_up can request source evidence for the same cycle.
+        return "compile_id" in params
+    actions = _JOB_ACTIONS.get(command)
+    if not actions:
+        return False
+    # Legacy batch normalization accepts camelCase and empty underscore segments.
+    return any(
+        key.rstrip("_") == "action" and isinstance(value, str) and value.strip().lower() in actions
+        for key, value in params.items()
+    ) and any(
+        key.replace("_", "").lower() in {"jobid", "recordingid", "suiteid", "auditid"}
+        and value is not None
+        for key, value in params.items()
+    )
+
+
+def addresses_job(command: str, params: dict) -> bool:
+    """An executing batch must select one project for all of its addressed jobs."""
+    if command.lower() in {"batch_execute", "batch_apply_preview"}:
+        commands = params.get("commands")
+        return isinstance(commands, list) and any(
+            isinstance(member, dict) and _addresses_job(member.get("tool"), member.get("params"))
+            for member in commands
+        )
+    return _addresses_job(command, params)
+
+
 def configured_default() -> str | None:
     if config.http_remote_hosted:
         return None
@@ -31,24 +84,44 @@ def project_name_fallback(instance_token: str | None, default: str | None) -> st
     return instance_token if isinstance(instance_token, str) and "@" not in instance_token else None
 
 
-def select_local_session(
-    sessions: SessionList, instance_token: str | None, *, default: str | None = None
-) -> tuple[str | None, SessionDetails | None]:
-    """Prefer an explicit selector, then the local default, then a sole session."""
+def matching_sessions(
+    sessions: SessionList, instance_token: str | None, *, default: str | None, job_target: bool
+) -> list[tuple[str, SessionDetails]]:
+    """Keep selection and its refusal in agreement when a project is offline."""
     fallback = project_name_fallback(instance_token, default)
     if instance_token is None:
         instance_token = default
     if instance_token is None:
+        return list(sessions.sessions.items())
+    if not isinstance(instance_token, str) or not instance_token:
+        return []
+    # A recovery hash cannot turn into the literal name of another project.
+    if job_target and (target := full_hash(instance_token)):
+        return [pair for pair in sessions.sessions.items() if pair[1].hash.lower() == target]
+    _, instance_hash = normalize_instance_token(instance_token)
+    matches = [pair for pair in sessions.sessions.items() if pair[1].hash == instance_hash]
+    if not matches and fallback is not None:
+        matches = [pair for pair in sessions.sessions.items() if pair[1].project == fallback]
+    return matches
+
+
+def select_local_session(
+    sessions: SessionList,
+    instance_token: str | None,
+    *,
+    default: str | None = None,
+    job_target: bool = False,
+) -> tuple[str | None, SessionDetails | None]:
+    """Prefer an explicit selector, then the local default, then a sole session."""
+    if instance_token is None and default is None:
         return (
             next(iter(sessions.sessions.items())) if len(sessions.sessions) == 1 else (None, None)
         )
-    if not isinstance(instance_token, str) or not instance_token:
-        return None, None
-    instance_name, instance_hash = normalize_instance_token(instance_token)
-    matches = [pair for pair in sessions.sessions.items() if pair[1].hash == instance_hash]
-    if "@" in instance_token:
+    matches = matching_sessions(sessions, instance_token, default=default, job_target=job_target)
+    if instance_token is None:
+        instance_token = default
+    if isinstance(instance_token, str) and "@" in instance_token:
+        instance_name, _ = normalize_instance_token(instance_token)
         if not instance_name or any(pair[1].project != instance_name for pair in matches):
             return None, None
-    elif not matches and fallback is not None:
-        matches = [pair for pair in sessions.sessions.items() if pair[1].project == fallback]
     return matches[0] if len(matches) == 1 else (None, None)
