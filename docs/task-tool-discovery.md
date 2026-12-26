@@ -53,6 +53,13 @@ shape. Preparing a Game View size or Shader Graph resource read also checks
 whether its parent tool is known to be disabled on the selected Editor. The
 actual public tool and a Unity readback establish the outcome.
 
+For a named custom tool with a rich schema, preparation resolves the serving
+registration and checks the native input with the execution validator. It
+applies defaults on a copy. The prepared draft keeps omitted fields omitted.
+If the registration changes during preparation, refresh discovery and prepare
+again. The generic `execute_custom_tool` wrapper checks its outer arguments at
+preparation time. The selected custom tool checks the nested payload at execution.
+
 When a tool has several actions, its input descriptions show where each scoped
 field applies. Describing one operation narrows those fields to the values it
 accepts. A rejected preparation can return `action_field_conflicts` with the

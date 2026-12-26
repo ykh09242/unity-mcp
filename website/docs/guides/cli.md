@@ -201,11 +201,29 @@ required package or is ready to execute it.
 
 Use `unity-mcp --format json script read Assets/Scripts/Player.cs --start-line 10 --line-count 5` to read a line range. The matching Editor returns the SHA-256 of the full source in `data.sha256`. Pass that value to `script edit` with `--expected-sha`. If another writer changes the script, the edit returns `stale_file` and the caller can read the new version before revising the edits.
 
+If you omit `--expected-sha`, the CLI selects a single Editor before it reads
+the digest. It sends both the read and the edit to that project. Test admission
+also pins its source check, any automatic import and the start. A project name
+or full hash must resolve uniquely. If an older server cannot confirm its
+default, pass the complete `--instance Name@hash` before the command.
+An unchanged edit can succeed without saving. Check `data.no_op`,
+`data.editsApplied` and `data.source_saved` before reporting a file change.
+
 ## Automate without losing errors
 
 Use `--format json` for one machine-readable stdout document; diagnostics go to stderr. Explicit Unity command failures return nonzero exit status while retaining native diagnostic data. Check both exit status and the returned payload, including failed child commands/jobs.
 
 Save returned job IDs and poll them; do not rerun a mutation when a timeout may have occurred after dispatch. Budget errors call for smaller requests, not disabled safeguards. High-impact commands still need Editor consent. Never log authentication headers or private input files into shared job artifacts.
+
+For `editor refresh --compile`, keep the instance and compile ID together in
+`data.follow_up.next_call.arguments`. If the owner cannot be verified,
+`inspect_original_editor` asks you to locate it before making a read.
+
+If a batch reply is lost, the CLI can return `data.unity_instance` and
+`data.possible_reads` with a nonzero exit. Each entry identifies the submitted
+member index, read tool and requested job or compile ID. Use the returned
+instance for that read. An address alone does not establish that the member
+ran. A protected call can also supply `data.lookup` for its execution receipt.
 
 ## Explicit readiness checks
 

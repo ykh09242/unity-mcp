@@ -153,6 +153,12 @@ short wait starts again for that observation within the original deadline.
 Another edit, an incomplete scan or a stalled pass cannot authorize a test.
 Disabling automatic import leaves the loaded-source check in place.
 
+Verification compares each reported Editor generation with the negotiated
+resume identity before issuing another write or settling a compile child.
+Replacing a socket can preserve that identity. A different Editor generation
+requires a new observation even if the project hash is unchanged. A transport
+refusal cannot establish a successful compile cycle.
+
 If an existing compilation is still pending at the observation deadline,
 `source_freshness.reason` is `observation_deadline`. For an identified Editor,
 `last_observed_reason` and `compile_id` describe the last pending observation.

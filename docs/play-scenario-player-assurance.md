@@ -140,6 +140,12 @@ Progress never establishes success. A matching final report, completed finalizat
 resources and the actual process exit remain required. Cancellation allows bounded cleanup before
 terminating an unresponsive owned child. Never manufacture a successful `run.json` from progress.
 
+For a successful run, every recorded step must have passed. A failed or
+skipped step conflicts with success even when the repetition summary reports
+a pass. This applies to the launch decision and to a saved run reopened in
+HTML or JUnit. A soak report distinguishes the session outcome from the
+selected iteration.
+
 A nonempty `report_error`, `persistence_error` or `progress_error` prevents a
 successful launcher or verification verdict even when the process exited with
 code zero. Keep the original exit code and report for diagnosis.
