@@ -21,7 +21,8 @@ MAX_METADATA: Final = 64 * 1024
 MAX_FILES: Final = 4096
 FRESH_SECONDS: Final = 300
 FORMAT: Final = "unity-mcp-native-runtime"
-SUFFIXES: Final = (".json", ".events", ".json.pending", ".lease")
+# Reclamation order. Keep the versioned owner proof until every payload is gone.
+SUFFIXES: Final = (".events", ".json.pending", ".json", ".lease")
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,10 +127,7 @@ def _digest(path: Path) -> SpoolFile:
     )
 
 
-def _inspect(selection: Selection) -> dict:
-    root_identity = identity(selection.root, directory=True)
-    editor_identity = identity(selection.root / selection.editor, directory=True)
-    metadata = _read(selection.path(".json"))
+def _versioned(selection: Selection, metadata: dict) -> bool:
     if (
         not isinstance(metadata.get("runtime_session"), str)
         or not re.fullmatch(r"[a-f0-9]{32}", metadata["runtime_session"])
@@ -138,23 +136,44 @@ def _inspect(selection: Selection) -> dict:
         or not isinstance(metadata.get("state"), str)
     ):
         raise ValueError("Unknown native capture layout; preserve all files")
-    versioned = metadata.get("format") == FORMAT
-    if versioned and (
-        metadata.get("version") != 1
+    if "format" not in metadata:
+        return False
+    if metadata["format"] != FORMAT:
+        raise ValueError("Unsupported native spool format")
+    if (
+        type(metadata.get("version")) is not int
+        or metadata["version"] != 1
         or metadata.get("editor_id") != selection.editor
         or metadata.get("capture_id") != selection.capture
         or metadata.get("lease_protocol") != "byte-range-v1"
     ):
         raise ValueError("Native spool identity does not match its selected path")
-    if "format" in metadata and not versioned:
-        raise ValueError("Unsupported native spool format")
-    files = [
-        asdict(_digest(selection.path(suffix)))
-        for suffix in SUFFIXES
-        if _present(selection.path(suffix))
-    ]
-    if selection.capture + ".events" not in {item["name"] for item in files}:
+    return True
+
+
+def _members(selection: Selection) -> list[str]:
+    return [suffix for suffix in SUFFIXES if _present(selection.path(suffix))]
+
+
+def _inspect(selection: Selection) -> dict:
+    root_identity = identity(selection.root, directory=True)
+    editor_identity = identity(selection.root / selection.editor, directory=True)
+    members = _members(selection)
+    # If the final unlink failed, only the locked, empty lease can be retired.
+    # Never infer ownership of an orphan payload from the filename or OS owner.
+    lease_only = members == [".lease"]
+    if not lease_only and ".json" not in members:
+        raise ValueError("Native capture metadata is missing; preserve the orphaned evidence")
+    metadata = {} if lease_only else _read(selection.path(".json"))
+    versioned = not lease_only and _versioned(selection, metadata)
+    if not lease_only and not versioned and ".events" not in members:
         raise ValueError("Native spool event evidence is missing")
+    files = [asdict(_digest(selection.path(suffix))) for suffix in members]
+    state = metadata.get("state")
+    if ".events" not in members:
+        state = "lease_only" if lease_only else "incomplete"
+    elif state == "active":
+        state = "interrupted"
     if (
         identity(selection.root, directory=True) != root_identity
         or identity(selection.root / selection.editor, directory=True) != editor_identity
@@ -173,9 +192,9 @@ def _inspect(selection: Selection) -> dict:
         **proof,
         "fingerprint": fingerprint,
         "metadata": metadata,
-        "effective_state": "interrupted" if metadata["state"] == "active" else metadata["state"],
+        "effective_state": state,
         "stored_bytes": sum(item["bytes"] for item in files),
-        "reclaim_supported": versioned and selection.path(".lease").exists(),
+        "reclaim_supported": lease_only or (versioned and ".lease" in members),
     }
 
 
@@ -184,7 +203,7 @@ def inventory(root: Path, *, after: str = "", limit: int = 50) -> dict:
     root = _root(root)
     if not 1 <= limit <= 100:
         raise ValueError("Native inventory page limit must be between 1 and 100")
-    candidates, scanned, total = [], 0, 0
+    candidates, scanned, total = {}, 0, 0
     for editor in root.iterdir():
         scanned += 1
         if scanned > MAX_FILES:
@@ -198,20 +217,30 @@ def inventory(root: Path, *, after: str = "", limit: int = 50) -> dict:
                 raise ValueError("Native inventory exceeds its scan limit; preserve the directory")
             info = owned(path)
             total += info.st_size
-            if re.fullmatch(r"[a-f0-9]{64}\.json", path.name):
-                key = editor.name + "/" + path.stem
+            capture, suffix = path.name[:64], path.name[64:]
+            if suffix in SUFFIXES and re.fullmatch(r"[a-f0-9]{64}", capture):
+                key = editor.name + "/" + capture
                 if key > after:
-                    candidates.append((key, editor.name, path.stem))
+                    candidates.setdefault(key, {})[suffix] = info.st_size
     items = []
-    for key, editor, capture in sorted(candidates)[:limit]:
+    for key in sorted(candidates)[:limit]:
+        editor, capture = key.split("/")
+        sizes = candidates[key]
         selection = _selection(root, editor, capture)
-        metadata = _read(selection.path(".json"))
-        status = "legacy_unverified"
-        if metadata.get("format") == FORMAT:
+        metadata = _read(selection.path(".json")) if ".json" in sizes else {}
+        supported = False
+        if ".json" not in sizes:
+            status = "orphaned"
+        elif ".events" not in sizes or (metadata.get("format") == FORMAT and ".lease" not in sizes):
+            status = "incomplete"
+        else:
+            status = "legacy_unverified"
+        if sizes == {".lease": 0} or (metadata.get("format") == FORMAT and ".lease" in sizes):
             try:
                 with lease(selection.path(".lease")):
-                    _inspect(selection)
-                status = "retained"
+                    supported = _inspect(selection)["reclaim_supported"]
+                if ".events" in sizes:
+                    status = "retained"
             except ValueError as error:
                 if "active or maintenance" not in str(error):
                     raise
@@ -221,13 +250,10 @@ def inventory(root: Path, *, after: str = "", limit: int = 50) -> dict:
                 "editor": editor,
                 "capture": capture,
                 "status": status,
+                "reclaim_supported": supported,
                 "state": metadata.get("state"),
-                "metadata_bytes": selection.path(".json").stat().st_size,
-                "stored_bytes": sum(
-                    owned(selection.path(suffix)).st_size
-                    for suffix in SUFFIXES
-                    if _present(selection.path(suffix))
-                ),
+                "metadata_bytes": sizes.get(".json", 0),
+                "stored_bytes": sum(sizes.values()),
             }
         )
     return {
@@ -237,24 +263,6 @@ def inventory(root: Path, *, after: str = "", limit: int = 50) -> dict:
         if len(candidates) > limit
         else None,
     }
-
-
-def _proven_lease(selection: Selection) -> bool:
-    metadata = _read(selection.path(".json"))
-    if "format" not in metadata:
-        return False
-    if metadata["format"] != FORMAT:
-        raise ValueError("Unsupported native spool format")
-    proven = (
-        type(metadata.get("version")) is int
-        and metadata["version"] == 1
-        and metadata.get("editor_id") == selection.editor
-        and metadata.get("capture_id") == selection.capture
-        and metadata.get("lease_protocol") == "byte-range-v1"
-    )
-    if not proven:
-        raise ValueError("Native spool identity does not match its selected path")
-    return True
 
 
 def _verify_record(path: Path, record: dict) -> None:
@@ -299,7 +307,7 @@ def inspect_capture(
 ) -> dict:
     selection = _selection(root, editor, capture)
     with ExitStack() as stack:
-        if _proven_lease(selection):
+        if _versioned(selection, _read(selection.path(".json"))):
             stack.enter_context(lease(selection.path(".lease")))
         elif not all_editors_stopped:
             raise ValueError(
@@ -338,11 +346,13 @@ def export_capture(
         raise ValueError("Native export destination must be outside the spool root")
     owned(destination.parent, directory=True)
     with ExitStack() as stack:
-        if _proven_lease(selection):
+        if _versioned(selection, _read(selection.path(".json"))):
             stack.enter_context(lease(selection.path(".lease")))
         elif not all_editors_stopped:
             raise ValueError("Legacy capture export requires --all-editors-stopped")
         report = _inspect(selection)
+        if not any(record["name"].endswith(".events") for record in report["files"]):
+            raise ValueError("Native spool event evidence is missing; cannot export")
         if not apply:
             return {**report, "outcome": "preview", "destination": str(destination)}
         destination.mkdir(mode=0o700)
@@ -378,7 +388,7 @@ def reclaim_capture(
     inspected_at: int = 0,
     apply: bool = False,
 ) -> dict:
-    """Delete only an explicitly selected fresh, leased, versioned capture."""
+    """Reclaim a fresh, leased, versioned capture or its last empty lease."""
     selection = _selection(root, editor, capture)
     with ExitStack() as capture_owner:
         capture_owner.enter_context(lease(selection.path(".lease")))
@@ -391,6 +401,10 @@ def reclaim_capture(
         # Hash the selected idle capture before taking the global producer
         # fence. Under that fence only identity/stat checks and deletion remain.
         with lease(root / ".spool.lock"):
+            if [capture + suffix for suffix in _members(selection)] != [
+                item["name"] for item in report["files"]
+            ]:
+                raise ValueError("Native spool membership changed; inspect again")
             for record in report["files"]:
                 path = root / editor / record["name"]
                 if (
@@ -451,11 +465,17 @@ def run_command(args: argparse.Namespace) -> dict:
             all_editors_stopped=args.all_editors_stopped,
             apply=args.apply,
         )
-    return reclaim_capture(
-        args.directory,
-        args.editor,
-        args.capture,
-        fingerprint=args.fingerprint,
-        inspected_at=args.inspected_at,
-        apply=args.apply,
-    )
+    try:
+        return reclaim_capture(
+            args.directory,
+            args.editor,
+            args.capture,
+            fingerprint=args.fingerprint,
+            inspected_at=args.inspected_at,
+            apply=args.apply,
+        )
+    except OSError as error:
+        raise ValueError(
+            "Native reclamation could not finish. Preserve remaining files, run native-list "
+            "and obtain a fresh native-reclaim preview before retrying --apply."
+        ) from error

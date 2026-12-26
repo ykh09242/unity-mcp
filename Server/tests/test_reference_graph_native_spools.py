@@ -369,6 +369,141 @@ def test_cli_inventory_and_preview_are_json_read_only(tmp_path, capsys):
     assert location.with_suffix(".events").exists()
 
 
+def native_cli(capsys, root, action, *, preview=None, success=True):
+    args = [action, "--directory", str(root)]
+    if action != "native-list":
+        args.extend(["--editor", EDITOR_A, "--capture", CAPTURE])
+    if preview:
+        args.extend(
+            [
+                "--apply",
+                "--fingerprint",
+                preview["fingerprint"],
+                "--inspected-at",
+                str(preview["inspected_at"]),
+            ]
+        )
+    code = maintenance.main(args)
+    result = json.loads(capsys.readouterr().out)
+    assert result["success"] is success and code == (0 if success else 1), result
+    return result
+
+
+@pytest.mark.parametrize("blocked", [".events", ".json.pending", ".json", ".lease"])
+def test_native_reclaim_retry_after_each_unlink_failure(tmp_path, capsys, monkeypatch, blocked):
+    root = tmp_path / "spools"
+    location = seed(root)
+    location.with_suffix(".json.pending").write_bytes(b"partial update")
+    other = seed(root, EDITOR_B)
+    retained = other.with_suffix(".events").read_bytes()
+    before = native_cli(capsys, root, "native-reclaim")
+    unlink = Path.unlink
+    attempted = []
+
+    def interrupt(path):
+        attempted.append(path.name.removeprefix(CAPTURE))
+        if path == location.with_suffix(blocked):
+            raise PermissionError("busy")
+        unlink(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", interrupt)
+        failed = native_cli(capsys, root, "native-reclaim", preview=before, success=False)
+    assert "native-list" in failed["error"] and "fresh native-reclaim preview" in failed["error"]
+    order = [".events", ".json.pending", ".json", ".lease"]
+    assert attempted == order[: order.index(blocked) + 1]
+    page = native_cli(capsys, root, "native-list")
+    interrupted, healthy = page["captures"]
+    assert healthy["status"] == "retained" and healthy["editor"] == EDITOR_B
+    assert interrupted["reclaim_supported"]
+    remaining = sum(path.stat().st_size for path in location.parent.iterdir())
+    assert remaining == interrupted["stored_bytes"]
+    assert page["stored_bytes"] == remaining + healthy["stored_bytes"]
+    if blocked != ".events":
+        native_cli(capsys, root, "native-reclaim", preview=before, success=False)
+    retry = native_cli(capsys, root, "native-reclaim")
+    result = native_cli(capsys, root, "native-reclaim", preview=retry)
+    assert result["reclaimed_bytes"] == remaining
+    assert not location.parent.exists()
+    assert other.with_suffix(".events").read_bytes() == retained
+
+
+@pytest.mark.parametrize("missing", [".events", ".lease", ".json"])
+def test_native_inventory_pages_past_incomplete_capture(tmp_path, missing):
+    root = tmp_path / "spools"
+    location = seed(root)
+    seed(root, EDITOR_B)
+    location.with_suffix(missing).unlink()
+    page = spools.inventory(root, limit=1)
+    assert len(page["captures"]) == 1
+    row = page["captures"][0]
+    assert row["status"] == ("orphaned" if missing == ".json" else "incomplete")
+    assert row["reclaim_supported"] is (missing == ".events")
+    following = spools.inventory(root, after=page["next_after"])
+    assert len(following["captures"]) == 1 and following["next_after"] is None
+    healthy = following["captures"][0]
+    assert healthy["status"] == "retained"
+    assert row["stored_bytes"] + healthy["stored_bytes"] == page["stored_bytes"]
+    if missing == ".events":
+        assert spools.inspect_capture(root, EDITOR_A, CAPTURE)["effective_state"] == "incomplete"
+        with pytest.raises(ValueError, match="event evidence"):
+            spools.export_capture(
+                root, EDITOR_A, CAPTURE, destination=tmp_path / "export", apply=True
+            )
+        assert not (tmp_path / "export").exists()
+    else:
+        with pytest.raises((ValueError, FileNotFoundError)):
+            spools.reclaim_capture(root, EDITOR_A, CAPTURE)
+        assert location.with_suffix(".events").exists()
+
+
+def test_empty_lease_cleanup_refuses_reuse_between_inspection_and_root_lock(tmp_path, monkeypatch):
+    root = tmp_path / "spools"
+    location = seed(root)
+    location.with_suffix(".events").unlink()
+    location.with_suffix(".json").unlink()
+    ownership = location.with_suffix(".lease")
+    with child_lease(ownership), pytest.raises(ValueError, match="active"):
+        spools.reclaim_capture(root, EDITOR_A, CAPTURE)
+    preview = spools.reclaim_capture(root, EDITOR_A, CAPTURE)
+    assert preview["effective_state"] == "lease_only"
+    new_payload = location.with_suffix(".events")
+
+    @contextmanager
+    def raced_lease(path):
+        if path == root / ".spool.lock":
+            new_payload.write_bytes(b"new capture")
+        with paths.lease(path):
+            yield
+
+    monkeypatch.setattr(spools, "lease", raced_lease)
+    with pytest.raises(ValueError, match="membership changed"):
+        spools.reclaim_capture(
+            root,
+            EDITOR_A,
+            CAPTURE,
+            fingerprint=preview["fingerprint"],
+            inspected_at=preview["inspected_at"],
+            apply=True,
+        )
+    assert ownership.exists() and new_payload.read_bytes() == b"new capture"
+    with pytest.raises(ValueError, match="orphaned evidence"):
+        spools.reclaim_capture(root, EDITOR_A, CAPTURE)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows handles can deny delete sharing")
+def test_native_reclaim_open_reader_preserves_metadata_until_retry(tmp_path, capsys):
+    root = tmp_path / "spools"
+    location = seed(root)
+    preview = native_cli(capsys, root, "native-reclaim")
+    with location.with_suffix(".events").open("rb"):
+        native_cli(capsys, root, "native-reclaim", preview=preview, success=False)
+        assert native_cli(capsys, root, "native-list")["captures"][0]["status"] == "retained"
+        assert location.with_suffix(".json").is_file()
+    native_cli(capsys, root, "native-reclaim", preview=preview)
+    assert not location.parent.exists()
+
+
 def test_full_inspection_keeps_capture_lease_exclusive_to_other_processes(tmp_path):
     root = tmp_path / "spools"
     location = seed(root)

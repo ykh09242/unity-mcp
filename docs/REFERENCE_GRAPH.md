@@ -523,6 +523,15 @@ inspection/export additionally requires `--all-editors-stopped`, and legacy
 reclamation is unsupported. That flag asserts that all Editors are stopped; it
 does not stop them. No capture is automatically pruned or deleted by age.
 
+If reclamation stops partway through, run `native-list` again. Each capture's
+`stored_bytes` includes its remaining files. An `incomplete` capture can be
+reclaimed without its events file when versioned metadata and a working lease
+still prove ownership. Export requires the events file. An `orphaned` capture
+lacks metadata. Its payload is preserved, and only a lone empty lease can be
+removed. A missing lease prevents reclamation. When `reclaim_supported` is true,
+repeat the `native-reclaim` preview and use its new fingerprint and timestamp
+for `--apply`. A busy capture must become idle first.
+
 Upgraded producers allow 64 MiB of events per capture, a 1 MiB event, 64 KiB of
 metadata, 256 captures and 512 MiB of native-root logical file bytes, reserving a
 metadata rewrite allowance for each admitted capture. Directory census is bounded
