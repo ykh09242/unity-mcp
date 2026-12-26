@@ -67,8 +67,8 @@ namespace MCPForUnity.Editor.Security
                 // pending stdin write cannot make StreamWriter disposal flush into a full pipe.
                 TryDispose(inputStream);
                 TryDispose(inputWriter);
-                TryDispose(outputReader);
-                TryDispose(errorReader);
+                DisposeReader(outputReader, stdout);
+                DisposeReader(errorReader, stderr);
                 ObserveFailure(stdout);
                 ObserveFailure(stderr);
                 ObserveFailure(stdin);
@@ -83,6 +83,16 @@ namespace MCPForUnity.Editor.Security
             await writer.WriteAsync(input).ConfigureAwait(false);
             await writer.FlushAsync().ConfigureAwait(false);
             writer.Close();
+        }
+
+        private static void DisposeReader(StreamReader reader, Task read)
+        {
+            // Mono blocks closing an active pipe until the last inheriting child
+            // exits. Other runtimes can interrupt the read by closing the stream.
+            if (read != null && !read.IsCompleted && Type.GetType("Mono.Runtime") != null)
+                read.ContinueWith(_ => TryDispose(reader), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            else
+                TryDispose(reader);
         }
 
         private static void TryDispose(IDisposable resource)

@@ -93,6 +93,49 @@ namespace MCPForUnityTests.Editor.Helpers
             return path;
         }
 
+        [TestCase("")]
+        [TestCase(" >nul 2>&1")]
+        public void InheritedPipesDoNotExtendTheDirectProcessesDeadline(string redirect)
+        {
+            RequireWindows();
+            string shim = WriteShim(_tempRoot, "wrapper.cmd", "echo direct\r\nstart /b ping -n 7 127.0.0.1" + redirect + "\r\nexit /b 0");
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            Assert.IsTrue(ExecPath.TryRun(shim, "", null, out string output, out _, out bool running, 2000));
+            Assert.That(elapsed.ElapsedMilliseconds, Is.LessThan(4500));
+            Assert.IsFalse(running);
+            StringAssert.Contains("direct", output);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void KeyStoreReaderCleanupIsBoundedWhenAChildRetainsPipes(bool parentHangs)
+        {
+            RequireWindows();
+            string body = "start /b ping -n 7 127.0.0.1\r\n" + (parentHangs ? "ping -n 7 127.0.0.1" : "exit /b 0");
+            string shim = WriteShim(_tempRoot, "key-store.cmd", body);
+            var info = new System.Diagnostics.ProcessStartInfo("cmd.exe", "/d /c \"" + shim + "\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            var result = MCPForUnity.Editor.Security.KeyStoreProcess.Run(info, timeoutMs: 1500);
+            Assert.AreEqual(-1, result.code);
+            StringAssert.Contains("timed out", result.stderr);
+            Assert.That(elapsed.ElapsedMilliseconds, Is.LessThan(4000));
+        }
+
+        [Test]
+        public void ShimDrainsLargeOutputBeforeReturning()
+        {
+            RequireWindows();
+            string shim = WriteShim(_tempRoot, "large.cmd", "for /L %%i in (1,1,5000) do echo line%%i");
+            Assert.IsTrue(ExecPath.TryRun(shim, "", null, out string output, out _, 10000));
+            Assert.That(output, Does.EndWith("line5000" + Environment.NewLine));
+        }
+
         [Test]
         public void TryRun_BatchShim_RunsAndForwardsArguments()
         {

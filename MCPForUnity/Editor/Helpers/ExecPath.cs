@@ -306,51 +306,68 @@ namespace MCPForUnity.Editor.Helpers
                     );
                 }
 
-                using var process = new Process { StartInfo = psi, EnableRaisingEvents = false };
-
-                var sb = new StringBuilder();
-                var se = new StringBuilder();
-                process.OutputDataReceived += (_, e) =>
-                {
-                    if (e.Data != null)
-                        sb.AppendLine(e.Data);
-                };
-                process.ErrorDataReceived += (_, e) =>
-                {
-                    if (e.Data != null)
-                        se.AppendLine(e.Data);
-                };
-
-                if (!process.Start())
-                    return false;
-
-                processMayBeRunning = true;
-                process.BeginOutputReadLine();
-                process.BeginErrorReadLine();
-
-                if (!process.WaitForExit(timeoutMs))
-                {
-                    try
-                    {
-                        process.Kill();
-                    }
-                    catch { }
-                    // Killing the wrapper does not prove its child CLI stopped writing.
-                    return false;
-                }
-
-                processMayBeRunning = false;
-                // Ensure async buffers are flushed
-                process.WaitForExit();
-
-                stdout = sb.ToString();
-                stderr = se.ToString();
-                return process.ExitCode == 0;
+                return RunRedirected(psi, timeoutMs, out stdout, out stderr, out processMayBeRunning);
             }
             catch
             {
                 return false;
             }
+        }
+
+        private static bool RunRedirected(ProcessStartInfo psi, int timeoutMs, out string stdout, out string stderr, out bool processMayBeRunning)
+        {
+            stdout = stderr = string.Empty;
+            processMayBeRunning = false;
+            using var process = new Process { StartInfo = psi };
+            var output = new StringBuilder();
+            var error = new StringBuilder();
+            var gate = new object();
+            int open = 2;
+            void Receive(StringBuilder buffer, string data)
+            {
+                lock (gate)
+                {
+                    if (data != null)
+                        buffer.AppendLine(data);
+                    else if (--open == 0)
+                        System.Threading.Monitor.Pulse(gate);
+                }
+            }
+            process.OutputDataReceived += (_, e) => Receive(output, e.Data);
+            process.ErrorDataReceived += (_, e) => Receive(error, e.Data);
+            if (!process.Start())
+                return false;
+            processMayBeRunning = true;
+            var elapsed = Stopwatch.StartNew();
+            int Remaining() => timeoutMs == -1 ? -1 : (int)Math.Max(0L, timeoutMs - elapsed.ElapsedMilliseconds);
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            if (!process.WaitForExit(Remaining()))
+            {
+                try
+                {
+                    process.Kill();
+                }
+                catch { /* Killing a wrapper does not prove its child CLI stopped writing. */ }
+                return false;
+            }
+            processMayBeRunning = false;
+            // The direct process can exit while descendants retain either pipe.
+            // Snapshot completed lines even if the shared EOF deadline expires.
+            bool drained;
+            lock (gate)
+            {
+                while (open > 0 && System.Threading.Monitor.Wait(gate, Remaining())) { }
+                drained = open == 0;
+                stdout = output.ToString();
+                stderr = error.ToString();
+            }
+            if (!drained)
+            {
+                process.CancelOutputRead();
+                process.CancelErrorRead();
+            }
+            return process.ExitCode == 0;
         }
 
         /// <summary>
@@ -393,35 +410,15 @@ namespace MCPForUnity.Editor.Helpers
                 {
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
+                    RedirectStandardError = true,
                     CreateNoWindow = true,
                 };
                 string path = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
                 SetPathVariable(psi, string.IsNullOrEmpty(path) ? prependPath : (prependPath + Path.PathSeparator + path));
 
-                using var p = Process.Start(psi);
-                if (p == null)
+                if (!RunRedirected(psi, 1500, out string output, out _, out _))
                     return null;
-
-                var so = new StringBuilder();
-                p.OutputDataReceived += (_, e) =>
-                {
-                    if (e.Data != null)
-                        so.AppendLine(e.Data);
-                };
-                p.BeginOutputReadLine();
-
-                if (!p.WaitForExit(1500))
-                {
-                    try
-                    {
-                        p.Kill();
-                    }
-                    catch { }
-                    return null;
-                }
-
-                p.WaitForExit();
-                string output = so.ToString().Trim();
+                output = output.Trim();
                 return (!string.IsNullOrEmpty(output) && File.Exists(output)) ? output : null;
             }
             catch
@@ -458,30 +455,9 @@ namespace MCPForUnity.Editor.Helpers
                     SetPathVariable(psi, effectivePath);
                 }
 
-                using var p = Process.Start(psi);
-                if (p == null)
+                if (!RunRedirected(psi, 1500, out string output, out _, out _))
                     return Array.Empty<string>();
-
-                var so = new StringBuilder();
-                p.OutputDataReceived += (_, e) =>
-                {
-                    if (e.Data != null)
-                        so.AppendLine(e.Data);
-                };
-                p.BeginOutputReadLine();
-
-                if (!p.WaitForExit(1500))
-                {
-                    try
-                    {
-                        p.Kill();
-                    }
-                    catch { }
-                    return Array.Empty<string>();
-                }
-
-                p.WaitForExit();
-                return so.ToString()
+                return output
                     .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
                     .Select(line => line.Trim())
                     .Where(line => line.Length > 0 && File.Exists(line))
