@@ -20,7 +20,7 @@ Select the intended Unity instance. If needed, activate the `testing` group with
 
 ## Author in the Editor
 
-Open **Window -> MCP for Unity -> Play Scenarios**. A scenario is an ordered check such as
+Open **Window -> Unity MCP (ykh09242) -> Play Scenarios**. A scenario is an ordered check such as
 **Load a scene -> Click a UI button -> Wait for the game scene -> Check the player**.
 Use the same four stages at any window width:
 
@@ -321,7 +321,8 @@ carry an error instead of a misleading zero. At most 100 samples and bounded war
 A failed run captures the active scene, target and last observation before cleanup changes the scene.
 With `screenshot_on_failure: true`, an interactive, unpaused graphics Editor can capture the composited
 Game view at end of frame. Capture waits at most two seconds, caps source dimensions and writes a
-maximum 1,280-pixel-edge PNG sidecar of at most 4 MiB. Textures and callbacks are released afterward.
+PNG sidecar with a maximum 1,280-pixel edge and a 320 MiB file-size ceiling. Textures and callbacks
+are released afterward.
 Batch/headless/unavailable capture records `screenshot_error` without replacing the primary failure.
 Retention deletes the report's owned PNG with its JSON. This is diagnostic evidence, not pixel matching.
 
@@ -400,7 +401,7 @@ The runner compares registration identities, not net counts: releasing an old re
 a new retained one. It samples before the first executed step and after cleanup, including unsuccessful
 iterations when execution is still available. `resource_checks` records the result; missing observation
 or exceeded limits is an explicit failure. A prior failure remains primary. No global object scan,
-per-poll memory sampling or forced GC is added. There are at most 4,096 active registrations and ten
+per-poll memory sampling or forced GC is added. There are at most 4,096 active registrations and 100
 iteration checks per normal run. SO liveness uses transient native-ID resolution; it does not rely
 only on whether a managed wrapper was collected. Register SOs and capture them on Unity's main thread.
 Reclaiming dead SO entries when token registration reaches capacity also needs the main thread;
@@ -465,7 +466,7 @@ unity-mcp --format json play-scenario compare-queries baseline.json candidate.js
   --step-details-limit 20
 ```
 
-`--step-details-limit N` accepts integers from 1 to 640. It adds `step_details` with `total_steps`,
+`--step-details-limit N` accepts integers from 1 to 19,200. It adds `step_details` with `total_steps`,
 `shown_steps`, `omitted_steps` and `rows`, in the exact recorded execution order. Each row identifies
 `iteration`, `stage`, `step_index`, `name` and `action`, and includes `queries.target_searches` and
 `queries.hierarchy_visits` with `baseline`, `candidate` and signed `delta`. Text and table output
@@ -493,7 +494,7 @@ require explicit Player schema 1 or 2, completed finalization, zero exit code an
 Legacy reports without a ledger, active/partially finalized reports, suite/session summaries,
 MCP response envelopes and unknown report versions cannot establish a passing comparison.
 
-Inputs must be regular UTF-8 JSON files no larger than 2 MiB and no deeper than 32 levels. Duplicate
+Inputs must be regular UTF-8 JSON files no larger than 16 MiB and no deeper than 32 levels. Duplicate
 keys, non-finite numbers, links/reparse paths, directories, UNC/device namespaces and protected
 data paths are rejected. Namespace checks precede filesystem access; ancestors are checked
 from the root before their descendants. Every passed step must record at least one evaluation;
@@ -558,12 +559,15 @@ keep requests pinned to the same Editor. `--timeout-seconds` is the whole suite'
 not a fresh budget for every child. Cancellation stops the queue, cancels the active child once, and
 waits for its bounded cleanup/finalization. Initial Play entry can restore the queue after reload;
 executing effects are never replayed. The CLI poll interval defaults to 0.5 seconds and its cleanup
-wait defaults to 360 seconds. If observation cannot finish, the exported receipt reports that limit
+wait defaults to 1,860 seconds. If observation cannot finish, the exported receipt reports that limit
 instead of inventing a successful terminal result.
 
 A status read that provably did not reach the Editor, or whose reply was lost, says nothing about the
 suite. The CLI reads the same suite ID again until its deadline and does not cancel. When the start
-reply is lost, the CLI prints the suite ID it submitted on standard error and observes that ID. A
+reply is lost, the CLI prints the suite ID it submitted on standard error and observes that ID.
+Each report must match the requested name, repeat count, timeout and source revision. If these
+fields are missing or disagree, the CLI exports an unresolved result and leaves the run alone.
+Automatic cancellation requires a confirmed running report. A
 cancel that did not reach the Editor is sent again within the cleanup wait; a cancel whose reply was
 lost is not sent twice. A second Ctrl+C during cleanup ends the wait.
 
@@ -707,10 +711,10 @@ Legacy definitions still load with Single mode and resolve object targets in the
 
 `wait_scene` defaults to `scene_state: "active"`; `loaded` does not require activation, and `unloaded` requires absence from SceneManager. Additive loading preserves the active scene and refuses an already-present path. `set_active_scene` succeeds when the exact valid loaded scene is already active. `unload_scene` is idempotent for an absent scene, refuses the active/last loaded scene, and waits for the admitted native operation and removal. Explicitly activate another scene first. Unloading scene objects does not unload assets or certify memory release.
 
-`wait_object` and `click_ui` accept an optional `scene` path. The same stable ID may exist in different scenes; duplicates within the selected scene remain ambiguous. Exact scope inspects at most32 SceneManager entries, excluding preview/prefab/DontDestroy contexts. A selected instance is bound privately for that step; unloading/replacing it cannot silently attach a new instance with the same path. Player bundles include every referenced scene path; runtime property assertions remain unsupported.
+`wait_object` and `click_ui` accept an optional `scene` path. The same stable ID may exist in different scenes; duplicates within the selected scene remain ambiguous. Exact scope inspects at most 256 SceneManager entries, excluding preview/prefab/DontDestroy contexts. A selected instance is bound privately for that step; unloading/replacing it cannot silently attach a new instance with the same path. Player bundles include every referenced scene path; runtime property assertions remain unsupported.
 
 The entire validated definition determines its scene semantics before its first effect. Legacy Single loads and opted-in scene effects, including repeats and cleanup, share one retained scenario-owned native-operation lease. A waiting step does not queue a deferred effect: cancellation/release prevents it from dispatching later. Cancel does not stop Unity loading/unloading, roll back scenes or guarantee user cleanup. Cleanup steps have their existing deadline and can time out while prior native work is pending. Foreign Unity/game scene operations are not globally coordinated.
 
 If an owned pending operation crosses Editor assembly reload, its completion identity is unavailable. An independent reload observer preserves `scene_operation_state_unknown` even after terminal runner detachment. Further legacy loads and opted-in scene effects are refused until a fresh Editor session; another host or reload does not clear that uncertainty. Effects are never replayed. Player process startup is a fresh lifetime; no managed-reload continuation is added.
 
-Recorder `scene_scope: "all_loaded"` (CLI `scenario-recording start NAME --scene-scope all_loaded`) explicitly snapshots1..16 named unique initial scenes into setup: active Single first, then additive loads. Default `active` output remains compatible. Supported clicks carry exact scene paths. Loaded/unloaded/active callbacks become ordered `wait_scene` observations, not invented scene effects. The bounded draft remains unreviewed, with31 observed events,32 main steps and60KiB budget; unsupported/ambiguous context stops observation with diagnostics. Gameplay must cause newly observed transitions. Review initial setup, selectors and waits before clearing `draft`; no inferred expected gameplay state or readiness timing is supplied.
+Recorder `scene_scope: "all_loaded"` (CLI `scenario-recording start NAME --scene-scope all_loaded`) snapshots 1-32 named unique initial scenes into setup: active Single first, then additive loads. Default `active` output remains compatible. Supported clicks carry exact scene paths. Loaded/unloaded/active callbacks become ordered `wait_scene` observations, not invented scene effects. The recorder defaults to 31 observed events and accepts up to 127. The unreviewed draft can have up to 128 main steps including its initial scene step, and serialized authoring data is limited to 1 MiB. Unsupported or ambiguous context stops observation with diagnostics. Gameplay must cause newly observed transitions. Review initial setup, selectors and waits before clearing `draft`; no inferred expected gameplay state or readiness timing is supplied.

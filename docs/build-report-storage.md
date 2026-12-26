@@ -83,6 +83,11 @@ build. Legacy random IDs lack an issuance time and rely on retained evidence.
 If the Editor has restarted or its job evidence has expired, inspect the project
 and retained reports before deciding whether to start another build.
 
+After an admitted batch child completes, a queued successor gets a new two-hour
+start window if the batch is still current and has not been cancelled. Retained
+batch state covers the new deadline. Expired and cancelled batches cannot gain
+a new window by finishing a late child.
+
 ### Detail page validation costs
 
 Each requested detail page still rereads and verifies its index and overlapping

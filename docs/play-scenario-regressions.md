@@ -331,7 +331,16 @@ parents for children nor reruns unsupported inputs.
 For complete parent ledgers, use [analyze-history](play-scenario-workflows.md#analyze-complete-soak-and-session-history).
 This adds source-local complete history analysis without changing `analyze-flakiness` admission.
 
+A step's `timeout_seconds` covers waiting for its condition, including
+`stable_for_ms`. After the condition holds, final sampling and capture use
+their observation limits. The run and cleanup deadlines still apply.
+
 ## Compare visual checkpoints
+
+The comparison uses 8-bit RGBA channels. A 16-bit PNG returns `not_comparable`
+before conversion can erase pixel differences. This applies to direct file pairs,
+reported checkpoints and regression profiles. Retention can still verify the
+original file's hash and dimensions without comparing pixels.
 
 Save an explicit policy such as `reports/visual-policy.json`:
 

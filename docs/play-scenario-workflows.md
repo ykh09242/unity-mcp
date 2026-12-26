@@ -314,6 +314,11 @@ them. Clicks become `click_ui` with `click_mode: "raycast"`, preserving a reliab
 observed `wait_scene` steps. It does not infer readiness conditions, delays, state assertions or
 reset policy. Available Input System or Old-mode legacy observers capture delivered key, mouse, touch
 and wheel changes; `status.input_observation` identifies source, frame clock and replay limits.
+The recorder merges consecutive mouse hover events into the last position. Keys, wheel
+events, scene changes and held buttons interrupt the merge. Review each press, move and
+release as a sequence. Drafts budget for long holds and idle periods, including the final
+gap before recording stops. Check that a replay preserves the intended duration and
+that cleanup releases the controls.
 UI Toolkit, gamepad and programmatic `onClick` callbacks need manual authoring. Additive-scene interactions and objects created between observer scans may be
 omitted with diagnostics.
 
@@ -369,7 +374,7 @@ values plus `preview_id` without changing scene values. Default search is `by_id
 `scene-edit apply --edits-file scene-edits.json`, with `expected_old` supplied on every direct edit.
 Do not supply both a token and an edit list.
 
-Requests contain 1-64 edits and at most 65,536 characters. At most 32 previews are retained; tokens
+Requests contain 1-1,000 edits and at most 4,194,304 serialized JSON characters. At most 32 previews are retained; tokens
 expire after ten minutes and disappear on reload/restart. Applying validates target/component,
 scene/path/parent, component index and targeted old values before mutation. Drift or expiry consumes
 that attempt and requires a fresh review. The Undo label is 1-80 characters.
