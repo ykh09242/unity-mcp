@@ -1,6 +1,7 @@
 """Paired chronological replay of time-budgeted NUnit selections from retained PR evidence."""
 
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
@@ -10,7 +11,13 @@ from services.verification.input_chunks import decode_object, load_chunks
 
 from .play_scenario_analysis_io import AnalysisError, read_bytes, read_json, safe_local_path
 from .verification_selection import read_cohort
-from .verification_test_budget import BudgetInputs, assess_budget, parse_ranking, plan_budget
+from .verification_test_budget import (
+    MAX_HISTORY,
+    BudgetInputs,
+    assess_budget,
+    parse_ranking,
+    plan_budget,
+)
 from .verification_test_ranking import OID, items, label, propose_ranking
 
 
@@ -21,6 +28,34 @@ def instant(value):
     if stamp.tzinfo is None:
         raise AnalysisError("Archive timestamps require a timezone")
     return stamp
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateInputs:
+    digests: dict[str, str]
+    assets: dict[str, str]
+
+    def validate_observations(self, observed: dict[str, tuple[str, str]], *, require_all: bool):
+        if require_all and (not self.digests or not self.digests.keys() <= observed.keys()):
+            raise AnalysisError("NUnit execution lacks declared candidate input observations")
+        for path, (guid, digest) in observed.items():
+            if path in self.digests and self.digests[path] != digest:
+                raise AnalysisError(
+                    f"NUnit run observed different bytes from the candidate draft for {path}"
+                )
+            if path in self.assets and self.assets[path] != guid:
+                raise AnalysisError(f"NUnit asset GUID differs from the candidate draft for {path}")
+
+
+def _history_receipts(row):
+    if not isinstance(row, dict):
+        raise AnalysisError("Expected an archived PR entry")
+    if row.get("history") is None:
+        return []
+    history = items(row, "history", MAX_HISTORY)
+    if not all(isinstance(receipt, dict) for receipt in history):
+        raise AnalysisError("Expected receipt objects in history")
+    return history
 
 
 class Archives:
@@ -74,22 +109,18 @@ class Archives:
         return data
 
     def index_executions(self, rows):
+        # Reject malformed histories before opening any archive. Dropping one
+        # list could hide a claim against an execution used by another PR.
+        histories = [_history_receipts(row) for row in rows]
         # Index identities only. Partial PRs still contribute every available
         # receipt, so an earlier ranking cannot consume a later re-export.
         cache = {}
         claims = []
         invalid = set()
-        for row in rows:
+        for row, history in zip(rows, histories, strict=True):
             keys = set()
             claims.append(keys)
-            if not isinstance(row, dict):
-                raise AnalysisError("Expected an archived PR entry")
-            prior = row.get("history")
-            receipts = (
-                [(r, False) for r in prior if isinstance(r, dict)]
-                if isinstance(prior, list) and len(prior) <= 16
-                else []
-            )
+            receipts = [(r, False) for r in history]
             for field in ("automatic", "manual", "full"):
                 if isinstance(row.get(field), dict):
                     receipts.append((row[field], True))
@@ -151,7 +182,7 @@ class Archives:
             descriptor = InlineDraftSide.model_validate(side)
             inputs = descriptor.inputs
         descriptor.validate_inputs(inputs)
-        return inputs
+        return CandidateInputs(inputs, descriptor.assets)
 
 
 def prepare_plans(archives, row, cutoff, commit, budget):
@@ -165,8 +196,7 @@ def prepare_plans(archives, row, cutoff, commit, budget):
         raise AnalysisError("Draft differs from historical PR head")
     inputs = archives.draft_inputs(draft, row["draft"])
     history = [
-        archives.load(r, cutoff, commit, historical=True, xml=True)
-        for r in items(row, "history", 16)
+        archives.load(r, cutoff, commit, historical=True, xml=True) for r in _history_receipts(row)
     ]
     closures = [archives.load(r, cutoff, commit) for r in items(row, "closures", 32)]
     automatic = propose_ranking(draft, capture("mappings"), closures, history)
@@ -180,10 +210,8 @@ def prepare_plans(archives, row, cutoff, commit, budget):
 def _trial(archives, row, cutoff, commit, budget):
     inputs, automatic, plans = prepare_plans(archives, row, cutoff, commit, budget)
     full = archives.load(row["full"], cutoff, commit, result=True, xml=True)
-    for path, expected in inputs.items():
-        observed = full.fixture.inputs.get(path)
-        if observed is not None and observed[1] != expected:
-            raise AnalysisError("Full run observed different bytes from the candidate draft")
+    # assess_budget also requires each selection to match the full observations.
+    inputs.validate_observations(full.fixture.inputs, require_all=False)
     if full.fixture.expected_cases != full.cases.keys():
         raise AnalysisError("Independent full run is missing inventory cases")
     controls = {}

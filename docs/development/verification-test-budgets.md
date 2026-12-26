@@ -145,9 +145,17 @@ checks the supplied timestamps, commits and digests. A local file's modification
 time cannot establish historical availability. Plan inputs must already have
 been available at the deadline. Timing history must use earlier executions from
 other commits. The three evaluation receipts must follow the deadline and have
-the candidate commit. Candidate bytes observed in both the Git draft and the XML must
-match. Keep a version 2 draft's content-addressed input files in the sibling
+the candidate commit. For each path the Git draft and NUnit XML both observe,
+the file digest and any asset GUID recorded in the draft's `candidate.assets`
+must match. A change to a GUID in a `.meta` file can replace an asset even
+when its source bytes stay the same. Older drafts with an empty `assets` map
+provide only digest evidence. Keep a version 2 draft's content-addressed input files in the sibling
 `input-chunks/` directory. Missing or stale chunks leave the PR incomparable.
+
+Each `history` array can hold up to 16 receipt objects. A missing, null or
+empty history leaves a gap for that PR. A malformed or oversized array in
+any row, including a partial PR, stops the entire replay with exit 2 and
+no report file. This prevents a discarded receipt from hiding a conflict.
 Before ranking any PR the reader cross-checks archive digests and native NUnit
 execution IDs across available history and controls, including partial PR rows.
 Contradictory receipts exclude every affected row, including re-exports of

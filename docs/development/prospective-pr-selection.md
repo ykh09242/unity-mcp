@@ -102,8 +102,10 @@ uv run --project Server --locked python tools/prospective_nunit.py assess inputs
 ```
 
 Assessment rechecks the retained planning inputs, independent native execution
-IDs, archive chronology, all declared candidate input hashes, context and inventory. An independently
-archived plan and trusted CI timestamps establish when the inputs became
+IDs, archive chronology, context and inventory. Each run must observe every
+declared candidate input, including any listed `.meta` files. The file hashes
+and any asset GUIDs in the draft's `candidate.assets` must match the XML.
+An independently archived plan and trusted CI timestamps establish when the inputs became
 available. Keep each opened PR in the team's roster even when assessment has
 no full result. Native durations cover NUnit execution, and native results
 are reported separately from the hosted tools suite.

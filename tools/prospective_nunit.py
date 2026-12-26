@@ -76,14 +76,7 @@ def assess(path, frozen):
             ):
                 raise ValueError("Execution must start after plan publication")
             run = archives.load(receipt, instant(at), row["commit"], result=True, xml=True)
-            if not candidate or not candidate.keys() <= run.fixture.inputs.keys():
-                raise ValueError("NUnit execution lacks declared candidate input observations")
-            if any(
-                run.fixture.inputs[p][1] != value
-                for p, value in candidate.items()
-                if p in run.fixture.inputs
-            ):
-                raise ValueError("Candidate input bytes differ from the committed draft")
+            candidate.validate_observations(run.fixture.inputs, require_all=True)
             expected = (
                 run.fixture.expected_cases
                 if role == "full"

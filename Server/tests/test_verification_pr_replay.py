@@ -1,5 +1,7 @@
 """Chronological evaluation with synthetic captures and a real missing-control inventory."""
 
+import ast
+from collections import Counter
 import json
 from hashlib import sha256
 from pathlib import Path
@@ -119,6 +121,63 @@ def replay_fixture(folder):
             }
         ],
     }
+
+
+def metadata_change(folder, *, packed, guid, observe_meta=False, conflicting_role=None):
+    """The source stays byte-identical across a metadata-only candidate change."""
+    manifest = replay_fixture(folder)
+    row = manifest["prs"][0]
+    draft = json.loads((folder / row["draft"]["path"]).read_bytes())
+    meta = ASSET + ".meta"
+    digest = sha256(f"guid: {guid}\n".encode()).hexdigest()
+    inputs = {ASSET: "a" * 64, meta: digest}
+    candidate = {"assets": {ASSET: guid}, "source_revision": source_revision(inputs)}
+    if packed:
+        directory = folder / "input-chunks"
+        directory.mkdir()
+        candidate["input_chunks"] = []
+        for ref, content in pack_inputs(inputs):
+            (directory / f"{ref.sha256}.json").write_bytes(content)
+            candidate["input_chunks"].append(ref.model_dump())
+    else:
+        candidate["inputs"] = inputs
+    draft.update(
+        schema_version=2 if packed else 1, candidate=candidate, changed_paths=[{"path": meta}]
+    )
+    row["draft"] = receipt(put(folder, "metadata.json", draft))
+    row["closures"] = []
+    for role in ("automatic", "manual", "full"):
+        path = folder / row[role]["path"]
+        observed = ("3" if role == conflicting_role else "1") * 32
+        observation = f"{ASSET} {observed}"
+        if observe_meta:
+            observation = f"{meta} {'4' * 32} {digest}\n{observation}"
+        xml = path.read_text(encoding="utf-8")
+        path.write_text(xml.replace(f"{ASSET} {'1' * 32}", observation), encoding="utf-8")
+        row[role] = receipt(path, at=LATE)
+    return manifest
+
+
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("conflict", [None, "draft", "automatic", "manual", "full"])
+def test_replay_compares_observed_guids_on_metadata_only_changes(tmp_path, packed, conflict):
+    manifest = metadata_change(
+        tmp_path,
+        packed=packed,
+        guid=("3" if conflict == "draft" else "1") * 32,
+        conflicting_role=conflict,
+    )
+    output = tmp_path / "report.json"
+    code, report = offline("budget-replay", put(tmp_path, "pr.json", manifest), "--output", output)
+    assert json.loads(output.read_bytes()) == report
+    if conflict is None:
+        assert code == 0 and report["paired_prs"] == 1
+    else:
+        assert code == 2 and report["paired_prs"] == 0
+        assert report["prs"][0]["state"] == "incomparable"
+        assert all(s["seconds_saved"] is None for s in report["summary"].values())
+        if conflict == "draft":
+            assert "GUID" in report["prs"][0]["reason"]
 
 
 def test_rank_uses_scene_mapping_preserves_unmapped_and_feeds_existing_budget(tmp_path):
@@ -299,3 +358,110 @@ def test_replay_verifies_chunked_candidate_bytes_against_full_capture(tmp_path, 
         assert (
             "different bytes" if mode == "different_hash" else "inventory incomplete"
         ) in report["prs"][0]["reason"]
+
+
+def timing_history(folder, count):
+    cases = {name: Case(seconds=10) for name in SUITE}
+    return [
+        receipt(captured_xml(folder, i, cases, seconds=40), BASE) for i in range(10, 10 + count)
+    ]
+
+
+def second_pr(folder, first):
+    commit = "c" * 40
+    draft = json.loads((folder / first["draft"]["path"]).read_bytes())
+    draft["candidate_commit"] = commit
+    row = {
+        "pr": "fixture-2",
+        "commit": commit,
+        "plan_at": PLAN,
+        "draft": receipt(put(folder, "second.json", draft), commit),
+        "closures": [],
+        "mappings": {**first["mappings"], "commit": commit},
+        "manual_ranking": {**first["manual_ranking"], "commit": commit},
+        "history": timing_history(folder, 16),
+    }
+    for i, (role, names) in enumerate(
+        (("full", SUITE), ("automatic", [PRIMARY]), ("manual", [INPUT])), start=5
+    ):
+        row[role] = receipt(captured_xml(folder, i, {n: Case() for n in names}), commit, LATE)
+    return row
+
+
+def test_replay_keeps_distinct_history_at_the_limit(tmp_path):
+    manifest = replay_fixture(tmp_path)
+    manifest["prs"].append(second_pr(tmp_path, manifest["prs"][0]))
+    code, report = offline("budget-replay", put(tmp_path, "pr.json", manifest))
+    assert code == 0 and report["paired_prs"] == 2
+
+
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize("reexport", [False, True])
+@pytest.mark.parametrize("position", [0, -1])
+@pytest.mark.parametrize("count", [16, 17])
+def test_history_conflict_cannot_disappear_at_the_limit(
+    tmp_path, partial, reexport, position, count
+):
+    manifest = replay_fixture(tmp_path)
+    first = manifest["prs"][0]
+    later = second_pr(tmp_path, first)
+    manifest["prs"].append(later)
+    if partial:
+        del later["draft"]
+    borrowed = tmp_path / first["full"]["path"]
+    if reexport:
+        copy = tmp_path / "reexport.xml"
+        copy.write_bytes(borrowed.read_bytes() + b"\n")
+        borrowed = copy
+    if count == 17:
+        later["history"].append(first["history"][0])
+    later["history"][position] = receipt(borrowed, BASE)
+    output = tmp_path / "report.json"
+    code, report = offline("budget-replay", put(tmp_path, "pr.json", manifest), "--output", output)
+    assert code == 2 and report["state"] == "incomplete"
+    if count == 16:
+        assert report["paired_prs"] == 0
+        assert all("Conflicting execution" in row["reason"] for row in report["prs"])
+    else:
+        assert "16 entries in history" in report["error"]
+        assert "summary" not in report and not output.exists()
+
+
+@pytest.mark.parametrize("history", [{}, [None], None, []])
+def test_partial_history_distinguishes_invalid_structure_from_absence(tmp_path, history):
+    manifest = replay_fixture(tmp_path)
+    manifest["prs"].append(
+        {"pr": "partial", "commit": "c" * 40, "archived_at": LATE, "history": history}
+    )
+    code, report = offline("budget-replay", put(tmp_path, "pr.json", manifest))
+    assert code == 2
+    if history is None or history == []:
+        assert report["paired_prs"] == 1 and "history" in report["prs"][1]["missing"]
+    else:
+        assert "history" in report["error"] and "summary" not in report
+
+
+def test_archive_planners_index_history_and_check_candidate_observations():
+    # Classify new planners here after exercising their coverage policy and
+    # cross-receipt conflicts at the public boundary.
+    root = Path(__file__).resolve().parents[2]
+    helpers = {"Archives", "prepare_plans", "index_executions", "validate_observations"}
+    calls = Counter()
+    for directory in (root / "Server/src", root / "tools"):
+        for path in directory.rglob("*.py"):
+            source = path.read_bytes()
+            if not any(name.encode() in source for name in helpers):
+                continue
+            for node in ast.walk(ast.parse(source)):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+                if name == "validate_observations" and isinstance(node.func, ast.Name):
+                    continue  # tools/workload_cohorts.py has an unrelated standalone function.
+                if name in helpers:
+                    calls[path.relative_to(root).as_posix(), name] += 1
+    assert calls == {
+        (file, name): 1
+        for file in ("Server/src/cli/utils/verification_pr_replay.py", "tools/prospective_nunit.py")
+        for name in helpers
+    }
