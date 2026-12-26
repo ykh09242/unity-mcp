@@ -1668,6 +1668,16 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
     compile_id = uuid.uuid4().hex
     identity = None
     imports = 0
+    last_pending = {}
+
+    def unavailable(reason, *, compile_unconfirmed=False):
+        result = {"status": "unavailable", "reason": reason}
+        if imports == 2:
+            result.update(compile_id=compile_id, requested_compile_id=compile_id)
+        elif imports and compile_unconfirmed:
+            result["compile_id"] = compile_id
+        return {**result, **last_pending}
+
     while time.monotonic() < deadline:
         opts = dict(
             instance_id=instance_id,
@@ -1676,9 +1686,16 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
             retry_on_reload=False,
             deadline=deadline,
         )
-        reply = _bounded_send(
-            send, "get_compile_job", {"compile_id": compile_id, "observe_source": True}, **opts
-        )
+        try:
+            reply = _bounded_send(
+                send, "get_compile_job", {"compile_id": compile_id, "observe_source": True}, **opts
+            )
+        except TimeoutError:
+            if time.monotonic() >= deadline:
+                return unavailable("source_admission_deadline")
+            return unavailable("source_observation_unavailable")
+        if time.monotonic() >= deadline:
+            return unavailable("source_admission_deadline")
         if hasattr(reply, "model_dump"):
             reply = reply.model_dump()
         nested = reply.get("result") if isinstance(reply, dict) else None
@@ -1688,7 +1705,7 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
             or isinstance(nested, dict)
             and not _completed_probe_envelope(nested)
         ):
-            return {"status": "unavailable", "reason": "test_job_capability_unavailable"}
+            return unavailable("test_job_capability_unavailable")
         if isinstance(nested, dict) and reply.get("status") == "success":
             reply = nested
         evidence = reply.get("source_freshness")
@@ -1709,25 +1726,40 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
                     )
                 )
             ):
-                return None
-            return {"status": "unavailable", "reason": "test_job_capability_unavailable"}
+                return unavailable("editor_identity_changed") if identity is not None else None
+            return unavailable("test_job_capability_unavailable")
         pair = (evidence.get("project_id"), evidence.get("session_id"))
         if identity is not None and identity != pair:
-            return {"status": "unavailable", "reason": "editor_identity_changed"}
-        identity = pair
+            return unavailable("editor_identity_changed")
+        identified = all(isinstance(part, str) and part.strip() for part in pair)
+        if identified:
+            identity = pair
         status = evidence.get("status")
+        reason = evidence.get("reason")
         if status in ("observed_current", "compile_failed", "unavailable"):
             supported = evidence.get("test_job_identity", False)
             if type(supported) is not bool or (
                 supported and not (isinstance(pair[1], str) and pair[1].strip())
             ):
-                return {"status": "unavailable", "reason": "test_job_capability_unavailable"}
+                return unavailable("test_job_capability_unavailable")
             return evidence
-        if status == "pending":
+        if status == "pending" or (
+            status == "incomplete" and reason == "compilation_started" and identified
+        ):
+            # The compilation invalidated this capture. Keep the same observation
+            # request and check the next capture before considering an import.
+            if identified:
+                last_pending.clear()
+                if isinstance(reason, str) and reason:
+                    last_pending["last_observed_reason"] = reason
+                observed_id = evidence.get("compile_id")
+                if isinstance(observed_id, str) and re.fullmatch(r"[a-f0-9]{32}", observed_id):
+                    last_pending["compile_id"] = observed_id
             time.sleep(min(0.1, max(0, deadline - time.monotonic())))
             continue
         if status not in ("changed", "incomplete"):
-            return {"status": "unavailable", "reason": "test_job_capability_unavailable"}
+            return unavailable("test_job_capability_unavailable")
+        last_pending.clear()
         coverage = evidence.get("coverage") or {}
         if (
             imports >= 2
@@ -1747,14 +1779,21 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
         if imports:
             params.update(force_recompile=True, compile_id=compile_id)
         if time.monotonic() >= deadline:
-            return {"status": "unavailable", "reason": "source_admission_deadline"}
-        answer = _bounded_send(send, "refresh_unity", params, **{**opts, "max_retries": 0})
+            return unavailable("source_admission_deadline")
+        try:
+            answer = _bounded_send(send, "refresh_unity", params, **{**opts, "max_retries": 0})
+        except TimeoutError:
+            return unavailable("refresh_outcome_unknown", compile_unconfirmed=True)
         if hasattr(answer, "model_dump"):
             answer = answer.model_dump()
-        if not _ok(answer):
-            return {"status": "unavailable", "reason": "refresh_not_confirmed"}
+        inner = _result(answer)
+        if not _ok(answer) or not all(_completed_probe_envelope(v) for v in (answer, inner)):
+            data = inner.get("data")
+            if isinstance(data, dict) and data.get("reason") == "outcome_unknown":
+                return unavailable("refresh_outcome_unknown", compile_unconfirmed=True)
+            return unavailable("refresh_not_confirmed")
         imports += 1
-    return {"status": "unavailable", "reason": "source_admission_deadline"}
+    return unavailable("source_admission_deadline")
 
 
 def _start_utf(
@@ -2138,17 +2177,24 @@ def run_utf_leg(
         send, mode, instance_id, init_timeout_ms, max_retries, retry_ms, deadline
     )
     if job_id is None:
+        detail = "run_tests start failed"
+        message = _message(start) or detail
+        freshness = start.get("source_freshness") if isinstance(start, dict) else None
+        if isinstance(freshness, dict) and freshness.get("reason"):
+            message += f" ({freshness['reason']})"
+            for key in ("last_observed_reason", "compile_id", "requested_compile_id"):
+                if value := freshness.get(key):
+                    message += f" [{key}={value}]"
+            detail = message
         suite = JUnitSuite(
             name=name,
-            cases=[
-                JUnitCase(name=f"{name}.start", failure=_message(start) or "run_tests start failed")
-            ],
+            cases=[JUnitCase(name=f"{name}.start", failure=message)],
         )
         return LegOutcome(
             name,
             "fail",
             blocking=blocking,
-            detail="run_tests start failed",
+            detail=detail,
             exit_code=1,
             junit_suite=suite,
         )

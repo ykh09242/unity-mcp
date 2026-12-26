@@ -1353,6 +1353,190 @@ def test_cold_utf_source_imports_and_compiles_once_before_observing_lost_job():
     ]
 
 
+@pytest.mark.parametrize("refreshes", [0, 1, 2])
+@pytest.mark.parametrize("previous_gaps", [[], ["metadata_limit"]])
+def test_utf_reobserves_capture_interrupted_by_compilation(monkeypatch, refreshes, previous_gaps):
+    monkeypatch.setattr(lh.time, "sleep", lambda _seconds: None)
+    calls = []
+    source = {
+        "project_id": "project",
+        "session_id": "editor",
+        "source_token": "a" * 64,
+        "test_job_identity": True,
+    }
+    observations = iter(
+        [{"status": "changed", "coverage": {"complete": True}}] * refreshes
+        + [
+            {
+                "status": "incomplete",
+                "reason": "compilation_started",
+                "coverage": {"complete": False, "reasons": previous_gaps},
+            },
+            {"status": "observed_current"},
+        ]
+    )
+    deadline = lh.time.monotonic() + 4
+
+    def send(command, params, **options):
+        assert options["deadline"] == deadline and options["instance_id"] == "owned"
+        calls.append((command, params))
+        if command == "get_compile_job":
+            return {"success": True, "source_freshness": {**source, **next(observations)}}
+        assert options["max_retries"] == 0
+        if command == "refresh_unity":
+            return {"success": True}
+        assert params["mode"]["job_session"] == "editor"
+        assert params["source_token"] == source["source_token"]
+        return {"success": True, "data": {"job_id": params["mode"]["job_id"]}}
+
+    job_id, _ = lh._start_utf(send, "EditMode", "owned", None, 0, 1, deadline)
+
+    assert job_id is not None
+    assert [command for command, _ in calls] == ["get_compile_job", "refresh_unity"] * refreshes + [
+        "get_compile_job",
+        "get_compile_job",
+        "run_tests",
+    ]
+    assert len({params["compile_id"] for _, params in calls if "compile_id" in params}) == 1
+
+
+@pytest.mark.parametrize(
+    "next_observation",
+    ["fresh_limit", "replacement", "legacy_replacement", "deadline", "read_timeout"],
+)
+def test_utf_compilation_reobservation_refuses_without_another_write(monkeypatch, next_observation):
+    from types import SimpleNamespace
+
+    clock = [0.0]
+    monkeypatch.setattr(
+        lh,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: clock[0],
+            sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds),
+        ),
+    )
+    calls = []
+    observed_compile = "a" * 32
+    source = {"project_id": "project", "session_id": "editor", "compile_id": observed_compile}
+    deadline = 0.15
+
+    def send(command, params, **options):
+        assert options["deadline"] == deadline and command == "get_compile_job"
+        calls.append(params["compile_id"])
+        state = {
+            **source,
+            "status": "incomplete",
+            "reason": "compilation_started",
+            "coverage": {"complete": False, "reasons": ["metadata_limit"]},
+        }
+        if len(calls) == 2 and next_observation == "fresh_limit":
+            state["reason"] = "coverage_incomplete"
+        if len(calls) == 2 and next_observation == "replacement":
+            state["session_id"] = "another-editor"
+        if len(calls) == 2 and next_observation == "legacy_replacement":
+            return {"success": True, "data": {}}
+        if len(calls) == 2 and next_observation == "read_timeout":
+            clock[0] = deadline
+            raise TimeoutError()
+        return {"success": True, "source_freshness": state}
+
+    job_id, response = lh._start_utf(send, "EditMode", "owned", None, 0, 1, deadline)
+
+    assert job_id is None
+    assert len(calls) == 2 and len(set(calls)) == 1
+    evidence = response["source_freshness"]
+    if next_observation in ("deadline", "read_timeout"):
+        assert clock[0] == deadline
+        assert evidence["reason"] == "source_admission_deadline"
+        assert evidence["last_observed_reason"] == "compilation_started"
+        assert evidence["compile_id"] == observed_compile
+        assert "requested_compile_id" not in evidence
+    elif next_observation == "fresh_limit":
+        assert evidence["reason"] == "coverage_incomplete"
+    else:
+        assert evidence["reason"] == "editor_identity_changed"
+
+
+@pytest.mark.parametrize("finish", ["read_timeout", "lost_ack", "response_unknown", "refused"])
+def test_utf_leg_reports_timed_out_compilation_without_losing_issued_id(monkeypatch, finish):
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    clock = [0.0]
+    monkeypatch.setattr(
+        lh,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: clock[0],
+            sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds),
+        ),
+    )
+    requested, observed = "b" * 32, "a" * 32
+    monkeypatch.setattr(lh.uuid, "uuid4", lambda: UUID(requested))
+    calls = []
+
+    def send(command, params, **options):
+        assert options["deadline"] == 0.1 and options["max_retries"] == 0
+        calls.append(command)
+        if command == "refresh_unity":
+            if params["compile"] == "request":
+                assert params["compile_id"] == requested
+                if finish == "lost_ack":
+                    clock[0] = 0.1
+                    raise TimeoutError()
+                if finish == "response_unknown":
+                    clock[0] = 0.1
+                    return {
+                        "success": False,
+                        "hint": "inspect_state_before_retry",
+                        "data": {"reason": "outcome_unknown"},
+                    }
+                if finish == "refused":
+                    return {
+                        "status": "success",
+                        "result": {"success": False, "data": {"dispatch": "not_dispatched"}},
+                    }
+            return {"success": True}
+        assert command == "get_compile_job" and params["compile_id"] == requested
+        complete = len(calls) < 5
+        return {
+            "success": True,
+            "source_freshness": {
+                "project_id": "project",
+                "session_id": "editor",
+                "status": "changed" if complete else "pending",
+                "reason": "pending_compilation" if not complete else "inputs_changed",
+                "compile_id": observed,
+                "coverage": {"complete": complete},
+            },
+        }
+
+    bridge = SimpleNamespace(send_command_with_retry=send)
+    monkeypatch.setitem(sys.modules, "transport.legacy.unity_connection", bridge)
+    result = lh.run_utf_leg("EditMode", "owned", True, 0.1, 0, 1)
+
+    assert calls == ["get_compile_job", "refresh_unity", "get_compile_job", "refresh_unity"] + (
+        ["get_compile_job"] if finish == "read_timeout" else []
+    )
+    assert result.status == "fail"
+    assert result.junit_suite.cases[0].failure == result.detail
+    if finish == "read_timeout":
+        for marker in (
+            "source_admission_deadline",
+            "last_observed_reason=pending_compilation",
+            f"[compile_id={observed}]",
+            f"[requested_compile_id={requested}]",
+        ):
+            assert marker in result.detail
+    elif finish == "refused":
+        assert "refresh_not_confirmed" in result.detail and "compile_id" not in result.detail
+    else:
+        assert "refresh_outcome_unknown" in result.detail
+        assert f"[compile_id={requested}]" in result.detail
+        assert "requested_compile_id" not in result.detail
+
+
 @pytest.mark.parametrize("wrapped", [False, True])
 @pytest.mark.parametrize("refused", [False, True])
 def test_synchronous_native_start_error_keeps_only_reserved_job(monkeypatch, wrapped, refused):
