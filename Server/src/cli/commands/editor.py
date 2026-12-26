@@ -868,14 +868,23 @@ def _poll_test_job(
         sys.exit(exit_code)
 
 
+def _display_refresh_compilation(data, job, instance):
+    """Replace the displayed observation and every decision derived from it together."""
+    from services.tools.get_compile_job import compile_follow_up, observed_compile_cycle
+
+    data.update(
+        compilation=job,
+        last_successful_compilation=job["last_successful_compilation"],
+        compilation_goal_satisfied=observed_compile_cycle(job),
+        source_revision_confirmed=False,
+        follow_up=compile_follow_up(job, instance),
+    )
+
+
 def _refresh_compilation(result, compile_id, config, deadline=None):
     """Validate the acknowledgement before any wait, then refresh only the same job."""
-    from services.tools.get_compile_job import (
-        parse_compile_job,
-        compile_follow_up,
-        observed_compile_cycle,
-        reconcile_compile_history,
-    )
+    from services.compile_projection import compile_targets_agree
+    from services.tools.get_compile_job import parse_compile_job, reconcile_compile_history
 
     data = result["data"]
     if deadline is None:
@@ -885,11 +894,8 @@ def _refresh_compilation(result, compile_id, config, deadline=None):
             last_successful_compilation=data.get("last_successful_compilation"),
         )
         reconcile_compile_history(initial)
-        data["last_successful_compilation"] = initial["last_successful_compilation"]
-        data["compilation"] = initial
+        _display_refresh_compilation(data, initial, config.unity_instance)
         data["compilation_observation"] = "acknowledgement"
-        data["follow_up"] = compile_follow_up(initial, config.unity_instance)
-        data["compilation_goal_satisfied"] = observed_compile_cycle(initial)
         return
     initial = data["compilation"]
     remaining = deadline - time.monotonic()
@@ -910,7 +916,11 @@ def _refresh_compilation(result, compile_id, config, deadline=None):
         compile_id,
         last_successful_compilation=reply.get("last_successful_compilation"),
     )
-    if reply.get("success") is not True or observed["session_id"] != initial["session_id"]:
+    if (
+        reply.get("success") is not True
+        or not compile_targets_agree(config.unity_instance, result, reply)
+        or observed["session_id"] != initial["session_id"]
+    ):
         data["compilation_observation_error"] = "unverified_job"
         return
     for key in ("native_coordination", "source_freshness"):
@@ -918,11 +928,8 @@ def _refresh_compilation(result, compile_id, config, deadline=None):
         if isinstance(reply.get(key), dict):
             data[key] = reply[key]
     reconcile_compile_history(observed, initial)
-    data["last_successful_compilation"] = observed["last_successful_compilation"]
-    data["compilation"] = observed
-    data["compilation_goal_satisfied"] = observed_compile_cycle(observed)
+    _display_refresh_compilation(data, observed, config.unity_instance)
     data["compilation_observation"] = "same_job"
-    data["follow_up"] = compile_follow_up(observed, config.unity_instance)
 
 
 @editor.command("refresh")
@@ -971,7 +978,7 @@ def refresh(mode: str, scope: str, compile: bool, no_wait: bool):
         if not compile:
             raise
         from models.unity_response import start_was_refused, result_delivery_uncertain
-        from services.tools.get_compile_job import compile_follow_up, unknown_compile_job
+        from services.tools.get_compile_job import unknown_compile_job
         from services.tools.refresh_unity import is_connection_lost_after_send
 
         failure = error.response
@@ -981,16 +988,9 @@ def refresh(mode: str, scope: str, compile: bool, no_wait: bool):
         ):
             raise
         job = unknown_compile_job(params["compile_id"], "observation_unavailable")
-        raise UnityCommandError(
-            {
-                **failure,
-                "data": {
-                    **detail,
-                    "compilation": job,
-                    "follow_up": compile_follow_up(job, config.unity_instance),
-                },
-            }
-        ) from error
+        data = dict(detail)
+        _display_refresh_compilation(data, job, config.unity_instance)
+        raise UnityCommandError({**failure, "data": data}) from error
     if (
         compile
         and isinstance(result.get("data"), dict)
