@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-git checkout main
-git fetch -ap upstream
-git fetch -ap
-git rebase upstream/main
-git push
+git checkout beta
+git fetch --no-tags upstream refs/heads/main
+git merge --no-edit FETCH_HEAD
+git push origin HEAD:refs/heads/beta
