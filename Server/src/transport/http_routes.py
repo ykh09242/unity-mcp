@@ -709,16 +709,18 @@ def install_http_routes(
                 selected = None
                 if target is not None and target.expected_project_root_sha256 is not None:
                     sessions = SessionList(sessions={})
-                    selected = await capture_guarded_target(
+                    guarded = await capture_guarded_target(
                         LocalProjectContext(),
                         target.unity_instance,
                         target.expected_project_root_sha256,
                         inventory=sessions,
                     )
+                    if guarded:
+                        _, selected = guarded
                 else:
                     sessions = await PluginHub.get_sessions()
                     if target is not None:
-                        selected, _ = _select_local_session(
+                        _, selected = _select_local_session(
                             sessions, target.unity_instance, default=configured_default()
                         )
                 instances = []
@@ -735,6 +737,12 @@ def install_http_routes(
                 payload = {"success": True, "instances": instances}
                 if target is not None:
                     payload["target_ready"] = selected is not None
+                    if (
+                        selected
+                        and selected.hash
+                        and full_hash(selected.hash) == selected.hash.lower()
+                    ):
+                        payload["selected_hash"] = selected.hash.lower()
                 return await response_work(
                     lambda: JSONResponse(payload), large=needs_response_worker(payload)
                 )

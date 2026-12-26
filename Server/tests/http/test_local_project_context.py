@@ -246,7 +246,8 @@ async def test_hash_default_survives_reconnect_without_selecting_its_namesake(
     assert await inject() is None
     assert not (await send_with_unity_instance(None, None, "owned_mutation", {}))["success"]
     command = {"type": "owned_mutation"}
-    assert not (await client.post("/api/instances", json={})).json()["target_ready"]
+    inventory = (await client.post("/api/instances", json={})).json()
+    assert not inventory["target_ready"] and "selected_hash" not in inventory
     assert (await client.post("/api/command", json=command)).status_code == 404
     assert not neighbor.executes
 
@@ -257,7 +258,8 @@ async def test_hash_default_survives_reconnect_without_selecting_its_namesake(
     target = await inject()
     assert target == "Same@" + A_HASH
     assert (await send_with_unity_instance(None, target, "owned_mutation", {}))["success"]
-    assert (await client.post("/api/instances", json={})).json()["target_ready"]
+    inventory = (await client.post("/api/instances", json={})).json()
+    assert inventory["target_ready"] and inventory["selected_hash"] == A_HASH
     assert (await client.post("/api/command", json=command)).json()["success"]
     assert len(restored.executes) == 2 and len(neighbor.executes) == 1
 
