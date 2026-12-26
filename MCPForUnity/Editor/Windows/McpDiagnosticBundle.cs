@@ -227,10 +227,10 @@ namespace MCPForUnity.Editor.Windows
             return result;
         }
 
-        private static string OperationId(string owner, string value)
+        private static JToken OperationId(string owner, string value)
         {
             if (value == null || value.Length > 40)
-                return null;
+                return JValue.CreateNull();
             // BuildJobStore creates short IDs locally. Mutation requests carry full IDs.
             string pattern = owner switch
             {
@@ -240,7 +240,7 @@ namespace MCPForUnity.Editor.Windows
                 "test" or "scenario" or "generation" => @"\A[0-9a-f]{32}\z",
                 _ => null,
             };
-            return pattern != null && Regex.IsMatch(value, pattern) ? value : null;
+            return pattern != null && Regex.IsMatch(value, pattern) ? new JValue(value) : JValue.CreateNull();
         }
 
         private static string[] ActivityStates<T>() => Enum.GetNames(typeof(T)).Select(name => name.ToLowerInvariant()).ToArray();

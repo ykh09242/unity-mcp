@@ -126,6 +126,9 @@ namespace MCPForUnityTests.EditMode.Windows
             var operation = McpDiagnosticBundle.OperationSummary(row);
             Assert.AreEqual(JTokenType.Null, operation["job_id"].Type);
             Assert.AreEqual("unknown", operation.Value<string>("state"));
+            var preview = Build(new JObject { ["operation"] = operation }, McpDiagnosticBundle.Operation);
+            Assert.AreEqual(JTokenType.Null, preview["operation"]["job_id"].Type);
+            Assert.AreEqual(JTokenType.Null, JObject.Parse(preview.ToString())["operation"]["job_id"].Type);
         }
 
         [Test]
