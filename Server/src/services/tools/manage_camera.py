@@ -118,8 +118,9 @@ def _ignored_capture_inputs(action: str, **inputs: Any) -> str | None:
         "- ensure_brain: Ensure CinemachineBrain exists on main camera\n"
         "- get_brain_status: Get Brain state (active camera, blend, etc.)\n\n"
         "CAMERA CREATION:\n"
-        "- create_camera: Create camera with preset (third_person, freelook, "
-        "follow, dolly, static, top_down, side_scroller). Falls back to basic Camera without Cinemachine.\n\n"
+        "- create_camera: Create a camera. Explicit preset (third_person, freelook, follow, dolly, "
+        "static, top_down, side_scroller) and priority require Cinemachine. Omit both to allow "
+        "creation of a basic Camera without Cinemachine.\n\n"
         "CAMERA CONFIGURATION:\n"
         "- set_target: Set Follow and/or LookAt targets on a camera\n"
         "- set_priority: Set camera priority for Brain selection\n"
@@ -196,7 +197,7 @@ async def manage_camera(
     ] = None,
     view_target: Annotated[
         str | int | list[float] | None,
-        "Target to focus on. GameObject name/path/ID or [x,y,z]. "
+        "Target to focus on. GameObject name/path/ID or three finite world coordinates [x,y,z]. "
         "For game_view: aims camera at target. For scene_view: frames the Scene View on the target.",
     ] = None,
     view_position: Annotated[

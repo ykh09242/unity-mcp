@@ -108,6 +108,10 @@ cases = [
      {'action': 'ensure_brain', 'properties': {'camera': '321'}}),
     (['set-target', 'Fixture', '--follow', '', '--look-at', ''],
      {'action': 'set_target', 'target': 'Fixture', 'properties': {'follow': '', 'lookAt': ''}}),
+] + [
+    (['screenshot', '--capture-source', 'scene_view', '--view-target', text],
+     {'action': 'screenshot', 'captureSource': 'scene_view', 'viewTarget': target})
+    for text, target in (('[1,2,3]', [1, 2, 3]), ('Canvas', 'Canvas'))
 ]
 for args, wire in cases:
     for failed, wrapped in ((False, False), (False, True), (True, False)):
@@ -236,9 +240,9 @@ cases = [
      {'action': 'set_priority', 'properties': '{"priority":0,"enabled":false,"reference":null}'}),
 ]
 
-async def invoke(client, payload):
+async def invoke(client, payload, tool='manage_camera'):
     before = len(requests)
-    result = await client.call_tool('manage_camera', payload, raise_on_error=False)
+    result = await client.call_tool(tool, payload, raise_on_error=False)
     sent = requests[before:]
     print('SDK_WIRE', json.dumps({'mode': client._fixture_mode, 'payload': payload,
                                   'wires': sent, 'response': result.structured_content}))
@@ -262,6 +266,16 @@ async def main():
                     check(sent == [('Project@fixture', 'manage_camera', expected_wire)],
                           'SDK literal wire and instance ' + label)
                     check(result.structured_content == response, 'opaque native response ' + label)
+            for tool in ('manage_camera', 'capture_camera'):
+                for target in ([1, 2, 3], 'Canvas'):
+                    payload = {'action': 'screenshot', 'capture_source': 'scene_view', 'view_target': target}
+                    expected_wire = {'action': 'screenshot', 'captureSource': 'scene_view',
+                                     'viewTarget': target, 'timeout_seconds': 300}
+                    raw = {'success': True, 'data': {'viewTarget': target}}
+                    result, sent = await invoke(client, payload, tool)
+                    label = repr((mode, tool, target))
+                    check(sent == [('Project@fixture', tool, expected_wire)], 'SDK Scene View wire ' + label)
+                    check(result.structured_content == raw, 'SDK Scene View response ' + label)
             for payload in (
                 {'action': 'unknown'},
                 {'action': 'ping', 'properties': '[]'},

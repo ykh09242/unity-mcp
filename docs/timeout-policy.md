@@ -239,8 +239,10 @@ state without copying large input buffers or retaining completed job payloads.
 View's repaint and reads pixels after its drawing callback returns. The next Editor
 update can also settle an observed frame if inspector delay callbacks are deferred. It does not
 sleep on the Editor thread or infer a completed frame from elapsed time. A supplied
-`view_target` uses immediate framing before that repaint. The displayed viewport,
-including its overlays, remains the capture source.
+`view_target` uses immediate framing before that repaint. A GameObject reference
+frames its bounds. A coordinate array `[x,y,z]` uses one-unit bounds centered at that
+world position. The displayed viewport, including its overlays, remains the capture
+source.
 
 `timeout_seconds` defaults to 300 and accepts integers from 1 through 86400. The
 same budget reaches the HTTP or stdio transport. Concurrent screenshot requests

@@ -940,7 +940,7 @@ namespace MCPForUnity.Editor.Tools
                     if (cmd.viewPosition.HasValue || cmd.viewRotation.HasValue)
                     {
                         return new ErrorResponse(
-                            "capture_source='scene_view' does not support view_position/view_rotation. Use view_target to frame a Scene View object."
+                            "capture_source='scene_view' does not support view_position/view_rotation. Use view_target to frame a GameObject or world position."
                         );
                     }
                     if (!string.IsNullOrEmpty(cameraRef))
@@ -1906,7 +1906,15 @@ namespace MCPForUnity.Editor.Tools
             token.ThrowIfCancellationRequested();
             bool hasTarget = target != null && target.Type != JTokenType.Null;
             Bounds bounds = default;
-            if (hasTarget)
+            if (target is JArray coordinates)
+            {
+                if (coordinates.Count != 3 || !coordinates.All(ParamCoercion.IsNumericToken))
+                    return new ErrorResponse("view_target must contain exactly three finite coordinates [x, y, z].");
+
+                Vector3 position = VectorParsing.ParseVector3(coordinates).Value;
+                bounds = new Bounds(position, Vector3.one);
+            }
+            else if (hasTarget)
             {
                 var error = ResolveFrameTarget(target, out _, out bounds);
                 if (error != null)
