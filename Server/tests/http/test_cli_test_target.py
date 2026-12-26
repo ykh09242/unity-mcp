@@ -186,6 +186,28 @@ async def test_accepting_header_does_not_override_protection_or_refusal(monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+@pytest.mark.parametrize("selector", [None, "Same", B_HASH])
+async def test_acceptance_survives_an_uncertain_http_status(monkeypatch, status, selector):
+    def respond(request):
+        return httpx.Response(status, json={"success": False}, headers={HEADER: A_HASH})
+
+    monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+    params, _ = request_and_reply("run_tests", {})
+    with pytest.raises(connection.UnityCommandError) as exc:
+        await connection.send_command("run_tests", params, CLIConfig(unity_instance=selector))
+    assert_recovery(exc.value.response, JOB)
+    assert exc.value.response["data"]["unity_instance"] == (
+        B_HASH if selector == B_HASH else A_HASH
+    )
+
+
+@pytest.mark.asyncio
 async def test_acceptance_survives_invalid_json_but_does_not_supply_a_job(monkeypatch):
     def respond(request):
         return httpx.Response(200, content=b"{", headers={HEADER: A_HASH})

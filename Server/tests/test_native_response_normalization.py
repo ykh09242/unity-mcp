@@ -267,5 +267,5 @@ def test_unnamed_response_bounds_are_observations_or_transport_diagnostics():
         ("services/tools/run_tests.py", "normalize_requested_job"): 1,  # passive observer
         ("services/tools/set_active_instance.py", "normalize_unity_response"): 1,
         ("services/tools/wait_for_operation.py", "normalize_unity_response"): 1,
-        ("transport/http_routes.py", "bound_response"): 6,  # timeout, context and refusal details
+        ("transport/http_routes.py", "bound_response"): 5,  # shared timeout, context and refusals
     }

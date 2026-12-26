@@ -701,7 +701,6 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                     or (cfg.format == "json" and not 200 <= response.status_code < 300)
                     else f"< {response.status_code} {response.text}"
                 )
-            response.raise_for_status()
             # Only the REST dispatcher's selection can strengthen a name or default.
             # A handler's failure body must never redirect a read to another project.
             accepting = response.headers.get("X-Unity-MCP-Accepting-Instance")
@@ -713,6 +712,9 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                 and exact_hash(recovery_instance) is None
             ):
                 recovery_instance = accepting
+            # A failed HTTP status may still carry the selection for a lost
+            # start. Preserve it independently of whether the body is usable.
+            response.raise_for_status()
             try:
                 raw_result = response.json()
             except (ValueError, RecursionError) as error:
