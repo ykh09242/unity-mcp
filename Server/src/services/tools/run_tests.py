@@ -881,7 +881,7 @@ async def run_tests(
         return gate
 
     from services.source_freshness import ensure_source_freshness, target_changed
-    from transport.native_arbitration import VerifiedNotDispatched
+    from transport.native_arbitration import VerifiedNotDispatched, wait_for_dispatch
 
     freshness = await ensure_source_freshness(
         ctx,
@@ -921,7 +921,10 @@ async def run_tests(
         return MCPResponse(
             success=False,
             error="source_freshness_required",
-            data={"source_freshness": freshness.model_dump(by_alias=True)},
+            data={
+                "test_job_created": False,
+                "source_freshness": freshness.model_dump(by_alias=True),
+            },
         )
 
     if freshness.status == "observed_current":
@@ -942,20 +945,52 @@ async def run_tests(
     if run_timeout_ms is not None:
         params["runTimeoutMs"] = run_timeout_ms
 
+    def admission_expired():
+        return MCPResponse(
+            success=False,
+            error="test_admission_deadline",
+            message="Test admission expired before dispatch. No test job was started.",
+            data={
+                "reason": "command_deadline_exceeded",
+                "phase": "test_admission",
+                "test_job_created": False,
+                "source_freshness": freshness.model_dump(by_alias=True),
+            },
+        )
+
+    # Binding the job identity and waiting for transport admission both spend
+    # the same budget as the source observation. Never replay a lost start.
+    remaining = admission_deadline - time.monotonic()
+    if remaining <= 0:
+        return admission_expired()
     try:
-        response = await unity_transport.send_with_unity_instance(
-            async_send_command_with_retry,
-            unity_instance,
-            "run_tests",
-            params,
-            retry_on_reload=False,
-            _preserve_queue_refusal=True,
+        response = await wait_for_dispatch(
+            unity_transport.send_with_unity_instance(
+                async_send_command_with_retry,
+                unity_instance,
+                "run_tests",
+                params,
+                retry_on_reload=False,
+                _preserve_queue_refusal=True,
+                _deadline=admission_deadline,
+            ),
+            remaining,
+            command="run_tests",
+            starting=True,
+            on_refusal=None,
+            deadline=admission_deadline,
         )
     except (TimeoutError, ConnectionError):
         return MCPResponse(**test_start_recovery(requested_id, unity_instance))
     reply = response.model_dump() if isinstance(response, MCPResponse) else response
-    if isinstance(response, VerifiedNotDispatched) and target_changed(reply):
-        return target_refusal()
+    if isinstance(response, VerifiedNotDispatched):
+        if target_changed(reply):
+            return target_refusal()
+        detail = reply.get("data")
+        if reply.get("error") == "command_deadline_exceeded" or (
+            isinstance(detail, dict) and detail.get("reason") == "command_deadline_exceeded"
+        ):
+            return admission_expired()
     projected = project_test_start(reply, requested_id, unity_instance)
     if projected is not reply:
         return MCPResponse(**projected)

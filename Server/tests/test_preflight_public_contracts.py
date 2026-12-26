@@ -73,8 +73,9 @@ async def _scenario(case):
     from fastmcp import Client, FastMCP
     from fastmcp.server.middleware import Middleware
     from core.config import config
+    from services import source_freshness
     from services.resources import editor_state
-    from services.tools import run_tests as tests, preflight
+    from services.tools import run_tests as tests, preflight, refresh_unity
     from transport.plugin_hub import PluginHub
 
     def denied(*args, **kwargs):
@@ -108,9 +109,13 @@ async def _scenario(case):
             clock[0] += delay
             await asyncio.sleep(0)
 
-        # Narrow clock/sleep boundary leaves SDK scheduling on the actual asyncio runtime.
-        preflight.time = SimpleNamespace(monotonic=lambda: clock[0])
+        # All four admission stages share one absolute deadline. Keep SDK
+        # scheduling on real asyncio while simulating the Editor's progress.
+        simulated = SimpleNamespace(monotonic=lambda: clock[0])
+        for module in (tests, preflight, refresh_unity, source_freshness):
+            module.time = simulated
         preflight.asyncio = SimpleNamespace(sleep=sleep)
+        refresh_unity.asyncio = SimpleNamespace(sleep=sleep, wait_for=asyncio.wait_for)
         dirty = case in (
             "known_tests_dirty",
             "refresh_error_blocks",
@@ -238,13 +243,15 @@ async def _scenario(case):
             assert response["hint"] == "inspect_editor"
             assert "run_tests" not in commands and "refresh_unity" not in commands
         elif case == "refresh_error_blocks":
-            assert response["success"] is False and response["error"] == "fixture refresh failure"
+            assert (
+                response["success"] is False and response["error"] == "fixture refresh failure"
+            ), response
             assert commands.count("refresh_unity") == 1 and "run_tests" not in commands
         elif case == "refresh_exception_blocks":
             # A generic dispatch exception cannot prove the refresh never ran.
             # Preserve the diagnostic and block the requested tests without replay.
             assert response["success"] is False
-            assert "fixture refresh transport exception" in response["error"]
+            assert "fixture refresh transport exception" in response["error"], response
             assert response["hint"] == "inspect_state_before_retry"
             assert response["data"] == {
                 "reason": "outcome_unknown",
@@ -253,14 +260,14 @@ async def _scenario(case):
             }
             assert commands.count("refresh_unity") == 1 and "run_tests" not in commands
         else:
-            assert response["success"] is True and commands.count("run_tests") == 1
+            assert response["success"] is True and commands.count("run_tests") == 1, response
             if case == "clear_stuck":
                 assert commands == ["run_tests"] and requests[0]["params"] == {"clear_stuck": True}
             if case in ("dirty_assets_ready", "dirty_script_compiles"):
                 refresh_requests = [r for r in requests if r["command"] == "refresh_unity"]
                 assert len(refresh_requests) == 1
                 refresh_params = dict(refresh_requests[0]["params"])
-                assert 0 < refresh_params.pop("timeout_seconds") <= 300
+                assert refresh_params.pop("timeout_seconds") == 300
                 assert refresh_params == {
                     "mode": "if_dirty",
                     "scope": "all",

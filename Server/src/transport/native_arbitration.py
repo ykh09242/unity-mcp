@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from threading import Event, Lock
 from dataclasses import dataclass
 import re
+import time
 from typing import TYPE_CHECKING, Final
 from uuid import uuid4
 
@@ -87,20 +88,24 @@ start_cancelled: ContextVar[Event | None] = ContextVar("start_cancelled", defaul
 
 
 class _DispatchGuard:
-    def __init__(self, command, cancellation):
+    def __init__(self, command, cancellation, deadline):
         self.command = command
         self.cancellation = cancellation
+        self.deadline = deadline
+        self.expired = False
         self.lock = Lock()
         self.tracked = self.sent = self.closed = False
 
     def claim(self):
         with self.lock:
-            if (
-                self.closed
-                or not self.sent
-                and self.cancellation is not None
-                and self.cancellation.is_set()
-            ):
+            if self.closed:
+                return False
+            # A synchronous authorization or serialization step can outlast the
+            # event loop timer. Check the original ceiling at the actual write.
+            if self.deadline is not None and time.monotonic() >= self.deadline:
+                self.expired = True
+                return False
+            if not self.sent and self.cancellation is not None and self.cancellation.is_set():
                 return False
             self.sent = True
             return True
@@ -125,9 +130,9 @@ def claim_dispatch(command):
     return guard is None or guard.command != command or guard.claim()
 
 
-async def wait_for_dispatch(operation, timeout, *, command, starting, on_refusal):
+async def wait_for_dispatch(operation, timeout, *, command, starting, on_refusal, deadline=None):
     """Distinguish a real transport still in admission from a lost acknowledgment."""
-    if not starting and on_refusal is None:
+    if not starting and on_refusal is None and deadline is None:
         return await asyncio.wait_for(operation, timeout)
     if timeout <= 0 and asyncio.iscoroutine(operation):
         # The caller supplies a fresh, unscheduled send. No admission code ran.
@@ -135,11 +140,14 @@ async def wait_for_dispatch(operation, timeout, *, command, starting, on_refusal
         return VerifiedNotDispatched(
             success=False, error="command_deadline_exceeded", data={"dispatch": "not_dispatched"}
         )
-    guard = _DispatchGuard(command, start_cancelled.get() if starting else None)
+    guard = _DispatchGuard(command, start_cancelled.get() if starting else None, deadline)
     token = pending_dispatch.set(guard)
     try:
         try:
             response = await asyncio.wait_for(operation, timeout)
+            if guard.expired:
+                # Refusing a continuation does not settle a previous write.
+                raise TimeoutError
         except TimeoutError:
             if not guard.close():
                 raise
