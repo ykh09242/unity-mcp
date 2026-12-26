@@ -1675,6 +1675,35 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
     imports = 0
     observed_compile_id = None
     last_observed_reason = None
+    editor_generation = None
+
+    def same_editor(reply):
+        # The standalone harness owns the status-file name@hash. Inspect every
+        # supplied identity before unwrapping, including on older bridge installs.
+        nonlocal editor_generation
+        for layer in (reply, _result(reply)):
+            if not isinstance(layer, dict):
+                continue
+            for value in (layer, layer.get("data")):
+                if not isinstance(value, dict):
+                    continue
+                if "unity_instance" in value and value["unity_instance"] not in (
+                    instance_id,
+                    instance_id.rsplit("@", 1)[-1],
+                ):
+                    return False
+                if "editor_target" not in value:
+                    continue
+                target = value["editor_target"]
+                if not isinstance(target, dict) or target.get("instance") != instance_id:
+                    return False
+                generation = target.get("generation")
+                if not isinstance(generation, str) or not re.fullmatch(r"[a-f0-9]{32}", generation):
+                    return False
+                if editor_generation is not None and editor_generation != generation:
+                    return False
+                editor_generation = generation
+        return True
 
     def with_recovery(evidence):
         # Only this invocation can report its issued or uncertain request. The
@@ -1724,6 +1753,8 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
             return unavailable("source_admission_deadline")
         if hasattr(reply, "model_dump"):
             reply = reply.model_dump()
+        if not same_editor(reply):
+            return unavailable("editor_identity_changed")
         nested = reply.get("result") if isinstance(reply, dict) else None
         if (
             not _ok(reply)
@@ -1814,6 +1845,8 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
             return unavailable("refresh_outcome_unknown", compile_unconfirmed=True)
         if hasattr(answer, "model_dump"):
             answer = answer.model_dump()
+        if not same_editor(answer):
+            return unavailable("editor_identity_changed", compile_unconfirmed=True)
         inner = _result(answer)
         data = inner.get("data")
         data = data if isinstance(data, dict) else {}

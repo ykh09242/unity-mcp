@@ -1305,6 +1305,45 @@ def test_expired_playmode_attempt_never_starts_or_relaunches(monkeypatch):
     assert result.status == "fail" and "Deadline exhausted" in result.detail
 
 
+@pytest.mark.parametrize("mode", ["EditMode", "PlayMode"])
+@pytest.mark.parametrize("case", ["matched", "foreign", "legacy", "replacement", "conflict_marker"])
+def test_utf_source_requires_the_original_editor_before_start(mode, case):
+    instance = "Fixture@" + "a" * 16
+    target = {"instance": instance, "generation": "3" * 32}
+    calls = []
+
+    def send(command, params, **options):
+        calls.append(command)
+        if command == "run_tests":
+            return {"success": True, "data": {"job_id": "owned"}}
+        if command == "refresh_unity":
+            return {"success": True, "data": {"editor_target": {**target, "generation": "4" * 32}}}
+        proof = {
+            "status": "changed"
+            if case == "replacement" and len(calls) == 1
+            else "observed_current",
+            "project_id": "project",
+            "session_id": "editor",
+            "source_token": "a" * 64,
+            "coverage": {"complete": True},
+        }
+        if case == "conflict_marker":
+            return {"success": True, "editor_target": None, "source_freshness": proof}
+        result = {"success": True, "source_freshness": proof}
+        if case == "legacy":
+            result = {"success": True, "data": {}}
+        if case in {"foreign", "legacy"}:
+            return {"status": "success", "unity_instance": "Other@" + "b" * 16, "result": result}
+        return {**result, "editor_target": target}
+
+    job, _ = lh._start_utf(send, mode, instance, None, 0, 1)
+    assert job == ("owned" if case == "matched" else None)
+    assert calls == ["get_compile_job"] + {
+        "matched": ["run_tests"],
+        "replacement": ["refresh_unity"],
+    }.get(case, [])
+
+
 def test_cold_utf_source_imports_and_compiles_once_before_observing_lost_job():
     from types import SimpleNamespace
 

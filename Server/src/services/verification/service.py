@@ -206,6 +206,11 @@ class VerificationIO:
         )
         if not isinstance(value, dict):
             raise ValueError("verification_invalid_native_response")
+        if command == "get_compile_job":
+            from services.compile_projection import compile_targets_agree
+
+            if not compile_targets_agree(self.ctx.instance, value):
+                raise ConnectionError("verification_observation_retired")
         if command not in {"refresh_unity", "run_tests"} and not target.is_current():
             raise ConnectionError("verification_observation_retired")
         return value

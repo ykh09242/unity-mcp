@@ -868,6 +868,35 @@ async def test_late_observation_of_a_different_job_never_settles_retained_owners
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["matching", "foreign", "conflict_marker"])
+async def test_late_compile_settlement_requires_the_selected_editor(service, case):
+    from services.verification.service import BoundContext, VerificationIO
+    from tests.test_compile_coordination_contract import COMPILE_ID, NATIVE_IDLE, native_evidence
+
+    subject, ctx, target, send = service
+    instance = "Fixture@" + "a" * 16
+    owner = {"instance": instance, "generation": "3" * 32}
+    if case == "foreign":
+        owner["instance"] = "Other@" + "b" * 16
+    send.return_value = {
+        "success": True,
+        "editor_target": None if case == "conflict_marker" else owner,
+        "data": native_evidence("success"),
+        "native_coordination": NATIVE_IDLE,
+    }
+    child = {"kind": "compile", "job_id": COMPILE_ID, "settled": False}
+    runner = SimpleNamespace(
+        report={"children": [child]},
+        io=VerificationIO(BoundContext(ctx.fastmcp, instance, None), target),
+        publish=lambda: None,
+    )
+    await subject.observe_settlement(runner, monotonic() + 5, cancel=False)
+    assert child["settled"] is (case == "matching")
+    send.assert_awaited_once()
+    assert send.await_args.args[1:4] == (instance, "get_compile_job", {"compile_id": COMPILE_ID})
+
+
+@pytest.mark.asyncio
 async def test_compile_owner_waits_for_release_then_settles_from_the_same_job():
     from tests.test_compile_coordination_contract import NATIVE_IDLE, native_evidence
 
