@@ -365,6 +365,8 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             private readonly FieldInfo counter;
             private readonly MethodInfo stop;
             private readonly int originalCount;
+            private readonly PropertyInfo legacyRouting;
+            private readonly bool originalRouting;
             private bool disposed;
 
             internal OwnedPacketRoutingLease(Type api)
@@ -376,6 +378,28 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                 counter = type.GetField("m_EditorEventPassthroughCount", BindingFlags.Instance | BindingFlags.NonPublic);
                 MethodInfo start = type.GetMethod("StartEditorEventPassthrough", BindingFlags.Static | BindingFlags.NonPublic);
                 stop = type.GetMethod("StopEditorEventPassthrough", BindingFlags.Static | BindingFlags.NonPublic);
+                if (counter == null && start == null && stop == null)
+                {
+                    // Input System 1.14 uses a manager-local test switch for game input routing.
+                    // Keep the override synchronous and leave the project's InputSettings untouched.
+                    legacyRouting = type.GetProperty("runPlayerUpdatesInEditMode", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    Assert.IsTrue(
+                        legacyRouting?.PropertyType == typeof(bool) && legacyRouting.CanRead && legacyRouting.CanWrite,
+                        "The installed Input System exposes no restorable game input routing override."
+                    );
+                    originalRouting = (bool)legacyRouting.GetValue(manager);
+                    try
+                    {
+                        legacyRouting.SetValue(manager, true);
+                        Assert.AreEqual(true, legacyRouting.GetValue(manager));
+                    }
+                    catch
+                    {
+                        Dispose();
+                        throw;
+                    }
+                    return;
+                }
                 Assert.IsNotNull(counter, "Installed package must expose its replay routing refcount for fixture restoration proof.");
                 Assert.IsNotNull(start);
                 Assert.IsNotNull(stop);
@@ -397,6 +421,12 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                 if (disposed)
                     return;
                 disposed = true;
+                if (legacyRouting != null)
+                {
+                    legacyRouting.SetValue(manager, originalRouting);
+                    Assert.AreEqual(originalRouting, legacyRouting.GetValue(manager), "Restore the original game input routing switch.");
+                    return;
+                }
                 try
                 {
                     stop.Invoke(null, null);
@@ -412,7 +442,7 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             }
         }
 
-        private static void VerifyRoutingLeaseFailureRestoresRefcount(Type api)
+        private static void VerifyRoutingLeaseFailureRestoresState(Type api)
         {
             Assert.Throws<InvalidOperationException>(() =>
             {
@@ -491,7 +521,7 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                 MethodInfo add = api.GetMethod("AddDevice", new[] { typeof(string), typeof(string), typeof(string) });
                 Action update = DynamicDriver(api);
                 RequireObservedGameUpdate(api, session, update);
-                VerifyRoutingLeaseFailureRestoresRefcount(api);
+                VerifyRoutingLeaseFailureRestoresState(api);
                 routing = new OwnedPacketRoutingLease(api);
                 Action<object, object> queue = (device, state) =>
                 {
@@ -594,6 +624,11 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             OwnedPacketRoutingLease routing = null;
             try
             {
+                Action update = DynamicDriver(api);
+                RequireObservedGameUpdate(api, session, update);
+                VerifyRoutingLeaseFailureRestoresState(api);
+                // Older packages can disable a keyboard immediately when added without Game View focus.
+                routing = new OwnedPacketRoutingLease(api);
                 MethodInfo add = api.GetMethod("AddDevice", new[] { typeof(string), typeof(string), typeof(string) });
                 keyboard = add.Invoke(null, new object[] { "Keyboard", "RecorderInjected_" + Guid.NewGuid().ToString("N"), null });
                 excluded = add.Invoke(null, new object[] { "Keyboard", "MCPVirtualKeyboard_RecorderTest", null });
@@ -605,10 +640,6 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                 MethodInfo queue = api.GetMethods()
                     .Single(x => x.Name == "QueueStateEvent" && x.IsGenericMethodDefinition && x.GetParameters().Length == 3)
                     .MakeGenericMethod(state);
-                Action update = DynamicDriver(api);
-                RequireObservedGameUpdate(api, session, update);
-                VerifyRoutingLeaseFailureRestoresRefcount(api);
-                routing = new OwnedPacketRoutingLease(api);
                 queue.Invoke(null, new[] { keyboard, Activator.CreateInstance(state, new object[] { pressed }), (object)(-1d) });
                 queue.Invoke(null, new[] { excluded, Activator.CreateInstance(state, new object[] { pressed }), (object)(-1d) });
                 update();
