@@ -30,7 +30,7 @@ from pydantic import BaseModel
 
 from core.config import config
 from core.sdk_compatibility import is_reviewed_sdk
-from models.tool_outcome import is_execution_failure
+from models.tool_outcome import is_execution_failure, is_outcome_unknown as _outcome_unknown
 from models.response_limits import (
     MAX_RESPONSE_BYTES,
     MAX_RESPONSE_DEPTH,
@@ -254,23 +254,6 @@ def _public_projection(result: ToolResult) -> CallToolResult:
 def _retained_result_text(raw: bytes) -> str | None:
     return bounded_json_text(
         raw, max_bytes=RESULT_BYTES, max_depth=MAX_RESPONSE_DEPTH, max_nodes=100_000
-    )
-
-
-def _outcome_unknown(value) -> bool:
-    """Preserve CORE-01's explicit uncertainty instead of upgrading an error to success."""
-    if not isinstance(value, dict):
-        return False
-    if (
-        len(value) == 2
-        and set(value) == {"http_status", "body"}
-        and isinstance(value["body"], dict)
-    ):
-        value = value["body"]
-    data = value.get("data")
-    return value.get("error") == "outcome_unknown" or (
-        isinstance(data, dict)
-        and (data.get("reason") == "outcome_unknown" or data.get("outcome") == "unknown")
     )
 
 
@@ -537,8 +520,11 @@ class PreparedExecution:
         await self.authority.check()
         if type(result) is not ToolResult:
             raise ReceiptUnavailable("execution_receipt_result_kind_unsupported")
-        # Match the ordinary response guard before calling public serializers.
+        # The public projection strips SDK wrapping metadata. Capture its meaning
+        # before sizing, mirror collapse or journal encoding can discard it.
+        unknown = _outcome_unknown(result.structured_content, result.meta)
         wire = _public_projection(result)
+        status = "unknown" if unknown or _outcome_unknown(wire.structured_content) else "completed"
         large = needs_response_worker(wire)
         if (
             await response_work(
@@ -553,7 +539,7 @@ class PreparedExecution:
                 # The handler returned, but the rejected payload must never be
                 # retained or replaced by a fabricated replayable result.
                 view = await self._finish(
-                    "unknown" if _outcome_unknown(wire.structured_content) else "completed",
+                    status,
                     None,
                     "result_too_large" if self.options.retain_result else None,
                 )
@@ -603,11 +589,7 @@ class PreparedExecution:
                     raw = await response_work(encode_receipt, large=large)
                     if raw is None:
                         reason = "result_too_large"
-            view = await self._finish(
-                "unknown" if _outcome_unknown(wire.structured_content) else "completed",
-                raw,
-                reason,
-            )
+            view = await self._finish(status, raw, reason)
         finally:
             if memory is not None:
                 memory.release()

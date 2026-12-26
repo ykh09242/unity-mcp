@@ -19,7 +19,7 @@ from mcp.shared.exceptions import MCPError
 from pydantic import BaseModel, ConfigDict
 
 from core.batch_limits import ABSOLUTE_MAX_COMMANDS_PER_BATCH
-from models.tool_outcome import is_execution_failure
+from models.tool_outcome import is_execution_failure, is_outcome_unknown
 from models.response_limits import (
     MAX_RESPONSE_BYTES,
     ExecutionState,
@@ -137,7 +137,17 @@ def _bounded_raw_copy(raw: CallToolResult) -> _WireCallToolResult | None:
     return _WireCallToolResult.model_validate(projection)
 
 
-def _limit_tool_result(execution: ExecutionState | None = "completed") -> ToolResult:
+def _limit_tool_result(execution: ExecutionState | None, *sources: BaseModel | None) -> ToolResult:
+    if execution == "completed":
+        # The rejected model may have extension hooks. Inspect only stored
+        # fields, including any public overlay on a raw SDK result.
+        for source in sources:
+            if source is None:
+                continue
+            fields = BaseModel.__dict__["__dict__"].__get__(source)
+            if is_outcome_unknown(fields.get("structured_content"), fields.get("meta")):
+                execution = "unknown"
+                break
     error = response_limit_error(execution=execution)
     return ToolResult(
         content=error["error"] if execution else error, structured_content=error, is_error=True
@@ -149,7 +159,9 @@ async def prepare_raw_tool_result(raw: CallToolResult) -> ToolResult:
 
     def prepare():
         wire = _bounded_raw_copy(raw)
-        return ToolResult.from_mcp_result(wire) if wire is not None else _limit_tool_result()
+        if wire is None:
+            return _limit_tool_result("completed", raw)
+        return ToolResult.from_mcp_result(wire)
 
     return await response_work(prepare, large=needs_response_worker(raw))
 
@@ -347,7 +359,7 @@ class ResponseLimitMiddleware(ResponseCatalogLimits):
         if raw is not None:
             base = raw if type(raw) is _WireCallToolResult else _bounded_raw_copy(raw)
             if base is None:
-                return _limit_tool_result(execution)
+                return _limit_tool_result(execution, result, raw)
             # FastMCP 4.2.1 overlays public middleware edits on protocol-only fields.
             # Make that same projection on a trusted model before measuring it.
             wire = base.model_copy(
@@ -380,7 +392,7 @@ class ResponseLimitMiddleware(ResponseCatalogLimits):
                 else None
             )
             if reduced is None:
-                return _limit_tool_result(execution)
+                return _limit_tool_result(execution, result, raw)
             result = reduced
         if raw is not None:
             # Eligibility and stored/alias/extra bounds precede this allocation.

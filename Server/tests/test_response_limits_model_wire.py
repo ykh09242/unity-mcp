@@ -51,6 +51,45 @@ class ExtraResult(CallToolResult):
     model_config = ConfigDict(extra="allow")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["error", "reason", "outcome", "rest", "sdk", "business"])
+async def test_rejected_reply_keeps_unknown_outcome_before_discarding_payload(kind, monkeypatch):
+    deep = []
+    for _ in range(limits.MAX_RESPONSE_DEPTH + 2):
+        deep = [deep]
+    unknown = {"success": False, "data": {"extra": deep}}
+    if kind == "error":
+        unknown["error"] = "outcome_unknown"
+    elif kind == "reason":
+        unknown["data"]["reason"] = "outcome_unknown"
+    else:
+        unknown["data"]["outcome"] = "unknown"
+    meta = None
+    if kind == "rest":
+        unknown = {"http_status": 200, "body": unknown}
+    if kind in ("sdk", "business"):
+        unknown = {"result": unknown}
+        if kind == "sdk":
+            meta = {"fastmcp": {"wrap_result": True}}
+    raw = CallToolResult(content=[], structuredContent=unknown, isError=True, _meta=meta)
+    ordinary = ToolResult(content=[], structured_content=unknown, is_error=True, meta=meta)
+    guard = middleware.ResponseLimitMiddleware()
+    for result in (
+        guard.admit_tool_result(ordinary),
+        guard.admit_tool_result(ToolResult.from_mcp_result(raw)),
+        await admit(raw, monkeypatch, budget=4096),
+    ):
+        assert result.is_error
+        data = result.structured_content["data"]
+        assert data["reason"] == "response_payload_limit"
+        assert data["retry_safe"] is False
+        if kind == "business":
+            # A field named result alone does not identify an SDK envelope.
+            assert data["execution"] == "completed"
+        else:
+            assert data["execution"] == data["outcome"] == "unknown"
+
+
 def test_sdk_validation_hook_keeps_the_wire_budget_and_requires_a_reviewed_version(monkeypatch):
     from core import sdk_compatibility
 

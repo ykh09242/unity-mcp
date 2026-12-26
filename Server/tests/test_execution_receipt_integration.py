@@ -142,11 +142,26 @@ async def sdk_wire(
         return ToolResult(content=[], structured_content={"items": list(range(5000))})
 
     @server.tool(name="receipt_tree")
-    async def receipt_tree(depth: int) -> ToolResult:
+    async def receipt_tree(depth: int, unknown_form: str | None = None) -> ToolResult:
         counts["body"] += 1
         tree = []
         for _ in range(depth):
             tree = [tree]
+        if unknown_form:
+            unknown = {"success": False, "data": {"reason": "outcome_unknown", "extra": tree}}
+            if unknown_form == "raw":
+                from transport.response_limit_middleware import prepare_raw_tool_result
+
+                return await prepare_raw_tool_result(
+                    CallToolResult(content=[], structuredContent=unknown, isError=True)
+                )
+            wrapped = unknown_form == "sdk"
+            return ToolResult(
+                content=[],
+                structured_content={"result": unknown} if wrapped else unknown,
+                meta={"fastmcp": {"wrap_result": True}} if wrapped else None,
+                is_error=True,
+            )
         return ToolResult(content=[], structured_content={"tree": tree})
 
     @server.tool(name="get_test_job")
@@ -400,6 +415,34 @@ async def test_oversized_mutation_reports_execution_or_retains_result(
             duplicate = (await call("tools/call", params, "duplicate"))["result"]
             assert duplicate["_meta"][META_KEY] == {**receipt, "replayed": True}
             assert duplicate["structuredContent"]["error"] == "receipt_result_unavailable"
+        assert counts["body"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("form", ["raw", "ordinary", "sdk"])
+async def test_rejected_unknown_reply_cannot_commit_completed_receipt(tmp_path, monkeypatch, form):
+    from models.response_limits import MAX_RESPONSE_DEPTH
+
+    async with sdk_wire(tmp_path, monkeypatch) as (runtime, counts, call):
+        params = {
+            "name": "receipt_tree",
+            "arguments": {"depth": MAX_RESPONSE_DEPTH + 2, "unknown_form": form},
+            "_meta": {META_KEY: options(runtime)},
+        }
+        first = (await call("tools/call", params, "first"))["result"]
+        assert first["isError"] is True
+        assert first["structuredContent"]["data"] == {
+            "reason": "response_payload_limit",
+            "execution": "unknown",
+            "outcome": "unknown",
+            "retry_safe": False,
+        }
+        receipt = first["_meta"][META_KEY]
+        assert receipt["status"] == "unknown"
+        assert receipt["result_available"] is False
+        duplicate = (await call("tools/call", params, "duplicate"))["result"]
+        assert duplicate["_meta"][META_KEY] == {**receipt, "replayed": True}
+        assert duplicate["structuredContent"]["error"] == "receipt_outcome_unknown"
         assert counts["body"] == 1
 
 
