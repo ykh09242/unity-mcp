@@ -67,6 +67,23 @@ namespace MCPForUnityTests.Editor.Tools
             CleanupEmptyParentFolders(Root);
         }
 
+        [Test, SetCulture("de-DE")]
+        public void AddEventConvertsNumericStringParametersInvariantly()
+        {
+            var result = Invoke(
+                new JObject
+                {
+                    ["action"] = "clip_add_event",
+                    ["time"] = 0.6f,
+                    ["function_name"] = "DecimalText",
+                    ["string_parameter"] = 1.5,
+                }
+            );
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            var added = System.Array.Find(AnimationUtility.GetAnimationEvents(clip), e => e.functionName == "DecimalText");
+            Assert.AreEqual("1.5", added.stringParameter);
+        }
+
         [Test]
         public void AddEvent_UndoRestoresCompleteOriginalArray()
         {
@@ -114,6 +131,32 @@ namespace MCPForUnityTests.Editor.Tools
             Undo.FlushUndoRecordObjects();
             Undo.PerformUndo();
             AssertEventsEqual(original, AnimationUtility.GetAnimationEvents(clip));
+        }
+
+        [TestCase("Keep", 0.1f)]
+        [TestCase("Repeat", 0.8f)]
+        public void IndexedRemovalRequiresMatchingSelectorsBeforeSave(string function, float time)
+        {
+            byte[] bytes = System.IO.File.ReadAllBytes(Path);
+            int dirty = EditorUtility.GetDirtyCount(clip);
+            var properties = new JObject
+            {
+                ["event_index"] = 0,
+                ["function_name"] = function,
+                ["time"] = time,
+            };
+            var request = new JObject { ["action"] = "clip_remove_event", ["properties"] = properties };
+            var result = Invoke(request);
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            AssertEventsEqual(original, AnimationUtility.GetAnimationEvents(clip));
+            Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(clip));
+            CollectionAssert.AreEqual(bytes, System.IO.File.ReadAllBytes(Path));
+
+            properties["function_name"] = original[0].functionName;
+            properties["time"] = original[0].time;
+            result = Invoke(request);
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            AssertEventsEqual(new[] { original[1], original[2] }, AnimationUtility.GetAnimationEvents(clip));
         }
 
         [TestCase("clip_add_event", "function_name", "")]

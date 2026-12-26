@@ -588,16 +588,10 @@ namespace MCPForUnityTests.Editor.Tools
         {
             string folder = $"{TempRoot}/Created/Nested";
             string path = $"{folder}/Created.{extension}";
-            var result = ToJObject(
-                ManageAnimation.HandleCommand(
-                    new JObject
-                    {
-                        ["action"] = action,
-                        [pathKey] = path,
-                        ["preset"] = "bounce",
-                    }
-                )
-            );
+            var request = new JObject { ["action"] = action, [pathKey] = path };
+            if (action == "clip_create_preset")
+                request["preset"] = "bounce";
+            var result = ToJObject(ManageAnimation.HandleCommand(request));
 
             Assert.IsTrue(result.Value<bool>("success"), result.ToString());
             Assert.IsTrue(AssetDatabase.IsValidFolder(folder));

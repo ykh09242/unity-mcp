@@ -347,6 +347,7 @@ namespace MCPForUnity.Editor.Tools.Animation
                 if (item is not JObject keyObj)
                     return new { success = false, message = "Each key must be an object with 'time' and 'value' (Vector3 array)" };
 
+                ToolParams.CheckKeys(keyObj, "vector key", "time", "value");
                 float time = keyObj["time"]?.ReadScalar<float?>() ?? 0f;
                 JToken valueToken = keyObj["value"];
                 if (valueToken is not JArray valArray || valArray.Count < 3)
@@ -686,6 +687,7 @@ namespace MCPForUnity.Editor.Tools.Animation
                     else if (item is JObject obj)
                     {
                         // Full form: {"time":0, "value":0, "inTangent":0, "outTangent":0}
+                        ToolParams.CheckKeys(obj, "keyframe", "time", "value", "inTangent", "outTangent", "inWeight", "outWeight", "weightedMode");
                         float time = obj["time"]?.ReadScalar<float?>() ?? 0f;
                         float value = obj["value"]?.ReadScalar<float?>() ?? 0f;
 
@@ -799,7 +801,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             {
                 time = time,
                 functionName = functionName,
-                stringParameter = @params["stringParameter"]?.ToString() ?? "",
+                stringParameter = Runtime.Serialization.JsonScalarConversion.InvariantText(@params["stringParameter"]) ?? "",
                 floatParameter = @params["floatParameter"]?.ReadScalar<float?>() ?? 0f,
                 intParameter = @params["intParameter"]?.ReadScalar<int?>() ?? 0,
             };
@@ -850,21 +852,28 @@ namespace MCPForUnity.Editor.Tools.Animation
             var events = AnimationUtility.GetAnimationEvents(clip).ToList();
             int originalCount = events.Count;
 
+            if (@params["functionName"] is JToken nameToken && nameToken.Type is not (JTokenType.Null or JTokenType.String))
+                return new { success = false, message = "'functionName' must be a string" };
+            string functionName = @params.Value<string>("functionName");
+            float? timeFilter = @params["time"]?.ReadScalar<float?>();
             int? eventIndex = @params["eventIndex"]?.ReadScalar<int?>();
             if (eventIndex.HasValue)
             {
                 if (eventIndex.Value < 0 || eventIndex.Value >= events.Count)
                     return new { success = false, message = $"Event index {eventIndex.Value} out of range (0-{events.Count - 1})" };
 
+                var selected = events[eventIndex.Value];
+                if (functionName != null && functionName != selected.functionName)
+                    return new { success = false, message = "eventIndex does not match functionName" };
+                if (timeFilter.HasValue && !Mathf.Approximately(selected.time, timeFilter.Value))
+                    return new { success = false, message = "eventIndex does not match time" };
                 events.RemoveAt(eventIndex.Value);
             }
             else
             {
-                string functionName = @params["functionName"]?.ToString();
                 if (string.IsNullOrEmpty(functionName))
                     return new { success = false, message = "Either 'eventIndex' or 'functionName' is required" };
 
-                float? timeFilter = @params["time"]?.ReadScalar<float?>();
                 events.RemoveAll(e =>
                 {
                     bool matchesFunction = e.functionName == functionName;

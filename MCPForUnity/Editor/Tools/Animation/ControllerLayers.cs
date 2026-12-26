@@ -169,7 +169,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             if (!layerIndex.HasValue && string.IsNullOrEmpty(layerName))
                 return new { success = false, message = "Either 'layerIndex' or 'layerName' is required" };
 
-            float weight = @params["weight"]?.ReadScalar<float?>() ?? 1f;
+            float weight = ToolParams.RequireValue(@params, "weight").ReadScalar<float>();
 
             var layers = controller.layers;
             if (layerIndex.HasValue)

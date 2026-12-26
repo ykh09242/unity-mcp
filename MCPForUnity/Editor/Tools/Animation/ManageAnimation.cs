@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Services.Transport;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
@@ -103,7 +104,10 @@ namespace MCPForUnity.Editor.Tools.Animation
             {
                 try
                 {
-                    return JObject.Parse(token.ToString(), new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+                    return TransportJson.ParseObject(
+                        token.ToString(),
+                        new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error }
+                    );
                 }
                 catch (JsonException ex)
                 {
@@ -148,6 +152,9 @@ namespace MCPForUnity.Editor.Tools.Animation
                 || key == "searchMethod"
                 || key == "layerIndex"
                 || key == "layerName"
+                || key == "eventIndex"
+                || key == "functionName"
+                || key == "time"
             )
             {
                 RequireEqual(key, previous, value);
@@ -229,6 +236,39 @@ namespace MCPForUnity.Editor.Tools.Animation
             return token;
         }
 
+        private static void CheckActionProperties(string action, JObject values)
+        {
+            string[] allowed = action switch
+            {
+                "clip_create" => new[] { "clipPath", "name", "frameRate", "loop", "length" },
+                "clip_create_preset" => new[] { "clipPath", "preset", "duration", "amplitude", "loop", "target", "searchMethod", "offset" },
+                "clip_set_curve" or "clip_add_curve" => new[] { "clipPath", "clipFileId", "propertyPath", "type", "relativePath", "keys" },
+                "clip_set_vector_curve" => new[] { "clipPath", "clipFileId", "property", "propertyPath", "type", "relativePath", "keys" },
+                "clip_add_event" => new[] { "clipPath", "clipFileId", "time", "functionName", "stringParameter", "floatParameter", "intParameter" },
+                "clip_remove_event" => new[] { "clipPath", "clipFileId", "eventIndex", "functionName", "time" },
+                "controller_add_layer" => new[] { "controllerPath", "layerName", "weight", "blendingMode" },
+                "controller_set_layer_weight" => new[] { "controllerPath", "layerName", "layerIndex", "weight" },
+                "controller_add_state" => new[] { "controllerPath", "stateName", "layerName", "layerIndex", "clipPath", "clipFileId", "speed", "isDefault" },
+                "controller_add_transition" => new[]
+                {
+                    "controllerPath",
+                    "layerName",
+                    "layerIndex",
+                    "fromState",
+                    "toState",
+                    "hasExitTime",
+                    "duration",
+                    "exitTime",
+                    "conditions",
+                },
+                "controller_add_parameter" => new[] { "controllerPath", "parameterName", "parameterType", "defaultValue" },
+                _ => null,
+            };
+            if (allowed == null)
+                return;
+            ToolParams.CheckKeys(values, action, allowed.Concat(new[] { "action" }).ToArray());
+        }
+
         public static object HandleCommand(JObject @params)
         {
             string action = null;
@@ -239,6 +279,7 @@ namespace MCPForUnity.Editor.Tools.Animation
                 if (string.IsNullOrEmpty(action))
                     return new { success = false, message = "Action is required" };
                 string actionLower = action.ToLowerInvariant();
+                CheckActionProperties(actionLower, normalizedParams);
 
                 if (actionLower.StartsWith("animator_"))
                 {

@@ -63,13 +63,17 @@ namespace MCPForUnityTests.Editor.Tools
 
         private static JObject Call(JObject parameters) => JObject.FromObject(ManageAnimation.HandleCommand(parameters));
 
-        private JObject CreateRequest(bool preset = false) =>
-            new JObject
+        private JObject CreateRequest(bool preset = false)
+        {
+            var request = new JObject
             {
                 ["action"] = preset ? "clip_create_preset" : "clip_create",
                 ["clip_path"] = assetRoot + "/Fixture.anim",
-                ["preset"] = "bounce",
             };
+            if (preset)
+                request["preset"] = "bounce";
+            return request;
+        }
 
         private AnimationClip CreateClip()
         {
@@ -140,6 +144,7 @@ namespace MCPForUnityTests.Editor.Tools
 
         [TestCase("length")]
         [TestCase("frame_rate")]
+        [TestCase("preset")]
         [TestCase("loop")]
         public void MalformedCreateSettingDoesNotCreateFolder(string setting)
         {

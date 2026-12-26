@@ -64,6 +64,22 @@ namespace MCPForUnityTests.EditMode.Tools
                 }
             );
 
+        [TestCase("{}")]
+        [TestCase("{weight:null}")]
+        [TestCase("{layerWeight:0.2}")]
+        public void LayerWeightRequiresAnExplicitValue(string json)
+        {
+            var properties = JObject.Parse(json);
+            properties["layer_index"] = 1;
+            string before = Snapshot();
+            var result = Send("set_layer_weight", properties);
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual(before, Snapshot());
+            var accepted = Send("set_layer_weight", new JObject { ["layer_index"] = 1, ["weight"] = 0.2f });
+            Assert.IsTrue(accepted.Value<bool>("success"), accepted.ToString());
+            Assert.AreEqual(0.2f, _controller.layers[1].defaultWeight);
+        }
+
         [TestCase("add_layer", "false")]
         [TestCase("add_layer", "0")]
         [TestCase("add_layer", "[]")]
