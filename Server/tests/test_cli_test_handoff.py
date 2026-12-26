@@ -208,6 +208,12 @@ def peer(monkeypatch):
 
     def handle(request):
         body = json.loads(request.content)
+        assert int(request.headers["Content-Length"]) == len(request.content)
+        assert request.headers["Content-Type"] == "application/json"
+        assert "Transfer-Encoding" not in request.headers
+        assert set(request.extensions["timeout"].values()) == {
+            request.extensions["timeout"]["read"]
+        }
         state.requests.append((request.url.path, body, request.extensions["timeout"]["read"]))
         if body["type"] == "get_compile_job":
             if state.legacy:
@@ -243,6 +249,8 @@ def peer(monkeypatch):
 
     def build_request(self, *args, **kwargs):
         request = build(self, *args, **kwargs)
+        if len(state.requests) == state.after:
+            state.builds = getattr(state, "builds", 0) + 1
         if not state.elapsed:
             advance("encode")
         advance("each_encode")
@@ -310,6 +318,56 @@ async def test_updated_native_allowance_cannot_overrun_the_deadline(peer, guarde
         await connection.send_command("run_tests", {}, cfg)
     assert exc.value.response["data"]["dispatch"] == "not_dispatched"
     assert [body["type"] for _, body, _ in peer.requests] == ["get_compile_job"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guarded", [False, True])
+@pytest.mark.parametrize("after", [0, 1, 3, 5])
+@pytest.mark.parametrize("delay", [100, 149.9375, 150, 200, 299.9375])
+async def test_both_encoding_passes_spend_the_native_and_http_allowance(
+    peer, guarded, after, delay
+):
+    peer.dirty, peer.after, peer.delay, peer.step = 2, after, delay, "each_encode"
+    cfg = CLIConfig(
+        timeout=600, unity_instance="a" * 16, expected_project_root="/Owned" if guarded else None
+    )
+    params = {"test_names": ['A.한글("timeout_seconds":32)}}']}
+    assert (await connection.send_command("run_tests", params, cfg))["success"]
+    assert len(peer.requests) == 6 and peer.builds == 2
+    path, body, timeout = peer.requests[after]
+    assert path == ("/api/context-command" if guarded else "/api/command")
+    assert timeout == 600 - 2 * delay
+    native = timeout if timeout > 300 or body["type"] == "refresh_unity" else None
+    assert body["params"].get("timeout_seconds") == native
+    assert peer.requests[-1][1]["params"]["test_names"] == params["test_names"]
+    assert "timeout_seconds" not in params
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guarded", [False, True])
+@pytest.mark.parametrize("after", [1, 3])
+async def test_short_refresh_rebuild_does_not_restore_spent_time(peer, guarded, after):
+    peer.dirty, peer.after, peer.delay, peer.step = 2, after, 2.4375, "each_encode"
+    cfg = CLIConfig(
+        timeout=5, unity_instance="a" * 16, expected_project_root="/Owned" if guarded else None
+    )
+    assert (await connection.send_command("run_tests", {}, cfg))["success"]
+    _, body, timeout = peer.requests[after]
+    assert peer.builds == 2
+    assert timeout == body["params"]["timeout_seconds"] == 0.125
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("alias", ["timeout_seconds", "timeoutSeconds"])
+async def test_explicit_native_allowance_is_not_rewritten_at_handoff(peer, alias):
+    peer.delay, peer.step = 150, "each_encode"
+    cfg = CLIConfig(timeout=600, unity_instance="a" * 16)
+    assert (await connection.send_command("run_tests", {alias: 7}, cfg))["success"]
+    _, body, timeout = peer.requests[-1]
+    assert timeout == 450 and peer.builds == 1
+    assert {key: value for key, value in body["params"].items() if key.startswith("timeout")} == {
+        alias: 7
+    }
 
 
 @pytest.mark.asyncio

@@ -369,6 +369,38 @@ def require_valid_test_selectors(params: dict[str, Any]) -> None:
         raise CLIInputError("invalid_test_selector", error)
 
 
+def _build_timed_post(client, url, headers, payload, timeout, remaining_budget, *, refresh):
+    """Encode the caller's data once. Leave only a numeric suffix for final handoff."""
+    body = dict(payload)
+    params = dict(body.pop("params"))
+    if refresh:
+        # Source preparation calculated this field before entering the CLI transport.
+        params.pop("timeout_seconds", None)
+    body["params"] = params  # Last object, so we never search user data for a placeholder.
+    encoded = client.build_request("POST", url, json=body, headers=headers, timeout=timeout)
+    if not encoded.content.endswith(b"}}"):
+        raise ValueError("Unexpected command JSON encoding.")
+    prefix = encoded.content[:-2]
+    _, remaining = remaining_budget()
+
+    async def content():
+        yield prefix
+        yield suffix
+
+    # Reuse the JSON headers (including Content-Length) so HTTPX does not select
+    # chunked encoding. Construct the stream and all headers before the last clock read.
+    request = client.build_request(
+        "POST", url, content=content(), headers=encoded.headers, timeout=remaining
+    )
+    now, remaining = remaining_budget()
+    suffix = b"}}"
+    if refresh or remaining > CLIConfig.timeout:
+        native = min(remaining, MAX_COMMAND_TIMEOUT)
+        suffix = (b"," if params else b"") + b'"timeout_seconds":' + str(native).encode() + suffix
+    request.headers["Content-Length"] = str(len(prefix) + len(suffix))
+    return request, now, remaining
+
+
 async def send_command(
     command_type: str,
     params: Dict[str, Any],
@@ -624,37 +656,32 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
             if deadline is not None:
                 _, timeout = remaining_budget()
 
-            def build_post(seconds):
-                # Only these unsigned requests own a derived native allowance.
-                # Use the original params if the remaining wait drops to the default.
-                derived = (observing_source and native_command == "refresh_unity") or (
-                    (source_admitted or native_command == "get_compile_job")
-                    and execution is None
-                    and seconds is not None
-                    and seconds > CLIConfig.timeout
-                    and "timeout_seconds" not in params
-                    and "timeoutSeconds" not in params
+            # Only these unsigned requests own a derived native allowance.
+            refresh = observing_source and native_command == "refresh_unity"
+            derived = refresh or (
+                (source_admitted or native_command == "get_compile_job")
+                and execution is None
+                and timeout is not None
+                and timeout > CLIConfig.timeout
+                and "timeout_seconds" not in params
+                and "timeoutSeconds" not in params
+            )
+            if deadline is not None and derived:
+                request, now, remaining = _build_timed_post(
+                    client, url, headers, payload, timeout, remaining_budget, refresh=refresh
                 )
+            else:
                 body = payload
                 if derived:
-                    native = min(seconds, MAX_COMMAND_TIMEOUT)
+                    native = min(timeout, MAX_COMMAND_TIMEOUT)
                     body = {**payload, "params": {**params, "timeout_seconds": native}}
-                return client.build_request(
-                    "POST", url, json=body, headers=headers, timeout=seconds or cfg.timeout
-                ), derived
-
-            # Encoding a JSON body or header can still fail locally. Only hand
-            # off an actual request once HTTPX has finished building it.
-            request, derived = build_post(timeout)
+                request = client.build_request(
+                    "POST", url, json=body, headers=headers, timeout=timeout or cfg.timeout
+                )
+                if deadline is not None:
+                    now, remaining = remaining_budget()
             if deadline is not None:
-                now, remaining = remaining_budget()
-                if derived and remaining < timeout:
-                    # Keep the serialized native and HTTP budgets identical.
-                    # Refresh once, then veto expiry without a re-encoding loop.
-                    request, _ = build_post(remaining)
-                    now, _ = remaining_budget()
-                else:
-                    request.extensions["timeout"] = httpx.Timeout(remaining).as_dict()
+                request.extensions["timeout"] = httpx.Timeout(remaining).as_dict()
                 if starting_tests:
                     timing.step("handoff", now)
             entered_post = True
