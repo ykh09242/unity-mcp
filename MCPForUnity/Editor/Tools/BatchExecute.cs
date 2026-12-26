@@ -779,6 +779,7 @@ namespace MCPForUnity.Editor.Tools
             bool preserveSpelling =
                 sourceName
                 is "manage_ui"
+                    or "manage_input"
                     or "manage_navigation"
                     or "manage_netcode"
                     or "manage_timeline"

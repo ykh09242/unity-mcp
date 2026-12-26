@@ -134,12 +134,13 @@ namespace MCPForUnityTests.EditMode.Tools
         public void MutationsRequirePlayMode(string action)
         {
             // Given: a valid mutation request while the editor is not playing.
-            var parameters = new JObject
-            {
-                ["action"] = action,
-                ["key"] = "Space",
-                ["position"] = new JArray(1, 2),
-            };
+            var parameters = new JObject { ["action"] = action };
+            if (action == "key")
+                parameters["key"] = "Space";
+            if (action is "mouse" or "touch")
+                parameters["position"] = new JArray(1, 2);
+            if (action == "ui_click")
+                parameters["target"] = "Target";
             // When: input is requested.
             var result = ManageInput.HandleCommand(parameters) as ErrorResponse;
             // Then: no backend or UI callback is invoked.

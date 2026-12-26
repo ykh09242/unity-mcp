@@ -189,6 +189,41 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.Throws<System.ArgumentException>(() => BatchExecute.NormalizeParameterKeys(original, "manage_ui"));
         }
 
+        [TestCase("press")]
+        [TestCase("move")]
+        [TestCase("release")]
+        public void TouchContactSurvivesBatchNormalization(string state)
+        {
+            CommandRegistry.Initialize();
+            var request = new JObject
+            {
+                ["action"] = "touch",
+                ["state"] = state,
+                ["touch_id"] = 7,
+            };
+            if (state != "release")
+                request["position"] = new JArray(10, 20);
+            var normalized = BatchExecute.NormalizeParameterKeys(request, "manage_input");
+            var touch = MCPForUnity.Editor.Tools.Input.InputSimulationRequest.Parse(normalized);
+            Assert.AreEqual(7, touch.TouchId);
+            Assert.AreEqual(state, touch.State);
+            var response = JObject.FromObject(MCPForUnity.Editor.Tools.Input.ManageInput.HandleCommand(normalized));
+            StringAssert.Contains("requires Play Mode", (string)response["error"]);
+        }
+
+        [TestCase("{touch_id:7,touchId:6}")]
+        [TestCase("{touchId:6,touch_id:7}")]
+        [TestCase("{touch_id:null,touchId:7}")]
+        public void ConflictingTouchContactsCannotReachTheBackend(string aliases)
+        {
+            CommandRegistry.Initialize();
+            var request = JObject.Parse(aliases);
+            request["action"] = "touch";
+            request["state"] = "release";
+            Assert.Throws<System.ArgumentException>(() => BatchExecute.NormalizeParameterKeys(request, "manage_input"));
+        }
+
+        [TestCase("manage_input", "touch_id")]
         [TestCase("manage_build", "page_size")]
         [TestCase("manage_build", "page_number")]
         [TestCase("manage_build", "history_revision")]
