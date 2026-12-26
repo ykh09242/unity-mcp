@@ -32,7 +32,8 @@ async def test_first_line_discovery_examples_are_callable_as_published(search_se
     example = example.lstrip()
     args, end = json.JSONDecoder().raw_decode(example)
     assert example[end:].lstrip().startswith(")"), "The example call must close after its arguments"
-    assert set(args) == {"query", "selection"} and args["selection"] == "agent"
+    assert set(args) == {"query", "selection", "limit"}
+    assert args["selection"] == "agent" and args["limit"] == 20
     placeholder = args["query"]
     assert (
         isinstance(placeholder, str) and placeholder.startswith("<") and placeholder.endswith(">")
