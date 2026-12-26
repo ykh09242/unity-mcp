@@ -12,6 +12,7 @@ from core.config import config
 from models.custom_tool_schema import SchemaContractError, bounded_json, validation_details
 from models.host_tool_inventory import HostToolEvidence, input_schema_digest
 from services.credential_lease import CredentialLeaseError
+from services.custom_tool_schema_tool import SchemaTool
 from services.operation_permissions import (
     OperationPermissionError,
     authorize_remote_operation,
@@ -231,8 +232,9 @@ def prepare_tool_call(
     registered=False,
     closed_signature=False,
     exact_text: list[ExactTextAssertion] | None = None,
+    rich_tool: SchemaTool | None = None,
 ):
-    """Prepare registered pagination and original-text fields within the advertised schema."""
+    """Prepare the replay arguments against the selected tool's input contract."""
     try:
         bounded_json(draft, max_bytes=64 * 1024, max_nodes=4096)
     except SchemaContractError as exc:
@@ -270,22 +272,33 @@ def prepare_tool_call(
         and "patternProperties" not in schema
     ):
         schema = {**schema, "additionalProperties": False}
-    try:
-        # Referencing's empty registry performs no retrieval outside this schema.
-        validator = _Validator(schema, registry=Registry())
-        details = validation_details(
-            (
-                (tuple(error.absolute_path), error.validator)
-                for error in validator.iter_errors(args)
-            ),
-            set(fields),
-        )
-    except (Unresolvable, RecursionError):
-        return not_prepared("The advertised input schema could not be resolved locally.")
-    if details["validation_errors"]:
-        if conflicts := conflicting_action_fields(schema, args):
-            details["action_field_conflicts"] = conflicts
-        return not_prepared("The draft does not satisfy this input schema.", **details)
+    if rich_tool is not None:
+        # Routing middleware consumes the advertised selector. The rich validator
+        # applies native defaults on a copy, so replay keeps the original draft.
+        payload = dict(args)
+        if "unity_instance" in fields:
+            payload.pop("unity_instance", None)
+        try:
+            rich_tool.validate_input(payload)
+        except SchemaContractError as exc:
+            return not_prepared(str(exc), **(exc.details or {}))
+    else:
+        try:
+            # Referencing's empty registry performs no retrieval outside this schema.
+            validator = _Validator(schema, registry=Registry())
+            details = validation_details(
+                (
+                    (tuple(error.absolute_path), error.validator)
+                    for error in validator.iter_errors(args)
+                ),
+                set(fields),
+            )
+        except (Unresolvable, RecursionError):
+            return not_prepared("The advertised input schema could not be resolved locally.")
+        if details["validation_errors"]:
+            if conflicts := conflicting_action_fields(schema, args):
+                details["action_field_conflicts"] = conflicts
+            return not_prepared("The draft does not satisfy this input schema.", **details)
 
     if registered and name in {"manage_tools", "search_unity_tools"}:
         # JSON Schema cannot express that present must be a subset of candidates.

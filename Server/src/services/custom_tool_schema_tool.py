@@ -110,13 +110,27 @@ class SchemaTool(Tool):
         self._output_json = prepared.output_json
         self._structured = bool(definition.structured_output)
 
+    def matches_input_binding(self, current: "SchemaTool") -> bool:
+        """Match the registration through a list-only projection of public fields."""
+        return (
+            type(current) is type(self)
+            and current.key == self.key
+            and current.auth is self.auth
+            and current._handler is self._handler
+            and current._input_json == self._input_json
+        )
+
+    def validate_input(self, arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        """Validate the native payload with the schema owned by the serving tool."""
+        prepared = prepare_schema(
+            json.loads(self._input_json),
+            None if self._output_json is None else json.loads(self._output_json),
+        )
+        return prepared.validate_input(arguments)
+
     async def run(self, arguments: dict[str, JsonValue]) -> ToolResult:
         try:
-            prepared = prepare_schema(
-                json.loads(self._input_json),
-                None if self._output_json is None else json.loads(self._output_json),
-            )
-            parameters = prepared.validate_input(arguments)
+            parameters = self.validate_input(arguments)
         except SchemaContractError as exc:
             details = exc.details or {
                 "validation_errors": [{"path": "", "category": "limits"}],

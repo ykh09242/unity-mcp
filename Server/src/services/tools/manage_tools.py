@@ -26,6 +26,7 @@ from pydantic import Field, ValidationError
 from transport.protocol import internal_catalog, internal_resource_catalog, is_sessionless
 
 from models.host_tool_inventory import HostToolEvidence, HostToolNames, input_schema_digest
+from services.custom_tool_schema_tool import SchemaTool
 from services.resource_inventory import (
     can_prepare_observation,
     connection_inventory,
@@ -1467,6 +1468,20 @@ async def _prepare_binding(ctx, name, draft, original, operation, *, exact_text=
             except ValueError as exc:
                 return not_prepared(str(exc))
             draft = {**draft, "unity_instance": target}
+    rich_tool = None
+    if isinstance(definition, SchemaTool):
+        from fastmcp.exceptions import AuthorizationError
+        from services.operation_permissions import OperationPermissionError
+
+        # List middleware can project the schema. Validate against the provider
+        # that an unversioned replay will select for this request.
+        try:
+            serving = await ctx.fastmcp.get_tool(name)
+        except (AuthorizationError, OperationPermissionError):
+            serving = None
+        if not isinstance(serving, SchemaTool) or not definition.matches_input_binding(serving):
+            return not_prepared("The rich tool's serving input contract is unavailable.")
+        rich_tool = serving
     result = prepare_tool_call(
         name,
         schema,
@@ -1477,6 +1492,7 @@ async def _prepare_binding(ctx, name, draft, original, operation, *, exact_text=
         registered=func is not None,
         closed_signature=closed,
         exact_text=exact_text,
+        rich_tool=rich_tool,
     )
     if not result["ready"] or not entry:
         return result
