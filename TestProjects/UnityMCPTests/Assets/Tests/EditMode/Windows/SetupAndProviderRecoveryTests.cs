@@ -480,6 +480,56 @@ namespace MCPForUnityTests.EditMode.Windows
             }
         }
 
+        [Test]
+        public void SetupClientStepKeepsSelectionAcrossRebuild()
+        {
+            WithReadySetup(
+                (window, _) =>
+                {
+                    var root = window.rootVisualElement;
+                    using var panel = root.panel == null ? new McpCatalogSearchTests.OwnedPanel(root) : null;
+                    Set(
+                        window,
+                        "getClients",
+                        (Func<IReadOnlyList<IMcpClientConfigurator>>)(
+                            () =>
+                                new[]
+                                {
+                                    new Client { Id = "first" },
+                                    new Client { Id = "second" },
+                                }
+                        )
+                    );
+                    var click = typeof(Clickable).GetMethod("Invoke", Instance);
+                    Assert.IsTrue(root.Q("setup-progress-deps").ClassListContains("setup-stage-active"));
+                    Assert.IsTrue(root.Q<Button>("done-button").ClassListContains("primary-button"));
+                    click.Invoke(root.Q<Button>("done-button").clickable, new object[] { null });
+                    Assert.IsTrue(root.Q("step-deps").ClassListContains("hidden"));
+                    Assert.IsTrue(root.Q("setup-progress-deps").ClassListContains("setup-stage-complete"));
+                    Assert.IsTrue(root.Q("setup-progress-clients").ClassListContains("setup-stage-active"));
+                    Assert.AreEqual("Configure selected (2)", root.Q<Button>("configure-selected-button").text);
+
+                    foreach (var toggle in root.Q("clients-list").Query<Toggle>().ToList())
+                        toggle.value = false;
+                    Assert.AreEqual("Configure selected (0)", root.Q<Button>("configure-selected-button").text);
+                    Assert.IsFalse(root.Q<Button>("configure-selected-button").enabledSelf);
+                    Assert.IsFalse(root.Q<Button>("configure-selected-button").ClassListContains("primary-button"));
+                    Assert.IsTrue(root.Q<Button>("skip-clients-button").enabledSelf);
+
+                    window.CreateGUI();
+                    Assert.IsFalse(root.Q("step-clients").ClassListContains("hidden"));
+                    Assert.IsFalse(root.Q<Button>("configure-selected-button").enabledSelf);
+                    root.Q("clients-list").Q<Toggle>().value = true;
+                    Assert.AreEqual("Configure selected (1)", root.Q<Button>("configure-selected-button").text);
+                    Assert.IsTrue(root.Q<Button>("configure-selected-button").enabledSelf);
+                    Assert.IsTrue(root.Q<Button>("configure-selected-button").ClassListContains("primary-button"));
+                    click.Invoke(root.Q<Button>("back-button").clickable, new object[] { null });
+                    Assert.IsTrue(root.Q("setup-progress-deps").ClassListContains("setup-stage-active"));
+                    Assert.IsTrue(root.Q("step-clients").ClassListContains("hidden"));
+                }
+            );
+        }
+
         [TestCase("fault")]
         [TestCase("sync")]
         [TestCase("cancelled")]

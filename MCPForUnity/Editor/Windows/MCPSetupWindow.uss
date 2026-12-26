@@ -4,12 +4,16 @@
     padding: 0 16px 12px 16px;
 }
 
+.setup-content {
+    align-self: center;
+    width: 100%;
+    max-width: 680px;
+}
+
 .setup-header {
     flex-direction: row;
     align-items: center;
     padding: 14px 0;
-    border-bottom-width: 1px;
-    border-bottom-color: var(--mcp-border);
 }
 
 .setup-logo {
@@ -24,6 +28,45 @@
     flex-shrink: 1;
 }
 
+.setup-progress {
+    flex-direction: row;
+    margin-bottom: 6px;
+}
+
+.setup-stage {
+    flex-basis: 0;
+    flex-grow: 1;
+    margin: 0 0 0 4px;
+    padding: 6px 8px;
+    background-color: var(--mcp-surface);
+    border-radius: 4px;
+    border-bottom-width: 2px;
+    border-bottom-color: var(--mcp-border);
+    white-space: normal;
+    color: var(--mcp-muted);
+}
+
+#setup-progress-deps {
+    margin-left: 0;
+}
+
+.setup-stage-active {
+    -unity-font-style: bold;
+    border-bottom-color: var(--mcp-accent);
+    color: var(--mcp-text);
+}
+
+.setup-stage-complete {
+    border-bottom-color: var(--mcp-success);
+}
+
+.setup-feedback {
+    padding: 7px 10px;
+    margin-bottom: 4px;
+    background-color: var(--mcp-surface);
+    border-radius: 4px;
+}
+
 .dependency-item {
     padding: 10px 0;
     border-bottom-width: 1px;
@@ -32,7 +75,6 @@
 
 .dependency-row {
     flex-direction: row;
-    flex-wrap: wrap;
     align-items: center;
     min-height: 24px;
 }
@@ -40,20 +82,18 @@
 .dependency-name {
     -unity-font-style: bold;
     flex-grow: 1;
-    flex-basis: 140px;
-    min-width: 100px;
+    flex-shrink: 1;
+    white-space: normal;
+    min-width: 0;
 }
 
 .dependency-details {
     margin-top: 4px;
 }
 
-#status-message-container {
-    margin-top: 12px;
-}
-
 #status-message {
     white-space: normal;
+    margin-bottom: 0;
 }
 
 #dependency-check-error {
@@ -109,12 +149,36 @@
     margin: 4px 0 0 8px;
 }
 
-.setup-clients-list > .unity-toggle {
-    min-height: 30px;
-    padding: 4px 0;
+.setup-client-row {
+    padding: 4px 8px;
+    margin-bottom: 4px;
+    border-bottom-width: 1px;
+    border-bottom-color: var(--mcp-border);
 }
 
-.setup-clients-list .unity-toggle__text {
-    white-space: normal;
-    flex-shrink: 1;
+.setup-client-row > .unity-toggle {
+    flex-direction: row-reverse;
+    align-items: center;
+    min-height: 30px;
+    margin-left: 0;
+    -unity-font-style: bold;
+}
+
+.setup-client-row > .unity-toggle > .unity-base-field__label {
+    flex-basis: 0;
+    flex-grow: 1;
+    min-width: 0;
+    margin-left: 6px;
+    -unity-text-align: middle-left;
+}
+
+.setup-client-row .unity-toggle__input {
+    flex-grow: 0;
+    flex-shrink: 0;
+    align-self: center;
+}
+
+#open-connection-controls-button {
+    align-self: flex-start;
+    margin-bottom: 8px;
 }

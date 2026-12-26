@@ -47,7 +47,10 @@ namespace MCPForUnity.Editor.Windows
         // Step 2 (Configure Clients) UI elements
         private VisualElement stepDeps;
         private VisualElement stepClients;
+        private Label requirementsProgress;
+        private Label clientsProgress;
         private VisualElement clientsList;
+        private Button backButton;
         private Button skipClientsButton;
         private Button configureSelectedButton;
         private Button openConnectionControlsButton;
@@ -110,6 +113,7 @@ namespace MCPForUnity.Editor.Windows
         private ConfigurationContext? configuringContext;
         private Func<bool> configurationContextIsCurrent;
         private bool configurationInProgress;
+        private bool retrySelectedClients;
         private int configurationSuccess,
             configurationFailure;
         private Action finishSetup = null;
@@ -125,7 +129,7 @@ namespace MCPForUnity.Editor.Windows
         public static void ShowWindow(DependencyCheckResult dependencyResult = null)
         {
             var window = GetWindow<MCPSetupWindow>("MCP Setup");
-            window.minSize = new Vector2(480, 320);
+            window.minSize = new Vector2(400, 320);
             if (dependencyResult != null)
                 window.SetDependencyResult(dependencyResult);
             else
@@ -169,6 +173,8 @@ namespace MCPForUnity.Editor.Windows
                 return;
             }
 
+            bool showingClients = stepClients != null && !stepClients.ClassListContains("hidden");
+            string previousClientResult = clientsResult?.text;
             rootVisualElement.Clear();
             rootVisualElement.AddToClassList("mcp-editor");
             rootVisualElement.EnableInClassList("unity-theme-light", !EditorGUIUtility.isProSkin);
@@ -206,8 +212,12 @@ namespace MCPForUnity.Editor.Windows
             doneButton = rootVisualElement.Q<Button>("done-button");
             stepDeps = rootVisualElement.Q<VisualElement>("step-deps");
             stepClients = rootVisualElement.Q<VisualElement>("step-clients");
+            requirementsProgress = rootVisualElement.Q<Label>("setup-progress-deps");
+            clientsProgress = rootVisualElement.Q<Label>("setup-progress-clients");
             clientsList = rootVisualElement.Q<VisualElement>("clients-list");
             clientsResult = rootVisualElement.Q<Label>("clients-result");
+            clientsResult.text = previousClientResult ?? string.Empty;
+            backButton = rootVisualElement.Q<Button>("back-button");
             skipClientsButton = rootVisualElement.Q<Button>("skip-clients-button");
             configureSelectedButton = rootVisualElement.Q<Button>("configure-selected-button");
             openConnectionControlsButton = rootVisualElement.Q<Button>("open-connection-controls-button");
@@ -222,15 +232,11 @@ namespace MCPForUnity.Editor.Windows
             skipClientsButton.clicked += OnSkipClientsClicked;
             configureSelectedButton.clicked += OnConfigureSelectedClicked;
             openConnectionControlsButton.clicked += OnOpenConnectionControlsClicked;
-            rootVisualElement.Q<Button>("back-button").clicked += () =>
-            {
-                stepClients.AddToClassList("hidden");
-                stepDeps.RemoveFromClassList("hidden");
-                rootVisualElement.Q<ScrollView>("root-container").scrollOffset = Vector2.zero;
-            };
+            backButton.clicked += () => ShowSetupStep(false);
 
-            // Initial update
             UpdateUI();
+            if (showingClients)
+                ShowClientsStep();
         }
 
         protected void OnEnable()
@@ -366,9 +372,17 @@ namespace MCPForUnity.Editor.Windows
 
         private void ShowClientsStep()
         {
-            stepDeps.AddToClassList("hidden");
-            stepClients.RemoveFromClassList("hidden");
             PopulateClientsList();
+            ShowSetupStep(true);
+        }
+
+        private void ShowSetupStep(bool showClients)
+        {
+            stepDeps.EnableInClassList("hidden", showClients);
+            stepClients.EnableInClassList("hidden", !showClients);
+            requirementsProgress.EnableInClassList("setup-stage-active", !showClients);
+            requirementsProgress.EnableInClassList("setup-stage-complete", showClients);
+            clientsProgress.EnableInClassList("setup-stage-active", showClients);
             rootVisualElement.Q<ScrollView>("root-container").scrollOffset = Vector2.zero;
         }
 
@@ -383,11 +397,9 @@ namespace MCPForUnity.Editor.Windows
         private void PopulateClientsList()
         {
             stdioBridgeSwitchPending = false;
-            skipClientsButton.SetEnabled(!configurationInProgress);
             clientsList.Clear();
             clientToggles.Clear();
             clientResultLabels.Clear();
-            configureSelectedButton.SetEnabled(!configurationInProgress);
             var installed = getClients().Where(c => c.IsInstalled).ToList();
             foreach (string id in configuredClients.Keys.Union(savedEntries.Keys).Except(installed.Select(c => c.Id)).ToList())
                 RequireConfigurationReview(id);
@@ -408,15 +420,21 @@ namespace MCPForUnity.Editor.Windows
                 bool needsStdioSwitch = configured && useHttpTransport() && ClientConfigurationService.RequiresStdioBridge(c.SupportedTransports);
                 stdioBridgeSwitchPending |= needsStdioSwitch;
                 bool blocked = unavailable || inspectionRequiredClients.Contains(c.Id);
+                var row = new VisualElement();
+                row.AddToClassList("setup-client-row");
                 var toggle = new Toggle(c.DisplayName)
                 {
                     value = c.SupportsAutoConfigure && !configured && !blocked && (!clientSelections.TryGetValue(c.Id, out bool selected) || selected),
                     tooltip = c.GetConfigPath(),
                 };
                 toggle.SetEnabled(c.SupportsAutoConfigure && !configured && !blocked && !configurationInProgress);
-                toggle.RegisterValueChangedCallback(evt => clientSelections[c.Id] = evt.newValue);
+                toggle.RegisterValueChangedCallback(evt =>
+                {
+                    clientSelections[c.Id] = evt.newValue;
+                    UpdateClientActions();
+                });
                 clientToggles.Add((c, toggle));
-                clientsList.Add(toggle);
+                row.Add(toggle);
                 if (c is Clients.Configurators.CodexConfigurator || c is ClaudeCliMcpConfigurator)
                 {
                     bool claude = c is ClaudeCliMcpConfigurator;
@@ -431,7 +449,7 @@ namespace MCPForUnity.Editor.Windows
                         enableRichText = false,
                     };
                     destination.AddToClassList("help-text");
-                    clientsList.Add(destination);
+                    row.Add(destination);
                 }
                 string instructions =
                     configured && c is CodexMcpConfigurator && codexSupport != null ? CheckingCodex
@@ -444,28 +462,40 @@ namespace MCPForUnity.Editor.Windows
                     instructions += " Switch to stdio and connect using connection controls when ready.";
                 var result = new Label(instructions) { name = "client-configuration-result", enableRichText = false };
                 result.AddToClassList("help-text");
-                clientsList.Add(result);
+                result.EnableInClassList("hidden", string.IsNullOrEmpty(instructions));
+                row.Add(result);
                 clientResultLabels[c.Id] = result;
+                clientsList.Add(row);
             }
             openConnectionControlsButton.EnableInClassList("hidden", localServerRequiredClients.Count == 0 && !stdioBridgeSwitchPending);
-            openConnectionControlsButton.SetEnabled(!configurationInProgress);
             if (clientToggles.Count == 0)
             {
                 var empty = new Label("No supported MCP clients detected.");
                 empty.AddToClassList("help-text");
                 clientsList.Add(empty);
-                configureSelectedButton.SetEnabled(false);
             }
-            else
-                configureSelectedButton.SetEnabled(
-                    !configurationInProgress
-                        && clientToggles.Exists(item =>
-                            item.client.SupportsAutoConfigure
-                            && item.toggle.enabledSelf
-                            && !configuredClients.ContainsKey(item.client.Id)
-                            && !inspectionRequiredClients.Contains(item.client.Id)
-                        )
-                );
+            UpdateClientActions();
+        }
+
+        private bool IsSelectedClient(IMcpClientConfigurator client, Toggle toggle) =>
+            client.SupportsAutoConfigure
+            && toggle.enabledSelf
+            && toggle.value
+            && !configuredClients.ContainsKey(client.Id)
+            && !inspectionRequiredClients.Contains(client.Id);
+
+        private void UpdateClientActions()
+        {
+            int selected = clientToggles.Count(item => IsSelectedClient(item.client, item.toggle));
+            configureSelectedButton.text = configurationInProgress
+                ? "Configuring..."
+                : $"{(retrySelectedClients ? "Retry selected" : "Configure selected")} ({selected})";
+            bool canConfigure = !configurationInProgress && selected > 0;
+            configureSelectedButton.SetEnabled(canConfigure);
+            configureSelectedButton.EnableInClassList("primary-button", canConfigure);
+            backButton.SetEnabled(!configurationInProgress);
+            openConnectionControlsButton.SetEnabled(!configurationInProgress);
+            skipClientsButton.SetEnabled(!configurationInProgress);
         }
 
         private static ConfigurationContext CaptureConfigurationContext(IMcpClientConfigurator client)
@@ -635,7 +665,7 @@ namespace MCPForUnity.Editor.Windows
             configurationQueue.Clear();
             foreach (var (client, toggle) in clientToggles)
             {
-                if (client.SupportsAutoConfigure && toggle.value && !configuredClients.ContainsKey(client.Id) && !inspectionRequiredClients.Contains(client.Id))
+                if (IsSelectedClient(client, toggle))
                 {
                     try
                     {
@@ -648,11 +678,9 @@ namespace MCPForUnity.Editor.Windows
                 }
             }
             configurationInProgress = true;
-            configureSelectedButton.SetEnabled(false);
-            openConnectionControlsButton.SetEnabled(false);
-            skipClientsButton.SetEnabled(false);
             foreach (var (_, toggle) in clientToggles)
                 toggle.SetEnabled(false);
+            UpdateClientActions();
             EditorApplication.update -= PollClientConfiguration;
             EditorApplication.update += PollClientConfiguration;
             PollClientConfiguration();
@@ -812,6 +840,7 @@ namespace MCPForUnity.Editor.Windows
                 }
             }
             configurationInProgress = false;
+            retrySelectedClients = false;
             EditorApplication.update -= PollClientConfiguration;
             int completedBeforeRefresh = configuredClients.Count;
             PopulateClientsList();
@@ -820,7 +849,6 @@ namespace MCPForUnity.Editor.Windows
             if (configuredClients.Count < completedBeforeRefresh || changedConfigurations.Count > 0)
             {
                 clientsResult.text += "Settings changed. Review and configure the selected clients again.";
-                configureSelectedButton.text = "Configure selected clients";
                 return;
             }
             if (configurationFailure > 0)
@@ -829,7 +857,8 @@ namespace MCPForUnity.Editor.Windows
                     inspectionRequiredClients.Count > 0
                         ? "Some outcomes require inspection before another attempt. Review each result; choose Skip to finish without them."
                         : "Failed selections are kept. Retry them or choose Skip to finish without them.";
-                configureSelectedButton.text = "Retry selected failures";
+                retrySelectedClients = true;
+                UpdateClientActions();
                 return;
             }
             if (configurationSuccess == 0)
@@ -1092,10 +1121,12 @@ namespace MCPForUnity.Editor.Windows
             if (refreshButton != null)
                 refreshButton.text = "Refresh";
             doneButton.text = "Close";
+            doneButton.RemoveFromClassList("primary-button");
             bool installingUv = UvInstaller.Pending != null;
             if (installUvButton != null)
             {
                 installUvButton.SetEnabled(!installingUv);
+                installUvButton.EnableInClassList("primary-button", !installingUv);
                 installUvButton.text = installingUv ? "Installing UV…" : "Install uv";
             }
             if (installingUv)
@@ -1160,6 +1191,7 @@ namespace MCPForUnity.Editor.Windows
                 statusMessage.AddToClassList("status-success");
                 installationSection.RemoveFromClassList("visible");
                 doneButton.text = "Next";
+                doneButton.AddToClassList("primary-button");
             }
             else
             {

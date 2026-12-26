@@ -2,84 +2,90 @@
     <ui:Style src="Components/Common.uss" />
     <ui:Style src="MCPSetupWindow.uss" />
     <ui:ScrollView name="root-container" mode="Vertical" class="setup-scroll">
-        <ui:VisualElement name="setup-header" class="setup-header">
-            <ui:Label text="Unity MCP Setup" name="title" class="title" />
-        </ui:VisualElement>
+        <ui:VisualElement class="setup-content">
+            <ui:VisualElement name="setup-header" class="setup-header">
+                <ui:Label text="Unity MCP Setup" name="title" class="title" />
+            </ui:VisualElement>
 
-        <ui:VisualElement name="step-deps">
-            <ui:VisualElement class="section">
-                <ui:Label text="System Requirements" class="section-title" />
-                <ui:VisualElement class="section-content">
+            <ui:VisualElement class="setup-progress">
+                <ui:Label name="setup-progress-deps" text="1. Requirements" class="setup-stage setup-stage-active" />
+                <ui:Label name="setup-progress-clients" text="2. MCP clients" class="setup-stage" />
+            </ui:VisualElement>
 
-                    <!-- Dependency Status -->
-                    <ui:VisualElement name="dependency-list">
-                        <!-- Python Status -->
-                        <ui:VisualElement class="dependency-item">
-                            <ui:VisualElement class="dependency-row">
-                                <ui:Label text="Python" class="dependency-name" />
-                                <ui:Label name="python-version" text="..." class="setting-value" />
-                                <ui:VisualElement name="python-indicator" class="status-indicator-small" />
-                            </ui:VisualElement>
-                            <ui:Label name="python-details" class="help-text dependency-details" />
+            <ui:VisualElement name="step-deps">
+                <ui:VisualElement class="section">
+                    <ui:Label text="System Requirements" class="section-title" />
+                    <ui:VisualElement class="section-content">
+                        <ui:VisualElement name="status-message-container" class="setup-feedback">
+                            <ui:Label name="status-message" class="help-text" />
+                            <ui:Label name="dependency-check-error" class="help-text hidden" />
                         </ui:VisualElement>
 
-                        <!-- UV Status -->
-                        <ui:VisualElement class="dependency-item">
-                            <ui:VisualElement class="dependency-row">
-                                <ui:Label text="uv" class="dependency-name" />
-                                <ui:Label name="uv-version" text="..." class="setting-value" />
-                                <ui:VisualElement name="uv-indicator" class="status-indicator-small" />
+                        <ui:VisualElement name="dependency-list">
+                            <!-- Python Status -->
+                            <ui:VisualElement class="dependency-item">
+                                <ui:VisualElement class="dependency-row">
+                                    <ui:Label text="Python" class="dependency-name" />
+                                    <ui:Label name="python-version" text="..." class="setting-value" />
+                                    <ui:VisualElement name="python-indicator" class="status-indicator-small" />
+                                </ui:VisualElement>
+                                <ui:Label name="python-details" class="help-text dependency-details" />
                             </ui:VisualElement>
-                            <ui:Label name="uv-details" class="help-text dependency-details" />
+
+                            <!-- UV Status -->
+                            <ui:VisualElement class="dependency-item">
+                                <ui:VisualElement class="dependency-row">
+                                    <ui:Label text="uv" class="dependency-name" />
+                                    <ui:Label name="uv-version" text="..." class="setting-value" />
+                                    <ui:VisualElement name="uv-indicator" class="status-indicator-small" />
+                                </ui:VisualElement>
+                                <ui:Label name="uv-details" class="help-text dependency-details" />
+                            </ui:VisualElement>
+
+                            <ui:VisualElement class="dependency-item">
+                                <ui:VisualElement class="dependency-row">
+                                    <ui:Label text="Git (optional)" class="dependency-name" />
+                                    <ui:Label name="git-version" text="..." class="setting-value" />
+                                    <ui:VisualElement name="git-indicator" class="status-indicator-small" />
+                                </ui:VisualElement>
+                                <ui:Label name="git-details" class="help-text dependency-details" />
+                            </ui:VisualElement>
                         </ui:VisualElement>
 
-                        <ui:VisualElement class="dependency-item">
-                            <ui:VisualElement class="dependency-row">
-                                <ui:Label text="Git" class="dependency-name" />
-                                <ui:Label name="git-version" text="..." class="setting-value" />
-                                <ui:VisualElement name="git-indicator" class="status-indicator-small" />
+                        <!-- Installation Instructions (shown when dependencies missing) -->
+                        <ui:VisualElement name="installation-section" class="installation-container">
+                            <ui:Label text="Installation Instructions" class="installation-title" />
+                            <ui:Label name="installation-instructions" class="help-text" />
+                            <ui:VisualElement class="install-links-row">
+                                <ui:Button name="install-uv-button" text="Install uv" class="action-button install-link-button hidden" />
+                                <ui:Button name="open-python-link-button" text="Python Downloads" class="secondary-button install-link-button hidden" />
+                                <ui:Button name="open-uv-link-button" text="uv Downloads" class="secondary-button install-link-button hidden" />
                             </ui:VisualElement>
-                            <ui:Label name="git-details" class="help-text dependency-details" />
-                        </ui:VisualElement>
-                    </ui:VisualElement>
-
-                    <!-- Overall Status Message -->
-                    <ui:VisualElement name="status-message-container">
-                        <ui:Label name="status-message" class="help-text" />
-                        <ui:Label name="dependency-check-error" class="help-text hidden" />
-                    </ui:VisualElement>
-
-                    <!-- Installation Instructions (shown when dependencies missing) -->
-                    <ui:VisualElement name="installation-section" class="installation-container">
-                        <ui:Label text="Installation Instructions" class="installation-title" />
-                        <ui:Label name="installation-instructions" class="help-text" />
-                        <ui:VisualElement class="install-links-row">
-                            <ui:Button name="install-uv-button" text="Install uv" class="action-button install-link-button hidden" />
-                            <ui:Button name="open-python-link-button" text="Python Downloads" class="secondary-button install-link-button hidden" />
-                            <ui:Button name="open-uv-link-button" text="uv Downloads" class="secondary-button install-link-button hidden" />
                         </ui:VisualElement>
                     </ui:VisualElement>
                 </ui:VisualElement>
+
+                <!-- Action Buttons -->
+                <ui:VisualElement class="button-container">
+                    <ui:Button name="refresh-button" text="Refresh" class="setup-button secondary-button" />
+                    <ui:Button name="done-button" text="Next" class="setup-button action-button" />
+                </ui:VisualElement>
             </ui:VisualElement>
 
-            <!-- Action Buttons -->
-            <ui:VisualElement class="button-container">
-                <ui:Button name="refresh-button" text="Refresh" class="setup-button secondary-button" />
-                <ui:Button name="done-button" text="Next" class="setup-button action-button" />
-            </ui:VisualElement>
-        </ui:VisualElement>
-
-        <ui:VisualElement name="step-clients" class="hidden">
-            <ui:VisualElement class="section">
-                <ui:Label text="Configure MCP Clients" class="section-title" />
-                <ui:VisualElement name="clients-list" class="setup-clients-list" />
-                <ui:Label name="clients-result" class="help-text" />
-                <ui:Button name="open-connection-controls-button" text="Open connection controls" class="secondary-button hidden" />
-            </ui:VisualElement>
-            <ui:VisualElement class="button-container">
-                <ui:Button name="back-button" text="Back" class="setup-button secondary-button" />
-                <ui:Button name="skip-clients-button" text="Skip" class="setup-button secondary-button" />
-                <ui:Button name="configure-selected-button" text="Configure Selected" class="setup-button action-button" />
+            <ui:VisualElement name="step-clients" class="hidden">
+                <ui:VisualElement class="section">
+                    <ui:Label text="Configure MCP Clients" class="section-title" />
+                    <ui:VisualElement class="section-content">
+                        <ui:VisualElement name="clients-list" class="setup-clients-list" />
+                        <ui:Label name="clients-result" class="help-text" />
+                        <ui:Button name="open-connection-controls-button" text="Open connection controls" class="secondary-button hidden" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+                <ui:VisualElement class="button-container">
+                    <ui:Button name="back-button" text="Back" class="setup-button secondary-button" />
+                    <ui:Button name="skip-clients-button" text="Skip" class="setup-button secondary-button" />
+                    <ui:Button name="configure-selected-button" text="Configure selected (0)" class="setup-button action-button" enabled="false" />
+                </ui:VisualElement>
             </ui:VisualElement>
         </ui:VisualElement>
     </ui:ScrollView>
