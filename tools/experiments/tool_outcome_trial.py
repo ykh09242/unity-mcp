@@ -6,9 +6,7 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess
 import sys
-import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -17,6 +15,7 @@ if not __package__:
 
 from tools.experiments import live_agent_trial as trial
 from tools.experiments.live_editor_fixture import lane
+from tools.experiments.product_archive import product_zip
 
 ORIGINALS = Path(__file__).with_name("tool_outcome_originals.json")
 ORIGINAL_SHA = "143f7ba00a35d6f6a0dac7fdf86cd329ae00f560bbc2834235d9f956c53a3d88"
@@ -64,15 +63,7 @@ def pin_server():
     directory = lane.real_child(lane.WORK / "product")
     directory.mkdir(exist_ok=False)
     archive = directory / "source.zip"
-    subprocess.run(
-        ["git", "archive", "--format=zip", "-o", str(archive), lane.REVISION, "Server"],
-        cwd=lane.ROOT,
-        check=True,
-    )
-    with zipfile.ZipFile(archive) as source:
-        if source.comment != lane.REVISION.encode("ascii"):
-            raise ValueError("Unexpected server revision")
-        source.extractall(directory)
+    product_zip(lane.ROOT, lane.REVISION, "Server", archive, prepare=True)
     # The script directory takes precedence over the working tree's editable install.
     entry = directory / "Server/src/main.py"
     if not entry.is_file():
@@ -130,12 +121,7 @@ def preflight(index, assignment, server):
 
 def verified_server():
     directory = lane.real_child(lane.WORK / "product")
-    with zipfile.ZipFile(directory / "source.zip") as archive:
-        if archive.comment != lane.REVISION.encode("ascii"):
-            raise ValueError("Wrong pinned server revision")
-        for info in archive.infolist():
-            if not info.is_dir() and (directory / info.filename).read_bytes() != archive.read(info):
-                raise ValueError("Pinned server changed: " + info.filename)
+    product_zip(lane.ROOT, lane.REVISION, "Server", directory / "source.zip")
     return directory / "server.cmd"
 
 

@@ -10,11 +10,16 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import uuid
 import wave
-import zipfile
 from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from tools.experiments.product_archive import product_zip
 
 
 SOURCE = Path(__file__).resolve().parent
@@ -257,17 +262,7 @@ def compile_dll(name):
 def product_archive(shared_dir: Path) -> Path:
     archive = real_child(shared_dir / "mcp.zip")
     package = real_child(shared_dir / "MCPForUnity")
-    if not archive.exists():
-        if package.exists():
-            raise ValueError(f"The existing product package has no Git archive: {package}")
-        subprocess.run(
-            ["git", "archive", "-o", str(archive), REVISION, "MCPForUnity"], cwd=ROOT, check=True
-        )
-    with zipfile.ZipFile(archive) as contents:
-        if contents.comment != REVISION.encode("ascii"):
-            raise ValueError(f"Product archive does not match commit {REVISION}: {archive}")
-        if not package.exists():
-            contents.extractall(shared_dir)
+    product_zip(ROOT, REVISION, "MCPForUnity", archive, prepare=True)
     require_file(package / "package.json", "the selected product archive")
     return package
 

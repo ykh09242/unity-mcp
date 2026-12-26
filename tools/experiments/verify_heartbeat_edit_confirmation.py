@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import io
 import json
-import subprocess
 import sys
 from pathlib import Path
 from zipfile import ZipFile
@@ -14,6 +13,7 @@ if not __package__:
 
 from tools.experiments import verify_compact_edit_confirmation as prior
 from tools.experiments import verify_compact_edit_followup as matched
+from tools.experiments.product_archive import committed_archive
 from tools.experiments.verify_actor_workspace import verify_actor_workspace
 from tools.experiments.verify_agent_outcome_holdout import canonical, require, summary
 from tools.experiments.verify_compact_edit import read
@@ -47,9 +47,7 @@ def verified_archives(work, pins):
     """Check every extracted member against the independently reconstructed Git archive."""
     observed = prior.verified_archives(work, pins)
     for key, tree in (("package", "MCPForUnity"), ("runtime", "Server")):
-        archive = subprocess.check_output(
-            ["git", "archive", "--format=zip", pins[key], tree], cwd=DIRECTORY.parents[1]
-        )
+        archive = committed_archive(DIRECTORY.parents[1], pins[key], tree, "zip")
         with ZipFile(io.BytesIO(archive)) as source:
             members = {
                 entry.filename: hashlib.sha256(source.read(entry)).hexdigest()

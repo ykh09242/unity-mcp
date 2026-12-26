@@ -5,10 +5,16 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 import tarfile
 from collections import Counter
 from io import BytesIO
 from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from tools.experiments.product_archive import committed_archive
 
 HERE = Path(__file__).resolve().parent
 REPORT = HERE / "agent_outcome_wire_results.json"
@@ -65,10 +71,7 @@ def verify_source(manifest, scope="Server/src"):
     """Bind the copied runtime source to one Git commit without changing Git state."""
     revision = manifest["base_git_revision"]
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "candidate revision")
-    archive = subprocess.check_output(
-        ["git", "archive", "--format=tar", revision, scope],
-        cwd=HERE.parents[1],
-    )
+    archive = committed_archive(HERE.parents[1], revision, scope, "tar")
     with tarfile.open(fileobj=BytesIO(archive), mode="r:") as tree:
         files = {
             entry.name: sha256(tree.extractfile(entry).read()) for entry in tree if entry.isfile()
