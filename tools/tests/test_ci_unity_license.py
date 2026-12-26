@@ -138,12 +138,50 @@ def test_all_container_paths_share_identity_and_license_state(tmp_path):
     assert not any("unity-machine-id" in item for item in local)
 
 
+FILE_MISMATCH = "Machine bindings don't match"
+ACCOUNT_FALLBACK = (
+    f"{FILE_MISMATCH}\n"
+    "##[warning] The license file's machine binding doesn't match this machine - falling back "
+    "to activating with the Unity account (UNITY_EMAIL/UNITY_PASSWORD) instead.\n"
+)
+PERSONAL_RETRY = "::warning::Personal activation hit a known-transient Unity licensing error (attempt 1 of 12).\n"
+
+
 @pytest.mark.parametrize(
     "message,reason",
     [
         ("No seat available.", "no Unity license seat"),
         ("Unity reports no available Personal seats for this account.", "no Unity license seat"),
         ("Unity processed the activation request but assigned no seat.", "no Unity license seat"),
+        (FILE_MISMATCH, "license file belongs to a different machine"),
+        (
+            ACCOUNT_FALLBACK + "No seat available.\n"
+            "##[error] The fallback processed the activation request but assigned no seat.",
+            "no Unity license seat",
+        ),
+        (
+            ACCOUNT_FALLBACK + "##[error] The fallback processed the activation request but "
+            "assigned no seat.\n##[error] Unity did not grant a Personal seat for this editor version.",
+            "Unity did not grant a Personal seat for this Editor version",
+        ),
+        (ACCOUNT_FALLBACK + "Invalid credentials", "Unity rejected the account credentials"),
+        (
+            ACCOUNT_FALLBACK + "Invalid credentials\n" + PERSONAL_RETRY + "Unknown error",
+            "Unity or Docker rejected",
+        ),
+        (
+            ACCOUNT_FALLBACK
+            + "Status: [200] ASSIGN_SEAT\n"
+            + PERSONAL_RETRY
+            + "##[error] Unity assigned a Personal seat, but wrote no licence file.",
+            "Personal seat may still be held",
+        ),
+        (
+            ACCOUNT_FALLBACK + "##[error] Unity rejected the account credentials, or wants a "
+            "second factor.\nCheck that the account has two-factor authentication disabled.",
+            "credentials or a second factor",
+        ),
+        (ACCOUNT_FALLBACK + "Unknown error", "Unity or Docker rejected"),
         (
             "Unity assigned a Personal seat, but wrote no licence file.",
             "Personal seat may still be held",
@@ -154,16 +192,19 @@ def test_all_container_paths_share_identity_and_license_state(tmp_path):
 def test_failed_activation_reports_failure_without_raw_output(
     tmp_path, monkeypatch, capsys, message, reason
 ):
-    monkeypatch.setattr(
-        lic.subprocess,
-        "run",
-        lambda *a, **kw: subprocess.CompletedProcess(
-            a, 3, f"{message} fake-password test@example.invalid", "private serial"
-        ),
-    )
+    def failed_activation(*args, **kwargs):
+        assert kwargs["stdout"] == subprocess.PIPE
+        assert kwargs["stderr"] == subprocess.STDOUT
+        return subprocess.CompletedProcess(
+            args, 3, f"{message} fake-password test@example.invalid\nprivate serial", None
+        )
+
+    monkeypatch.setattr(lic.subprocess, "run", failed_activation)
     assert lic.run_license(tmp_path, "test-image", "activate") == 1
     output = capsys.readouterr().out
     assert reason in output
+    if message.startswith(ACCOUNT_FALLBACK):
+        assert "license file belongs to a different machine" not in output
     assert "fake-password" not in output and "test@example.invalid" not in output
     assert "private serial" not in output
     assert (tmp_path / "activation-attempted").exists()
@@ -178,10 +219,29 @@ def test_return_does_not_start_docker_without_activation_attempt(tmp_path, monke
 
 
 @pytest.mark.parametrize(
-    "source,expected",
-    [("export GAME_CI_ACTIVATED_VIA=personal\n", 0), ("exit 7\n", 7), ("return 7\n", 7)],
+    "source,expected,personal",
+    [
+        ("export GAME_CI_ACTIVATED_VIA=personal\n", 0, True),
+        ("LICENSING_METHOD=file\nPERSONAL_OUTCOME=license-file-missing\nexit 1\n", 1, True),
+        (
+            "LICENSING_METHOD=file\nPERSONAL_OUTCOME=license-file-missing\n"
+            "sleep 0\nPERSONAL_OUTCOME=no-seat\nexit 1\n",
+            1,
+            True,
+        ),
+        ("LICENSING_METHOD=file\nPERSONAL_OUTCOME=no-seat\nexit 1\n", 1, False),
+        (
+            "LICENSING_METHOD=file\necho 'Unity assigned a Personal seat, but wrote no licence file.'\nexit 1\n",
+            1,
+            False,
+        ),
+        ("exit 7\n", 7, False),
+        ("return 7\n", 7, False),
+    ],
 )
-def test_shell_propagates_failure_and_preserves_fallback_for_return(tmp_path, source, expected):
+def test_shell_propagates_failure_and_preserves_fallback_for_return(
+    tmp_path, source, expected, personal
+):
     bash = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else shutil.which("bash")
     if not bash or not Path(bash).exists():
         pytest.skip("bash unavailable")
@@ -201,7 +261,7 @@ def test_shell_propagates_failure_and_preserves_fallback_for_return(tmp_path, so
         text=True,
     )
     assert result.returncode == expected, result.stderr
-    if not expected:
+    if personal:
         assert (tmp_path / "activated-via").read_text() == "personal"
         result = subprocess.run(
             [bash, "-c", lic.CONTAINER_SCRIPT, "test", "return"],
@@ -210,3 +270,5 @@ def test_shell_propagates_failure_and_preserves_fallback_for_return(tmp_path, so
             text=True,
         )
         assert result.returncode == 0, result.stderr
+    else:
+        assert not (tmp_path / "activated-via").exists()

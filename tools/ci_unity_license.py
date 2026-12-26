@@ -90,6 +90,19 @@ export STEPS_DIR="${STEPS_DIR:-/steps}" ACTIVATE_LICENSE_PATH="${ACTIVATE_LICENS
 unity-editor() { /opt/unity/Editor/Unity -batchmode -nographics "$@"; }
 export -f unity-editor
 if [ "$1" = activate ]; then
+  # activate.sh exits before exporting GAME_CI_ACTIVATED_VIA when a Personal
+  # seat was assigned but the client failed to write the entitlement file.
+  # Only the sourced helper's state can select cleanup, never its log text.
+  unset LICENSING_METHOD PERSONAL_OUTCOME GAME_CI_ACTIVATED_VIA
+  remember_partial_fallback() {
+    if [[ "$LICENSING_METHOD" == file && "$PERSONAL_OUTCOME" == license-file-missing ]]; then
+      printf '%s' personal > "$ACTIVATE_LICENSE_PATH/activated-via"
+    fi
+  }
+  # v0.1.86 sleeps before overwriting PERSONAL_OUTCOME on the next attempt.
+  # Keep that earlier assignment even if the last attempt gets no seat.
+  sleep() { remember_partial_fallback; command sleep "$@"; }
+  trap remember_partial_fallback EXIT
   source "$STEPS_DIR/activate.sh" || exit $?
   # The file strategy can acquire a Personal seat through account fallback.
   printf '%s' "${GAME_CI_ACTIVATED_VIA:-}" > "$ACTIVATE_LICENSE_PATH/activated-via"
@@ -136,14 +149,20 @@ def run_license(directory: Path, image: str, operation: str) -> int:
         (directory / "activation-attempted").touch()
     result = subprocess.run(
         docker_args(directory, image, operation),
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True,
         encoding="utf-8",
         errors="replace",
         check=False,
     )
     if result.returncode:
-        output = (result.stdout + result.stderr).lower()
+        # GameCI streams each attempt. An earlier rejection can be the reason
+        # it switched methods or retried, even when the final failure is unknown.
+        output = result.stdout.lower()
+        output = output.rpartition("falling back to activating with the unity account")[2]
+        output = output.rpartition(" hit a known-transient unity licensing error (attempt ")[2]
+        output = output.rpartition("##[error]")[2]
         reason = "Unity or Docker rejected the licensing operation"
         for signature, description in (
             (
@@ -154,6 +173,14 @@ def run_license(directory: Path, image: str, operation: str) -> int:
             ("no seat available", "no Unity license seat is available for this account"),
             ("no available personal seats", "no Unity license seat is available for this account"),
             ("assigned no seat", "no Unity license seat is available for this account"),
+            (
+                "unity rejected the account credentials, or wants a second factor",
+                "Unity requires valid account credentials or a second factor",
+            ),
+            (
+                "unity did not grant a personal seat for this editor version",
+                "Unity did not grant a Personal seat for this Editor version",
+            ),
             ("two-factor", "account requires two-factor authentication"),
             ("invalid credentials", "Unity rejected the account credentials"),
         ):
