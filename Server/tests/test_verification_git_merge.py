@@ -142,6 +142,41 @@ def test_reports_only_merged_resource_regression_from_actual_merged_blob(
     )
 
 
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("single", ["Resources.Load", "UnityEngine.Resources.LoadAsync"])
+def test_existing_single_failure_does_not_hide_new_folder_regression(repo, first, single):
+    script = repo / _SCRIPT
+    existing = f'        {single}("ui");'
+    added = '        Resources.LoadAll("UI");'
+    lines = [existing, added] if first else [added, existing]
+
+    def save(calls):
+        source = "\n".join(["using UnityEngine;", "class X { void Run() {", *calls, "} }"])
+        script.write_bytes(source.encode())
+        git(repo, "add", _SCRIPT)
+        git(repo, "commit", "-m", "update lookups")
+
+    save([existing])
+    git(repo, "branch", "review-head")
+    (repo / _AFTER).parent.mkdir()
+    for extension in ("", ".meta"):
+        git(repo, "mv", _BEFORE + extension, _AFTER + extension)
+    git(repo, "commit", "-m", "move last provider out of UI")
+    git(repo, "switch", "review-head")
+    save(lines)
+
+    code, report = _invoke(repo)
+    assert code == 1 and report["status"] == "regression", report
+    resources = report["resources"]
+    assert len(resources["snapshots"]["merged"]["failures"]) == 2
+    [failure] = resources["regressions"]
+    assert failure["call"] == "Resources.LoadAll"
+    assert failure["line"] == 3 + lines.index(added)
+    assert failure["previous_providers"] == [
+        {"guid": _GUID, "path": _BEFORE, "merged_path": _AFTER}
+    ]
+
+
 def test_reports_git_conflict_without_treating_marker_tree_as_source(repo):
     script = repo / _SCRIPT
     original = script.read_bytes()

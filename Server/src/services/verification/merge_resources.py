@@ -23,7 +23,7 @@ _FAILURES = {"key_not_found", "ambiguous_key"}
 
 @dataclass(frozen=True, slots=True)
 class _Snapshot:
-    failures: dict[tuple[str, str, str], dict]
+    failures: dict[tuple[str, str, str, bool], dict]
     catalog: Catalog
     asset_paths: dict[str, str]
     scripts: int
@@ -151,7 +151,13 @@ def _analyze(sources, scripts, resource_metadata, blobs, parsed, check):
                 or event.get("call", "").removeprefix("global::") not in _LOOKUPS
             ):
                 continue
-            identity = (path, Catalog.canonical_key("resources", event["key"]), event["reason"])
+            # Load and LoadAsync look up a single key. LoadAll can resolve its children.
+            identity = (
+                path,
+                Catalog.canonical_key("resources", event["key"]),
+                event["reason"],
+                event["call"].endswith(".LoadAll"),
+            )
             failures.setdefault(identity, {"path": path, "blob": blobs[path], **event})
             if len(failures) > _FINDINGS_LIMIT:
                 raise ValueError("candidate_anticipated_merge_finding_limit")
