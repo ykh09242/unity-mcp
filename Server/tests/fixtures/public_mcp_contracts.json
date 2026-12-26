@@ -24468,98 +24468,539 @@
                 }
               },
               {
-                "if": {
-                  "properties": {
-                    "action": {
-                      "enum": [
-                        "read_resource",
-                        "read_skill"
-                      ]
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "arguments": {
-                      "type": "null"
-                    },
-                    "catalog_query": {
-                      "type": "null"
-                    },
-                    "exact_text": {
-                      "type": "null"
-                    },
-                    "family": {
-                      "type": "null"
-                    },
-                    "group": {
-                      "type": "null"
-                    },
-                    "host_tool_evidence": {
-                      "type": "null"
-                    },
-                    "host_tool_names": {
-                      "type": "null"
-                    },
-                    "include_schema": {
-                      "const": false
-                    },
-                    "intent": {
-                      "type": "null"
-                    },
-                    "observation_source": {
-                      "type": "null"
-                    },
-                    "offset": {
-                      "const": 0
-                    },
-                    "operation": {
-                      "type": "null"
-                    },
-                    "query": {
-                      "type": "null"
-                    },
-                    "required_values": {
-                      "type": "null"
-                    },
-                    "route_surfaces": {
-                      "type": "null"
-                    },
-                    "selection": {
-                      "const": "ranked"
-                    },
-                    "tool": {
-                      "type": "null"
-                    }
-                  }
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "skill_uri": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "skill_uri"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "action": {
-                      "const": "read_skill"
-                    }
-                  }
-                }
-              },
-              {
                 "else": {
-                  "properties": {
-                    "catalog_fingerprint": {
-                      "type": "null"
+                  "allOf": [
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "not": {
+                              "enum": [
+                                "read_skill"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "skill_uri": {
+                            "const": null
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "not": {
+                              "enum": [
+                                "prepare"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "arguments": {
+                            "const": null
+                          },
+                          "exact_text": {
+                            "const": null
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "properties": {
+                        "catalog_fingerprint": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "not": {
+                              "enum": [
+                                "inspect_inventory"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "catalog_query": {
+                            "const": null
+                          },
+                          "family": {
+                            "const": null
+                          },
+                          "observation_source": {
+                            "const": null
+                          },
+                          "required_values": {
+                            "const": null
+                          },
+                          "route_surfaces": {
+                            "const": null
+                          },
+                          "selection": {
+                            "const": "ranked"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "not": {
+                              "enum": [
+                                "catalog",
+                                "inspect_inventory"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "intent": {
+                            "const": null
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "not": {
+                              "enum": [
+                                "catalog",
+                                "describe",
+                                "prepare",
+                                "inspect_inventory"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "operation": {
+                            "const": null
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "not": {
+                              "enum": [
+                                "catalog",
+                                "describe",
+                                "inspect_inventory"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "offset": {
+                            "const": 0
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "not": {
+                              "enum": [
+                                "activate",
+                                "describe",
+                                "inspect_inventory"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "include_schema": {
+                            "const": false
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "not": {
+                              "enum": [
+                                "prepare",
+                                "inspect_inventory"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "host_tool_evidence": {
+                            "const": null
+                          },
+                          "host_tool_names": {
+                            "const": null
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "prepare",
+                              "inspect_inventory"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "not": {
+                          "properties": {
+                            "host_tool_evidence": {
+                              "not": {
+                                "type": "null"
+                              }
+                            },
+                            "host_tool_names": {
+                              "not": {
+                                "type": "null"
+                              }
+                            }
+                          },
+                          "required": [
+                            "host_tool_names",
+                            "host_tool_evidence"
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "describe"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "group": {
+                            "type": "null"
+                          },
+                          "tool": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "tool"
+                        ]
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "describe"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "if": {
+                          "properties": {
+                            "operation": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "operation"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "offset": {
+                              "const": 0
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "prepare"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "arguments": {
+                            "type": "object"
+                          },
+                          "group": {
+                            "type": "null"
+                          },
+                          "limit": {
+                            "const": 5
+                          },
+                          "tool": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "tool",
+                          "arguments"
+                        ]
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "inspect_inventory"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "tool": {
+                            "maxLength": 128,
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "tool"
+                        ]
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "activate",
+                              "deactivate"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "anyOf": [
+                          {
+                            "properties": {
+                              "group": {
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "include_schema": {
+                                "const": false
+                              },
+                              "tool": {
+                                "type": "null"
+                              }
+                            },
+                            "required": [
+                              "group"
+                            ]
+                          },
+                          {
+                            "properties": {
+                              "group": {
+                                "type": "null"
+                              },
+                              "tool": {
+                                "minLength": 1,
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "tool"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "read_skill",
+                              "read_resource",
+                              "list_instances"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "group": {
+                            "type": "null"
+                          },
+                          "query": {
+                            "type": "null"
+                          },
+                          "tool": {
+                            "type": "null"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "list_instances"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "limit": {
+                            "const": 5
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "catalog"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "allOf": [
+                          {
+                            "else": {
+                              "properties": {
+                                "operation": {
+                                  "type": "null"
+                                }
+                              }
+                            },
+                            "if": {
+                              "properties": {
+                                "tool": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "tool"
+                              ]
+                            },
+                            "then": {
+                              "properties": {
+                                "group": {
+                                  "type": "null"
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "if": {
+                              "properties": {
+                                "group": {
+                                  "type": "null"
+                                },
+                                "tool": {
+                                  "type": "null"
+                                }
+                              }
+                            },
+                            "then": {
+                              "properties": {
+                                "intent": {
+                                  "type": "null"
+                                },
+                                "offset": {
+                                  "const": 0
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "if": {
+                              "properties": {
+                                "group": {
+                                  "pattern": "^\\s*(resources|resource_templates|skills)\\s*$",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "group"
+                              ]
+                            },
+                            "then": {
+                              "properties": {
+                                "intent": {
+                                  "type": "null"
+                                }
+                              }
+                            }
+                          }
+                        ],
+                        "properties": {
+                          "group": {
+                            "maxLength": 128,
+                            "pattern": "\\S"
+                          },
+                          "operation": {
+                            "maxLength": 128,
+                            "pattern": "\\S"
+                          },
+                          "query": {
+                            "pattern": "\\S"
+                          },
+                          "tool": {
+                            "maxLength": 128,
+                            "pattern": "\\S"
+                          }
+                        }
+                      }
                     }
-                  }
+                  ]
                 },
                 "if": {
                   "anyOf": [
@@ -24579,7 +25020,10 @@
                           "type": "null"
                         },
                         "query": {
-                          "type": "string"
+                          "type": [
+                            "string",
+                            "object"
+                          ]
                         },
                         "tool": {
                           "type": "null"
@@ -24697,124 +25141,33 @@
                           }
                         }
                       }
-                    }
-                  ],
-                  "properties": {
-                    "arguments": {
-                      "type": "null"
                     },
-                    "group": {
-                      "type": "null"
-                    },
-                    "include_schema": {
-                      "const": false
-                    },
-                    "operation": {
-                      "type": "null"
-                    },
-                    "tool": {
-                      "type": "null"
-                    }
-                  }
-                }
-              },
-              {
-                "if": {
-                  "anyOf": [
                     {
                       "properties": {
+                        "arguments": {
+                          "type": "null"
+                        },
+                        "exact_text": {
+                          "type": "null"
+                        },
                         "group": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "group"
-                      ]
-                    },
-                    {
-                      "properties": {
+                          "type": "null"
+                        },
+                        "include_schema": {
+                          "const": false
+                        },
+                        "operation": {
+                          "type": "null"
+                        },
+                        "skill_uri": {
+                          "type": "null"
+                        },
                         "tool": {
-                          "type": "string"
+                          "type": "null"
                         }
-                      },
-                      "required": [
-                        "tool"
-                      ]
-                    }
-                  ],
-                  "properties": {
-                    "action": {
-                      "const": "catalog"
-                    },
-                    "query": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "query"
-                  ]
-                },
-                "then": {
-                  "not": {
-                    "properties": {
-                      "group": {
-                        "type": "string"
-                      },
-                      "tool": {
-                        "type": "string"
                       }
-                    },
-                    "required": [
-                      "group",
-                      "tool"
-                    ]
-                  },
-                  "properties": {
-                    "arguments": {
-                      "type": "null"
-                    },
-                    "catalog_query": {
-                      "type": "null"
-                    },
-                    "exact_text": {
-                      "type": "null"
-                    },
-                    "family": {
-                      "type": "null"
-                    },
-                    "group": {
-                      "maxLength": 128,
-                      "pattern": "\\S"
-                    },
-                    "host_tool_evidence": {
-                      "type": "null"
-                    },
-                    "host_tool_names": {
-                      "type": "null"
-                    },
-                    "include_schema": {
-                      "const": false
-                    },
-                    "observation_source": {
-                      "type": "null"
-                    },
-                    "query": {
-                      "pattern": "\\S"
-                    },
-                    "required_values": {
-                      "type": "null"
-                    },
-                    "route_surfaces": {
-                      "type": "null"
-                    },
-                    "selection": {
-                      "const": "ranked"
-                    },
-                    "tool": {
-                      "maxLength": 128,
-                      "pattern": "\\S"
                     }
-                  }
+                  ]
                 }
               },
               {
@@ -24836,63 +25189,6 @@
                       "maximum": 20
                     }
                   }
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "action": {
-                      "const": "catalog"
-                    },
-                    "operation": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "operation"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "group": {
-                      "type": "null"
-                    },
-                    "operation": {
-                      "pattern": "\\S"
-                    },
-                    "tool": {
-                      "maxLength": 128,
-                      "pattern": "\\S",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "tool"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "action": {
-                      "const": "prepare"
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "arguments": {
-                      "type": "object"
-                    },
-                    "tool": {
-                      "minLength": 1,
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "tool",
-                    "arguments"
-                  ]
                 }
               },
               {
@@ -57463,98 +57759,539 @@
                 }
               },
               {
-                "if": {
-                  "properties": {
-                    "action": {
-                      "enum": [
-                        "read_resource",
-                        "read_skill"
-                      ]
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "arguments": {
-                      "type": "null"
-                    },
-                    "catalog_query": {
-                      "type": "null"
-                    },
-                    "exact_text": {
-                      "type": "null"
-                    },
-                    "family": {
-                      "type": "null"
-                    },
-                    "group": {
-                      "type": "null"
-                    },
-                    "host_tool_evidence": {
-                      "type": "null"
-                    },
-                    "host_tool_names": {
-                      "type": "null"
-                    },
-                    "include_schema": {
-                      "const": false
-                    },
-                    "intent": {
-                      "type": "null"
-                    },
-                    "observation_source": {
-                      "type": "null"
-                    },
-                    "offset": {
-                      "const": 0
-                    },
-                    "operation": {
-                      "type": "null"
-                    },
-                    "query": {
-                      "type": "null"
-                    },
-                    "required_values": {
-                      "type": "null"
-                    },
-                    "route_surfaces": {
-                      "type": "null"
-                    },
-                    "selection": {
-                      "const": "ranked"
-                    },
-                    "tool": {
-                      "type": "null"
-                    }
-                  }
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "skill_uri": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "skill_uri"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "action": {
-                      "const": "read_skill"
-                    }
-                  }
-                }
-              },
-              {
                 "else": {
-                  "properties": {
-                    "catalog_fingerprint": {
-                      "type": "null"
+                  "allOf": [
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "not": {
+                              "enum": [
+                                "read_skill"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "skill_uri": {
+                            "const": null
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "not": {
+                              "enum": [
+                                "prepare"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "arguments": {
+                            "const": null
+                          },
+                          "exact_text": {
+                            "const": null
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "properties": {
+                        "catalog_fingerprint": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "not": {
+                              "enum": [
+                                "inspect_inventory"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "catalog_query": {
+                            "const": null
+                          },
+                          "family": {
+                            "const": null
+                          },
+                          "observation_source": {
+                            "const": null
+                          },
+                          "required_values": {
+                            "const": null
+                          },
+                          "route_surfaces": {
+                            "const": null
+                          },
+                          "selection": {
+                            "const": "ranked"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "not": {
+                              "enum": [
+                                "catalog",
+                                "inspect_inventory"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "intent": {
+                            "const": null
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "not": {
+                              "enum": [
+                                "catalog",
+                                "describe",
+                                "prepare",
+                                "inspect_inventory"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "operation": {
+                            "const": null
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "not": {
+                              "enum": [
+                                "catalog",
+                                "describe",
+                                "inspect_inventory"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "offset": {
+                            "const": 0
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "not": {
+                              "enum": [
+                                "activate",
+                                "describe",
+                                "inspect_inventory"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "include_schema": {
+                            "const": false
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "not": {
+                              "enum": [
+                                "prepare",
+                                "inspect_inventory"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "host_tool_evidence": {
+                            "const": null
+                          },
+                          "host_tool_names": {
+                            "const": null
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "prepare",
+                              "inspect_inventory"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "not": {
+                          "properties": {
+                            "host_tool_evidence": {
+                              "not": {
+                                "type": "null"
+                              }
+                            },
+                            "host_tool_names": {
+                              "not": {
+                                "type": "null"
+                              }
+                            }
+                          },
+                          "required": [
+                            "host_tool_names",
+                            "host_tool_evidence"
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "describe"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "group": {
+                            "type": "null"
+                          },
+                          "tool": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "tool"
+                        ]
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "describe"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "if": {
+                          "properties": {
+                            "operation": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "operation"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "offset": {
+                              "const": 0
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "prepare"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "arguments": {
+                            "type": "object"
+                          },
+                          "group": {
+                            "type": "null"
+                          },
+                          "limit": {
+                            "const": 5
+                          },
+                          "tool": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "tool",
+                          "arguments"
+                        ]
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "inspect_inventory"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "tool": {
+                            "maxLength": 128,
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "tool"
+                        ]
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "activate",
+                              "deactivate"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "anyOf": [
+                          {
+                            "properties": {
+                              "group": {
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "include_schema": {
+                                "const": false
+                              },
+                              "tool": {
+                                "type": "null"
+                              }
+                            },
+                            "required": [
+                              "group"
+                            ]
+                          },
+                          {
+                            "properties": {
+                              "group": {
+                                "type": "null"
+                              },
+                              "tool": {
+                                "minLength": 1,
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "tool"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "read_skill",
+                              "read_resource",
+                              "list_instances"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "group": {
+                            "type": "null"
+                          },
+                          "query": {
+                            "type": "null"
+                          },
+                          "tool": {
+                            "type": "null"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "list_instances"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "limit": {
+                            "const": 5
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "catalog"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "allOf": [
+                          {
+                            "else": {
+                              "properties": {
+                                "operation": {
+                                  "type": "null"
+                                }
+                              }
+                            },
+                            "if": {
+                              "properties": {
+                                "tool": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "tool"
+                              ]
+                            },
+                            "then": {
+                              "properties": {
+                                "group": {
+                                  "type": "null"
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "if": {
+                              "properties": {
+                                "group": {
+                                  "type": "null"
+                                },
+                                "tool": {
+                                  "type": "null"
+                                }
+                              }
+                            },
+                            "then": {
+                              "properties": {
+                                "intent": {
+                                  "type": "null"
+                                },
+                                "offset": {
+                                  "const": 0
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "if": {
+                              "properties": {
+                                "group": {
+                                  "pattern": "^\\s*(resources|resource_templates|skills)\\s*$",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "group"
+                              ]
+                            },
+                            "then": {
+                              "properties": {
+                                "intent": {
+                                  "type": "null"
+                                }
+                              }
+                            }
+                          }
+                        ],
+                        "properties": {
+                          "group": {
+                            "maxLength": 128,
+                            "pattern": "\\S"
+                          },
+                          "operation": {
+                            "maxLength": 128,
+                            "pattern": "\\S"
+                          },
+                          "query": {
+                            "pattern": "\\S"
+                          },
+                          "tool": {
+                            "maxLength": 128,
+                            "pattern": "\\S"
+                          }
+                        }
+                      }
                     }
-                  }
+                  ]
                 },
                 "if": {
                   "anyOf": [
@@ -57574,7 +58311,10 @@
                           "type": "null"
                         },
                         "query": {
-                          "type": "string"
+                          "type": [
+                            "string",
+                            "object"
+                          ]
                         },
                         "tool": {
                           "type": "null"
@@ -57692,124 +58432,33 @@
                           }
                         }
                       }
-                    }
-                  ],
-                  "properties": {
-                    "arguments": {
-                      "type": "null"
                     },
-                    "group": {
-                      "type": "null"
-                    },
-                    "include_schema": {
-                      "const": false
-                    },
-                    "operation": {
-                      "type": "null"
-                    },
-                    "tool": {
-                      "type": "null"
-                    }
-                  }
-                }
-              },
-              {
-                "if": {
-                  "anyOf": [
                     {
                       "properties": {
+                        "arguments": {
+                          "type": "null"
+                        },
+                        "exact_text": {
+                          "type": "null"
+                        },
                         "group": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "group"
-                      ]
-                    },
-                    {
-                      "properties": {
+                          "type": "null"
+                        },
+                        "include_schema": {
+                          "const": false
+                        },
+                        "operation": {
+                          "type": "null"
+                        },
+                        "skill_uri": {
+                          "type": "null"
+                        },
                         "tool": {
-                          "type": "string"
+                          "type": "null"
                         }
-                      },
-                      "required": [
-                        "tool"
-                      ]
-                    }
-                  ],
-                  "properties": {
-                    "action": {
-                      "const": "catalog"
-                    },
-                    "query": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "query"
-                  ]
-                },
-                "then": {
-                  "not": {
-                    "properties": {
-                      "group": {
-                        "type": "string"
-                      },
-                      "tool": {
-                        "type": "string"
                       }
-                    },
-                    "required": [
-                      "group",
-                      "tool"
-                    ]
-                  },
-                  "properties": {
-                    "arguments": {
-                      "type": "null"
-                    },
-                    "catalog_query": {
-                      "type": "null"
-                    },
-                    "exact_text": {
-                      "type": "null"
-                    },
-                    "family": {
-                      "type": "null"
-                    },
-                    "group": {
-                      "maxLength": 128,
-                      "pattern": "\\S"
-                    },
-                    "host_tool_evidence": {
-                      "type": "null"
-                    },
-                    "host_tool_names": {
-                      "type": "null"
-                    },
-                    "include_schema": {
-                      "const": false
-                    },
-                    "observation_source": {
-                      "type": "null"
-                    },
-                    "query": {
-                      "pattern": "\\S"
-                    },
-                    "required_values": {
-                      "type": "null"
-                    },
-                    "route_surfaces": {
-                      "type": "null"
-                    },
-                    "selection": {
-                      "const": "ranked"
-                    },
-                    "tool": {
-                      "maxLength": 128,
-                      "pattern": "\\S"
                     }
-                  }
+                  ]
                 }
               },
               {
@@ -57831,63 +58480,6 @@
                       "maximum": 20
                     }
                   }
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "action": {
-                      "const": "catalog"
-                    },
-                    "operation": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "operation"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "group": {
-                      "type": "null"
-                    },
-                    "operation": {
-                      "pattern": "\\S"
-                    },
-                    "tool": {
-                      "maxLength": 128,
-                      "pattern": "\\S",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "tool"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "action": {
-                      "const": "prepare"
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "arguments": {
-                      "type": "object"
-                    },
-                    "tool": {
-                      "minLength": 1,
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "tool",
-                    "arguments"
-                  ]
                 }
               },
               {

@@ -20,6 +20,7 @@ from typing import Annotated, Any, Literal
 from fastmcp import Context
 from fastmcp.tools import Tool
 from fastmcp.utilities.json_schema import dereference_refs
+from jsonschema import Draft202012Validator
 from mcp.types import ToolAnnotations
 from pydantic import Field, ValidationError
 from transport.protocol import internal_catalog, internal_resource_catalog, is_sessionless
@@ -618,134 +619,228 @@ async def search_unity_tools(
     return outcome
 
 
+# A catalog query without selectors is search. Structured requests are unpacked
+# before invocation, while tools/list and prepare see the original wire shape.
+_MANAGED_SEARCH = {
+    "anyOf": [
+        {"properties": {"action": {"const": "search"}}},
+        {
+            "required": ["query"],
+            "properties": {
+                "action": {"const": "catalog"},
+                "query": {"type": ["string", "object"]},
+                "group": {"type": "null"},
+                "tool": {"type": "null"},
+            },
+        },
+    ]
+}
+
+
+def _when(*actions, **schema):
+    return {"if": {"properties": {"action": {"enum": list(actions)}}}, "then": schema}
+
+
+def _only_for(*actions, **defaults):
+    return {
+        "if": {"properties": {"action": {"not": {"enum": list(actions)}}}},
+        "then": {"properties": {name: {"const": value} for name, value in defaults.items()}},
+    }
+
+
+_TOOL_SELECTOR = {"type": "string", "minLength": 1}
+_CATALOG_SELECTOR = {"pattern": r"\S", "maxLength": 128}
+_SEARCH_SELECTORS = {
+    "properties": {
+        "group": {"type": "null"},
+        "tool": {"type": "null"},
+        "operation": {"type": "null"},
+        "include_schema": {"const": False},
+        "arguments": {"type": "null"},
+        "exact_text": {"type": "null"},
+        "skill_uri": {"type": "null"},
+    }
+}
+_IS_SEARCH = Draft202012Validator(_MANAGED_SEARCH)
+_SEARCH_FIELDS = Draft202012Validator(_SEARCH_SELECTORS)
+
+# The same checks constrain tools/list, the schema bound by describe and direct
+# calls. SearchRequest handles mode conflicts separately to offer retry calls.
+_NON_SEARCH_CHECKS = (
+    (_only_for("read_skill", skill_uri=None), "skill_uri requires read_skill."),
+    (
+        _only_for("prepare", arguments=None, exact_text=None),
+        "arguments and exact_text require prepare.",
+    ),
+    (
+        {"properties": {"catalog_fingerprint": {"type": "null"}}},
+        "catalog_fingerprint requires agent search.",
+    ),
+    (
+        # Inventory receipts historically ignore unrelated search options.
+        _only_for(
+            "inspect_inventory",
+            selection="ranked",
+            family=None,
+            catalog_query=None,
+            observation_source=None,
+            required_values=None,
+            route_surfaces=None,
+        ),
+        "Use search or an unscoped catalog query for search options.",
+    ),
+    (
+        _only_for("catalog", "inspect_inventory", intent=None),
+        "intent is supported only for search or catalog.",
+    ),
+    (
+        _only_for("catalog", "describe", "prepare", "inspect_inventory", operation=None),
+        "Select an operation with catalog, describe or prepare.",
+    ),
+    (
+        _only_for("catalog", "describe", "inspect_inventory", offset=0),
+        "offset requires catalog, tool-only describe or selection=agent search.",
+    ),
+    (
+        _only_for("activate", "describe", "inspect_inventory", include_schema=False),
+        "include_schema requires one tool for describe, activate or inspect_inventory.",
+    ),
+    (
+        _only_for("prepare", "inspect_inventory", host_tool_names=None, host_tool_evidence=None),
+        "Host tool evidence requires search, prepare or inspect_inventory.",
+    ),
+    (
+        _when("prepare", "inspect_inventory", **{"not": SEARCH_INPUT["not"]}),
+        "Supply host_tool_names or host_tool_evidence.",
+    ),
+    (
+        _when(
+            "describe",
+            required=["tool"],
+            properties={"tool": _TOOL_SELECTOR, "group": {"type": "null"}},
+        ),
+        "describe requires a tool name and no group.",
+    ),
+    (
+        _when(
+            "describe",
+            **{
+                "if": {"required": ["operation"], "properties": {"operation": {"type": "string"}}},
+                "then": {"properties": {"offset": {"const": 0}}},
+            },
+        ),
+        "Omit offset when describing a specific operation.",
+    ),
+    (
+        _when(
+            "prepare",
+            required=["tool", "arguments"],
+            properties={
+                "tool": _TOOL_SELECTOR,
+                "arguments": {"type": "object"},
+                "limit": {"const": 5},
+                "group": {"type": "null"},
+            },
+        ),
+        "Supply one exact tool name and put target call parameters in arguments.",
+    ),
+    (
+        _when(
+            "inspect_inventory",
+            required=["tool"],
+            properties={"tool": {**_TOOL_SELECTOR, "maxLength": 128}},
+        ),
+        "Inspect one exact tool name (1..128 characters).",
+    ),
+    (
+        _when(
+            "activate",
+            "deactivate",
+            # The opposite selector must be null. These branches are disjoint
+            # without oneOf, even before an operation has bound either field.
+            anyOf=[
+                {
+                    "required": ["group"],
+                    "properties": {
+                        "group": _TOOL_SELECTOR,
+                        "tool": {"type": "null"},
+                        "include_schema": {"const": False},
+                    },
+                },
+                {
+                    "required": ["tool"],
+                    "properties": {"tool": _TOOL_SELECTOR, "group": {"type": "null"}},
+                },
+            ],
+        ),
+        "Select exactly one group or tool. Use include_schema only for single-tool activation.",
+    ),
+    (
+        _when(
+            "read_skill",
+            "read_resource",
+            "list_instances",
+            properties={name: {"type": "null"} for name in ("group", "tool", "query")},
+        ),
+        "Omit group, tool and query for resource reads and list_instances.",
+    ),
+    (
+        _when("list_instances", properties={"limit": {"const": 5}}),
+        "list_instances takes only its action.",
+    ),
+    (
+        _when(
+            "catalog",
+            properties={
+                "query": {"pattern": r"\S"},
+                "group": _CATALOG_SELECTOR,
+                "tool": _CATALOG_SELECTOR,
+                "operation": _CATALOG_SELECTOR,
+            },
+            allOf=[
+                {
+                    "if": {"required": ["tool"], "properties": {"tool": {"type": "string"}}},
+                    "then": {"properties": {"group": {"type": "null"}}},
+                    "else": {"properties": {"operation": {"type": "null"}}},
+                },
+                {
+                    "if": {"properties": {"tool": {"type": "null"}, "group": {"type": "null"}}},
+                    "then": {"properties": {"offset": {"const": 0}, "intent": {"type": "null"}}},
+                },
+                {
+                    "if": {
+                        "required": ["group"],
+                        "properties": {
+                            "group": {
+                                "type": "string",
+                                "pattern": r"^\s*(resources|resource_templates|skills)\s*$",
+                            }
+                        },
+                    },
+                    "then": {"properties": {"intent": {"type": "null"}}},
+                },
+            ],
+        ),
+        "Select one catalog group or tool. An operation requires a tool. Page a selected scope and use intent only for actions.",
+    ),
+)
+_NON_SEARCH_VALIDATORS = tuple(
+    (Draft202012Validator(rule), error) for rule, error in _NON_SEARCH_CHECKS
+)
+
+
 @mcp_for_unity_tool(
     unity_target=None,
     group=None,
     input_conditions=(
         {
-            "if": {"properties": {"action": {"enum": ["read_resource", "read_skill"]}}},
-            "then": {
-                "properties": {
-                    **{
-                        field: {"type": "null"}
-                        for field in (
-                            "group",
-                            "tool",
-                            "query",
-                            "catalog_query",
-                            "operation",
-                            "intent",
-                            "observation_source",
-                            "required_values",
-                            "route_surfaces",
-                            "host_tool_names",
-                            "host_tool_evidence",
-                            "family",
-                            "arguments",
-                            "exact_text",
-                        )
-                    },
-                    "include_schema": {"const": False},
-                    "offset": {"const": 0},
-                    "selection": {"const": "ranked"},
-                }
-            },
-        },
-        {
-            "if": {"required": ["skill_uri"], "properties": {"skill_uri": {"type": "string"}}},
-            "then": {"properties": {"action": {"const": "read_skill"}}},
-        },
-        {
-            "if": {
-                "anyOf": [
-                    {"properties": {"action": {"const": "search"}}},
-                    {
-                        "required": ["query"],
-                        "properties": {
-                            "action": {"const": "catalog"},
-                            "query": {"type": "string"},
-                            "group": {"type": "null"},
-                            "tool": {"type": "null"},
-                        },
-                    },
-                ]
-            },
-            "then": {
-                "allOf": [SEARCH_INPUT],
-                "properties": {
-                    **{
-                        field: {"type": "null"}
-                        for field in ("group", "tool", "operation", "arguments")
-                    },
-                    "include_schema": {"const": False},
-                },
-            },
-            "else": {"properties": {"catalog_fingerprint": {"type": "null"}}},
-        },
-        {
-            "if": {
-                "required": ["query"],
-                "properties": {"action": {"const": "catalog"}, "query": {"type": "string"}},
-                "anyOf": [
-                    {"required": [selector], "properties": {selector: {"type": "string"}}}
-                    for selector in ("group", "tool")
-                ],
-            },
-            "then": {
-                "not": {
-                    "required": ["group", "tool"],
-                    "properties": {selector: {"type": "string"} for selector in ("group", "tool")},
-                },
-                "properties": {
-                    "query": {"pattern": r"\S"},
-                    "group": {"pattern": r"\S", "maxLength": 128},
-                    "tool": {"pattern": r"\S", "maxLength": 128},
-                    "selection": {"const": "ranked"},
-                    "include_schema": {"const": False},
-                    **{
-                        field: {"type": "null"}
-                        for field in (
-                            "arguments",
-                            "catalog_query",
-                            "exact_text",
-                            "family",
-                            "host_tool_evidence",
-                            "host_tool_names",
-                            "observation_source",
-                            "required_values",
-                            "route_surfaces",
-                        )
-                    },
-                },
-            },
+            "if": _MANAGED_SEARCH,
+            "then": {"allOf": [SEARCH_INPUT, _SEARCH_SELECTORS]},
+            "else": {"allOf": [rule for rule, _ in _NON_SEARCH_CHECKS]},
         },
         {
             "if": {"properties": {"action": {"not": {"enum": ["search", "catalog"]}}}},
             "then": {"properties": {"limit": {"maximum": _MAX_DISCOVERY_PAGE}}},
-        },
-        {
-            "if": {
-                "required": ["operation"],
-                "properties": {"action": {"const": "catalog"}, "operation": {"type": "string"}},
-            },
-            "then": {
-                "required": ["tool"],
-                "properties": {
-                    "tool": {"type": "string", "pattern": r"\S", "maxLength": 128},
-                    "operation": {"pattern": r"\S"},
-                    "group": {"type": "null"},
-                },
-            },
-        },
-        {
-            "if": {"properties": {"action": {"const": "prepare"}}},
-            "then": {
-                "required": ["tool", "arguments"],
-                "properties": {
-                    "tool": {"type": "string", "minLength": 1},
-                    "arguments": {"type": "object"},
-                },
-            },
         },
         {
             "if": {
@@ -893,18 +988,30 @@ async def manage_tools(
         "For read_resource, follow a catalog observation binding. Use native resources/read for getter execution.",
     ] = None,
 ) -> dict[str, Any]:
+    # Keep explicit neutral values when checking the bound arguments. The SDK
+    # has already unpacked structured queries and supplied omitted defaults.
+    fields = {key: value for key, value in locals().items() if key != "ctx"}
     from services.tool_discovery import REFRESH_GUIDANCE, UNSCOPED_GUIDANCE
 
     discovery = getattr(ctx.fastmcp, "_tool_discovery", None)
     modern = is_sessionless(ctx)
-    if skill_uri is not None and action != "read_skill":
-        return {"success": False, "error": "skill_uri requires read_skill."}
     if uri is not None and action != "read_resource":
         return {"success": False, "error": "uri requires read_resource."}
-    if action == "catalog" and query is not None and group is None and tool is None:
+    if _IS_SEARCH.is_valid(fields):
         action = "search"
-    if catalog_fingerprint is not None and action != "search":
-        return {"success": False, "error": "catalog_fingerprint requires agent search."}
+        if not _SEARCH_FIELDS.is_valid(fields):
+            return {
+                "success": False,
+                "error": "Omit group, tool, operation, include_schema and prepare or skill inputs on search.",
+            }
+    else:
+        for validator, reason in _NON_SEARCH_VALIDATORS:
+            if not validator.is_valid(fields):
+                return (
+                    not_prepared(reason)
+                    if action == "prepare"
+                    else {"success": False, "error": reason}
+                )
     if type(limit) is int and limit > _MAX_DISCOVERY_PAGE:
         if action == "catalog" or (action == "describe" and operation is None):
             limit = _MAX_DISCOVERY_PAGE
@@ -914,52 +1021,12 @@ async def manage_tools(
                 "error": "A larger page request applies only to search, catalog or tool-only describe.",
             }
     if action == "prepare":
-        if not tool or arguments is None:
-            return not_prepared("Supply one exact tool name and its draft arguments.")
-        if (
-            any(
-                value is not None
-                for value in (
-                    group,
-                    family,
-                    intent,
-                    observation_source,
-                    required_values,
-                    route_surfaces,
-                    catalog_query,
-                )
-            )
-            or selection != "ranked"
-            or offset
-            or limit != 5
-            or include_schema
-        ):
-            return not_prepared(
-                "Put target call parameters in arguments. Use tool, operation, query or host evidence on prepare."
-            )
-        if host_tool_evidence is not None and host_tool_names is not None:
-            return not_prepared("Supply host_tool_names or host_tool_evidence.")
         if (host_tool_names is not None and tool not in host_tool_names) or (
             host_tool_evidence is not None and host_tool_evidence.received(tool) is False
         ):
             return not_prepared("The tool is absent from the reported host inventory.")
         return await _prepare_binding(ctx, tool, arguments, query, operation, exact_text=exact_text)
-    if arguments is not None:
-        return {"success": False, "error": "arguments is supported only for prepare."}
-    if exact_text is not None:
-        return {"success": False, "error": "exact_text is supported only for prepare."}
-    if host_tool_names is not None and action not in {"search", "inspect_inventory"}:
-        return {"success": False, "error": "host_tool_names requires search or inspect_inventory."}
-    if host_tool_evidence is not None and action not in {"search", "inspect_inventory"}:
-        return {
-            "success": False,
-            "error": "host_tool_evidence requires search or inspect_inventory.",
-        }
     if action == "inspect_inventory":
-        if not tool or len(tool) > 128:
-            return {"success": False, "error": "Inspect one exact tool name (1..128 characters)."}
-        if host_tool_names is not None and host_tool_evidence is not None:
-            return {"success": False, "error": "Supply host_tool_names or host_tool_evidence."}
         # Only report the queried name's membership. Catalog definitions include
         # selectable but denied entries and must never populate this receipt.
         visible = await _visible_tools(ctx)
@@ -988,41 +1055,9 @@ async def manage_tools(
             schema = definition.to_mcp_tool().input_schema
             result.update(inputSchema=schema, input_schema_sha256=input_schema_digest(schema))
         return result
-    if intent is not None and action not in {"catalog", "search"}:
-        return {"success": False, "error": "intent is supported only for search or catalog."}
-    if (observation_source is not None or required_values is not None) and action != "search":
-        return {
-            "success": False,
-            "error": "observation_source and required_values are supported only for search.",
-        }
-    if route_surfaces is not None and action != "search":
-        return {"success": False, "error": "route_surfaces is supported only for search."}
-    if catalog_query is not None and action != "search":
-        return {"success": False, "error": "catalog_query is supported only for search."}
-    if (selection != "ranked" or family is not None) and action != "search":
-        return {"success": False, "error": "selection and family are supported only for search."}
-    if (
-        offset
-        and action not in {"catalog", "search"}
-        and not (action == "describe" and operation is None)
-    ):
-        return {
-            "success": False,
-            "error": "offset requires catalog, tool-only describe or selection=agent search.",
-        }
-    if operation is not None and action not in {"catalog", "describe"}:
-        return {"success": False, "error": "Select an operation with catalog, describe or prepare."}
-    if include_schema and (action not in {"activate", "describe"} or not tool or group is not None):
-        return {
-            "success": False,
-            "error": "include_schema requires one tool for describe, activate or inspect_inventory.",
-        }
     if action in {"read_resource", "read_skill"}:
         from services.resource_inventory import read_published_document
 
-        if group is not None or tool is not None or query is not None:
-            selector = "skill_uri" if action == "read_skill" else "uri"
-            return {"success": False, "error": f"Select the published resource with {selector}."}
         if action == "read_skill":
             if skill_uri is not None and not skill_uri.startswith("skill://"):
                 return {"success": False, "error": "Select a published skill URI from the catalog."}
@@ -1109,11 +1144,6 @@ async def manage_tools(
         except ValueError as error:
             return {"success": False, "error": str(error)}
     if action == "search":
-        if group is not None or tool is not None:
-            return {
-                "success": False,
-                "error": "search does not accept a group or tool selector.",
-            }
         result = await search_unity_tools(
             ctx,
             selection=selection,
@@ -1143,8 +1173,6 @@ async def manage_tools(
         if discovery is None or await discovery.scope_key(ctx) is None:
             return {"success": False, "error": UNSCOPED_GUIDANCE}
     if action == "describe":
-        if group is not None or not tool:
-            return {"success": False, "error": "describe requires a tool name and no group."}
         visible = await _selection_inventory(ctx)
         name = tool.strip()
         entries = _catalog_entries(entries, discovery, visible or {}, only=name)
@@ -1202,8 +1230,6 @@ async def manage_tools(
     if action == "list_instances":
         from services.resource_inventory import read_inventory
 
-        if group is not None or tool is not None or query is not None or limit != 5:
-            return {"success": False, "error": "list_instances takes only its action."}
         return await read_inventory(
             ctx,
             "mcpforunity://instances",
@@ -1215,8 +1241,6 @@ async def manage_tools(
         return await _list_groups(ctx)
 
     if action in ("activate", "deactivate") and tool is not None:
-        if group is not None:
-            return {"success": False, "error": "Select exactly one group or tool."}
         tool = tool.strip()
         entry = next((item for item in get_registered_tools() if item["name"] == tool), None)
         if entry is None or entry.get("group") is None:
@@ -1275,8 +1299,6 @@ async def manage_tools(
         return result
 
     if action in ("activate", "deactivate"):
-        if not group:
-            return {"success": False, "error": f"group or tool is required for {action}"}
         group = group.strip().lower()
         if group not in TOOL_GROUPS:
             return {

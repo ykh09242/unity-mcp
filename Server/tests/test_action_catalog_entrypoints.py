@@ -281,6 +281,138 @@ async def test_discovery_caps_requested_pages_and_routes_unscoped_catalog_text(s
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_manage_action_conflicts_never_produce_a_ready_call(server, mode, monkeypatch):
+    async def unexpected_sync(**kwargs):
+        pytest.fail("An invalid sync must not reach the Editor")
+
+    monkeypatch.setattr("services.tools.sync_tool_visibility_from_unity", unexpected_sync)
+    evidence = {"candidates": ["manage_tools"], "present": [], "complete": False}
+    target = {"tool": "manage_tools"}
+    describe = {"action": "describe", **target}
+    selected = {**describe, "operation": "search"}
+    inspect = {"action": "inspect_inventory", **target}
+    prepare = {"action": "prepare", **target}
+    inner = {**prepare, "arguments": {"action": "list_groups"}}
+    conflicts = [
+        {**selected, "offset": 1},
+        {"action": "describe"},
+        {**describe, "group": "core"},
+        {"action": "list_instances", "limit": 6},
+        {"action": "list_instances", "query": "camera"},
+        {"action": "sync", "offset": 1},
+        {"action": "reset", "selection": "agent"},
+        {"action": "read_resource", "uri": "skill://guide/SKILL.md", "offset": 1},
+        {"action": "read_skill", "intent": "observe"},
+        {"action": "search", "query": "camera", "operation": "search"},
+        {"action": "activate", "group": "core", "include_schema": True},
+        {"action": "deactivate", "group": "core", **target},
+        {"action": "activate"},
+        {**inner, "group": "core"},
+        {**inner, "limit": 6},
+        {**inner, "host_tool_names": [], "host_tool_evidence": evidence},
+        {"action": "inspect_inventory"},
+        {**inspect, "host_tool_names": [], "host_tool_evidence": evidence},
+        {"action": "catalog", "selection": "agent"},
+        {"action": "catalog", "query": None, "selection": "agent"},
+        {"action": "catalog", "offset": 1},
+        {"action": "catalog", "intent": "observe"},
+        {"action": "catalog", "group": " skills ", "intent": "edit"},
+        {"action": "catalog", "group": "core", **target},
+        {"action": "catalog", **target, "route_surfaces": "tools"},
+        {"action": "catalog", "query": "camera", "group": "core", "selection": "agent"},
+        {"action": "catalog", "query": {"selection": "agent"}, "offset": 0},
+        {"action": "catalog", "query": {"selection": "agent", "intent": "observe"}},
+    ]
+    for field, value in {
+        "offset": 1,
+        "selection": "agent",
+        "family": "manage_tools",
+        "catalog_query": "camera",
+        "route_surfaces": "tools",
+        "host_tool_names": [],
+        "host_tool_evidence": evidence,
+        "intent": "observe",
+        "observation_source": "editor_live",
+        "required_values": ["contents"],
+        "operation": "search",
+        "include_schema": True,
+        "arguments": {},
+        "catalog_fingerprint": "a" * 64,
+    }.items():
+        conflicts.append({"action": "list_groups", field: value})
+    async with Client(server, mode=mode, cache=False) as client:
+        inventory = {tool.name: tool.input_schema for tool in await client.list_tools()}
+        actions = inventory["manage_tools"]["properties"]["action"]["enum"]
+        assert {draft["action"] for draft in conflicts} == set(actions)
+        public = Draft202012Validator(inventory["manage_tools"])
+        bound = {}
+        for draft in conflicts:
+            action = draft["action"]
+            if action not in bound:
+                result = await client.call_tool("manage_tools", {**describe, "operation": action})
+                bound[action] = Draft202012Validator(
+                    result.structured_content["tool"]["input_schema"]
+                )
+            direct = await client.call_tool("manage_tools", draft, raise_on_error=False)
+            assert direct.is_error or direct.structured_content.get("success") is False, draft
+            for binding in ({}, {"operation": action}):
+                arguments = {k: v for k, v in draft.items() if k != "action" or not binding}
+                response = await client.call_tool(
+                    "manage_tools", {**prepare, **binding, "arguments": arguments}
+                )
+                result = response.structured_content
+                assert result["ready"] is False and "prepared_call" not in result, draft
+            assert not public.is_valid(draft) and not bound[action].is_valid(draft), draft
+        assert {tool.name for tool in await client.list_tools()} == set(inventory)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_manage_neutral_fields_and_catalog_search_aliases_replay(server, mode):
+    describe = {"action": "describe", "tool": "manage_tools"}
+    search = {"query": "camera", "selection": "agent", "offset": 1, "route_surfaces": "tools"}
+    async with Client(server, mode=mode, cache=False) as client:
+        schema = next(t.input_schema for t in await client.list_tools() if t.name == "manage_tools")
+        public = Draft202012Validator(schema)
+        for draft in (
+            {**describe, "operation": "search", "offset": 0},
+            {**describe, "offset": 1},
+            {**describe, "operation": None, "offset": 1},
+            {
+                "action": "list_groups",
+                "selection": "ranked",
+                "offset": 0,
+                "include_schema": False,
+                "family": None,
+                "catalog_query": None,
+                "host_tool_names": None,
+                "host_tool_evidence": None,
+                "intent": None,
+                "operation": None,
+                "route_surfaces": None,
+            },
+            {"action": "catalog", "selection": "ranked", "query": None, "offset": 0},
+            {"action": "catalog", "tool": "manage_tools", "group": None, "offset": 1},
+            {"action": "catalog", **search, "group": None, "tool": None},
+            {"action": "catalog", "query": search},
+            {"action": "search", "query": search},
+        ):
+            public.validate(draft)
+            selected = {**describe, "operation": draft["action"]}
+            bound = (await client.call_tool("manage_tools", selected)).structured_content
+            Draft202012Validator(bound["tool"]["input_schema"]).validate(draft)
+            for binding in ({}, {"operation": draft["action"]}):
+                response = await client.call_tool(
+                    "manage_tools", {**describe, "action": "prepare", **binding, "arguments": draft}
+                )
+                call = response.structured_content["prepared_call"]
+                assert call == {"tool": "manage_tools", "arguments": draft}
+                replay = await client.call_tool(call["tool"], call["arguments"])
+                assert replay.structured_content.get("success") is not False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
 async def test_catalog_and_describe_preserve_inventory_and_schema(server, mode):
     async with Client(server, mode=mode) as client:
         before = {tool.name for tool in await client.list_tools()}
