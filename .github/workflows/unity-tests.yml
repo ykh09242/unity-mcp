@@ -508,7 +508,7 @@ jobs:
 
       - name: Run optional integration tests [optionalIntegrations:${{ matrix.unity.version }}:${{ matrix.suite.id }}]
         id: tests
-        uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
+        uses: game-ci/unity-test-runner@bc6f9fd0366fedf9f18b938c5e7a8e9d9714269a # v4.4.1
         continue-on-error: true
         env:
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
@@ -521,7 +521,7 @@ jobs:
           customImage: ${{ steps.editor.outputs.image }}
           testMode: editmode
           customParameters: -testFilter ${{ matrix.suite.filter }}
-          cliVersion: v0.1.77
+          cliVersion: v0.1.86
           githubToken: ""
           artifactsPath: ${{ steps.native-output.outputs.root }}
 
@@ -551,7 +551,7 @@ jobs:
           sys.exit(subprocess.call(arguments))
           PY
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         if: matrix.suite.id == 'mixed-ui-pointer'
         with:
           version: "0.14.0"
@@ -744,7 +744,7 @@ jobs:
 
       - name: Run domain reload tests [testAllModes:${{ matrix.unity.version }}:${{ matrix.testMode }}:${{ matrix.domainReload }}:domain]
         if: matrix.testMode == 'editmode'
-        uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
+        uses: game-ci/unity-test-runner@bc6f9fd0366fedf9f18b938c5e7a8e9d9714269a # v4.4.1
         id: domain-tests
         continue-on-error: true
         env:
@@ -758,7 +758,7 @@ jobs:
           customImage: ${{ steps.editor.outputs.image }}
           testMode: ${{ matrix.testMode }}
           customParameters: -testCategory domain_reload
-          cliVersion: v0.1.77
+          cliVersion: v0.1.86
           # Results are gated locally; this read-only job cannot publish Checks API results.
           githubToken: ""
           artifactsPath: ${{ steps.domain-output.outputs.root }}
@@ -793,7 +793,7 @@ jobs:
           --step-name "$RUNNER_STEP" --emitter-step-name "$RESERVE_STEP" --observer-step-name "$OBSERVE_STEP"
 
       - name: Run tests [testAllModes:${{ matrix.unity.version }}:${{ matrix.testMode }}:${{ matrix.domainReload }}:main]
-        uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
+        uses: game-ci/unity-test-runner@bc6f9fd0366fedf9f18b938c5e7a8e9d9714269a # v4.4.1
         id: tests
         continue-on-error: true
         env:
@@ -809,7 +809,7 @@ jobs:
           # Run ordinary PlayMode regressions as well as the attributed evidence bodies.
           # The separately coordinated cancellation workload remains manual and Explicit.
           customParameters: ${{ matrix.testMode == 'playmode' && format('-testCategory !manual_cancellation_probe --mcp-playmode-reload {0} --mcp-playmode-session {1}', matrix.domainReload, steps.playmode-session.outputs.session_id) || '' }}
-          cliVersion: v0.1.77
+          cliVersion: v0.1.86
           githubToken: ""
           # Keep the preceding domain-reload XML out of the regular suite's result gate.
           artifactsPath: ${{ steps.native-output.outputs.root }}

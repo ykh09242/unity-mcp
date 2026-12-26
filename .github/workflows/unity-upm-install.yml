@@ -194,7 +194,7 @@ jobs:
 
       - name: Import original package [untouchedUpmInstall:${{ matrix.unity.version }}]
         id: tests
-        uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
+        uses: game-ci/unity-test-runner@bc6f9fd0366fedf9f18b938c5e7a8e9d9714269a # v4.4.1
         continue-on-error: true
         env:
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
@@ -207,7 +207,7 @@ jobs:
           customImage: ${{ steps.editor.outputs.image }}
           testMode: editmode
           customParameters: -testFilter UntouchedUpmSmoke.UntouchedPackageInstallTests
-          cliVersion: v0.1.77
+          cliVersion: v0.1.86
           githubToken: ""
           artifactsPath: ${{ steps.native-output.outputs.root }}
 

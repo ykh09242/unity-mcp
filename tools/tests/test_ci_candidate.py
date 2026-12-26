@@ -128,7 +128,7 @@ def test_wire_comparison_uses_full_history_and_retains_failed_evidence() -> None
     dotnet = next(
         step for step in steps if step.get("uses", "").startswith("actions/setup-dotnet@")
     )
-    assert dotnet["with"]["dotnet-version"] == "11.0.100"
+    assert dotnet["with"]["dotnet-version"] == "11.0.101"
     comparison = next(
         step for step in steps if "tools/check_transport_wire.py" in step.get("run", "")
     )

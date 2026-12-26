@@ -117,7 +117,7 @@ jobs:
           printf 'Checked candidate: `%s` (requested `%s`)\n' "$actual" "$CANDIDATE_REF" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
           python-version: "3.14"
@@ -211,7 +211,7 @@ jobs:
           retention-days: 30
 
       - name: Set up reference graph toolchain
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
           python-version: ${{ matrix.python }}
@@ -313,7 +313,7 @@ jobs:
           printf 'Checked candidate: `%s` (requested `%s`)\n' "$actual" "$CANDIDATE_REF" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
           python-version: "3.11"
@@ -394,7 +394,7 @@ jobs:
             test "$actual" = "$CANDIDATE_REF"
           fi
           printf 'Checked candidate: `%s` (requested `%s`)\n' "$actual" "$CANDIDATE_REF" >> "$GITHUB_STEP_SUMMARY"
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
           python-version: ${{ matrix.python-version }}
@@ -520,7 +520,7 @@ jobs:
           printf 'Checked candidate: `%s` (requested `%s`)\n' "$actual" "$CANDIDATE_REF" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
           python-version: ${{ matrix.python-version }}
@@ -555,7 +555,7 @@ jobs:
         if: matrix.suite == 'tools' && matrix.python-version == '3.15'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 11.0.100
+          dotnet-version: 11.0.101
           skip-lts-prepass: true
 
       - name: Prepare verified managed harness reference
@@ -607,7 +607,7 @@ jobs:
           uv run --python "${{ matrix.python-version }}" --locked --extra dev python ../tools/release_execution.py run --kind python --step-name "$EVIDENCE_STEP_NAME" --output results=test-results.xml -- uv run --python "${{ matrix.python-version }}" python -m pytest "$GITHUB_WORKSPACE/tools/tests/" -o asyncio_default_fixture_loop_scope=function -n 4 --dist=loadfile --max-worker-restart=0 -p pytest_ci_schedule --no-loadscope-reorder --ci-first-file=tools/tests/test_bench_transport.py -p pytest_ci_timing --ci-timing-output=test-worker-timings.json --ci-progress-dir=test-worker-progress -q -W error --tb=short --junitxml=test-results.xml --durations=20
 
       - name: Upload coverage reports
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         # Forks retain coverage artifacts without requiring Codecov credentials.
         if: always() && matrix.suite == 'server' && matrix.python-version == '3.14' && github.repository == 'CoplayDev/unity-mcp'
         # Upload/download outages must not fail the successful test gate.

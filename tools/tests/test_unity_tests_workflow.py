@@ -14,25 +14,31 @@ from tools.check_unity_test_results import check_results
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "unity-tests.yml"
 
 
-def runner_steps():
-    text = WORKFLOW.read_text(encoding="utf-8")
-    text += "\n" + WORKFLOW.with_name("unity-upm-install.yml").read_text(encoding="utf-8")
-    starts = [match.start() for match in re.finditer(r"^      - ", text, re.M)] + [len(text)]
-    steps = [text[begin:end] for begin, end in zip(starts, starts[1:])]
-    return [step for step in steps if "game-ci/unity-test-runner@" in step]
-
-
 def test_every_runner_step_pins_the_action_commit_and_cli_release():
-    steps = runner_steps()
-    assert len(steps) == 4  # Domain reload, base, optional integration and untouched UPM.
+    steps = []
+    for path in WORKFLOW.parent.glob("*.y*ml"):
+        text = path.read_text(encoding="utf-8")
+        if "game-ci/unity-test-runner@" not in text:
+            continue
+        for job in yaml.safe_load(text)["jobs"].values():
+            steps.extend(
+                step
+                for step in job.get("steps", [])
+                if step.get("uses", "").startswith("game-ci/unity-test-runner@")
+            )
+    assert len(steps) == 5  # Domain reload, base, optional integration, untouched UPM and AssetGen.
     for step in steps:
-        # Both failures flow into their XML gate, which checks the raw outcome.
-        assert re.search(r"^        continue-on-error: true$", step, re.M), step
-        ref = re.search(r"uses: game-ci/unity-test-runner@(\S+)", step).group(1)
-        assert re.fullmatch(r"[0-9a-f]{40}", ref), ref
-        assert re.search(r"^          cliVersion: v\d+\.\d+\.\d+$", step, re.M), step
+        # The XML gate checks the raw outcome. Keep the selected immutable or derived
+        # image authoritative even though the runner can now choose a generation.
+        assert step["continue-on-error"] is True
+        assert step["uses"] == "game-ci/unity-test-runner@bc6f9fd0366fedf9f18b938c5e7a8e9d9714269a"
+        assert step["with"]["cliVersion"] == "v0.1.86"
+        assert step["with"]["customImage"] in {
+            "${{ steps.editor.outputs.image }}",
+            "${{ steps.owned-image.outputs.image }}",
+        }
         # The read-only job cannot create a check run; the local gate reads the XML instead.
-        assert re.search(r'^          githubToken: ""$', step, re.M), step
+        assert step["with"]["githubToken"] == ""
 
 
 def test_native_actions_have_fresh_distinct_reservation_and_observation_lineage():

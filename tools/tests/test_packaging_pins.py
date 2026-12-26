@@ -12,7 +12,7 @@ def test_container_keeps_verified_python_index_digest_and_exact_uv_release():
     lines = (ROOT / "Server/Dockerfile").read_text().splitlines()
     assert (
         lines[0]
-        == "FROM python:3.14-slim@sha256:22eafb370920ad8b429e0aec3fff433e0669968519f5d60469d83729c138b28b"
+        == "FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0"
     )
     assert "RUN pip install uv==0.14.0" in lines
 

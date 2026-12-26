@@ -818,7 +818,7 @@ serial before a license file; Personal does not need `UNITY_SERIAL`.
 For Personal-only CI, omitting `UNITY_SERIAL` does not isolate a mixed account from its
 other entitlements. The pinned CLI can fall back from file activation to account login
 when machine bindings differ. Its modern-client account path uses
-[`--activate-all --include-personal`](https://github.com/game-ci/cli/blob/v0.1.77/dist/platforms/ubuntu/steps/resolve_unity_path.sh#L44),
+[`--activate-all --include-personal`](https://github.com/game-ci/cli/blob/ea4877aaf5687239842efbb5d5e6fe1c457493ca/dist/platforms/ubuntu/steps/resolve_unity_path.sh#L49),
 which does not select Personal exclusively. Before enabling native jobs with that
 fallback, use an account configuration restricted to Personal or obtain a Unity-supported
 way to select only Personal. Do not try credentials-only activation on a mixed account
@@ -830,6 +830,11 @@ and license storage. It does not renew a license or resolve a rejected license t
 
 Read the first failure in the Unity runner step before interpreting result-upload errors:
 
+- [GameCI CLI v0.1.86](https://github.com/game-ci/cli/releases/tag/v0.1.86)
+  retries transient activation failures up to 12 total attempts. If the bridge
+  reports a missing license file after seat assignment, check the return step
+  and the account's seat inventory before another run. A seat may still be held.
+  An unavailable seat is a separate failure. The bridge withholds raw licensing logs.
 - `Code 500` with `No ULF license found` / `Token not found in cache` reports unavailable
   license state; inspect the subsequent activation attempt before judging the final cause.
 - `Code 400` with `TimeStamp validation failed` during manual file activation means Unity

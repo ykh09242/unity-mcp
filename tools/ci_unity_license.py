@@ -16,13 +16,14 @@ import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
 
-# Match the CLI pinned by the Unity test workflows (v0.1.77).
-GAME_CI_COMMIT = "39868753b787468332a1f5a85aa151d02c8555c6"
+# Match the CLI pinned by the Unity test workflows (v0.1.86).
+GAME_CI_COMMIT = "ea4877aaf5687239842efbb5d5e6fe1c457493ca"
 GAME_CI_SCRIPTS = (
     "activate.sh",
     "return_license.sh",
     "licensing_method.sh",
     "resolve_unity_path.sh",
+    "services_config.sh",
 )
 
 
@@ -145,8 +146,14 @@ def run_license(directory: Path, image: str, operation: str) -> int:
         output = (result.stdout + result.stderr).lower()
         reason = "Unity or Docker rejected the licensing operation"
         for signature, description in (
+            (
+                "unity assigned a personal seat, but wrote no licence file",
+                "Unity did not write the license file. A Personal seat may still be held",
+            ),
             ("machine bindings don't match", "license file belongs to a different machine"),
             ("no seat available", "no Unity license seat is available for this account"),
+            ("no available personal seats", "no Unity license seat is available for this account"),
+            ("assigned no seat", "no Unity license seat is available for this account"),
             ("two-factor", "account requires two-factor authentication"),
             ("invalid credentials", "Unity rejected the account credentials"),
         ):

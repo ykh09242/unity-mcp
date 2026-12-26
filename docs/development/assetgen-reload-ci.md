@@ -42,8 +42,10 @@ failure paths. They exclude the disposable project's full Library, home director
 and license contents. A failed preparation may have only its earlier source receipt.
 
 The implementation follows the exact pinned
-[action wrapper](https://github.com/game-ci/unity-test-runner/blob/32e57712352b500e17974b245a6dce9e11a73213/src/index.ts),
-[action inputs](https://github.com/game-ci/unity-test-runner/blob/32e57712352b500e17974b245a6dce9e11a73213/action.yml)
-and CLI `v0.1.77`
-[Docker mount implementation](https://github.com/game-ci/cli/blob/v0.1.77/src/model/docker.ts).
+[action wrapper](https://github.com/game-ci/unity-test-runner/blob/bc6f9fd0366fedf9f18b938c5e7a8e9d9714269a/src/index.ts),
+[action inputs](https://github.com/game-ci/unity-test-runner/blob/bc6f9fd0366fedf9f18b938c5e7a8e9d9714269a/action.yml)
+and CLI `v0.1.86`
+[Docker mount implementation](https://github.com/game-ci/cli/blob/ea4877aaf5687239842efbb5d5e6fe1c457493ca/src/model/docker.ts).
+The explicit `customImage` input keeps the derived image in use even when GameCI
+can resolve an official image automatically.
 Keep the action and CLI pins explicit when changing these contracts.

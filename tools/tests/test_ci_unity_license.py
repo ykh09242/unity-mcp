@@ -56,7 +56,15 @@ def test_personal_credentials_do_not_require_serial_and_reuse_identity(tmp_path,
     lic.prepare(directory, credentials)
     assert (tmp_path / "unity-machine-id").read_text() == identity
     assert not (directory / "input.ulf").exists()
-    assert len(urls) == 8
+    assert len(urls) == 2 * len(lic.GAME_CI_SCRIPTS)
+    # Both activate.sh and return_license.sh source this file even for non-floating seats.
+    assert (
+        urls.count(
+            "https://raw.githubusercontent.com/game-ci/cli/"
+            "ea4877aaf5687239842efbb5d5e6fe1c457493ca/dist/platforms/ubuntu/steps/services_config.sh"
+        )
+        == 2
+    )
     assert all(f"/{lic.GAME_CI_COMMIT}/" in url for url in urls)
     assert {p.name for p in (directory / "steps").iterdir()} == set(lic.GAME_CI_SCRIPTS)
 
@@ -130,17 +138,32 @@ def test_all_container_paths_share_identity_and_license_state(tmp_path):
     assert not any("unity-machine-id" in item for item in local)
 
 
-def test_failed_activation_reports_failure_without_raw_output(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "message,reason",
+    [
+        ("No seat available.", "no Unity license seat"),
+        ("Unity reports no available Personal seats for this account.", "no Unity license seat"),
+        ("Unity processed the activation request but assigned no seat.", "no Unity license seat"),
+        (
+            "Unity assigned a Personal seat, but wrote no licence file.",
+            "Personal seat may still be held",
+        ),
+        ("Unrecognized activation error", "Unity or Docker rejected"),
+    ],
+)
+def test_failed_activation_reports_failure_without_raw_output(
+    tmp_path, monkeypatch, capsys, message, reason
+):
     monkeypatch.setattr(
         lic.subprocess,
         "run",
         lambda *a, **kw: subprocess.CompletedProcess(
-            a, 3, "No seat available. fake-password test@example.invalid", "private serial"
+            a, 3, f"{message} fake-password test@example.invalid", "private serial"
         ),
     )
     assert lic.run_license(tmp_path, "test-image", "activate") == 1
     output = capsys.readouterr().out
-    assert "no Unity license seat" in output
+    assert reason in output
     assert "fake-password" not in output and "test@example.invalid" not in output
     assert "private serial" not in output
     assert (tmp_path / "activation-attempted").exists()

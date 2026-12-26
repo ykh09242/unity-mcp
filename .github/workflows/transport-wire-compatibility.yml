@@ -63,14 +63,14 @@ jobs:
             test "$actual" = "$CANDIDATE_REF"
           fi
           printf 'Checked candidate: `%s`\n' "$actual" >> "$GITHUB_STEP_SUMMARY"
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
           python-version: "3.14"
           enable-cache: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 11.0.100
+          dotnet-version: 11.0.101
           skip-lts-prepass: true
       - name: Compare wire pairs and model the candidate lifecycle
         shell: bash

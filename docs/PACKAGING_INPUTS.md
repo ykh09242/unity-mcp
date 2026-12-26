@@ -4,21 +4,21 @@ The Docker image and MCPB generator retain these reviewed top-level inputs:
 
 | Input | Pin | Evidence |
 | --- | --- | --- |
-| Python base image | `python:3.14-slim@sha256:22eafb370920ad8b429e0aec3fff433e0669968519f5d60469d83729c138b28b` | Official Docker Hub tag metadata matched the byte-hashed OCI index on 2026-11-25. |
+| Python base image | `python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0` | Official Docker Hub tag metadata matched the byte-hashed OCI index on 2026-12-26. |
 | Docker uv installer | `uv==0.14.0` | The Docker build and CI use the same PyPI release. |
 | MCPB executable | `@anthropic-ai/mcpb@2.1.2` | Exact npm release metadata and the upstream CLI supported `pack [directory] [output]` on 2026-11-04. |
 
 The Python digest selects a multiarchitecture OCI index, preserving platform
 selection. Its Linux amd64 child digest is
-`sha256:080b4f1282edb604b21e61dfca35d1d215ed6cd1c17de27ccfc34e6fadc4ee49`;
-its Linux arm64/v8 child is
-`sha256:4106fd2b23bc61f5822ee27318c96fd6f1c0696c79ef0f5e2bcc9034bf159e59`.
+`sha256:8548aabd3961a19911cca28aabb3791b9301a018a99af27e5105b49db1b15b12`.
+Its Linux arm64/v8 child is
+`sha256:078a9749779e596fb8de1df43eec3501f730393f537766141fddf557b376d179`.
 Both child manifests and configuration digests were byte-hashed and declare Python
-3.14.10. This verifies registry metadata; Docker execution was not performed.
+3.14.11. This verifies registry metadata. Docker execution remains unverified.
 The server's Python dependencies are declared separately in `Server/pyproject.toml`.
 
 Sources: [official Python tag metadata](https://hub.docker.com/v2/repositories/library/python/tags/3.14-slim),
-[official Python Dockerfile](https://github.com/docker-library/python/blob/01dcc3d31fcd879f9af36e097bd96328a457f4bd/3.14/slim-trixie/Dockerfile),
+[official Python Dockerfile](https://github.com/docker-library/python/blob/9992a90f27bad0eb30bbcacb184aecd202fcb699/3.14/slim-trixie/Dockerfile),
 [uv 0.14.0 release metadata](https://pypi.org/pypi/uv/0.14.0/json),
 [uv Docker guidance](https://docs.astral.sh/uv/guides/integration/docker/),
 [MCPB 2.1.2 metadata](https://registry.npmjs.org/@anthropic-ai%2fmcpb/2.1.2),

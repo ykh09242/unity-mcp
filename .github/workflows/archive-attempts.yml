@@ -29,7 +29,7 @@ jobs:
       - name: Prepare installer matrix reader
         run: |
           python3 -m venv "$RUNNER_TEMP/archive-audit"
-          "$RUNNER_TEMP/archive-audit/bin/python" -m pip install --only-binary=:all: PyYAML==6.0.3
+          "$RUNNER_TEMP/archive-audit/bin/python" -m pip install --only-binary=:all: PyYAML==6.0.5
           echo "$RUNNER_TEMP/archive-audit/bin" >> "$GITHUB_PATH"
       - name: Reconcile installer attempts and retained evidence
         env:
