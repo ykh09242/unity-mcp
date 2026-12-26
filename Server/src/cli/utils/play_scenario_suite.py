@@ -8,7 +8,7 @@ from typing import Final, Literal
 import click
 from cli.utils.connection import (
     UnityCommandError,
-    UnityCommandTimeoutError,
+    SuiteTransportError,
     UnityConnectionError,
     not_dispatched,
 )
@@ -27,24 +27,54 @@ class SuiteObservation(BaseModel):
     status: Literal["running", "succeeded", "failed", "timed_out", "cancelled"]
 
 
-def _report(response: dict[str, JsonValue], suite_id: str) -> dict[str, JsonValue]:
+class _UnconfirmedSuite(ValueError):
+    """The ID may belong to a different invocation."""
+
+
+def _report(
+    response: dict[str, JsonValue], parameters: dict[str, JsonValue]
+) -> dict[str, JsonValue]:
     """Reject malformed or misrouted observations instead of treating them as completion."""
     data = response.get("data")
     if not isinstance(data, dict):
         message = "Suite response has no report"
         raise ValueError(message)
     observation = SuiteObservation.model_validate(data)
-    if observation.suite_id != suite_id:
+    if observation.suite_id != parameters["suite_id"]:
         message = "Suite response identity does not match the requested suite"
         raise ValueError(message)
+    suite = data.get("suite")
+    if (
+        not isinstance(suite, dict)
+        or suite.get("name") != parameters["name"]
+        or any(
+            type(data.get(key)) is not int or data[key] != parameters[key]
+            for key in ("repeat_count", "timeout_seconds")
+        )
+        or "source_revision" not in data
+        or data["source_revision"] != parameters.get("source_revision")
+    ):
+        raise _UnconfirmedSuite("Suite request identity could not be confirmed")
     return data
 
 
-def _unsent(exc: Exception) -> bool:
-    """The server refused the request before dispatch, or asked for it again."""
-    return isinstance(exc, UnityCommandError) and (
-        not_dispatched(exc.response) or exc.response.get("hint") == "retry"
+def _unsent(exc: BaseException) -> bool:
+    return (
+        isinstance(exc, SuiteTransportError)
+        and exc.unsent
+        or isinstance(exc, UnityCommandError)
+        and not_dispatched(exc.response)
     )
+
+
+def _detail(exc: BaseException) -> str:
+    if isinstance(exc, KeyboardInterrupt):
+        return "Interrupted"
+    if isinstance(exc, (SuiteTransportError, UnityCommandError, _UnconfirmedSuite)):
+        return str(exc)
+    if isinstance(exc, UnityConnectionError):
+        return "Suite connection failed"
+    return "Invalid suite report"
 
 
 def wait_for_suite(
@@ -56,128 +86,111 @@ def wait_for_suite(
     poll_interval_seconds: float,
     request_timeout: int,
 ) -> dict[str, JsonValue]:
-    """Start once, then observe one ID.
-
-    Only an interruption, the deadline, an unconfirmed identity or an answered failure cancels
-    the suite, once. A request that got no answer says nothing about the suite.
-    """
+    """Start once. Only a matching running receipt authorizes bounded cleanup."""
     suite_id = str(parameters["suite_id"])
     deadline = monotonic() + timeout_seconds
-    last: dict[str, JsonValue] = {"suite_id": suite_id, "status": "running", "scenarios": []}
+    unresolved: dict[str, JsonValue] = {"suite_id": suite_id, "status": "unknown", "scenarios": []}
+    last = unresolved
     client_error: str | None = None
     cancelling = False
     cancellation_sent = False
-    unconfirmed_start = False
     unanswered: str | None = None
-    # Deliberately mutable: this loop accumulates the latest receipt and cancellation state.
     try:
-        last = _report(request(parameters, min(request_timeout, timeout_seconds)), suite_id)
+        last = _report(request(parameters, min(request_timeout, timeout_seconds)), parameters)
     except UnityCommandError as exc:
         if exc.response.get("code") == "job_identity_unconfirmed":
-            # Admission was possible. Only clean up the ID we actually submitted.
-            client_error = str(exc)
-            deadline = monotonic()
+            # Read the submitted ID first. Never cancel on an ID alone.
+            client_error = "Suite start identity was not confirmed"
         elif start_was_refused(exc.response) or not result_delivery_uncertain(
             exc.response.get("data")
         ):
-            # A definite admission rejection did not reserve the Editor or start a child.
             raise
-        else:
-            unconfirmed_start = True
-    except UnityCommandTimeoutError:
-        unconfirmed_start = True
-    except (UnityConnectionError, ValueError, KeyboardInterrupt) as exc:
-        client_error = "Interrupted" if isinstance(exc, KeyboardInterrupt) else str(exc)
-        deadline = monotonic()
-    if unconfirmed_start:
-        # The suite may be running, and its ID is the only handle on it.
+    except UnityConnectionError as exc:
+        if isinstance(exc, SuiteTransportError) and (exc.unsent or exc.answered):
+            raise
+        unanswered = _detail(exc)
+    except (ValueError, KeyboardInterrupt) as exc:
+        return {**unresolved, "client_error": _detail(exc)}
+    if last is unresolved:
         click.echo(f"Suite start was not confirmed; observing suite {suite_id}.", err=True)
     while True:
-        if last.get("status") in TERMINAL and client_error is None:
-            return last
-        remaining = deadline - monotonic()
-        if remaining <= 0 and not cancelling:
-            client_error = client_error or "Client suite execution deadline exceeded"
-            cancelling = True
-            deadline = monotonic() + cleanup_wait_seconds
-            try:
-                last = _report(
-                    request(
-                        {"action": "suite_cancel", "suite_id": suite_id},
-                        min(request_timeout, cleanup_wait_seconds),
-                    ),
-                    suite_id,
-                )
-                cancellation_sent = True
-            except (
-                UnityConnectionError,
-                UnityCommandError,
-                ValueError,
-                KeyboardInterrupt,
-            ) as exc:
-                if _unsent(exc):
-                    # A cancel that never reached the Editor is sent again below.
-                    unanswered = str(exc)
-                else:
-                    cancellation_sent = True
-                    client_error += "; cancellation receipt unavailable: " + str(exc)
-            continue
         if last.get("status") in TERMINAL:
-            return {**last, "client_error": client_error}
+            return last if client_error is None else {**last, "client_error": client_error}
+        remaining = deadline - monotonic()
+        first_cancel = False
         if remaining <= 0:
-            return {
-                **last,
-                "client_error": client_error
-                + (
-                    "; finalization was not observed within cleanup grace"
+            if not cancelling:
+                client_error = client_error or "Client suite execution deadline exceeded"
+                if last is unresolved:
+                    return {
+                        **unresolved,
+                        "client_error": client_error
+                        + "; suite identity unconfirmed"
+                        + (f": {unanswered}" if unanswered else ""),
+                    }
+                first_cancel = cancelling = True
+                remaining = cleanup_wait_seconds
+                deadline = monotonic() + remaining
+                unanswered = None
+            else:
+                message = (
+                    "finalization was not observed"
                     if cancellation_sent
-                    else "; cancellation was not dispatched within cleanup grace"
+                    else "cancellation was not dispatched"
                 )
-                + (f": {unanswered}" if unanswered else ""),
-            }
-        resend_cancel = cancelling and not cancellation_sent
+                return {
+                    **last,
+                    "client_error": f"{client_error}; {message} within cleanup grace"
+                    + (f": {unanswered}" if unanswered else ""),
+                }
+        send_cancel = cancelling and not cancellation_sent
         try:
-            sleep(min(poll_interval_seconds, remaining))
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                continue
+            if not first_cancel:
+                sleep(min(poll_interval_seconds, remaining))
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    continue
             last = _report(
                 request(
                     {
-                        "action": "suite_cancel" if resend_cancel else "suite_status",
+                        "action": "suite_cancel" if send_cancel else "suite_status",
                         "suite_id": suite_id,
                     },
                     max(1, min(request_timeout, math.ceil(remaining))),
                 ),
-                suite_id,
+                parameters,
             )
             cancellation_sent = cancelling
             unanswered = None
+            if client_error and not cancelling:
+                deadline = monotonic()
+        except _UnconfirmedSuite as exc:
+            return {**unresolved, "client_error": _detail(exc)}
         except (UnityConnectionError, UnityCommandError, ValueError, KeyboardInterrupt) as exc:
-            detail = "Interrupted" if isinstance(exc, KeyboardInterrupt) else str(exc)
-            if resend_cancel:
-                if _unsent(exc):
-                    unanswered = detail
-                    continue
+            detail = _detail(exc)
+            if _unsent(exc):
+                unanswered = detail
+                continue
+            if send_cancel:
                 cancellation_sent = True
-                client_error += "; cancellation receipt unavailable: " + detail
+                client_error = f"{client_error}; cancellation receipt unavailable: {detail}"
                 if isinstance(exc, KeyboardInterrupt):
-                    # A second interruption ends the wait.
                     return {**last, "client_error": client_error}
                 continue
             if (
-                _unsent(exc)
-                or isinstance(exc, UnityConnectionError)
+                isinstance(exc, UnityConnectionError)
+                and not (isinstance(exc, SuiteTransportError) and exc.answered)
                 or isinstance(exc, UnityCommandError)
                 and result_delivery_uncertain(exc.response.get("data"))
             ):
-                # No answer says nothing about the suite: read the same ID again.
                 unanswered = detail
                 continue
-            client_error = client_error or detail
             if cancellation_sent:
                 return {
                     **last,
-                    "client_error": client_error + "; finalization receipt unavailable: " + detail,
+                    "client_error": f"{client_error}; finalization receipt unavailable: {detail}",
                 }
+            if last is unresolved:
+                return {**unresolved, "client_error": f"Suite identity unconfirmed: {detail}"}
+            client_error = client_error or detail
             deadline = monotonic()

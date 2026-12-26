@@ -42,6 +42,17 @@ class UnityConnectionError(Exception):
     code = "connection_error"
 
 
+class SuiteTransportError(UnityConnectionError):
+    """Only fixed phase information crosses into persisted suite reports."""
+
+    def __init__(self, *, unsent: bool = False, status: int | None = None):
+        self.unsent = unsent
+        self.answered = status is not None and 400 <= status < 500
+        phase = "not dispatched" if unsent else "refused" if self.answered else "outcome unknown"
+        suffix = f" (HTTP {status})" if status is not None else ""
+        super().__init__(f"Suite request {phase}{suffix}")
+
+
 class UnityCommandTimeoutError(UnityConnectionError):
     """Raised when a Unity command HTTP request times out."""
 
@@ -282,7 +293,11 @@ def not_dispatched(response: Dict[str, Any]) -> bool:
     data = response.get("data")
     if isinstance(data, dict) and data.get("reason") == "project_context_mismatch":
         return False
-    return start_was_refused(response)
+    return start_was_refused(response) or (
+        isinstance(data, dict)
+        and data.get("reason") == "command_capacity"
+        and response.get("hint") == "retry"
+    )
 
 
 def _validate_finite_numbers(value: object, path: str = "params") -> None:
@@ -334,6 +349,11 @@ async def send_command(
         params = prepare_raw_command(native_command, params)
     except ValueError as error:
         raise click.UsageError(str(error)) from error
+    suite_request = native_command == "manage_play_scenario" and params.get("action") in (
+        "suite_run",
+        "suite_status",
+        "suite_cancel",
+    )
     starting_compile = native_command == "refresh_unity" and params.get("compile") == "request"
     starting_tests = native_command == "run_tests" and not is_test_cleanup(params)
     if starting_tests:
@@ -485,7 +505,9 @@ async def send_command(
             if cfg.verbose:
                 click.echo(
                     f"< {response.status_code}"
-                    if guarded or (cfg.format == "json" and not 200 <= response.status_code < 300)
+                    if guarded
+                    or suite_request
+                    or (cfg.format == "json" and not 200 <= response.status_code < 300)
                     else f"< {response.status_code} {response.text}",
                     err=True,
                 )
@@ -561,6 +583,8 @@ async def send_command(
     except UnityCommandError:
         raise
     except httpx.ConnectError as e:
+        if suite_request:
+            raise SuiteTransportError(unsent=True) from None
         if starting_compile:
             raise compile_transport_failure(refused=True) from None
         raise UnityConnectionError(
@@ -587,6 +611,20 @@ async def send_command(
                 raise UnityCommandError(rejected) from e
             raise uncertain_test_start(type(e).__name__, e.response.status_code) from e
         _raise_known_not_dispatched(e.response)
+        if suite_request:
+            if e.response.status_code in (404, 409):
+                try:
+                    _raise_structured_target_refusal(e.response)
+                except UnityCommandError as refusal:
+                    if not_dispatched(refusal.response):
+                        raise UnityCommandError(
+                            {
+                                "success": False,
+                                "error": "Suite target unavailable",
+                                "data": {"dispatch": "not_dispatched"},
+                            }
+                        ) from None
+            raise SuiteTransportError(status=e.response.status_code) from None
         if guarded:
             raise UnityConnectionError(
                 "Project context request refused; verify the selected local server supports guarded commands."
@@ -596,6 +634,11 @@ async def send_command(
             f"HTTP error from server: {e.response.status_code} - {e.response.text}"
         )
     except Exception as error:
+        if suite_request:
+            raise SuiteTransportError(
+                unsent=not entered_post
+                or isinstance(error, (httpx.ConnectTimeout, httpx.PoolTimeout))
+            ) from None
         if starting_compile and (
             not entered_post or isinstance(error, (httpx.ConnectTimeout, httpx.PoolTimeout))
         ):

@@ -347,17 +347,33 @@ def test_unconfirmed_suite_start_still_cleans_up_only_the_submitted_id():
         if params["action"] == "suite_run":
             foreign = {"success": True, "data": {"suite_id": "other"}}
             raise UnityCommandError(checked_job_receipt("manage_play_scenario", params, foreign))
-        return {"success": True, "data": {"suite_id": "mine", "status": "cancelled"}}
+        return {
+            "success": True,
+            "data": {
+                "suite_id": "mine",
+                "suite": {"name": "smoke"},
+                "repeat_count": 1,
+                "timeout_seconds": 30,
+                "source_revision": None,
+                "status": "running" if params["action"] == "suite_status" else "cancelled",
+            },
+        }
 
     report = wait_for_suite(
         request,
-        {"action": "suite_run", "suite_id": "mine"},
+        {
+            "action": "suite_run",
+            "suite_id": "mine",
+            "name": "smoke",
+            "repeat_count": 1,
+            "timeout_seconds": 30,
+        },
         timeout_seconds=30,
         cleanup_wait_seconds=5,
         poll_interval_seconds=0.1,
         request_timeout=3,
     )
-    assert actions == [("suite_run", "mine"), ("suite_cancel", "mine")]
+    assert actions == [("suite_run", "mine"), ("suite_status", "mine"), ("suite_cancel", "mine")]
     assert report["client_error"] and report["status"] == "cancelled"
 
 

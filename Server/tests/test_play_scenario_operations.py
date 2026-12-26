@@ -169,6 +169,9 @@ def receipt(status, **fields):
         "data": {
             "suite_id": JOB_ID,
             "suite": SUITE,
+            "repeat_count": 1,
+            "timeout_seconds": 300,
+            "source_revision": None,
             "status": status,
             "scenarios": [
                 {
@@ -347,7 +350,9 @@ def test_cli_cancels_at_deadline_when_native_suite_has_not_finalized(
 ):
     # Given: explicit execution expires; native cleanup may finish or consume its grace.
     calls, replies = suite_wire
-    replies.extend([receipt("running"), receipt(final_status)])
+    replies.extend(
+        [receipt("running", timeout_seconds=1), receipt(final_status, timeout_seconds=1)]
+    )
     ticks = iter(clock_values)
     monkeypatch.setattr(play_scenario_suite, "monotonic", lambda: next(ticks))
     # When: the one-second suite budget is exhausted.

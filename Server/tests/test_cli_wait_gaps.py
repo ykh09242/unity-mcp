@@ -116,11 +116,21 @@ def actions(calls):
     return [call["params"].get("action", call["type"]) for call in calls]
 
 
-def receipt(status):
+IDENTITY = {
+    "suite": {"name": "smoke"},
+    "repeat_count": 1,
+    "timeout_seconds": 300,
+    "source_revision": None,
+}
+
+
+def receipt(status, **fields):
     def reply(call):
         return {
             "success": True,
             "data": {
+                **IDENTITY,
+                **fields,
                 "suite_id": call["params"]["suite_id"],
                 "status": status,
                 "scenarios": [{"name": "menu-start", "status": status, "report": {}}],
@@ -172,6 +182,12 @@ def test_suite_run_cancels_once_when_a_status_read_is_answered_with_a_failure(
     [
         pytest.param(lost("manage_play_scenario"), id="reply lost"),
         pytest.param(httpx.ReadTimeout("gap"), id="client timeout"),
+        httpx.ReadError("gap"),
+        httpx.RemoteProtocolError("gap"),
+        httpx.WriteTimeout("gap"),
+        httpx.WriteError("gap"),
+        httpx.DecodingError("gap"),
+        (502, {"error": "MOCK_MARKER"}),
     ],
 )
 def test_suite_run_follows_up_a_start_whose_outcome_is_unknown(wire, tmp_path, start):
@@ -189,9 +205,17 @@ def test_suite_run_follows_up_a_start_whose_outcome_is_unknown(wire, tmp_path, s
     assert saved(tmp_path)["suite_id"] == generated
 
 
+UNSENT = {
+    **NOT_DISPATCHED,
+    "connect": httpx.ConnectError("gap"),
+    "connect timeout": httpx.ConnectTimeout("gap"),
+    "pool": httpx.PoolTimeout("gap"),
+}
+
+
 @pytest.mark.parametrize(
     "answer",
-    named({**NOT_DISPATCHED, "native refusal": {"success": False, "error": "Suite is not saved"}}),
+    named({**UNSENT, "native refusal": {"success": False, "error": "Suite is not saved"}}),
 )
 def test_suite_run_sends_no_cancel_when_the_start_did_not_happen(wire, tmp_path, answer):
     calls, replies = wire
@@ -204,7 +228,7 @@ def test_suite_run_sends_no_cancel_when_the_start_did_not_happen(wire, tmp_path,
     assert not (tmp_path / "suite.json").exists()
 
 
-@pytest.mark.parametrize("gap", named({**NOT_DISPATCHED, "asked again": ASKED_AGAIN}))
+@pytest.mark.parametrize("gap", named({**UNSENT, "asked again": ASKED_AGAIN}))
 def test_suite_cancel_is_sent_again_when_it_was_not_dispatched(wire, tmp_path, gap):
     calls, replies = wire
     replies.extend([receipt("running"), KeyboardInterrupt(), gap, gap, receipt("cancelled")])
@@ -248,6 +272,7 @@ def test_suite_finalization_is_observed_through_unanswered_status_reads(wire, tm
     assert result.exit_code == 1, result.output
     assert actions(calls) == ["suite_run", "suite_status", "suite_cancel", *["suite_status"] * 2]
     assert saved(tmp_path) | {"scenarios": None} == {
+        **IDENTITY,
         "suite_id": SUITE_ID,
         "status": "cancelled",
         "scenarios": None,
@@ -255,15 +280,15 @@ def test_suite_finalization_is_observed_through_unanswered_status_reads(wire, tm
     }
 
 
-def test_suite_cancel_resend_ends_on_a_second_interruption(wire, tmp_path):
+@pytest.mark.parametrize("gaps", [[], [NOT_DISPATCHED["no Editor connected"]]])
+def test_suite_cancel_resend_ends_on_a_second_interruption(wire, tmp_path, gaps):
     calls, replies = wire
-    gap = NOT_DISPATCHED["no Editor connected"]
-    replies.extend([receipt("running"), KeyboardInterrupt(), gap, KeyboardInterrupt()])
+    replies.extend([receipt("running"), KeyboardInterrupt(), *gaps, KeyboardInterrupt()])
 
     result = suite_run(tmp_path, "--suite-id", SUITE_ID)
 
     assert result.exit_code == 1, result.output
-    assert actions(calls) == ["suite_run", "suite_status", "suite_cancel", "suite_cancel"]
+    assert actions(calls) == ["suite_run", "suite_status", *["suite_cancel"] * (1 + len(gaps))]
     assert saved(tmp_path)["status"] == "running"
     assert saved(tmp_path)["client_error"] == (
         "Interrupted; cancellation receipt unavailable: Interrupted"
@@ -293,12 +318,76 @@ def timed_suite_run(output):
     )
 
 
+@pytest.mark.parametrize("status", ["running", "succeeded"])
+@pytest.mark.parametrize(
+    "field,bad",
+    [
+        ("suite", {"name": "other"}),
+        ("repeat_count", 2),
+        ("repeat_count", True),
+        ("timeout_seconds", 301),
+        ("source_revision", "old"),
+        ("source_revision", None),
+        ("timeout_seconds", None),
+    ],
+)
+def test_suite_recovery_requires_entire_request(wire, tmp_path, status, field, bad):
+    from xml.etree import ElementTree
+
+    calls, replies = wire
+
+    def stale(call):
+        reply = receipt(status, source_revision="new")(call)
+        if bad is None:
+            reply["data"].pop(field)
+        else:
+            reply["data"][field] = bad
+        return reply
+
+    replies.extend([httpx.ReadError("MOCK_MARKER"), stale])
+    result = suite_run(tmp_path, "--suite-id", SUITE_ID, "--source-revision", "new")
+    assert result.exit_code == 1, result.output
+    assert actions(calls) == ["suite_run", "suite_status"]
+    assert saved(tmp_path)["scenarios"] == []
+    assert "identity" in saved(tmp_path)["client_error"]
+    assert int(ElementTree.parse(tmp_path / "junit.xml").getroot().attrib["errors"]) > 0
+
+
+@pytest.mark.parametrize("phase", ["start", "cancel", "resend"])
+def test_suite_reports_do_not_retain_transport_body(wire, tmp_path, suite_clock, phase):
+    calls, replies = wire
+    bad = (502, {"error": "MOCK_MARKER"})
+    if phase == "start":
+        replies.extend([bad] * 4)
+    else:
+        replies.extend([receipt("running", timeout_seconds=2), KeyboardInterrupt()])
+        if phase == "resend":
+            replies.append(httpx.ConnectTimeout("MOCK_MARKER"))
+        replies.extend([bad, receipt("cancelled", timeout_seconds=2)])
+    result = timed_suite_run(tmp_path)
+    assert result.exit_code == 1, result.output
+    assert actions(calls).count("suite_cancel") == {"start": 0, "cancel": 1, "resend": 2}[phase]
+    assert "502" in saved(tmp_path)["client_error"]
+    assert saved(tmp_path)["suite_id"] == SUITE_ID
+    assert "MOCK_MARKER" not in result.output
+    for name in ("suite.json", "junit.xml"):
+        assert b"MOCK_MARKER" not in (tmp_path / name).read_bytes()
+
+
 def test_suite_run_cancels_once_at_its_deadline_when_no_read_was_answered(
     wire, tmp_path, suite_clock
 ):
     calls, replies = wire
     gap = NOT_DISPATCHED["no Editor connected"]
-    replies.extend([receipt("running"), gap, gap, gap, receipt("cancelled")])
+    replies.extend(
+        [
+            receipt("running", timeout_seconds=2),
+            gap,
+            gap,
+            gap,
+            receipt("cancelled", timeout_seconds=2),
+        ]
+    )
 
     result = timed_suite_run(tmp_path)
 
@@ -312,7 +401,7 @@ def test_suite_run_names_the_refusal_when_its_cancel_was_never_dispatched(
 ):
     calls, replies = wire
     status, refusal_body = NOT_DISPATCHED["no Editor connected"]
-    replies.extend([receipt("running"), *[(status, refusal_body)] * 5])
+    replies.extend([receipt("running", timeout_seconds=2), *[(status, refusal_body)] * 5])
 
     result = timed_suite_run(tmp_path)
 
@@ -425,7 +514,7 @@ TEST_WAITS = [
 
 
 @pytest.mark.parametrize("command", TEST_WAITS)
-@pytest.mark.parametrize("gap", gaps("get_test_job"))
+@pytest.mark.parametrize("gap", gaps("get_test_job", capacity=ASKED_AGAIN))
 def test_test_wait_reads_its_job_again_after_unanswered_reads(wire, monkeypatch, command, gap):
     calls, replies = wire
     started_test_job(monkeypatch)
