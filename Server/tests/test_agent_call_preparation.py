@@ -672,7 +672,8 @@ async def test_directory_continuations_recheck_current_public_bindings(server, m
         for key in ("a", "b", "c", "d")
     }
 
-    async def inventory(*_args):
+    async def inventory(*_args, include_schemas=True):
+        assert include_schemas is True  # Tool continuations depend on the current action schema.
         return entries, visible
 
     monkeypatch.setattr(module, "_catalog_inventory", inventory)
