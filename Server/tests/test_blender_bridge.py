@@ -7,6 +7,8 @@ from tests.timing import await_completion, await_signal
 from tests.test_http_command_outcome import command_hub  # pylint: disable=unused-import
 
 import asyncio
+import json
+import httpx
 import pytest
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock, AsyncMock
@@ -353,23 +355,25 @@ class TestBlenderTimeouts:
         ],
     )
     def test_cli_budget_reaches_http_client(self, args, config_timeout, expected):
-        response = MagicMock()
-        response.json.return_value = {"success": True}
-        client = MagicMock()
-        client.post = AsyncMock(return_value=response)
-        client.__aenter__ = AsyncMock(return_value=client)
-        client.__aexit__ = AsyncMock(return_value=False)
+        requests = []
+
+        def respond(request):
+            requests.append(request)
+            return httpx.Response(200, json={"success": True})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         with (
             patch(
                 "cli.commands.blender.get_config", return_value=CLIConfig(timeout=config_timeout)
             ),
             patch("cli.utils.connection._auth_headers", return_value={}),
-            patch("cli.utils.connection.httpx.AsyncClient", return_value=client),
+            patch("cli.utils.connection._http_client", return_value=client),
         ):
             result = CliRunner().invoke(blender, args)
         assert result.exit_code == 0, result.output
-        assert client.post.call_args.kwargs["timeout"] == expected
-        assert client.post.call_args.kwargs["json"]["params"]["action"] == "import_model"
+        (request,) = requests
+        assert request.extensions["timeout"] == httpx.Timeout(expected).as_dict()
+        assert json.loads(request.content)["params"]["action"] == "import_model"
 
     @pytest.mark.parametrize(
         "params, expected",
