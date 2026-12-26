@@ -3270,10 +3270,8 @@ class AnalysisIndex:
         for call_index in range(len(self.facts[owner].calls)):
             yield from self._call_events(owner, call_index, lookups)
 
-    def _call_events(
-        self, owner: str, call_index: int, lookups: CatalogLookups | None
-    ) -> Iterator[Edge | dict]:
-        call = self.facts[owner].calls[call_index]
+    def call_lookups(self, owner: str, call_index: int) -> Iterator[tuple[Effect, str] | str]:
+        """Keep bound loader scheme and mode available before projecting into graph edges."""
         issues = set()
         for effect in self._effects(owner, call_index):
             if isinstance(effect, str):
@@ -3284,7 +3282,18 @@ class AnalysisIndex:
                 # No catalog entry can resolve a key the source did not reveal.
                 issues.add("dynamic_key")
                 continue
-            key = "".join(value for _, value in expr)
+            yield effect, "".join(value for _, value in expr)
+        yield from sorted(issues)
+
+    def _call_events(
+        self, owner: str, call_index: int, lookups: CatalogLookups | None
+    ) -> Iterator[Edge | dict]:
+        call = self.facts[owner].calls[call_index]
+        for lookup in self.call_lookups(owner, call_index):
+            if isinstance(lookup, str):
+                yield {"line": call.line, "call": call.name, "reason": lookup}
+                continue
+            effect, key = lookup
             with closing(
                 self.catalog.iter_resolved_detail(
                     effect.scheme, key, effect.mode, lookups=lookups, visit=self.check
@@ -3304,8 +3313,6 @@ class AnalysisIndex:
                             target_type=effect.target_type,
                             subobject=subobject,
                         )
-        for reason in sorted(issues):
-            yield {"line": call.line, "call": call.name, "reason": reason}
 
     def direct_dependencies(self, owner: str) -> set[str]:
         """Store local relationships; the workspace walks them for invalidation."""

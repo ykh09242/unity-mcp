@@ -1,7 +1,12 @@
+from hashlib import sha256
+from types import SimpleNamespace
+
 import pytest
 
 from services.reference_graph.analysis import AnalysisIndex, Catalog, parse_csharp
 from services.reference_graph.change_evidence import explain_asset_references
+from services.verification.evidence_reuse import _references_confirmed
+from services.verification.player_runner import _reference_evidence
 
 
 @pytest.mark.parametrize("defines", [[], ["SHOP_TEXT"]])
@@ -76,6 +81,83 @@ class Inventory {
         assert rows["loader_key"]["state"] == state and rows["loader_key"]["line"] == 4
         assert rows["dynamic_key"]["state"] == "unresolved" and rows["dynamic_key"]["line"] == 5
         assert "guid" not in rows["dynamic_key"]
+
+
+@pytest.mark.parametrize(
+    ("method", "key", "neighbor", "expected"),
+    [
+        ("Load", "props/barrel", None, "key_not_found"),
+        ("LoadAsync", "PROPS/BARREL", "Props/Barrel", "provider_changed"),
+        ("LoadAll", "Props", None, "key_not_found"),
+        ("LoadAll", "props/", "Props/Nested/Crate", "provider_changed"),
+        ("LoadAll", "Props/Barrel", "Props/Barrel", "provider_changed"),
+        ("LoadAll", "Pro", None, None),
+        ("Load", "Props", None, None),
+        ("LoadAsync", "Props", None, None),
+        ("LoadAll", "", "Props/Crate", "catalog_match"),
+        ("LoadAll", "items", "Items/Crate", "catalog_match"),
+        ("Load", "Items/Barrel", None, "catalog_match"),
+    ],
+)
+def test_moved_resources_keep_the_call_location_and_provider(
+    tmp_path, method, key, neighbor, expected
+):
+    script = "Assets/Loader.cs"
+    source = f'using UnityEngine;\nclass Loader {{ object Get() => Resources.{method}("{key}"); }}'
+    (tmp_path / "Assets").mkdir()
+    (tmp_path / script).write_bytes(source.encode())
+    guid = "b" * 32
+    assets = {"Assets/Resources/Items/Barrel.prefab": guid}
+    if neighbor:
+        assets[f"Assets/Resources/{neighbor}.prefab"] = "c" * 32
+    candidate = SimpleNamespace(inputs={script: sha256(source.encode()).hexdigest()}, assets=assets)
+    prepared = SimpleNamespace(
+        project=tmp_path,
+        root=tmp_path,
+        candidate_id="candidate",
+        candidate=candidate,
+        baseline=SimpleNamespace(assets={"Assets/Resources/Props/Barrel.prefab": guid}),
+    )
+    evidence = _reference_evidence(prepared)
+    findings = evidence["assets"][guid]["findings"]
+    if expected is None:
+        assert not findings
+        return
+    (row,) = findings
+    assert row["kind"] == "loader_key" and row["state"] == expected
+    assert row["line"] == 2 and row["path"] == script and row["key"] == key
+    assert row["scheme"] == "resources" and row["guid"] == guid
+    assert row["mode"] == ("all" if method == "LoadAll" else "single")
+    if expected == "provider_changed":
+        assert row["resolved_guids"] == ["c" * 32]
+    stage = {"state": "passed", "evidence": evidence}
+    assert _references_confirmed(stage, candidate) == (expected == "catalog_match")
+
+
+def test_wrapper_modes_and_addressables_do_not_borrow_a_resources_provider():
+    source = """using UnityEngine;
+using UnityEngine.AddressableAssets;
+class Loader {
+    static void Open(string path) { Resources.Load(path); Resources.LoadAll(path); }
+    void Test() {
+        Open("Props");
+        Addressables.LoadAssetAsync<Object>("Props/Barrel");
+        Resources.Load("Props/Barrel");
+    }
+}"""
+    guid = "a" * 32
+    result = explain_asset_references(
+        asset_guid=guid,
+        assets=[{"guid": guid, "path": "Assets/Barrel.prefab"}],
+        scripts={"Assets/Loader.cs": source},
+        serialized={},
+        previous_keys=["Props/Barrel"],
+    )
+    rows = [row for row in result["findings"] if row["kind"] == "loader_key"]
+    assert [(row["line"], row["key"], row["mode"]) for row in rows] == [
+        (6, "Props", "all"),
+        (8, "Props/Barrel", "single"),
+    ]
 
 
 @pytest.mark.parametrize("provider", ["not_installed", "not_configured"])

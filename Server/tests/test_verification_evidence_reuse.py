@@ -136,6 +136,8 @@ def pair(tmp_path, registered, monkeypatch):
             )
             env_file = tmp_path / f"{name}-environment.json"
             write(env_file, expected_env)
+            if name == "target":
+                env_file.write_bytes(env_file.read_text(encoding="utf-8").encode("utf-8-sig"))
             args = [
                 "--project",
                 project if name == "archived" else target_project,

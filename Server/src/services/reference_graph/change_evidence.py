@@ -54,28 +54,51 @@ def explain_asset_references(
                     )
         except SerializedScanError:
             coverage.add("serialized_scan_incomplete")
-    keys = set(previous_keys)
+    # Only Resources keys are supplied by the baseline. Resolve the same bound
+    # call against both snapshots, including folder descendants and aliases.
+    previous = Catalog(
+        [
+            {
+                "guid": asset_guid,
+                "path": "",
+                "keys": [{"scheme": "resources", "value": key} for key in previous_keys],
+            }
+        ]
+    )
     for path in sorted(scripts):
-        result = index.analyze(path)
-        for edge in result.edges:
-            if edge.target == target:
-                retain(
-                    {
-                        "kind": "loader_key",
-                        "state": "catalog_match",
-                        "path": path,
-                        "line": edge.line,
-                        "key": edge.key,
-                        "scheme": edge.kind.removesuffix("_load"),
-                        "confidence": edge.confidence,
-                        "guid": asset_guid.lower(),
-                    }
+        item = index.facts[path]
+        coverage.update(issue["reason"] for issue in item.diagnostics)
+        for call_index, call in enumerate(item.calls):
+            site = {"path": path, "line": call.line, "call": call.name}
+            seen = set()
+            for lookup in index.call_lookups(path, call_index):
+                if isinstance(lookup, str):
+                    if lookup == "dynamic_key":
+                        retain(dict(site, kind="dynamic_key", state="unresolved", reason=lookup))
+                    else:
+                        coverage.add(lookup)
+                    continue
+                effect, key = lookup
+                identity = (effect.scheme, key, effect.mode)
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                providers, reason, _ = catalog.resolve_detail(*identity)
+                row = dict(
+                    site,
+                    kind="loader_key",
+                    key=key,
+                    scheme=effect.scheme,
+                    mode=effect.mode,
+                    confidence="possible",
+                    guid=asset_guid.lower(),
                 )
-        for issue in result.unresolved:
-            if issue["reason"] == "dynamic_key":
-                retain({"kind": "dynamic_key", "state": "unresolved", "path": path, **issue})
-            elif issue.get("key") in keys:
-                retain({"kind": "loader_key", "state": issue["reason"], "path": path, **issue})
-            else:
-                coverage.add(issue["reason"])
+                if target in providers:
+                    retain(dict(row, state="catalog_match"))
+                elif effect.scheme == "resources" and target in previous.resolve(*identity)[0]:
+                    state = reason or "provider_changed"
+                    resolved = sorted(provider.removeprefix("asset:") for provider in providers)
+                    retain(dict(row, state=state, reason=state, resolved_guids=resolved))
+                elif reason and reason != "excluded":
+                    coverage.add(reason)
     return {"findings": findings, "coverage": sorted(coverage)}
