@@ -404,32 +404,58 @@ async def test_pre_dispatch_native_refusals_leave_capacity_for_another_run(refus
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["EditMode", "PlayMode"])
+@pytest.mark.parametrize("owned", [False, True])
+@pytest.mark.parametrize("layer", ["outer", "outer_data", "handler", "handler_data", "flat"])
 @pytest.mark.parametrize(
-    "outer",
-    [{}, {"test_job_created": True}, {"reason": "outcome_unknown", "command": "run_tests"}],
+    "marker",
+    [
+        {},
+        {"test_job_created": True},
+        {"reason": "outcome_unknown", "command": "run_tests"},
+        {"dispatch": "dispatched", "phase": "result_delivery"},
+        {"outcome": "unknown"},
+    ],
 )
-async def test_legacy_refusal_requires_clean_transport(outer):
+async def test_legacy_refusal_requires_clean_transport(mode, owned, layer, marker):
+    from services.verification.reports import ReportAdmissionError, ReportStore
+
     io = IO()
+    for observation in io.observations:
+        observation["test_job_identity"] = owned
     native = io.native
     submitted = []
 
     async def wrapped(command, params, deadline):
         if command != "run_tests":
             return await native(command, params, deadline)
-        submitted.append(command)
-        return {
-            "status": "success",
-            "result": {"success": False, "error": "unsupported_native_test_control"},
-            "data": outer,
-        }
+        submitted.append(params["mode"]["job_id"] if owned else None)
+        handler = {"success": False, "error": "unsupported_native_test_control"}
+        reply = {"status": "success", "result": handler}
+        target = reply if layer.startswith("outer") else handler
+        if layer.endswith("_data"):
+            target["data"] = marker
+        else:
+            target.update(marker)
+        return handler if layer == "flat" else reply
 
     io.native = wrapped
-    report = await run(io, test_mode="EditMode")
+    store = ReportStore(max_active_per_scope=1)
+    owner = ("user", "project")
+    identity = store.create(owner, {})
+    report = await run(io, test_mode=mode)
     child = next(item for item in report["children"] if item["kind"] == "tests")
-    assert submitted == ["run_tests"]
-    assert child["dispatch"] == ("unknown" if outer else "refused")
-    assert report["native_settled"] is (not outer)
+    assert len(submitted) == 1
+    assert child["dispatch"] == ("unknown" if marker else "refused")
+    assert child["job_id"] == (submitted[0] if marker else None)
+    assert report["native_settled"] is (not marker)
     assert not any(command in {"get_test_job", "cancel_test_job"} for command, _ in io.calls)
+    store.finish(identity, owner, report, settled=report["native_settled"])
+    if marker:
+        with pytest.raises(ReportAdmissionError, match="verification_capacity"):
+            store.create(owner, {})
+    else:
+        assert store.create(owner, {})
 
 
 @pytest.mark.asyncio
@@ -440,6 +466,8 @@ async def test_legacy_refusal_requires_clean_transport(outer):
         {"success": False, "error": "tests_running", "data": {"reason": "tests_running"}},
         {"success": False, "error": "tests_running", "settled": True},
         {"success": False, "error": "tests_running", "data": {"test_job_created": 0}},
+        {"success": False, "error": "unsupported_native_test_control", "data": "invalid"},
+        {"success": False, "error": "unsupported_native_test_control", "job_id": "foreign"},
         *(
             {
                 "status": "success",

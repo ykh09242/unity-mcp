@@ -86,6 +86,19 @@ def test_refusal_preserved_only_on_failure(marker):
     assert legacy["success"] is False and legacy["data"] == {"ownership": "unavailable"}
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("in_data", [False, True])
+@pytest.mark.parametrize("marker", [{"test_job_created": True}, {"outcome": "unknown"}])
+def test_contradictory_legacy_refusal_keeps_only_the_submitted_address(wrapped, in_data, marker):
+    handler = {"success": False, "error": "unsupported_native_test_control"}
+    handler.update({"data": marker} if in_data else marker)
+    reply = {"status": "success", "result": handler} if wrapped else handler
+    for _ in range(2):
+        reply = project_test_start(reply, "A", "Editor")
+        assert_recovery(reply, "A")
+        assert reply["data"]["unity_instance"] == "Editor"
+
+
 @pytest.mark.parametrize("outer", [{}, *TRANSPORT_CONFLICTS, {"success": True}])
 def test_stdio_busy_requires_clean_dispatch_before_retry(reply_connection, outer):
     busy = {"success": False, "error": "tests_running", "data": {"test_job_created": False}}

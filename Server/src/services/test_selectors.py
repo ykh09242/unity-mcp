@@ -5,6 +5,7 @@ import re
 
 
 TERMINAL_TEST_STATUSES = frozenset({"succeeded", "failed", "cancelled", "inconclusive"})
+LEGACY_TEST_CONTROL_REFUSAL = "unsupported_native_test_control"
 
 
 def lost_test_job_read(data):
@@ -267,7 +268,11 @@ def normalize_test_start_envelope(reply):
             return test_start_recovery(None)
         if handler.get("_mcp_status") == "pending":
             return test_start_recovery(None)
-        if has_test_start_refusal(handler.get("data")) and _contradicts_test_refusal(handler):
+        # Verification also accepts a bare legacy error as proof of no start.
+        if (
+            has_test_start_refusal(handler.get("data"))
+            or handler.get("error") == LEGACY_TEST_CONTROL_REFUSAL
+        ) and _contradicts_test_refusal(handler):
             return test_start_recovery(None)
         return handler
     for frame in (reply, handler) if wrapped else (reply,):

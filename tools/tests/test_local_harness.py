@@ -1791,6 +1791,36 @@ def test_only_clean_busy_allows_second_harness_start(monkeypatch, mode, owned, o
         assert reply["data"] == {"ownership": "unavailable", "unity_instance": "editor"}
 
 
+@pytest.mark.parametrize("mode", ["EditMode", "PlayMode"])
+@pytest.mark.parametrize("owned", [True, False])
+@pytest.mark.parametrize("wrapped", [True, False])
+@pytest.mark.parametrize("error", ["unsupported_native_test_control", "tests_running"])
+def test_conflicting_handler_refusal_never_authorizes_another_start(
+    monkeypatch, mode, owned, wrapped, error
+):
+    source = {"status": "observed_current", "source_token": "token", "session_id": "owned"}
+    monkeypatch.setattr(lh, "_utf_source", lambda *args: {**source, "test_job_identity": owned})
+    waits = []
+    monkeypatch.setattr(lh.time, "sleep", waits.append)
+    sent = []
+
+    def send(command, params, **kwargs):
+        assert command == "run_tests" and kwargs["max_retries"] == 0
+        sent.append(params["mode"]["job_id"] if owned else None)
+        failure = {"success": False, "error": error, "test_job_created": True}
+        if error == "tests_running":
+            failure["data"] = {"test_job_created": False}
+        return {"status": "success", "result": failure} if wrapped else failure
+
+    job, reply = lh._start_utf(send, mode, "editor", None, 2, 50)
+    assert len(sent) == 1 and job is None and not waits
+    assert reply["error"] == "test_start_not_confirmed"
+    if owned:
+        assert reply["data"]["job_id"] == reply["data"]["next_read"]["job_id"] == sent[0]
+    else:
+        assert reply["data"] == {"ownership": "unavailable", "unity_instance": "editor"}
+
+
 @pytest.mark.parametrize(
     "outer",
     [{"error": "rejected"}, {"status": "error"}, {"isError": True}, {"_mcp_status": "pending"}],

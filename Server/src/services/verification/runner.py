@@ -500,7 +500,11 @@ class VerificationRunner:
         ):
             if values := getattr(self.profile, field):
                 parameters[native] = values
-        from services.test_selectors import bind_test_start, project_test_start
+        from services.test_selectors import (
+            LEGACY_TEST_CONTROL_REFUSAL,
+            bind_test_start,
+            project_test_start,
+        )
 
         requested_id = None
         if session_id:
@@ -526,8 +530,9 @@ class VerificationRunner:
                 and (
                     isinstance(response, VerifiedNotDispatched)
                     or data.get("test_job_created") is False
-                    or not data
-                    and response["error"] == "unsupported_native_test_control"
+                    or response["error"] == LEGACY_TEST_CONTROL_REFUSAL
+                    and response.get("data") in (None, {})
+                    and response.get("job_id") is None
                 )
             )
             if refused:
