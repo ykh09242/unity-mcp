@@ -68,7 +68,7 @@ namespace MCPForUnity.Editor.Tools
         public string PollAction { get; set; } = "status";
 
         /// <summary>
-        /// Maximum seconds to poll before timing out. 0 means use the server default.
+        /// Maximum seconds to poll before timing out, from 0 through 600. 0 selects the server default.
         /// Useful for long-running operations like builds.
         /// </summary>
         public int MaxPollSeconds { get; set; } = 0;

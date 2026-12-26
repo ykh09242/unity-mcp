@@ -10,7 +10,7 @@ from threading import Lock, RLock
 from dataclasses import dataclass
 from collections import OrderedDict
 from contextlib import nullcontext
-from typing import Annotated, Optional
+from typing import Annotated, Any, Optional
 
 from fastmcp import Context, FastMCP
 from fastmcp.server.providers.local_provider import LocalProvider
@@ -27,6 +27,7 @@ from models.models import (
     parse_tool_parameter_default,
 )
 from models.response_lifetime import ResponsePollLifetime
+from models.tool_diagnostics import safe_tool_name
 from models.response_limits import response_size
 from models.unity_response import extract_unity_result
 from models.custom_tool_schema import (
@@ -192,6 +193,14 @@ class ToolRegistrationResponse(BaseModel):
     replaced: list[str]
     message: str
     removed: list[str] = Field(default_factory=list)
+
+
+class InvalidToolDeclaration(ValueError):
+    """Identify a rejected declaration independently of the internal error text."""
+
+    def __init__(self, name: str, error: ValueError):
+        super().__init__(str(error))
+        self.tool_name = safe_tool_name(name)
 
 
 class CustomToolService:
@@ -1087,15 +1096,12 @@ class CustomToolService:
             self._diagnostic_sequence += 1
             from itertools import islice
 
-            safe_names = [
-                name
-                if isinstance(name, str)
-                and len(name) <= 128
-                and all(c.isalnum() or c in "_.-" for c in name)
-                else None
-                for name in islice(names, 256)
-            ]
-            if offending in safe_names:
+            safe_names = [safe_tool_name(name) for name in islice(names, 256)]
+            if offending is not None and safe_tool_name(offending) is None:
+                # A redacted identifier must not blame the first valid neighbor.
+                offending = None
+                safe_names = [None]
+            if offending is not None and offending in safe_names:
                 safe_names.remove(offending)
                 safe_names.insert(0, offending)
             rows = []
@@ -1239,7 +1245,10 @@ class CustomToolService:
                 for name, definition in definitions.items():
                     if name in incoming or name not in prepared:
                         diagnostic_offending = name
-                        prepared[name] = self._prepare_global_tool(definition)
+                        try:
+                            prepared[name] = self._prepare_global_tool(definition)
+                        except ValueError as error:
+                            raise InvalidToolDeclaration(name, error) from error
                 diagnostic_offending = None
                 diagnostic_reason = "publication_failed"
                 changed = (
@@ -1632,6 +1641,7 @@ class CustomToolService:
             "list": list,
             "object": dict,
             "dict": dict,
+            "json": Any,
         }.get(ptype, str)
         if not param.required:
             mapped_type = Optional[mapped_type]

@@ -205,6 +205,9 @@ async def sync_tool_visibility_from_unity(
     from transport.legacy.unity_connection import async_send_command_with_retry
     from transport.plugin_hub import PluginHub
     from transport.unity_transport import send_with_unity_instance
+    from models.tool_diagnostics import catalog_error_message, safe_tool_name
+    from services.custom_tool_service import CustomToolService, InvalidToolDeclaration
+    from pydantic import ValidationError
 
     service = None
     captured_sources = {}
@@ -271,8 +274,6 @@ async def sync_tool_visibility_from_unity(
             session = await registry.get_session(session_id)
             http_revision = session.tools_revision if session is not None else None
             diagnostic_socket = PluginHub._connections.get(session_id)
-
-        from services.custom_tool_service import CustomToolService
 
         service = CustomToolService._instance
         captured_sources = dict(service._sources) if service is not None else {}
@@ -348,13 +349,7 @@ async def sync_tool_visibility_from_unity(
         names = set()
         for tool in tools:
             candidate = tool.get("name") if isinstance(tool, dict) else None
-            diagnostic_offending = (
-                candidate
-                if isinstance(candidate, str)
-                and 0 < len(candidate) <= 128
-                and all(c.isalnum() or c in "_.-" for c in candidate)
-                else None
-            )
+            diagnostic_offending = safe_tool_name(candidate)
             if diagnostic_offending is None:
                 diagnostic_names = []
             else:
@@ -583,6 +578,10 @@ async def sync_tool_visibility_from_unity(
             "Failed to sync tool visibility from Unity (%s)",
             type(exc).__name__,
         )
+        if isinstance(exc, InvalidToolDeclaration):
+            return {"error": catalog_error_message(exc.tool_name)}
+        if isinstance(exc, ValidationError) or diagnostic_offending is not None:
+            return {"error": catalog_error_message(diagnostic_offending)}
         return {"error": str(exc)}
 
 

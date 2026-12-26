@@ -171,6 +171,8 @@ namespace MCPForUnity.Editor.Services
                 duplicate?.Invoke(metadata.Name);
             }
             _cachedTools[metadata.Name] = metadata;
+            if (metadata.InvalidDeclaration)
+                handlerError?.Invoke(new InvalidOperationException(metadata.SchemaError));
             bool failed = !string.IsNullOrEmpty(metadata.SchemaError);
             _diagnostics.Record(
                 type,
@@ -260,7 +262,7 @@ namespace MCPForUnity.Editor.Services
 
         private bool IsCachedToolEnabled(string toolName, ToolMetadata metadata)
         {
-            if (!ToolConsentThread.IsMainThread)
+            if (!ToolConsentThread.IsMainThread || metadata?.InvalidDeclaration == true)
                 return false;
             if (metadata?.RequiresExplicitConsent == true)
                 return MCPServiceLocator.ToolConsent.GetStatus(metadata.Name).Enabled;
@@ -334,18 +336,23 @@ namespace MCPForUnity.Editor.Services
 
                 metadata.IsBuiltIn = StringCaseUtility.IsBuiltInMcpType(type, metadata.AssemblyName, "MCPForUnity.Editor.Tools");
 
-                if (toolAttr.SchemaVersion != 0 || toolAttr.OutputDataType != null || toolAttr.OutputAllowNull)
+                try
                 {
-                    try
-                    {
+                    if (toolAttr.SchemaVersion != 0 || toolAttr.OutputDataType != null || toolAttr.OutputAllowNull)
                         ToolSchemaBuilder.Build(type, toolAttr, metadata);
-                    }
-                    catch (Exception)
-                    {
-                        // Keep the failed member so a refresh cannot turn it into an authoritative removal.
-                        metadata.SchemaError = "Custom rich schema discovery failed.";
-                        metadata.InputSchema = metadata.OutputDataSchema = null;
-                    }
+                    ToolSchemaBuilder.ValidateDeclaration(metadata);
+                }
+                catch (ToolSchemaBuilder.DeclarationException error)
+                {
+                    metadata.InvalidDeclaration = true;
+                    metadata.SchemaError = $"Tool '{toolName}' was excluded from publication. {error.Message}";
+                    metadata.InputSchema = metadata.OutputDataSchema = null;
+                }
+                catch (Exception)
+                {
+                    // Unexpected schema failures cannot authorize removal of an earlier registration.
+                    metadata.SchemaError = "Custom rich schema discovery failed.";
+                    metadata.InputSchema = metadata.OutputDataSchema = null;
                 }
 
                 return metadata;
@@ -425,14 +432,25 @@ namespace MCPForUnity.Editor.Services
             }
 
             // Map C# types to JSON schema types
-            if (type == typeof(string))
+            if (
+                type == typeof(string)
+                || type.IsEnum
+                || type == typeof(char)
+                || type == typeof(Guid)
+                || type == typeof(DateTime)
+                || type == typeof(DateTimeOffset)
+            )
                 return "string";
-            if (type == typeof(int) || type == typeof(long))
+            if (ToolSchemaBuilder.Integer(type, out _, out _))
                 return "integer";
-            if (type == typeof(float) || type == typeof(double))
+            if (type == typeof(float) || type == typeof(double) || type == typeof(decimal))
                 return "number";
             if (type == typeof(bool))
                 return "boolean";
+            if (typeof(JToken).IsAssignableFrom(type))
+                return type == typeof(JObject) ? "object"
+                    : type == typeof(JArray) ? "array"
+                    : "json";
             if (
                 typeof(System.Collections.IDictionary).IsAssignableFrom(type)
                 || type.GetInterfaces()
@@ -462,7 +480,7 @@ namespace MCPForUnity.Editor.Services
 
         private void EnsurePreferenceInitialized(ToolMetadata metadata, HashSet<string> existingLegacyPreferences)
         {
-            if (metadata == null || string.IsNullOrEmpty(metadata.Name))
+            if (metadata == null || metadata.InvalidDeclaration || string.IsNullOrEmpty(metadata.Name))
             {
                 return;
             }

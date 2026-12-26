@@ -450,6 +450,11 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
             };
             toggle.AddToClassList("tool-item-toggle");
             toggle.tooltip = string.IsNullOrWhiteSpace(tool.Description) ? tool.Name : tool.Description;
+            if (tool.InvalidDeclaration)
+            {
+                toggle.SetEnabled(false);
+                toggle.tooltip = row.tooltip = tool.SchemaError;
+            }
 
             toggle.RegisterValueChangedCallback(evt =>
             {
@@ -986,7 +991,9 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
                     {
                         "applied" => "Server catalog applied. Client visibility may also depend on enabled groups.",
                         "pending" or "sending" or "awaiting_ack" => "Saved locally. Waiting for server confirmation.",
-                        "rejected" => "Rejected by server. Saved local settings are retained.",
+                        "rejected" => string.IsNullOrEmpty(status.Message)
+                            ? "Rejected by server. Saved local settings are retained."
+                            : $"Rejected by server. {status.Message} Saved local settings are retained.",
                         "disconnected" => "Disconnected. Saved local settings are not currently confirmed.",
                         "preparation_failed" => "Not confirmed. Tool catalog preparation failed.",
                         "send_failed" => "Not confirmed. Sending tool settings failed.",
@@ -1348,7 +1355,7 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
                         var output = SaveMultiviewCapture(
                             base64,
                             MCPForUnity.Editor.Helpers.ScreenshotPreferences.Resolve(null),
-                            $"Multiview_{System.DateTime.Now:yyyyMMdd_HHmmss}"
+                            $"Multiview_{System.DateTime.Now.ToString("yyyyMMdd_HHmmss", System.Globalization.CultureInfo.InvariantCulture)}"
                         );
                         McpLog.Info($"Multiview contact sheet saved to {output.ProjectRelativePath}");
                     }

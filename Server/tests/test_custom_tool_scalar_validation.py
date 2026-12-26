@@ -59,6 +59,7 @@ def test_malformed_tool_metadata_is_rejected(payload):
         ("boolean", "False", False),
         ("array", "[1,2]", [1, 2]),
         ("object", '{"flag":false}', {"flag": False}),
+        ("json", "false", False),
     ],
 )
 def test_valid_legacy_defaults_remain_supported(ptype, value, expected):
@@ -168,6 +169,35 @@ async def test_scoped_nonfinite_values_fail_before_transport(custom_server, rati
     )
     assert result.success is False
     send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["http", "stdio"])
+async def test_legacy_clr_parameters_are_typed_before_transport(custom_server, mode, monkeypatch):
+    _, service, send = custom_server
+    monkeypatch.setattr(config, "transport_mode", mode)
+    fields = [
+        {"name": "quality", "type": "string", "default_value": "Low", "required": False},
+        {"name": "price", "type": "number"},
+        {"name": "amount", "type": "integer"},
+        {"name": "token", "type": "json"},
+        {"name": "table", "type": "object"},
+    ]
+    tool = ToolDefinitionModel(name="typed", parameters=fields)
+    service.replace_project_catalog("typed-project", [tool], kind=mode, publish_global=True)
+    params = {"quality": "High", "amount": 2**64 - 1, "price": 0.75, "token": False, "table": {}}
+    for invalid in ({"quality": {}}, {"amount": True}, {"price": "0.75"}, {"table": []}):
+        result = await service.execute_tool(
+            "typed-project", "typed", "A@typed-project", {**params, **invalid}
+        )
+        assert result.code == "invalid_custom_tool_parameters"
+    send.assert_not_awaited()
+    for token in (False, None, 7, "text", [1], {"name": "A"}):
+        args = {**params, "token": token}
+        assert (
+            await service.execute_tool("typed-project", "typed", "A@typed-project", args)
+        ).success
+        assert send.await_args.args[3] == args
 
 
 @pytest.mark.asyncio

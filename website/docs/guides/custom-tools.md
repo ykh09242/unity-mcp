@@ -89,7 +89,13 @@ namespace MyProject.Editor.CustomTools
 
 Use `PropertyConversion.ConvertTo<T>(token)` for typed objects, arrays and nested properties, or `token.ReadScalar<T>()` for a scalar. These readers reject boolean/number substitutions, fractional integers, overflow and nonfinite ordinary numbers. `ReadScalar<int?>()` and `ReadScalar<bool?>()` preserve missing/null optional values; use `??` to supply a default. Handle validation exceptions with your normal error response before applying changes.
 
-The server validates declared custom-tool scalar parameters for both global tools and `execute_custom_tool`. Descriptor defaults are strings: integer defaults must represent integers and boolean defaults must be `"true"` or `"false"`. Malformed descriptors are reported without dropping other valid tools. Parameter dictionaries with no declared schema remain the handler's responsibility, including calls through `batch_execute`.
+The server validates declared parameters for global tools and `execute_custom_tool`. Legacy declarations publish integer widths as integers, floating point and decimal values as numbers, and enum names, characters, GUIDs and dates as strings. Use the handler to check enum membership, numeric ranges and text formats. Dictionaries and `JObject` accept objects, sequences and `JArray` accept arrays, and `JToken` accepts any JSON value on an updated server. For additional constraints use `SchemaVersion = 1`.
+
+Keep top-level names unique and reserve `ctx` and `unity_instance`. Legacy parameters must also be valid Python identifiers and cannot use Python keywords such as `from`. Rich schemas accept those keywords. Descriptor defaults are strings. Use integer text for integers, finite numbers, `true` or `false` for booleans, and matching JSON for objects and arrays. Set `MaxPollSeconds` from 0 through 600. Zero selects the server default.
+
+Unity excludes declarations with invalid polling limits, reserved names or invalid defaults from both publication paths. Check the Tools tab and Editor warning for the tool and field. A successful refresh withdraws any previous registration of the excluded declaration. Unsupported rich schema contracts still stop publication. If the server rejects an incoming snapshot, the previous catalog remains active. Check tool diagnostics for a bounded tool name when available.
+
+Local MCP batches preserve the exact parameter keys of registered project tools. Pass `unity_instance` only on the outer batch. Hosted batches accept native commands only. Validate batch arguments in the handler. The local REST wrapper for `execute_custom_tool` takes one `tool_name` (or `name`) and optionally one `parameters` object (or `params`). Repeated wrapper keys and mixed spellings of the same field are rejected before dispatch.
 
 ## Step 2: Refresh Your MCP Client
 

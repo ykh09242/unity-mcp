@@ -267,11 +267,55 @@ async def test_malformed_frame_records_safe_failure_and_provisional_is_unobserve
         )
     attempt = service.get_diagnostic_attempts("http", "hash", generation="session")
     assert attempt.rows[0].reason == "metadata_invalid"
+    assert attempt.rows[0].tool_name == "broken"
     assert "secret" not in attempt.model_dump_json()
     assert service._sources[previous.key] is previous
     service.replace_project_catalog("hash", [], generation="new-provisional", known=False)
     assert service.get_diagnostic_attempts("http", "hash", generation="new-provisional") is None
     assert service.get_diagnostic_attempts("http", "hash", generation="session") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["invalid_tool", "unsafe/path", "x" * 129])
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_refused_registration_identifies_only_safe_declarations(
+    command_hub, monkeypatch, name, legacy
+):
+    _, service = diagnostics_server(monkeypatch)
+    socket = command_hub.websocket
+    socket.state.plugin_features = {"tool_settings_ack_v1"}
+    body = {
+        "type": "register_tools",
+        "settings_epoch": "a" * 32,
+        "desired_revision": 1,
+        "tools": [{"name": "prior", "max_poll_seconds": 600}],
+    }
+    await command_hub.endpoint._handle_register_tools_frame(socket, body)
+    previous = service._sources[("http", None, "hash")]
+    assert command_hub.sent[-1]["status"] == "applied"
+    body["desired_revision"] += 1
+    body["tools"] = [
+        {"name": "good"},
+        {
+            "name": name,
+            "parameters": (
+                [{"name": "from"}]
+                if legacy
+                else [{"name": "count", "type": "integer", "default_value": "private payload"}]
+            ),
+        },
+    ]
+    await command_hub.endpoint._handle_register_tools_frame(socket, body)
+    result = command_hub.sent[-1]
+    assert result["status"] == "rejected"
+    assert result["reason"] == ("publication_failed" if legacy else "invalid_catalog")
+    attempt = service.get_diagnostic_attempts("http", "hash", generation="session")
+    assert service._sources[previous.key] is previous
+    expected = name if name == "invalid_tool" else None
+    failures = [row for row in attempt.rows if row.reason != "batch_rejected"]
+    assert [row.tool_name for row in failures] == [expected]
+    assert (name in result.get("message", "")) == bool(expected)
+    assert "private payload" not in str(result) + attempt.model_dump_json()
 
 
 @pytest.mark.asyncio

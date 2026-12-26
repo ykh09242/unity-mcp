@@ -114,10 +114,22 @@ async def test_custom_batch_preserves_only_selected_project_names(environment, m
     monkeypatch.setattr(custom, "run_project_discovery", AsyncMock(return_value=a.project_hash))
     send = AsyncMock(return_value={"success": True})
     monkeypatch.setattr(batch, "send_with_unity_instance", send)
+    monkeypatch.setattr(custom, "send_with_unity_instance", send)
     service = CustomToolService.get_instance()
-    service.replace_project_catalog(
-        a.project_hash, [ToolDefinitionModel(name="echo")], kind=mode, publish_global=False
+    echo = ToolDefinitionModel(
+        name="echo",
+        schema_version=1,
+        input_schema={
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "Value": {"type": "object"},
+                "input_id": {"type": ["integer", "null"]},
+                "inputId": {"type": "boolean"},
+            },
+        },
     )
+    service.replace_project_catalog(a.project_hash, [echo], kind=mode, publish_global=False)
     service._register_tool(b.project_hash, ToolDefinitionModel(name="other"))
     member = {"tool": "echo", "params": ARGUMENTS}
     for invalid in (
@@ -131,6 +143,8 @@ async def test_custom_batch_preserves_only_selected_project_names(environment, m
             await batch.batch_execute(None, [member, invalid])
     send.assert_not_awaited()
     batch._get_max_commands_from_editor_state.assert_not_awaited()
+    assert (await service.execute_tool(a.project_hash, "echo", a.project_hash, ARGUMENTS)).success
+    assert send.await_args.args[3] == ARGUMENTS
     for validate in (False, True):
         await batch.batch_execute(None, [member], validate_only=validate)
         assert send.await_args.args[2] == ("batch_validate" if validate else "batch_execute")

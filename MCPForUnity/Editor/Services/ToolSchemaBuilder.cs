@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.Serialization;
@@ -12,11 +13,92 @@ using Newtonsoft.Json.Linq;
 
 namespace MCPForUnity.Editor.Services
 {
-    /// <summary>Bounded CLR metadata projection. Exact nested-default validation belongs to the updated server.</summary>
+    /// <summary>Bounded CLR metadata projection shared by both catalog publishers.</summary>
     internal static class ToolSchemaBuilder
     {
         private const string Dialect = "https://json-schema.org/draft/2020-12/schema";
         private const int MaxBytes = 65536;
+
+        internal sealed class DeclarationException : InvalidOperationException
+        {
+            public DeclarationException(string message)
+                : base(message) { }
+        }
+
+        // Only version zero turns members into Python keyword-only arguments.
+        private static readonly HashSet<string> PythonKeywords = new HashSet<string>(
+            "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield".Split(
+                ' '
+            ),
+            StringComparer.Ordinal
+        );
+
+        internal static void ValidateDeclaration(ToolMetadata metadata)
+        {
+            if (metadata.MaxPollSeconds < 0 || metadata.MaxPollSeconds > 600)
+                throw new DeclarationException("MaxPollSeconds must be between 0 and 600.");
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var parameter in metadata.Parameters)
+            {
+                string name = parameter.Name;
+                if (!names.Add(name) || name == "ctx" || name == "unity_instance" || metadata.SchemaVersion == 0 && PythonKeywords.Contains(name))
+                    throw new DeclarationException($"Parameter '{name}' is reserved or duplicated.");
+                if (metadata.SchemaVersion != 0 || parameter.DefaultValue == null)
+                    continue;
+                try
+                {
+                    string raw = parameter.DefaultValue;
+                    switch (parameter.Type)
+                    {
+                        case "integer":
+                            if (
+                                !long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out _)
+                                && !ulong.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out _)
+                            )
+                                throw new FormatException();
+                            break;
+                        case "number":
+                            if (
+                                !double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double number)
+                                || double.IsNaN(number)
+                                || double.IsInfinity(number)
+                            )
+                                throw new FormatException();
+                            break;
+                        case "boolean":
+                            if (
+                                !string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase)
+                                && !string.Equals(raw, "false", StringComparison.OrdinalIgnoreCase)
+                            )
+                                throw new FormatException();
+                            break;
+                        case "object":
+                        case "array":
+                        case "json":
+                            var value = ReadDefault(raw);
+                            if (parameter.Type == "object" && !(value is JObject) || parameter.Type == "array" && !(value is JArray))
+                                throw new FormatException();
+                            parameter.DefaultValue = value.ToString(Formatting.None);
+                            break;
+                    }
+                }
+                catch (Exception error) when (error is JsonException || error is FormatException || error is OverflowException)
+                {
+                    throw new DeclarationException($"Parameter '{name}' has an invalid {parameter.Type} default.");
+                }
+            }
+        }
+
+        private static JToken ReadDefault(string raw)
+        {
+            if (raw.Length > MaxBytes)
+                throw new FormatException();
+            using var reader = new JsonTextReader(new StringReader(raw)) { DateParseHandling = DateParseHandling.None, MaxDepth = 32 };
+            var value = JToken.ReadFrom(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+            if (reader.Read())
+                throw new FormatException();
+            return value;
+        }
 
         public static void Build(Type toolType, McpForUnityToolAttribute attribute, ToolMetadata metadata)
         {
@@ -208,7 +290,7 @@ namespace MCPForUnity.Editor.Services
                 throw new InvalidOperationException("Custom schema byte budget exceeded.");
         }
 
-        private static bool Integer(Type type, out JToken minimum, out JToken maximum)
+        internal static bool Integer(Type type, out JToken minimum, out JToken maximum)
         {
             minimum = maximum = null;
             if (type == typeof(byte))
@@ -351,26 +433,52 @@ namespace MCPForUnity.Editor.Services
             else if (type == typeof(bool) && bool.TryParse(raw, out var boolean))
                 value = boolean;
             else
-                value = JToken.Parse(raw);
+                value = ReadDefault(raw);
+            return value;
+        }
+
+        private static void ValidateDefault(JToken value, JObject schema, JObject definitions)
+        {
+            var kind = schema["type"] is JArray kinds ? kinds.First(item => (string)item != "null") : schema["type"];
             bool nullable =
                 schema["type"] is JArray union && union.Any(item => (string)item == "null")
                 || schema["anyOf"] is JArray alternatives && alternatives.Any(item => (string)item["type"] == "null");
             if (value.Type == JTokenType.Null)
             {
-                if (!nullable && type != typeof(object))
+                if (!nullable && (kind != null || schema["$ref"] != null))
                     throw new InvalidOperationException("Custom scalar default is not nullable.");
-                return value;
+                return;
+            }
+            var reference = (string)(schema["$ref"] ?? schema["anyOf"]?[0]?["$ref"]);
+            if (reference != null)
+            {
+                schema = (JObject)definitions[reference.Substring("#/$defs/".Length)];
+                kind = schema["type"];
             }
             if (
-                (string)kind == "integer" && value.Type != JTokenType.Integer
+                (string)kind == "string" && value.Type != JTokenType.String
+                || (string)kind == "integer" && value.Type != JTokenType.Integer
                 || (string)kind == "number" && value.Type != JTokenType.Integer && value.Type != JTokenType.Float
                 || (string)kind == "boolean" && value.Type != JTokenType.Boolean
                 || (string)kind == "array" && value.Type != JTokenType.Array
                 || (string)kind == "object" && value.Type != JTokenType.Object
             )
                 throw new InvalidOperationException("Custom default has the wrong primitive shape.");
-            if ((schema["$ref"] != null || schema["anyOf"] != null) && value.Type != JTokenType.Object)
-                throw new InvalidOperationException("Custom DTO default must have object shape.");
+            if (value is JObject obj && (string)kind == "object")
+            {
+                if (schema["required"] is JArray required && required.Any(key => obj.Property((string)key) == null))
+                    throw new InvalidOperationException("Custom DTO default is missing a required member.");
+                foreach (var property in obj.Properties())
+                {
+                    var child = schema["properties"]?[property.Name] as JObject ?? schema["additionalProperties"] as JObject;
+                    if (child == null)
+                        throw new InvalidOperationException("Unknown member in custom DTO default.");
+                    ValidateDefault(property.Value, child, definitions);
+                }
+            }
+            if (value is JArray elements && schema["items"] is JObject itemSchema)
+                foreach (var element in elements)
+                    ValidateDefault(element, itemSchema, definitions);
             if (
                 value is JArray array
                 && (
@@ -410,8 +518,6 @@ namespace MCPForUnity.Editor.Services
                 )
                     throw new InvalidOperationException("Custom integer default violates its exact bounds.");
             }
-            // Nested semantics intentionally remain the server validator's responsibility.
-            return value;
         }
 
         private static int ScalarLength(string text)
@@ -435,6 +541,7 @@ namespace MCPForUnity.Editor.Services
         {
             private readonly Dictionary<Type, string> _ids = new Dictionary<Type, string>();
             private readonly JObject _definitions = new JObject();
+            private readonly List<(string Name, JObject Schema)> _defaults = new();
             private readonly HashSet<Type> _serializationChecked = new HashSet<Type>();
             private int _work;
 
@@ -468,6 +575,18 @@ namespace MCPForUnity.Editor.Services
             {
                 if (_definitions.Count > 0)
                     schema["$defs"] = _definitions;
+                // Recursive DTO definitions may still be incomplete while a member is read.
+                foreach (var entry in _defaults)
+                {
+                    try
+                    {
+                        ValidateDefault(entry.Schema["default"], entry.Schema, _definitions);
+                    }
+                    catch (Exception error) when (error is InvalidOperationException || error is OverflowException || error is FormatException)
+                    {
+                        throw new DeclarationException($"Parameter '{entry.Name}' has an invalid schema default.");
+                    }
+                }
             }
 
             public JObject Member(MemberInfo member, ToolParameterAttribute parameter, int depth)
@@ -483,7 +602,18 @@ namespace MCPForUnity.Editor.Services
                     schema["description"] = parameter.Description;
                 Constraints(schema, memberType, parameter);
                 if (parameter.DefaultValue != null)
-                    schema["default"] = Default(memberType, parameter.DefaultValue, schema);
+                {
+                    try
+                    {
+                        schema["default"] = Default(memberType, parameter.DefaultValue, schema);
+                        _defaults.Add((member.Name, schema));
+                    }
+                    catch (Exception error)
+                        when (error is JsonException || error is FormatException || error is InvalidOperationException || error is OverflowException)
+                    {
+                        throw new DeclarationException($"Parameter '{member.Name}' has an invalid schema default.");
+                    }
+                }
                 return schema;
             }
 

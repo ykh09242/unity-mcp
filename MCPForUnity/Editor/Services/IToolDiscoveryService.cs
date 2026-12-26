@@ -31,6 +31,10 @@ namespace MCPForUnity.Editor.Services
         public JObject InputSchema { get; set; }
         public JObject OutputDataSchema { get; set; }
         public string SchemaError { get; set; }
+
+        // A declaration-level failure is isolated before either catalog is serialized.
+        // Other failures (e.g. unsupported schema contracts) still abort the snapshot.
+        internal bool InvalidDeclaration { get; set; }
     }
 
     /// <summary>

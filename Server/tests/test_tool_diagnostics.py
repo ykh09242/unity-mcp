@@ -238,9 +238,13 @@ async def test_malformed_stdio_snapshot_records_only_captured_current_owner(
     old = service._sources[("stdio", None, "p")]
     rows = [
         {"name": "good", "is_built_in": False},
-        {"name": "bad", "parameters": ["secret"]} if known_offender else "secret",
+        {"name": "bad", "is_built_in": False, "parameters": ["secret"]}
+        if known_offender
+        else "secret",
     ]
-    assert "error" in await sync_tool_visibility_from_unity("Owned@p", notify=False)
+    result = await sync_tool_visibility_from_unity("Owned@p", notify=False)
+    assert "secret" not in result["error"]
+    assert ("bad" in result["error"]) == known_offender
     attempt = service.get_diagnostic_attempts(
         "stdio", "p", generation=connection.session_generation
     )

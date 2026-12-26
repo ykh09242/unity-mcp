@@ -73,6 +73,42 @@ namespace MCPForUnity.Editor.Tests.EditMode.Services
             }
         }
 
+        private class KeywordTool
+        {
+            public class Parameters
+            {
+                [ToolParameter("Legacy keyword")]
+                public string @from = "";
+            }
+        }
+
+        private class ReservedTool
+        {
+            public class Parameters
+            {
+                [ToolParameter("Routing")]
+                public string unity_instance = "";
+            }
+        }
+
+        private class BadDefaultTool
+        {
+            public class Parameters
+            {
+                [ToolParameter("Mapping", DefaultValue = "sensitive default")]
+                public Dictionary<string, int> table { get; set; }
+            }
+        }
+
+        private class NestedDefaultTool
+        {
+            public class Parameters
+            {
+                [ToolParameter("Recursive", DefaultValue = "[{\"count\":1,\"child\":{}}]")]
+                public List<Node> nodes = null;
+            }
+        }
+
         private class ResultDto
         {
             public int total = 0;
@@ -465,6 +501,39 @@ namespace MCPForUnity.Editor.Tests.EditMode.Services
             var state = states["data"]["tools"][0];
             foreach (string field in new[] { "schema_version", "input_schema", "output_data_schema", "parameters" })
                 Assert.IsTrue(JToken.DeepEquals(outbound["tools"][0][field], state[field]), field);
+        }
+
+        [Test]
+        public void RichWire_ReservedPythonKeywordIsValidForMappingArguments()
+        {
+            var metadata = Extract(typeof(KeywordTool), RichAttribute());
+            Assert.IsNull(metadata.SchemaError);
+            Assert.IsNotNull(Outbound(metadata)["tools"][0]["input_schema"]["properties"]["from"]);
+        }
+
+        [TestCase(typeof(KeywordTool), 0, 0, "from")]
+        [TestCase(typeof(ReservedTool), 0, 0, "unity_instance")]
+        [TestCase(typeof(ReservedTool), 1, 0, "unity_instance")]
+        [TestCase(typeof(BadDefaultTool), 0, 0, "table")]
+        [TestCase(typeof(NestedDefaultTool), 1, 0, "nodes")]
+        [TestCase(typeof(KeywordTool), 1, -1, "MaxPollSeconds")]
+        [TestCase(typeof(NestedTool), 0, 601, "MaxPollSeconds")]
+        public void Wire_DeclarationFailuresKeepHealthyNeighbors(Type type, int version, int limit, string field)
+        {
+            var valid = Extract(typeof(NestedTool), RichAttribute());
+            var invalid = Extract(type, new McpForUnityToolAttribute("broken_tool") { SchemaVersion = version, MaxPollSeconds = limit });
+            StringAssert.Contains("broken_tool", invalid.SchemaError);
+            StringAssert.Contains(field, invalid.SchemaError);
+            StringAssert.DoesNotContain("sensitive default", invalid.SchemaError);
+            foreach (var tools in new[] { new[] { invalid, valid }, new[] { valid, invalid } })
+            {
+                var outbound = (JArray)Outbound(tools)["tools"];
+                var states = (JArray)States(tools)["data"]["tools"];
+                Assert.AreEqual(1, outbound.Count);
+                Assert.AreEqual(1, states.Count);
+                Assert.AreEqual(valid.Name, (string)outbound[0]["name"]);
+                Assert.AreEqual(valid.Name, (string)states[0]["name"]);
+            }
         }
 
         [Test]

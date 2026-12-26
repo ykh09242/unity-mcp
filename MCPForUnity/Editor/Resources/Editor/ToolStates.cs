@@ -53,6 +53,8 @@ namespace MCPForUnity.Editor.Resources.Editor
                 var toolsArray = new JArray();
                 foreach (var tool in allTools)
                 {
+                    if (tool.InvalidDeclaration)
+                        continue;
                     var paramsArray = new JArray();
                     if (tool.Parameters != null)
                     {

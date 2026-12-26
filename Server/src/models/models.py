@@ -38,6 +38,8 @@ def parse_tool_parameter_default(value: str | None, param_type: str | None) -> o
             return TypeAdapter(list).validate_python(json.loads(value), strict=True)
         case "object" | "dict":
             return TypeAdapter(dict).validate_python(json.loads(value), strict=True)
+        case "json":
+            return json.loads(value)
         case _:
             return value
 

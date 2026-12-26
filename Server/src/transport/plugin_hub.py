@@ -38,6 +38,7 @@ from core import phase_diagnostics
 from core.config import config
 from core.constants import API_KEY_HEADER
 from models.models import MCPResponse
+from models.tool_diagnostics import catalog_error_message, safe_tool_name
 from models.capabilities import CapabilityConnection, WIRE_CAPABILITIES
 from models.response_limits import (
     MAX_RESPONSE_BYTES,
@@ -3460,18 +3461,35 @@ class PluginHub(WebSocketEndpoint):
                 return
         try:
             payload = RegisterToolsMessage.model_validate(data)
-        except ValueError:
-            await self._record_tool_diagnostic_failure(websocket, "metadata_invalid")
+        except ValidationError as error:
+            # Only the location is authoritative. Never echo a rejected value,
+            # validation message or an arbitrary field path into a receipt.
+            rows = data.get("tools")
+            invalid = []
+            if isinstance(rows, list) and len(rows) <= 256:
+                for detail in error.errors(
+                    include_context=False, include_input=False, include_url=False
+                ):
+                    match detail["loc"]:
+                        case ("tools", int(index), *_) if 0 <= index < len(rows):
+                            row = rows[index]
+                            name = (
+                                safe_tool_name(row.get("name")) if isinstance(row, dict) else None
+                            )
+                            if name not in invalid:
+                                invalid.append(name)
+            offending = invalid[0] if invalid else None
+            await self._record_tool_diagnostic_failure(websocket, "metadata_invalid", invalid)
             if correlation is None:
                 raise
             await self._send_tool_settings_result(
-                websocket, correlation, "rejected", reason="invalid_catalog"
+                websocket, correlation, "rejected", reason="invalid_catalog", offending=offending
             )
             return
         await self._handle_register_tools(websocket, payload)
 
     async def _send_tool_settings_result(
-        self, websocket, correlation, status, *, committed=None, reason=None
+        self, websocket, correlation, status, *, committed=None, reason=None, offending=None
     ) -> None:
         cls = type(self)
         if cls._lock is None or cls._registry is None:
@@ -3491,6 +3509,7 @@ class PluginHub(WebSocketEndpoint):
                 catalog_revision=revision,
                 enabled_tool_count=count,
                 reason=reason,
+                message=catalog_error_message(offending) if offending else None,
             )
         try:
             await websocket.send_json(result.model_dump(exclude_none=True))
@@ -3526,7 +3545,7 @@ class PluginHub(WebSocketEndpoint):
             await websocket.close(code=4400, reason="Tool registration exceeds size limit")
             return
 
-        from services.custom_tool_service import CustomToolService
+        from services.custom_tool_service import CustomToolService, InvalidToolDeclaration
 
         diagnostic_service = CustomToolService._instance
         before_attempt = diagnostic_service._diagnostic_sequence if diagnostic_service else 0
@@ -3589,7 +3608,13 @@ class PluginHub(WebSocketEndpoint):
             if correlation is None:
                 raise
             reason = str(error) if isinstance(error, ToolSettingsConflict) else "publication_failed"
-            await self._send_tool_settings_result(websocket, correlation, "rejected", reason=reason)
+            await self._send_tool_settings_result(
+                websocket,
+                correlation,
+                "rejected",
+                reason=reason,
+                offending=error.tool_name if isinstance(error, InvalidToolDeclaration) else None,
+            )
             return
         if correlation is not None:
             await self._send_tool_settings_result(

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Tools;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 
 namespace MCPForUnity.Editor.Tests.EditMode.Services
@@ -64,6 +65,70 @@ namespace MCPForUnity.Editor.Tests.EditMode.Services
                 [ToolParameter("Array")]
                 public int[] array { get; set; }
             }
+        }
+
+        private enum Quality
+        {
+            Low,
+            High,
+        }
+
+        private class TypedTool
+        {
+            public class Parameters
+            {
+                [ToolParameter("Quality", Required = false, DefaultValue = "Low")]
+                public Quality quality { get; set; }
+
+                [ToolParameter("Optional quality")]
+                public Quality? other = null;
+
+                [ToolParameter("Price")]
+                public decimal price = 0;
+
+                [ToolParameter("Amount")]
+                public short amount { get; set; }
+
+                [ToolParameter("Unsigned")]
+                public uint unsigned = 0;
+
+                [ToolParameter("Wide")]
+                public ulong wide { get; set; }
+
+                [ToolParameter("Token")]
+                public JToken token = null;
+
+                [ToolParameter("Character")]
+                public char character { get; set; }
+
+                [ToolParameter("Identity")]
+                public Guid id { get; set; }
+
+                [ToolParameter("Date")]
+                public DateTime date { get; set; }
+
+                [ToolParameter("Mapping", DefaultValue = "{}")]
+                public JObject mapping { get; set; }
+
+                [ToolParameter("Switch", DefaultValue = "True")]
+                public bool flag = true;
+            }
+        }
+
+        [Test]
+        public void LegacyPropertiesAndFieldsPreserveScalarAndTokenKinds()
+        {
+            var metadata = ExtractMetadata(typeof(TypedTool), new McpForUnityToolAttribute { MaxPollSeconds = 600 });
+            Assert.IsNull(metadata.SchemaError);
+            var parameters = metadata.Parameters.ToDictionary(item => item.Name);
+            foreach (var name in new[] { "quality", "other", "character", "id", "date" })
+                Assert.AreEqual("string", parameters[name].Type);
+            foreach (var name in new[] { "amount", "unsigned", "wide" })
+                Assert.AreEqual("integer", parameters[name].Type);
+            Assert.AreEqual("number", parameters["price"].Type);
+            Assert.AreEqual("json", parameters["token"].Type);
+            Assert.AreEqual("object", parameters["mapping"].Type);
+            Assert.AreEqual("Low", parameters["quality"].DefaultValue);
         }
 
         [TestCase(typeof(CaptureScreenshotTool), "capture_screenshot_tool")]

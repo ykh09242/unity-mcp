@@ -1518,6 +1518,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                         var enablement = new JObject();
                         foreach (var tool in _toolDiscoveryService.DiscoverAllTools())
                         {
+                            if (tool.InvalidDeclaration)
+                                continue;
                             bool active = _toolDiscoveryService.IsToolEnabled(tool.Name);
                             enablement[tool.Name] = active;
                             if (active)
@@ -1549,6 +1551,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
 
             foreach (var tool in tools)
             {
+                if (tool.InvalidDeclaration)
+                    continue;
                 var toolObj = new JObject
                 {
                     ["name"] = tool.Name,

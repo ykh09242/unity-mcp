@@ -6,6 +6,19 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from models.capabilities import CapabilityConnection
 
+
+def safe_tool_name(value: object) -> str | None:
+    """Only a bounded diagnostic identifier may be echoed from an untrusted row."""
+    if isinstance(value, str) and 0 < len(value) <= 128:
+        if all(c.isalnum() or c in "_.-" for c in value):
+            return value
+    return None
+
+
+def catalog_error_message(name: str | None) -> str:
+    return f"Invalid tool declaration for '{name}'." if name else "Invalid tool declaration."
+
+
 DiagnosticReason = Literal[
     "unsupported_handler",
     "attribute_unreadable",
