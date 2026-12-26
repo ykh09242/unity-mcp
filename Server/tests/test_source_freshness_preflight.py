@@ -334,6 +334,48 @@ async def test_optional_mcp_start_checks_both_wire_envelopes(monkeypatch, probe)
 
 
 @pytest.mark.asyncio
+async def test_pending_deadline_preserves_observed_id_without_claiming_a_request(monkeypatch):
+    from types import SimpleNamespace
+
+    now = [1.0]
+    pending = {**current(), "status": "pending", "reason": "reload_not_observed"}
+    send = AsyncMock(return_value={"success": True, "source_freshness": pending})
+
+    async def tick(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(service, "asyncio", SimpleNamespace(sleep=tick))
+    result = await service.observe_source_freshness(
+        send, AsyncMock(return_value=True), deadline=1.25, refresh_policy="if_needed"
+    )
+    assert result.status == "unavailable" and result.reason == "observation_deadline"
+    assert result.compile_id == pending["compile_id"]
+    assert result.requested_compile_id is None and result.source_token is None
+    assert result.last_observed_reason == pending["reason"]
+    assert [call.args[0] for call in send.await_args_list] == ["get_compile_job"] * 3
+
+
+@pytest.mark.asyncio
+async def test_child_registration_consumes_the_observation_budget(transport):
+    async def blocked(*_args):
+        await asyncio.sleep(60)
+
+    result = await asyncio.wait_for(
+        service.ensure_source_freshness(
+            object(),
+            instance="exact",
+            deadline=time.monotonic() + 0.03,
+            refresh_policy="never",
+            before_dispatch=blocked,
+        ),
+        1.0,
+    )
+    assert result.reason == "observation_deadline"
+    transport.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_one_deadline_bounds_observation(transport):
     async def slow(*_a, **_kw):
         await asyncio.sleep(60)

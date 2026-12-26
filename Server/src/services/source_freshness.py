@@ -44,9 +44,10 @@ async def ensure_source_freshness(
 
     async def send(command, params):
         try:
-            on_refusal = (
-                await before_dispatch(command, params) if before_dispatch is not None else None
-            )
+            on_refusal = None
+            if before_dispatch is not None:
+                async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+                    on_refusal = await before_dispatch(command, params)
         except Exception:
             # Authorization and child registration run before native transport.
             # This local refusal does not settle a verification child by receipt.
@@ -110,8 +111,20 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy,
     identity = imported_by
     imported = imported_by is not None
     compiled = False
+    pending: SourceFreshness | None = None
 
     def unavailable(reason):
+        if reason == "observation_deadline" and pending is not None:
+            # The Editor can already be waiting on someone else's compilation.
+            # Keep that observation separate from a compile issued by this caller.
+            return SourceFreshness(
+                reason=reason,
+                project_id=pending.project_id,
+                session_id=pending.session_id,
+                compile_id=pending.compile_id,
+                requested_compile_id=compile_id if compiled else None,
+                last_observed_reason=pending.reason,
+            )
         return SourceFreshness(
             reason=reason,
             compile_id=compile_id if compiled else None,
@@ -168,8 +181,10 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy,
             and evidence.reason == "compilation_started"
             and all(pair)
         ):
+            pending = evidence if all(pair) else None
             await asyncio.sleep(min(0.1, max(0, deadline - time.monotonic())))
             continue
+        pending = None
         if evidence.status == "incomplete" and _GAPS_IMPORT_CANNOT_REPAIR.intersection(
             evidence.coverage.reasons
         ):

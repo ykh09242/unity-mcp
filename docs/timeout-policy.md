@@ -138,6 +138,25 @@ Closing the installer cancels its operation; an in-progress download or file act
 settles through existing ownership and rollback before completion. A cancelled
 apply cannot pass a later write boundary, and recovery cleanup is not cancelled.
 
+## Test admission and automatic imports
+
+A local MCP `run_tests` request has one 300-second admission deadline. The 30-second
+scan wait extends only when the same pass covers additional files or bytes.
+An automatic import can use the remaining admission time. After it returns,
+the Editor must stabilize and a new scan must cover the imported state. The
+short wait starts again for that observation within the original deadline.
+Another edit, an incomplete scan or a stalled pass cannot authorize a test.
+Disabling automatic import leaves the loaded-source check in place.
+
+If an existing compilation is still pending at the observation deadline,
+`source_freshness.reason` is `observation_deadline`. For an identified Editor,
+`last_observed_reason` and `compile_id` describe the last pending observation.
+`requested_compile_id` identifies only a compile requested by this invocation.
+Inspect the existing compile job and its target before retrying. A test job
+exists only after admission and submission. If the server repeatedly returns
+`external_changes_scan_pending` near 30 seconds despite progress, compare the
+running server's source commit with the package pin in `mcpforunity://doctor`.
+
 ## Test discovery and native startup
 
 `get_tests(timeout_seconds=1800)` allows a 30-minute total discovery observation

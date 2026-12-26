@@ -53,6 +53,9 @@ class SourceFreshness(BaseModel):
     requested_compile_id: str | None = Field(
         default=None, pattern=r"^[a-f0-9]{32}$", exclude_if=lambda value: value is None
     )
+    last_observed_reason: str | None = Field(
+        default=None, max_length=512, exclude_if=lambda value: value is None
+    )
     compile_generation: int | None = Field(default=None, ge=0)
     source_revision_confirmed: Literal[False] = False
     reason: str = Field(default="unsupported", max_length=512)
@@ -128,7 +131,8 @@ def parse_freshness(value) -> SourceFreshness:
             {
                 key: item
                 for key, item in value.items()
-                if key not in ("evidence_diagnostics", "requested_compile_id")
+                if key
+                not in ("evidence_diagnostics", "requested_compile_id", "last_observed_reason")
             }
         )
     except ValidationError as error:
