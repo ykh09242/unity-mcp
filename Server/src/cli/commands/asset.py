@@ -14,6 +14,10 @@ from cli.utils.parsers import parse_json_dict_or_exit
 from cli.utils.confirmation import confirm_destructive_action
 
 
+_LABELS_JSON_BYTES = 128 * 1024
+_LABELS_JSON_SIZE_HELP = f"At most {_LABELS_JSON_BYTES // 1024} KiB of inline JSON."
+
+
 @click.group()
 def asset():
     """Asset operations - search, import, create, delete assets."""
@@ -38,9 +42,9 @@ def _labels_command(
 
     try:
         # Inline JSON only: bounded options do not expand files or stdin implicitly.
-        if targets_json is not None and len(targets_json.encode("utf-8")) > 131072:
+        if targets_json is not None and len(targets_json.encode("utf-8")) > _LABELS_JSON_BYTES:
             raise ValueError("targets JSON exceeds 128 KiB.")
-        if labels_json is not None and len(labels_json.encode("utf-8")) > 131072:
+        if labels_json is not None and len(labels_json.encode("utf-8")) > _LABELS_JSON_BYTES:
             raise ValueError("labels JSON exceeds 128 KiB.")
         targets = json.loads(targets_json) if targets_json is not None else None
         requested = json.loads(labels_json) if labels_json is not None else None
@@ -62,7 +66,11 @@ def _labels_command(
 
 @labels_group.command("get")
 @click.argument("path", required=False)
-@click.option("--targets-json", default=None, help='1-32 rows: [{"path":"Assets/a.txt"}].')
+@click.option(
+    "--targets-json",
+    default=None,
+    help=f'1-1024 rows like [{{"path":"Assets/a.txt"}}]. {_LABELS_JSON_SIZE_HELP}',
+)
 @handle_unity_errors
 def labels_get(path: str | None, targets_json: str | None) -> None:
     """Read labels and revisions; package targets are read-only."""
@@ -78,10 +86,14 @@ def _label_mutation_options(function):
         "--revision", default=None, help="Observed single-target label revision."
     )(function)
     function = click.option(
-        "--labels-json", required=True, help="Exact label array; [] clears with set."
+        "--labels-json",
+        required=True,
+        help=f"Exact label array. Use [] to clear with set. {_LABELS_JSON_SIZE_HELP}",
     )(function)
     function = click.option(
-        "--targets-json", default=None, help="1-32 rows with path and observed revision."
+        "--targets-json",
+        default=None,
+        help=f"1-1024 rows with path and observed revision. {_LABELS_JSON_SIZE_HELP}",
     )(function)
     return click.argument("path", required=False)(function)
 
@@ -381,6 +393,8 @@ def mkdir(path: str):
     config = get_config()
 
     result = run_command("manage_asset", {"action": "create_folder", "path": path}, config)
-    click.echo(format_output(result, config.format))
-    if result.get("success") and config.format != "json":
+    # Existing Editors return success for an already present folder as well.
+    existing = str(result.get("message", "")).startswith("Folder already exists at path:")
+    click.echo(format_output(result, config.format, show_success_message=existing))
+    if result.get("success") and config.format != "json" and not existing:
         print_success(f"Created folder: {path}")

@@ -320,6 +320,14 @@ async def manage_asset(
     if type(refresh_if_dirty) is not bool:
         return {"success": False, "message": "refresh_if_dirty must be a boolean."}
     action_l = (action or "").lower()
+    if action_l == "delete" and any(
+        option is not None
+        for option in (search_pattern, filter_type, filter_date_after, asset_type)
+    ):
+        return {
+            "success": False,
+            "message": "delete acts on the exact path and does not apply search filters or asset_type.",
+        }
     if await_graph_seconds is not None and (
         isinstance(await_graph_seconds, bool)
         or not isinstance(await_graph_seconds, (int, float))

@@ -153,6 +153,10 @@ for group, args, notice in (
 ):
     result = runner.invoke(cli, [group, *args])
     check(result.exit_code == 0 and notice in result.stdout, 'plain notice ' + group + notice)
+raw = {'success':True,'message':'Folder already exists at path: Assets/Owned','data':{}}
+result = runner.invoke(cli,['asset','mkdir','Assets/Owned'])
+check(result.exit_code==0 and 'already exists' in result.stdout and 'Created folder' not in result.stdout,'existing folder preserved')
+raw = {'success': True, 'message': 'Done', 'data': {}}
 for group, args in (
     ('component', ['add', 'Fixture', 'BoxCollider', '--properties', '[]']),
     ('component', ['modify', 'Fixture', 'BoxCollider', '--properties', '{']),
@@ -371,6 +375,8 @@ async def main():
                                        'component_type': 'Owned', 'property': 'value', 'value': 'undefined'}),
                 ('manage_asset', {'action': 'modify', 'path': 'Assets/Fixture.mat', 'properties': '[]'}),
                 ('manage_asset', {'action': 'get_info', 'path': None}),
+                *[('manage_asset', {'action': 'delete', 'path': 'Assets/Fixture.mat', key: value})
+                  for key,value in (('filter_date_after','2099-01-01'),('filter_type','Material'),('search_pattern','*.mat'),('asset_type','Material'))],
                 ('manage_asset', {'action': 'search', 'path': 'Assets', 'page_size': 0}),
                 ('manage_asset', {'action': 'search', 'path': 'Assets', 'page_number': 0}),
                 ('manage_asset', {'action': 'search', 'path': 'Assets', 'page_number': 'bad'}),
