@@ -25,6 +25,7 @@ from core.local_auth import LOCAL_AUTH_HEADER, read_local_auth_token
 from services.animator_actions import guarded_animator_batch_member, guarded_animator_parameters
 from services.execution_receipt_identity import ReceiptOptions
 from services.test_selectors import is_test_cleanup, validate_test_selectors
+from transport.command_timeout import MAX_COMMAND_TIMEOUT
 
 
 def __getattr__(name: str):
@@ -322,7 +323,7 @@ async def send_command(
     command_type: str,
     params: Dict[str, Any],
     config: Optional[CLIConfig] = None,
-    timeout: Optional[int] = None,
+    timeout: Optional[float] = None,
     *,
     execution: ReceiptOptions | None = None,
     _test_source_admission: bool = False,
@@ -434,7 +435,7 @@ async def send_command(
         params, cfg, remaining = await prepare_test_start(
             params,
             cfg,
-            deadline=monotonic() + min(timeout or cfg.timeout, 300),
+            deadline=monotonic() + min(timeout or cfg.timeout, MAX_COMMAND_TIMEOUT),
             send=functools.partial(send_command, _test_source_admission=True),
             inventory=list_unity_instances,
         )
@@ -672,7 +673,7 @@ def run_command(
     command_type: str,
     params: Dict[str, Any],
     config: Optional[CLIConfig] = None,
-    timeout: Optional[int] = None,
+    timeout: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Synchronous wrapper for send_command.
 

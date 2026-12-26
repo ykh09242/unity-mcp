@@ -30,6 +30,7 @@ from cli.utils.tool_description import _checked_json
 from models.doctor import EXACT_TARGET_PATTERN
 from models.script_quality import parse_quality_options
 from models.verification import parse_verification_options
+from transport.command_timeout import MAX_COMMAND_TIMEOUT
 from transport.local_project_context import project_root_digest
 
 
@@ -158,7 +159,7 @@ async def send_composed_tool(name, action, options, config):
         )
     if _endpoint(config) is None:
         raise CLIInputError("invalid_composition_target", "Use a valid server address.")
-    deadline = anyio.current_time() + min(config.timeout, 300)
+    deadline = anyio.current_time() + min(config.timeout, MAX_COMMAND_TIMEOUT)
     factory = DoctorHttpFactory(deadline=deadline)
     attempted = False
     rpc_error = None

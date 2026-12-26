@@ -17,6 +17,41 @@ from tests.timing import watchdog_timeout
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [300, 600, 90000])
+async def test_start_shares_the_configured_deadline_with_source_admission(monkeypatch, timeout):
+    from cli.utils import source_freshness
+
+    reads = []
+
+    def respond(request):
+        command = json.loads(request.content)["type"]
+        reads.append((command, request.extensions["timeout"]["read"]))
+        if command == "get_compile_job":
+            # Simulate the original source check taking longer than the default.
+            monkeypatch.setattr(source_freshness, "monotonic", lambda: time.monotonic() + 301)
+            return httpx.Response(200, json={"success": True, "source_freshness": current()})
+        return httpx.Response(200, json={"success": True, "data": {"job_id": "test"}})
+
+    monkeypatch.setattr(connection, "_auth_headers", lambda _cfg: {})
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _cfg: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+    config = CLIConfig(unity_instance="Fixture@" + "a" * 16, timeout=timeout)
+    if timeout == 300:
+        with pytest.raises(connection.UnityConnectionError, match="no tests were started"):
+            await connection.send_command("run_tests", {"mode": "EditMode"}, config)
+        assert [name for name, _ in reads] == ["get_compile_job"]
+    else:
+        result = await connection.send_command("run_tests", {"mode": "EditMode"}, config)
+        assert result["success"]
+        assert [name for name, _ in reads] == ["get_compile_job", "run_tests"]
+        assert reads[1][1] == pytest.approx(min(timeout, 86400) - 301, abs=2)
+    assert reads[0][1] == pytest.approx(min(timeout, 86400), abs=2)
+
+
+@pytest.mark.asyncio
 async def test_cli_start_imports_compiles_and_keeps_exact_target_and_project_guard():
     from cli.utils.source_freshness import prepare_test_start
 

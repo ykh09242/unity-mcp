@@ -10,6 +10,35 @@ from tests.http.test_plugin_session_targeting_and_eviction import hub_environmen
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [5, 300, 600, 90000])
+async def test_composition_respects_configured_command_deadline(monkeypatch, timeout):
+    import cli.utils.composed_tools as composed
+    from cli.utils.config import CLIConfig
+
+    calls = []
+
+    class Client:
+        def __init__(self, config, mode, factory, headers):
+            self.factory = factory
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def call_tool_mcp(self, name, arguments):
+            calls.append(self.factory.remaining())
+            return SimpleNamespace(is_error=False, structured_content={"success": True})
+
+    monkeypatch.setattr(composed, "DiagnosticClient", Client)
+    monkeypatch.setattr(composed, "_auth_headers", lambda *_: {})
+    config = CLIConfig(unity_instance="Fixture@" + "a" * 16, timeout=timeout)
+    await composed.send_composed_tool("manage_verification", "profiles", {}, config)
+    assert calls == [pytest.approx(min(timeout, 86400), abs=2)]
+
+
+@pytest.mark.asyncio
 async def test_composition_uses_the_actual_sdk_wire_once(monkeypatch):
     import asyncio
     import anyio
