@@ -1,7 +1,9 @@
 """Check the installed server's adapter gates and a real MCP schema exchange."""
 
 import asyncio
+from contextlib import ExitStack
 from dataclasses import is_dataclass
+from importlib import import_module
 from importlib.metadata import distributions
 from importlib.util import find_spec
 import json
@@ -10,6 +12,7 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, patch
 
 import anyio
 from fastmcp import Client, FastMCP
@@ -139,11 +142,117 @@ async def probe_tool_result():
     return outcomes, delivered
 
 
+async def checked_dispatch(client, send, name, arguments, expected):
+    """Compare JSON before and after dispatch, distinguishing false from integer zero."""
+    is_batch = name == "batch_execute"
+    wanted = json.dumps(expected, sort_keys=True)
+    send.reset_mock()
+    reply = await client.call_tool(name, arguments)
+    assert not reply.is_error and json.loads(reply.content[0].text)["success"]
+    send.assert_awaited_once()
+    target, command, payload = send.await_args.args[1:4]
+    assert target == "A@probe"
+    assert command == ("batch_execute" if is_batch else "probe_echo")
+    actual = payload["commands"] if is_batch else payload
+    assert json.dumps(actual, sort_keys=True) == wanted
+    return {"name": name, "command": command, "payload": actual}
+
+
+async def probe_dispatch():
+    """Exercise production SDK handlers up to the simulated Editor boundary."""
+    from models.models import ToolDefinitionModel
+    import services.custom_tool_service as custom
+
+    batch = import_module("services.tools.batch_execute")
+    execute = import_module("services.tools.execute_custom_tool")
+    app = FastMCP("dispatch-fixture")
+    app.tool(batch.batch_execute)
+    app.tool(execute.execute_custom_tool)
+    definition = ToolDefinitionModel(
+        name="probe_echo",
+        schema_version=1,
+        input_schema={
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "input_id": {"type": ["integer", "null"], "default": 7},
+                "inputId": {"type": "boolean"},
+                "Value": {"type": "object"},
+            },
+        },
+    )
+    outcomes = {}
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(custom.CustomToolService, "_instance", None))
+        service = custom.CustomToolService(app, project_scoped_tools=False)
+        service.replace_project_catalog("probe", [definition], kind="manual", publish_global=True)
+        send = AsyncMock(return_value={"success": True, "data": {}})
+        for module in (custom, batch, execute):
+            stack.enter_context(
+                patch.object(
+                    module, "get_unity_instance_from_context", AsyncMock(return_value="A@probe")
+                )
+            )
+        for module in (custom, batch):
+            stack.enter_context(patch.object(module, "send_with_unity_instance", send))
+        for module in (custom, execute):
+            stack.enter_context(
+                patch.object(module, "run_project_discovery", AsyncMock(return_value="probe"))
+            )
+        stack.enter_context(
+            patch.object(batch, "_get_max_commands_from_editor_state", AsyncMock(return_value=10))
+        )
+        for mode in ("legacy", "2026-07-28"):
+            async with Client(app, mode=mode, cache=False) as client:
+                listed = {tool.name: tool.input_schema for tool in await client.list_tools()}
+                assert set(listed) == {"probe_echo", "batch_execute", "execute_custom_tool"}
+                native = {"tool": "ping", "params": {}}
+                calls = [
+                    await checked_dispatch(
+                        client, send, "batch_execute", {"commands": [native]}, [native]
+                    )
+                ]
+                for token in ({}, {"input_id": None}, {"input_id": 0}):
+                    params = {"inputId": False, "Value": {"count": 0, "optional": None}, **token}
+                    member = {"tool": "probe_echo", "params": params}
+                    expected = {"input_id": 7, **params}
+                    wrapper = {"tool_name": "probe_echo", "parameters": params}
+                    calls.append(
+                        await checked_dispatch(client, send, "probe_echo", params, expected)
+                    )
+                    calls.append(
+                        await checked_dispatch(
+                            client, send, "execute_custom_tool", wrapper, expected
+                        )
+                    )
+                    for commands in ([member], [native, member]):
+                        calls.append(
+                            await checked_dispatch(
+                                client, send, "batch_execute", {"commands": commands}, commands
+                            )
+                        )
+                send.reset_mock()
+                denied = await client.call_tool(
+                    "batch_execute",
+                    {"commands": [member, {"tool": "unregistered_probe"}]},
+                    raise_on_error=False,
+                )
+                assert denied.is_error
+                send.assert_not_awaited()
+                outcomes[mode] = {"schemas": listed, "calls": calls}
+    return outcomes
+
+
 async def probe(root: Path):
     sys.addaudithook(reject_network)
     adapters = await probe_adapters(root)
     results, delivered = await probe_tool_result()
-    return {"adapters": adapters, "results": results, "modern_tools_changed": delivered}
+    return {
+        "adapters": adapters,
+        "results": results,
+        "modern_tools_changed": delivered,
+        "dispatch": await probe_dispatch(),
+    }
 
 
 def main():

@@ -68,6 +68,32 @@ No [public fixture](../../Server/tests/fixtures/public_mcp_contracts.json)
 change was needed. The runtime doctor adds the Slim version to the existing
 package maps. This diagnostic value does not alter tool schemas.
 
+**Installed dispatch comparison.** The follow-up to `55304ca55` adds a
+separate in-memory SDK application to the [wheel probe](../../tools/experiments/dependencies/sdk_probe.py).
+The comparison checks the input schemas of a project-defined tool,
+`execute_custom_tool` and `batch_execute` in both protocol modes across the
+three installations. It records 13 successful calls per mode. The native-only
+batch is the control. Each of three inputs then goes through direct custom
+execution, the explicit wrapper, a custom-only batch and a mixed batch.
+The direct and wrapped calls apply the descriptor default of 7 only when
+`input_id` is omitted. Batch members retain the original omission.
+Explicit null and zero survive all four routes, as do the independent
+`inputId: false` and nested `Value` fields. Comparing serialized JSON keeps
+false distinct from numeric zero. Adding an unregistered member after a
+valid one must fail without a send. The probe simulates project selection,
+the Editor command limit and the final send. Registration, listing, SDK
+decoding, wrapper validation and batch admission use the production code.
+The initial comparison below predates these additional dispatch assertions.
+The integrated rerun on application revision `0c25be57f` with the updated
+probe passed on CPython 3.11.15 and 3.14.11. Each interpreter tested three
+installs of its own wheel with the combined dependency lock. Both modes
+matched for all 13 calls and rejected the invalid member before dispatch.
+The Python 3.14 wheel build had exceeded its 150-second limit during a prior
+concurrent run. The final comparison used the same limit.
+The wheel SHA-256 was `2d50cb26bd28f59508b3acc236d93a54bf3497c3a0811761a8ef5c7076b50359`
+on 3.11 and `863884bb646c9e5971d925c700353ed78a31fdf9286121bdd95657840c377121`
+on 3.14.
+
 **Executed controls.** The initial comparison built one wheel on each of
 CPython 3.11.15 and 3.14.11 using uv 0.14.0. On both interpreters, the
 previous set, reviewed set and Slim-only override produced equal hydrated

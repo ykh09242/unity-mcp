@@ -53,8 +53,12 @@ def validate(results):
         assert runtime["features"]["skills"]["installed"] is active
         assert result["modern_tools_changed"] is True
         assert result["results"] == reviewed["results"]
+        assert json.dumps(result["dispatch"], sort_keys=True) == json.dumps(
+            reviewed["dispatch"], sort_keys=True
+        )
 
     for mode in ("legacy", "2026-07-28"):
+        assert len(reviewed["dispatch"][mode]["calls"]) == 13
         new = reviewed["results"][mode]
         for case in ("complete", "short"):
             assert new[case]["hydrated"] == new[case]["wire"]
