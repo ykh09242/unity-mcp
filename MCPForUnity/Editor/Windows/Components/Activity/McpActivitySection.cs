@@ -22,6 +22,8 @@ namespace MCPForUnity.Editor.Windows.Components.Activity
         private readonly List<(string owner, string id)> removed = new();
         private readonly List<RowView> ordered = new();
         private const int PageSize = 25;
+        private const string AllStates = "All states",
+            AllOwners = "All owners";
         private readonly DropdownField stateFilter,
             ownerFilter;
         private readonly Label pageLabel,
@@ -29,13 +31,16 @@ namespace MCPForUnity.Editor.Windows.Components.Activity
         private readonly Button previous,
             next,
             selectedEvidence,
-            selectedCancel;
+            selectedCancel,
+            selectedReturn;
         private IVisualElementScheduledItem reveal;
         private List<OperationActivityRow> snapshot = new();
         private readonly List<OperationActivityRow> matching = new();
         private int page;
         private string selectedOwner,
-            selectedId;
+            selectedId,
+            selectedRetainedSummary;
+        private (bool state, bool owner) returnClears;
         private bool emptyShown = true;
         private readonly Func<List<OperationActivityRow>> capture;
         private readonly Func<long> revision;
@@ -73,6 +78,7 @@ namespace MCPForUnity.Editor.Windows.Components.Activity
             this.cancel = cancel ?? RequestCancellation;
             this.evidence = evidence ?? OperationEvidenceWindow.Show;
             root.AddToClassList("activity-section");
+            root.RegisterCallback<FocusInEvent>(OnFocusIn);
             var title = new Label("Activity in this Editor") { name = "activity-heading" };
             title.AddToClassList("section-title");
             root.Add(title);
@@ -81,8 +87,8 @@ namespace MCPForUnity.Editor.Windows.Components.Activity
             var filters = new VisualElement();
             filters.AddToClassList("activity-filters");
             root.Add(filters);
-            stateFilter = new DropdownField("State", new List<string> { "All states", "Active", "Failed", "Finished" }, 0) { name = "activity-state-filter" };
-            ownerFilter = new DropdownField("Owner", new List<string> { "All owners" }, 0) { name = "activity-owner-filter" };
+            stateFilter = new DropdownField("State", new List<string> { AllStates, "Active", "Failed", "Finished" }, 0) { name = "activity-state-filter" };
+            ownerFilter = new DropdownField("Owner", new List<string> { AllOwners }, 0) { name = "activity-owner-filter" };
             filters.Add(stateFilter);
             filters.Add(ownerFilter);
             stateFilter.RegisterValueChangedCallback(_ =>
@@ -136,7 +142,9 @@ namespace MCPForUnity.Editor.Windows.Components.Activity
             selectionActions.Add(
                 new Button(() => EditorGUIUtility.systemCopyBuffer = selectedSummary.text) { text = "Copy summary", name = "activity-copy-summary" }
             );
-            selectionActions.Add(new Button(ReturnToRow) { text = "Back to job", name = "activity-return" });
+            selectedReturn = new Button(ReturnToRow) { text = "Back to job", name = "activity-return" };
+            selectedReturn.SetEnabled(false);
+            selectionActions.Add(selectedReturn);
             paging = new VisualElement { name = "activity-paging" };
             paging.AddToClassList("activity-actions");
             paging.style.display = DisplayStyle.None;
@@ -217,9 +225,9 @@ namespace MCPForUnity.Editor.Windows.Components.Activity
                     .Distinct()
                     .OrderBy(owner => owner, StringComparer.Ordinal)
                     .ToList();
-                if (ownerFilter.value != "All owners" && !owners.Contains(ownerFilter.value))
+                if (ownerFilter.value != AllOwners && !owners.Contains(ownerFilter.value))
                     owners.Add(ownerFilter.value);
-                owners.Insert(0, "All owners");
+                owners.Insert(0, AllOwners);
                 if (!ownerFilter.choices.SequenceEqual(owners))
                     ownerFilter.choices = owners;
                 RenderRows();
@@ -229,10 +237,10 @@ namespace MCPForUnity.Editor.Windows.Components.Activity
                     view.UpdateElapsed(now);
         }
 
-        private bool Matches(OperationActivityRow row)
+        private bool MatchesOwner(OperationActivityRow row) => ownerFilter.value == AllOwners || row.Owner == ownerFilter.value;
+
+        private bool MatchesState(OperationActivityRow row)
         {
-            if (ownerFilter.value != "All owners" && row.Owner != ownerFilter.value)
-                return false;
             switch (stateFilter.value)
             {
                 case "Active":
@@ -253,32 +261,55 @@ namespace MCPForUnity.Editor.Windows.Components.Activity
             selectedOwner = row.Owner;
             selectedId = row.Id;
             RenderSelection();
+            Reveal(selectedSummary);
+        }
+
+        private void Reveal(VisualElement target)
+        {
             reveal?.Pause();
-            string owner = selectedOwner,
-                id = selectedId;
-            reveal = root.schedule.Execute(() =>
-            {
-                if (disposed || !visible || selectedOwner != owner || selectedId != id)
-                    return;
-                selectedSummary.Focus();
-                root.GetFirstAncestorOfType<ScrollView>()?.ScrollTo(selectedSummary);
-            });
+            var source = root.focusController?.focusedElement;
+            int attempts = 0;
+            // A newly attached row or newly visible summary can have no layout on the first scheduled update.
+            reveal = root
+                .schedule.Execute(() =>
+                {
+                    if (disposed || !visible || target.panel != root.panel || root.focusController?.focusedElement != source || ++attempts > 8)
+                    {
+                        reveal.Pause();
+                        return;
+                    }
+                    if (!(target.layout.height > 0))
+                        return;
+                    reveal.Pause();
+                    target.Focus();
+                    root.GetFirstAncestorOfType<ScrollView>()?.ScrollTo(target);
+                })
+                .Every(1);
+        }
+
+        private void OnFocusIn(FocusInEvent evt)
+        {
+            if (visible && evt.target is VisualElement target)
+                root.GetFirstAncestorOfType<ScrollView>()?.ScrollTo(target);
         }
 
         private void ReturnToRow()
         {
-            if (Selected() is not { } selected)
+            if (Selected() == null)
                 return;
-            int index = matching.FindIndex(row => row.Owner == selectedOwner && row.Id == selectedId);
-            if (index < 0)
+            var shown = returnClears;
+            if (observed != revision())
+                Tick();
+            // A job can finish or expire between the last refresh and activation of Back to job.
+            if (Selected() is not { } selected || (!shown.state && returnClears.state) || (!shown.owner && returnClears.owner))
                 return;
-            page = index / PageSize;
-            RenderRows();
+            if (returnClears.state)
+                stateFilter.SetValueWithoutNotify(AllStates);
+            if (returnClears.owner)
+                ownerFilter.SetValueWithoutNotify(AllOwners);
+            RenderRows(returnToSelection: true);
             if (views.TryGetValue((selected.Owner, selected.Id), out var view))
-            {
-                root.GetFirstAncestorOfType<ScrollView>()?.ScrollTo(view.Root);
-                view.Root.Q<Button>("activity-select").Focus();
-            }
+                Reveal(view.Root.Q<Button>("activity-select"));
         }
 
         private void RenderSelection()
@@ -289,22 +320,33 @@ namespace MCPForUnity.Editor.Windows.Components.Activity
             selectedCancel.style.display = selected?.CanCancel == true ? DisplayStyle.Flex : DisplayStyle.None;
             selectedCancel.SetEnabled(selected?.CanCancel == true);
             selectedCancel.tooltip = selected?.Cancellation;
+            selectedReturn.SetEnabled(selected != null);
+            returnClears = (selected != null && !MatchesState(selected), selected != null && !MatchesOwner(selected));
+            selectedReturn.text = returnClears switch
+            {
+                (true, true) => "Clear filters and show job",
+                (true, false) => "Clear state filter and show job",
+                (false, true) => "Clear owner filter and show job",
+                _ => "Back to job",
+            };
             if (selected != null)
-                selectedSummary.text = OperationEvidenceWindow.Summary(selected);
+                selectedSummary.text = selectedRetainedSummary = OperationEvidenceWindow.Summary(selected);
             else if (selectedId != null)
-                selectedSummary.text = "Selected operation is no longer retained. Inspect its existing owner or saved reports; no work was restarted.";
+                selectedSummary.text = "Selected operation is no longer retained. Check the owner or saved reports.\n\n" + selectedRetainedSummary;
             foreach (var pair in views)
                 pair.Value.Root.EnableInClassList("activity-selected", pair.Key.owner == selectedOwner && pair.Key.id == selectedId);
         }
 
-        private void RenderRows()
+        private void RenderRows(bool returnToSelection = false)
         {
             if (disposed)
                 return;
             matching.Clear();
             foreach (var row in snapshot)
-                if (Matches(row))
+                if (MatchesOwner(row) && MatchesState(row))
                     matching.Add(row);
+            if (returnToSelection)
+                page = matching.FindIndex(row => row.Owner == selectedOwner && row.Id == selectedId) / PageSize;
             page = Math.Max(0, Math.Min(page, Math.Max(0, (matching.Count - 1) / PageSize)));
             int first = page * PageSize,
                 last = Math.Min(first + PageSize, matching.Count);
@@ -382,6 +424,7 @@ namespace MCPForUnity.Editor.Windows.Components.Activity
             visible = false;
             tick.Pause();
             reveal?.Pause();
+            root.UnregisterCallback<FocusInEvent>(OnFocusIn);
             DiagnosticsRequested = null;
             snapshot = new List<OperationActivityRow>();
             matching.Clear();

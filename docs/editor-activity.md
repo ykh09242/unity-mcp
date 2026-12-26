@@ -10,6 +10,12 @@ do not reread artifacts or rebuild controls. Hiding the tab pauses the scheduler
 No scene scan, package refresh, native report or test-result graph is retained in
 rows. Evidence/status is loaded only after the user presses its button.
 
+Inspect focuses the selected job's summary. Back to job opens the matching page
+and focuses the job's Inspect button. If a filter hides a retained job, the
+return button names the filters it will clear to show the job. Matching filters
+stay selected. When a job expires, Activity keeps its last displayed summary
+with an expiration notice and disables Back to job.
+
 Cancellation actions resolve the original owner and job ID again. The displayed
 request is separate from confirmed termination. Cancelling a build batch allows
 the active synchronous BuildPlayer call to finish and stops later children.

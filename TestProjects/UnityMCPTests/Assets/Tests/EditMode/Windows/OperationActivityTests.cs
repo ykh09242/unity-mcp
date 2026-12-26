@@ -594,9 +594,13 @@ namespace MCPForUnityTests.EditMode.Windows
                     TestContext.WriteLine(
                         "ACTIVITY_INSPECT_CAPTURE " + path + " summary=" + summary.worldBound + " viewport=" + scroll.contentViewport.worldBound
                     );
-                    Click(root, "activity-return");
-                    yield return null;
-                    inspect.Focus();
+                    foreach (var frame in TabTo(window, root.Q<Button>("activity-return")))
+                        yield return frame;
+                    Submit(root, root.Q<Button>("activity-return"));
+                    foreach (var frame in LayoutFrames(window))
+                        yield return frame;
+                    Assert.AreSame(inspect, root.focusController.focusedElement, "Back to job restores focus without help from the test.");
+                    AssertInViewport(scroll, inspect);
                     var before = scroll.scrollOffset;
                     rows[24].Detail = "Updated job detail " + size.x;
                     revision++;
@@ -614,6 +618,251 @@ namespace MCPForUnityTests.EditMode.Windows
                 section?.Dispose();
                 window.Close();
             }
+        }
+
+        [Test]
+        public void ReturnClearsOnlyTheAdvertisedFiltersAndRechecksTheLifecycle()
+        {
+            var window = ScriptableObject.CreateInstance<EvidenceWindow>();
+            try
+            {
+                window.ShowUtility();
+                var root = window.rootVisualElement;
+                var rows = SampleRows();
+                long revision = 0;
+                using var section = new McpActivitySection(root, () => rows, () => revision);
+                section.SetVisible(true);
+                var state = root.Q<DropdownField>("activity-state-filter");
+                var owner = root.Q<DropdownField>("activity-owner-filter");
+                var back = root.Q<Button>("activity-return");
+                var selected = rows[0];
+                string rowName = "activity-" + selected.Key;
+                state.value = "Active";
+                Click(root.Q(rowName), "activity-select");
+                owner.value = rows[1].Owner;
+                Assert.AreEqual("Clear owner filter and show job", back.text);
+                Click(root, "activity-return");
+                Assert.AreEqual("All owners", owner.value);
+                Assert.AreEqual("Active", state.value);
+
+                Assert.AreEqual("Back to job", back.text);
+                selected.Active = false;
+                selected.State = "succeeded";
+                revision++;
+                Click(root, "activity-return");
+                Assert.AreEqual("Active", state.value, "Back to job did not advertise resetting the state filter.");
+                Assert.AreEqual("Clear state filter and show job", back.text);
+                owner.value = rows[1].Owner;
+                Assert.AreEqual("Clear filters and show job", back.text);
+                Click(root, "activity-return");
+                Assert.AreEqual("All owners", owner.value);
+                Assert.AreEqual("All states", state.value);
+                Assert.IsNotNull(root.Q(rowName));
+            }
+            finally
+            {
+                window.Close();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator ActivityReturnUsesKeyboardAcrossPagesFiltersAndExpiry()
+        {
+            string directory = Path.GetFullPath(Path.Combine(Application.dataPath, "../Library/McpTestEvidence/" + Guid.NewGuid().ToString("N")));
+            Directory.CreateDirectory(directory);
+            foreach (int width in new[] { 380, 950 })
+            {
+                var window = ScriptableObject.CreateInstance<EvidenceWindow>();
+                try
+                {
+                    window.minSize = new Vector2(360, 180);
+                    window.ShowUtility();
+                    window.position = new Rect(40, 40, width, 340);
+                    window.Focus();
+                    var root = window.rootVisualElement;
+                    root.AddToClassList("mcp-editor");
+                    AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(Template).CloneTree(root);
+                    using var navigation = new MCPForUnity.Editor.Windows.McpWindowNavigation(root, _ => { });
+                    navigation.Select("activity");
+                    root.Q("clients-panel").AddToClassList("hidden");
+                    root.Q("activity-panel").RemoveFromClassList("hidden");
+                    root.Q<UnityEditor.UIElements.ToolbarToggle>("clients-tab").SetValueWithoutNotify(false);
+                    root.Q<UnityEditor.UIElements.ToolbarToggle>("activity-tab").SetValueWithoutNotify(true);
+                    var rows = Enumerable
+                        .Range(0, 52)
+                        .Select(i => new OperationActivityRow
+                        {
+                            Owner = "test",
+                            Id = "navigation-job-" + i,
+                            Operation = "Navigation job " + i,
+                            State = "running",
+                            Active = true,
+                            EvidenceId = i.ToString(),
+                        })
+                        .ToList();
+                    var job = rows[24];
+                    string rowName = "activity-" + job.Key;
+                    rows.Add(
+                        new OperationActivityRow
+                        {
+                            Owner = "build",
+                            Id = job.Id,
+                            Operation = "Different owner",
+                            Active = true,
+                        }
+                    );
+                    long revision = 0;
+                    int actions = 0;
+                    using var section = new McpActivitySection(root.Q("activity-container"), () => rows, () => revision, _ => actions++, _ => actions++);
+                    section.DiagnosticsRequested += () => actions++;
+                    section.SetVisible(true);
+                    var state = root.Q<DropdownField>("activity-state-filter");
+                    var owner = root.Q<DropdownField>("activity-owner-filter");
+                    state.value = "Active";
+                    owner.value = "test";
+                    var scroll = root.Q<ScrollView>("activity-panel");
+                    var summary = root.Q<Label>("activity-selected-summary");
+                    var back = root.Q<Button>("activity-return");
+                    foreach (var frame in LayoutFrames(window))
+                        yield return frame;
+                    Assert.That(root.resolvedStyle.width, Is.EqualTo(width).Within(2));
+
+                    var inspect = root.Q(rowName).Q<Button>("activity-select");
+                    foreach (var frame in TabTo(window, inspect))
+                        yield return frame;
+                    Submit(root, inspect);
+                    foreach (var frame in LayoutFrames(window))
+                        yield return frame;
+                    StringAssert.Contains(job.Id, summary.text);
+                    Assert.AreSame(summary, root.focusController.focusedElement);
+                    AssertInViewport(scroll, summary);
+
+                    foreach (var frame in TabTo(window, back))
+                        yield return frame;
+                    Submit(root, back);
+                    foreach (var frame in LayoutFrames(window))
+                        yield return frame;
+                    Assert.AreSame(inspect, root.focusController.focusedElement);
+                    AssertInViewport(scroll, inspect);
+
+                    var next = root.Q<Button>("activity-next");
+                    foreach (var frame in TabTo(window, next))
+                        yield return frame;
+                    Submit(root, next);
+                    Assert.IsNull(root.Q(rowName));
+                    foreach (var frame in TabTo(window, back))
+                        yield return frame;
+                    Submit(root, back);
+                    foreach (var frame in LayoutFrames(window))
+                        yield return frame;
+                    inspect = root.Q(rowName).Q<Button>("activity-select");
+                    Assert.AreSame(inspect, root.focusController.focusedElement);
+                    AssertInViewport(scroll, inspect);
+                    Assert.AreEqual("Active", state.value);
+                    Assert.AreEqual("test", owner.value);
+
+                    foreach (var frame in TabTo(window, back))
+                        yield return frame;
+                    var before = scroll.scrollOffset;
+                    job.Active = false;
+                    job.State = "succeeded";
+                    revision++;
+                    section.Tick();
+                    foreach (var frame in LayoutFrames(window))
+                        yield return frame;
+                    Assert.AreSame(back, root.focusController.focusedElement);
+                    Assert.AreEqual(before, scroll.scrollOffset);
+                    Assert.AreEqual("Active", state.value);
+                    Assert.AreEqual("test", owner.value);
+                    Assert.IsNull(root.Q(rowName));
+                    Assert.AreEqual("Clear state filter and show job", back.text);
+                    AssertInViewport(scroll, back);
+                    Capture(window, Path.Combine(directory, $"activity-filtered-{width}.png"));
+
+                    Submit(root, back);
+                    foreach (var frame in LayoutFrames(window))
+                        yield return frame;
+                    inspect = root.Q(rowName).Q<Button>("activity-select");
+                    Assert.AreSame(inspect, root.focusController.focusedElement);
+                    AssertInViewport(scroll, inspect);
+                    Assert.AreEqual("All states", state.value);
+                    Assert.AreEqual("test", owner.value, "Revealing a completed job preserves its matching owner filter.");
+                    Capture(window, Path.Combine(directory, $"activity-returned-{width}.png"));
+
+                    var copy = root.Q<Button>("activity-copy-summary");
+                    foreach (var frame in TabTo(window, copy))
+                        yield return frame;
+                    string completedSummary = summary.text;
+                    rows.Remove(job);
+                    revision++;
+                    section.Tick();
+                    foreach (var frame in LayoutFrames(window))
+                        yield return frame;
+                    Assert.IsFalse(back.enabledInHierarchy);
+                    Assert.AreSame(copy, root.focusController.focusedElement);
+                    StringAssert.Contains(completedSummary, summary.text);
+                    StringAssert.Contains("no longer retained", summary.text);
+                    Assert.IsNull(root.Q(rowName));
+                    Assert.AreEqual("All states", state.value);
+                    Assert.AreEqual("test", owner.value);
+                    Tab(window);
+                    yield return null;
+                    Assert.AreSame(next, root.focusController.focusedElement, "Keyboard navigation skips an expired return action.");
+                    AssertInViewport(scroll, back);
+                    Capture(window, Path.Combine(directory, $"activity-expired-{width}.png"));
+                    Assert.Zero(actions, "Navigation cannot open evidence, request cancellation or start another operation.");
+                    TestContext.WriteLine("ACTIVITY_RETURN_CAPTURES " + directory);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            }
+        }
+
+        private static IEnumerable<object> LayoutFrames(EditorWindow window)
+        {
+            for (int i = 0; i < 12; i++)
+            {
+                EditorApplication.QueuePlayerLoopUpdate();
+                window.Repaint();
+                yield return null;
+            }
+        }
+
+        private static IEnumerable<object> TabTo(EditorWindow window, VisualElement target)
+        {
+            Assert.IsNotNull(target);
+            var focus = window.rootVisualElement.focusController;
+            for (int i = 0; i < 80 && focus.focusedElement != target; i++)
+            {
+                Tab(window);
+                yield return null;
+            }
+            Assert.AreSame(target, focus.focusedElement, "Tab reaches " + target.name);
+        }
+
+        private static void Tab(EditorWindow window) =>
+            window.SendEvent(
+                new Event
+                {
+                    type = EventType.KeyDown,
+                    keyCode = KeyCode.Tab,
+                    character = '\t',
+                }
+            );
+
+        private static void Submit(VisualElement root, Button button)
+        {
+            Assert.AreSame(button, root.focusController.focusedElement);
+            using var submit = NavigationSubmitEvent.GetPooled();
+            button.SendEvent(submit);
+        }
+
+        private static void AssertInViewport(ScrollView scroll, VisualElement element)
+        {
+            Assert.Greater(element.worldBound.yMax, scroll.contentViewport.worldBound.yMin);
+            Assert.Less(element.worldBound.yMin, scroll.contentViewport.worldBound.yMax);
         }
 
         private static List<OperationActivityRow> SampleRows() =>
