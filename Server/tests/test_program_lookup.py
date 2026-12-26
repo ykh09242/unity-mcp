@@ -155,6 +155,22 @@ def test_git_on_a_path_entry_with_spaces_is_started(marker, tmp_path, monkeypatc
     assert ran.exists()
 
 
+def test_draft_only_uses_the_system_default_for_absent_posix_path(
+    repository, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(os, "defpath", str(Path(shutil.which("git")).parent))
+    monkeypatch.delenv("PATH")
+    if WINDOWS:
+        with pytest.raises(ValueError, match="^candidate_git_not_found: "):
+            _Git(repository).read("rev-parse", "HEAD")
+    else:
+        assert draft(repository, tmp_path / "no-path" / "draft.json")
+    for path in ("", "."):
+        monkeypatch.setenv("PATH", path)
+        with pytest.raises(ValueError, match="^candidate_git_not_found: "):
+            _Git(repository).read("rev-parse", "HEAD")
+
+
 def test_missing_git_is_reported_by_name(repository, tmp_path, monkeypatch):
     empty = tmp_path / "empty"
     empty.mkdir()

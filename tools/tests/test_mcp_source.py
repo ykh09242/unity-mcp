@@ -101,6 +101,25 @@ def manifest(tmp_path):
     return path
 
 
+@pytest.mark.parametrize("object_format", ["sha1", "sha256"])
+def test_remote_package_without_checkout_uses_advertised_object_format(
+    tmp_path, git_env, object_format
+):
+    remote = tmp_path / "remote"
+    remote.mkdir()
+    git(remote, "init", "--initial-branch=main", f"--object-format={object_format}")
+    declare_package(remote, mcp_source.PKG_NAME)
+    git(remote, "add", "MCPForUnity/package.json")
+    git(remote, "commit", "-m", "published package")
+    project = tmp_path / "no-git"
+    project.mkdir()
+
+    map_remote(remote, "https://example.invalid/remote.git")
+    source = "https://example.invalid/remote.git?path=/MCPForUnity#main"
+    assert mcp_source.selected_package_name(project, source, False) == mcp_source.PKG_NAME
+    assert not (project / ".git").exists()
+
+
 def run_switch(repo, manifest, choice=None, *, input=None):
     command = [
         sys.executable,

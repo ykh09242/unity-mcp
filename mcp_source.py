@@ -32,7 +32,8 @@ def git_program() -> str:
     # A bare name lets Windows start a git.exe in the current directory, which can be the
     # target Unity project, before PATH. A relative PATH entry does the same on any platform.
     name = "git.exe" if os.name == "nt" else "git"
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
+    search_path = os.environ.get("PATH", os.defpath if os.name == "posix" else "")
+    for entry in search_path.split(os.pathsep):
         program = pathlib.Path(entry, name)
         if pathlib.Path(entry).is_absolute() and program.is_file() and os.access(program, os.X_OK):
             return str(program)
@@ -158,7 +159,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def inspection_environment(
-    repo: pathlib.Path, scratch: pathlib.Path
+    repo: pathlib.Path, scratch: pathlib.Path, expected: str
 ) -> tuple[pathlib.Path, dict[str, str]]:
     """Keep Git's transport context while isolating fetched objects and common metadata."""
     env = {
@@ -172,7 +173,8 @@ def inspection_environment(
         git_dir = run_git(repo, "rev-parse", "--absolute-git-dir")
     except RuntimeError:
         # Upstream choices also work when the caller has no Git repository.
-        run_git(scratch, "init", "--bare", "--quiet", env=env)
+        object_format = "sha256" if len(expected) == 64 else "sha1"
+        run_git(scratch, "init", "--bare", "--quiet", f"--object-format={object_format}", env=env)
         return scratch, env
 
     object_format = run_git(repo, "rev-parse", "--show-object-format")
@@ -219,7 +221,7 @@ def remote_declaration(repo: pathlib.Path, source: str, package_path: str, detac
     # worktree and conditional includes) is evaluated just as for ls-remote.
     with tempfile.TemporaryDirectory(prefix="mcp-source-") as directory:
         scratch = pathlib.Path(directory)
-        repo, env = inspection_environment(repo, scratch)
+        repo, env = inspection_environment(repo, scratch, expected)
         # A temporary remote.<name>.url could activate includeIf.hasconfig
         # rewrites absent from ls-remote. Fetch with the original operand.
         try:
