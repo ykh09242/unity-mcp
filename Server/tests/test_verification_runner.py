@@ -415,6 +415,8 @@ async def test_pre_dispatch_native_refusals_leave_capacity_for_another_run(refus
         {"reason": "outcome_unknown", "command": "run_tests"},
         {"dispatch": "dispatched", "phase": "result_delivery"},
         {"outcome": "unknown"},
+        "requested_id",
+        {"job_id": "foreign"},
     ],
 )
 async def test_legacy_refusal_requires_clean_transport(mode, owned, layer, marker):
@@ -433,10 +435,11 @@ async def test_legacy_refusal_requires_clean_transport(mode, owned, layer, marke
         handler = {"success": False, "error": "unsupported_native_test_control"}
         reply = {"status": "success", "result": handler}
         target = reply if layer.startswith("outer") else handler
+        evidence = {"job_id": submitted[0] or "legacy"} if marker == "requested_id" else marker
         if layer.endswith("_data"):
-            target["data"] = marker
+            target["data"] = evidence
         else:
-            target.update(marker)
+            target.update(evidence)
         return handler if layer == "flat" else reply
 
     io.native = wrapped

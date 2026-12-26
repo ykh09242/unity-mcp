@@ -1756,6 +1756,8 @@ def test_contradictory_start_cannot_grant_harness_ownership(monkeypatch, marker,
         {"data": {"dispatch": "dispatched", "phase": "result_delivery", "outcome": "unknown"}},
         {"data": {"test_job_created": True}},
         {"test_job_created": True},
+        {"job_id": "foreign"},
+        {"data": {"job_id": "foreign"}},
     ],
 )
 def test_only_clean_busy_allows_second_harness_start(monkeypatch, mode, owned, outer):
@@ -1789,6 +1791,29 @@ def test_only_clean_busy_allows_second_harness_start(monkeypatch, mode, owned, o
         assert sent[0] in lh._message(reply)
     else:
         assert reply["data"] == {"ownership": "unavailable", "unity_instance": "editor"}
+
+
+@pytest.mark.parametrize("mode", ["EditMode", "PlayMode"])
+@pytest.mark.parametrize("owned", [True, False])
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_addressed_busy_diagnostic_is_never_retry_permission(monkeypatch, mode, owned, wrapped):
+    source = {"status": "observed_current", "source_token": "token", "session_id": "owned"}
+    monkeypatch.setattr(lh, "_utf_source", lambda *args: {**source, "test_job_identity": owned})
+    waits = []
+    monkeypatch.setattr(lh.time, "sleep", waits.append)
+    sent = []
+    busy = {
+        "success": False,
+        "error": "tests_running",
+        "data": {"test_job_created": False, "job_id": "occupied"},
+    }
+
+    def send(command, params, **kwargs):
+        sent.append(command)
+        return {"status": "success", "result": busy} if wrapped else busy
+
+    job, reply = lh._start_utf(send, mode, "editor", None, 2, 50)
+    assert sent == ["run_tests"] and job is None and not waits and reply == busy
 
 
 @pytest.mark.parametrize("mode", ["EditMode", "PlayMode"])

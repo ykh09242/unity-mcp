@@ -1956,6 +1956,7 @@ def _start_utf(
             envelope.get("success") is False
             and err == "tests_running"
             and data.get("test_job_created") is False
+            and data.get("job_id") is None
             and data.get("reason") != "outcome_unknown"
             and data.get("dispatch") != "dispatched"
         ):

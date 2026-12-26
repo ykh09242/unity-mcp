@@ -235,10 +235,17 @@ def confirmed_test_dispatch(frame):
     )
 
 
-def _contradicts_test_refusal(frame):
+def _contradicts_test_refusal(frame, *, allow_busy_job=False):
     return any(
         isinstance(value, dict)
-        and (value.get("test_job_created", False) is not False or uncertain_test_dispatch(value))
+        and (
+            value.get("test_job_created", False) is not False
+            or uncertain_test_dispatch(value)
+            # A busy handler may name the occupied job as diagnostic data. A
+            # transport or bare legacy refusal cannot establish that distinction.
+            or value.get("job_id") is not None
+            and not (allow_busy_job and value is not frame)
+        )
         for value in (frame, frame.get("data"))
     )
 
@@ -272,7 +279,9 @@ def normalize_test_start_envelope(reply):
         if (
             has_test_start_refusal(handler.get("data"))
             or handler.get("error") == LEGACY_TEST_CONTROL_REFUSAL
-        ) and _contradicts_test_refusal(handler):
+        ) and _contradicts_test_refusal(
+            handler, allow_busy_job=handler.get("error") == "tests_running"
+        ):
             return test_start_recovery(None)
         return handler
     for frame in (reply, handler) if wrapped else (reply,):

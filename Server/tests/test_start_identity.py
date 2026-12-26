@@ -88,7 +88,10 @@ def test_refusal_preserved_only_on_failure(marker):
 
 @pytest.mark.parametrize("wrapped", [False, True])
 @pytest.mark.parametrize("in_data", [False, True])
-@pytest.mark.parametrize("marker", [{"test_job_created": True}, {"outcome": "unknown"}])
+@pytest.mark.parametrize(
+    "marker",
+    [{"test_job_created": True}, {"outcome": "unknown"}, {"job_id": "A"}, {"job_id": FOREIGN}],
+)
 def test_contradictory_legacy_refusal_keeps_only_the_submitted_address(wrapped, in_data, marker):
     handler = {"success": False, "error": "unsupported_native_test_control"}
     handler.update({"data": marker} if in_data else marker)
