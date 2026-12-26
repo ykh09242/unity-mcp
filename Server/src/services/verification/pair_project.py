@@ -4,6 +4,7 @@ from hashlib import sha256
 import os
 
 from cli.utils.play_scenario_analysis_io import open_artifact, read_bytes, safe_local_path
+from core.authored_json import authored_json_bytes
 from services.verification.git_draft import _Git
 from services.verification.input_chunks import decode_object
 
@@ -41,7 +42,8 @@ def materialize(directory, baseline, candidate, digest, destination):
             "GIT_TERMINAL_PROMPT": "0",
         },
     )
-    git.read("init", "--template=", "--quiet")
+    object_format = "sha256" if len(candidate) == 64 else "sha1"
+    git.read("init", "--template=", "--quiet", f"--object-format={object_format}")
     git.read("config", "--local", "core.autocrlf", "false")
     # Admission compares each working file with its committed blob. This file outranks the
     # project's .gitattributes, so no text, eol, ident, encoding or filter rule converts one.
@@ -73,7 +75,7 @@ def reviewed_project(manifest, pin, fallback, destination):
     raw = read_bytes(manifest, 64 * 1024)
     if sha256(raw).hexdigest() != pin:
         raise ValueError("reproduction_manifest_digest_mismatch")
-    pair = PlayerPair.model_validate(decode_object(raw))
+    pair = PlayerPair.model_validate(decode_object(authored_json_bytes(raw)))
     if pair.project_bundle_sha256 is None:
         return safe_local_path(fallback)
     return materialize(

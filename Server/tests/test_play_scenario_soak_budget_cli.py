@@ -1,5 +1,7 @@
 """Actual offline CLI gate outcomes and process/write exclusion contracts."""
 
+from codecs import BOM_UTF8
+from hashlib import sha256
 import json
 
 from click.testing import CliRunner
@@ -14,13 +16,16 @@ from .play_scenario_soak_compare_fixtures import _change, _change_reproduction, 
     "limit,net_limit,expected,status",
     [(10, 20, 0, "within_budget"), (9, 20, 1, "budget_exceeded"), (10, 19, 1, "budget_exceeded")],
 )
+@pytest.mark.parametrize("bom", [False, True])
 def test_real_cli_gate_keeps_original_evidence_and_never_launches_or_queries(
-    tmp_path, monkeypatch, limit, net_limit, expected, status
+    tmp_path, monkeypatch, limit, net_limit, expected, status, bom
 ):
     # Given: saved successful histories and an explicit slope threshold.
     baseline = _known_evidence(tmp_path / "left", [0, 100, 110, 120])
     candidate = _known_evidence(tmp_path / "right", [0, 200, 220, 240])
     policy = _policy(tmp_path / "policy.json", slope=limit, net=net_limit)
+    if bom:
+        policy.write_bytes(BOM_UTF8 + policy.read_bytes())
     before = {
         str(path): path.read_bytes()
         for directory in (baseline, candidate)
@@ -50,6 +55,7 @@ def test_real_cli_gate_keeps_original_evidence_and_never_launches_or_queries(
     assert result.exit_code == expected, result.output
     raw = json.loads(result.stdout)
     assert raw["status"] == status and raw["leak_verdict"] is False
+    assert raw["policy_sha256"] == sha256(policy.read_bytes()).hexdigest()
     assert before == {
         str(path): path.read_bytes()
         for directory in (baseline, candidate)

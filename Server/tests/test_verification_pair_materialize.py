@@ -41,10 +41,10 @@ def _stage(source, path, data):
     git(source, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}")
 
 
-def _transfer(tmp_path, files):
+def _transfer(tmp_path, files, *, object_format="sha1"):
     source = tmp_path / "source"
     source.mkdir()
-    git(source, "init", "--quiet", "--initial-branch=fixture")
+    git(source, "init", "--quiet", "--initial-branch=fixture", f"--object-format={object_format}")
     _stage(source, "Assets/Base.txt", b"base\n")
     git(source, "commit", "--quiet", "-m", "baseline")
     baseline = git(source, "rev-parse", "HEAD").strip().decode("ascii")
@@ -76,6 +76,18 @@ def _admit(checkout, commit, paths):
     finally:
         sample.finish()
     return committed
+
+
+@pytest.mark.parametrize("object_format", ["sha1", "sha256"])
+def test_bundle_pins_detached_checkout_object_format_and_both_commits(tmp_path, object_format):
+    transfer, baseline, candidate, digest = _transfer(tmp_path, FILES, object_format=object_format)
+
+    checkout = materialize(transfer, baseline, candidate, digest, tmp_path / "project")
+
+    assert git(checkout, "rev-parse", "--show-object-format").strip().decode() == object_format
+    assert git(checkout, "rev-parse", "HEAD").strip().decode() == candidate
+    assert git(checkout, "rev-parse", "baseline").strip().decode() == baseline
+    assert _admit(checkout, candidate, FILES) == FILES
 
 
 @pytest.mark.parametrize("variant", ATTRIBUTES)

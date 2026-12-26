@@ -3,7 +3,7 @@
 from models.play_scenario_limits import DEFINITION_BYTES, MAX_REPEATS
 
 from pathlib import Path
-from typing import TextIO
+from typing import BinaryIO
 from uuid import uuid4
 
 import click
@@ -16,6 +16,7 @@ from cli.commands.play_scenario_ui import register_ui_commands
 from cli.utils.config import get_config
 from cli.utils.connection import handle_unity_errors, run_command
 from cli.utils.output import format_output
+from core.authored_json import authored_json_bytes
 from models.play_scenarios import PlayScenario, PlayScenarioCommand, PlayScenarioSuite
 from cli.utils.play_scenario_reports import write_suite_artifacts, write_player_artifacts
 from cli.utils.play_scenario_artifact_io import preflight_report_output
@@ -240,15 +241,15 @@ def check_saved_soak_budget(
 
 
 @play_scenario.command("save")
-@click.argument("definition", type=click.File("r", encoding="utf-8"))
+@click.argument("definition", type=click.File("rb"))
 @handle_unity_errors
-def save(definition: TextIO):
+def save(definition: BinaryIO):
     """Save a whole scenario from a UTF-8 JSON file (or - for stdin)."""
     raw = definition.read(DEFINITION_BYTES + 1)
-    if len(raw.encode("utf-8")) > DEFINITION_BYTES:
+    if len(raw) > DEFINITION_BYTES:
         raise click.BadParameter("Scenario definition exceeds 1 MiB", param_hint="definition")
     try:
-        scenario = PlayScenario.model_validate_json(raw)
+        scenario = PlayScenario.model_validate_json(authored_json_bytes(raw))
     except ValidationError as exc:
         raise click.BadParameter(str(exc), param_hint="definition") from exc
     _dispatch(action="save", scenario=scenario)
@@ -340,15 +341,15 @@ def reports(name: str | None, page_size: int | None, offset: int | None):
 
 
 @play_scenario.command("suite-save")
-@click.argument("definition", type=click.File("r", encoding="utf-8"))
+@click.argument("definition", type=click.File("rb"))
 @handle_unity_errors
-def suite_save(definition: TextIO) -> None:
+def suite_save(definition: BinaryIO) -> None:
     """Save a bounded native suite definition from UTF-8 JSON or stdin."""
     raw = definition.read(65537)
-    if len(raw.encode("utf-8")) > 65536:
+    if len(raw) > 65536:
         raise click.BadParameter("Suite definition exceeds 64 KiB", param_hint="definition")
     try:
-        suite = PlayScenarioSuite.model_validate_json(raw)
+        suite = PlayScenarioSuite.model_validate_json(authored_json_bytes(raw))
     except ValidationError as exc:
         raise click.BadParameter(str(exc), param_hint="definition") from exc
     _dispatch(action="suite_save", suite=suite)

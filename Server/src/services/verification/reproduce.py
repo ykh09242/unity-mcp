@@ -11,6 +11,7 @@ from pydantic import Field, model_validator
 
 from cli.utils.play_scenario_analysis_io import read_bytes, safe_local_path, write_new
 from cli.utils.play_scenario_player import run_player
+from core.authored_json import authored_json_bytes
 from models.play_scenarios import JobId, ScenarioName
 from models.script_quality import QualityOptions
 from services.verification.checkout_diagnostics import CheckoutDivergence, CheckoutInputs
@@ -393,7 +394,7 @@ def reproduce_pair(
     raw = read_bytes(manifest_path, 64 * 1024)
     if sha256(raw).hexdigest() != expected_sha256:
         raise ValueError("reproduction_manifest_digest_mismatch")
-    pair = PlayerPair.model_validate(decode_object(raw))
+    pair = PlayerPair.model_validate(decode_object(authored_json_bytes(raw)))
     if (pair.save_upgrade is not None) != save_upgrade:
         raise ValueError(
             "Use save-upgrade for a manifest declaring save_upgrade, or reproduce for an ordinary pair"

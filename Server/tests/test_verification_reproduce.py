@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from services.verification import reproduce
+from services.verification.pair_project import reviewed_project
 from services.verification.reproduction_verdict import evaluate_native, pair_verdict
 from .test_play_scenario_player import bundle
 from .test_play_scenario_player_assurance import verified_bundle
@@ -117,10 +118,14 @@ def review(tmp_path, registered, monkeypatch):
     return project, verifier, root, pair
 
 
-def run(review, tmp_path):
+def run(review, tmp_path, encoding="utf-8"):
     project, _, root, pair = review
     manifest = root / "pair.json"
     pin = write(manifest, pair)
+    if encoding == "utf-8-sig":
+        raw = manifest.read_text(encoding="utf-8").encode(encoding)
+        manifest.write_bytes(raw)
+        pin = sha256(raw).hexdigest()
     result = invoke(
         "reproduce",
         project,
@@ -138,7 +143,22 @@ def run(review, tmp_path):
     return result.exit_code, report
 
 
-def test_clean_crlf_clone_reports_exact_metadata_path_before_launch(review, tmp_path, monkeypatch):
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_reviewed_project_accepts_a_pinned_user_manifest(review, tmp_path, encoding):
+    project, _, directory, pair = review
+    raw = json.dumps(pair).encode(encoding)
+    manifest = directory / "pair.json"
+    manifest.write_bytes(raw)
+    output = tmp_path / "materialized"
+    assert reviewed_project(manifest, sha256(raw).hexdigest(), project, output) == project
+    with pytest.raises(ValueError, match="reproduction_manifest_digest_mismatch"):
+        reviewed_project(manifest, "0" * 64, project, output)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_clean_crlf_clone_reports_exact_metadata_path_before_launch(
+    review, tmp_path, monkeypatch, encoding
+):
     project, verifier, root, pair = review
     clone = tmp_path / "crlf-project"
     git(
@@ -156,7 +176,7 @@ def test_clean_crlf_clone_reports_exact_metadata_path_before_launch(review, tmp_
     assert (clone / "Assets/WindCurve.asset.meta").read_bytes().endswith(b"\r\n")
     assert git(clone, "status", "--porcelain") == b""
     monkeypatch.setattr(reproduce, "run_player", lambda options: pytest.fail("unadmitted launch"))
-    code, report = run((clone, verifier, root, pair), tmp_path)
+    code, report = run((clone, verifier, root, pair), tmp_path, encoding)
     assert code == 2 and not report["runs"]
     assert "Assets/WindCurve.asset.meta" in report["reason"]
     assert "core.autocrlf=false" in report["reason"]

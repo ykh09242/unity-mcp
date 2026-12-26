@@ -7,6 +7,7 @@ import stat
 
 from cli.utils.play_scenario_analysis_io import open_artifact, safe_local_path, write_new
 from cli.utils.play_scenario_player import MANIFEST_LIMIT, PlayerBundle
+from core.authored_json import authored_json_bytes
 from services.verification import reproduce
 from services.verification.git_draft import _Git
 from services.verification.input_chunks import SourceSample, decode_object
@@ -138,7 +139,7 @@ def _contents(directory, expected):
 def pack_pair(project, directory, expectations):
     project, directory, expectations = map(safe_local_path, (project, directory, expectations))
     sample = SourceSample()
-    spec = decode_object(sample.read(expectations, 64 * 1024))
+    spec = decode_object(authored_json_bytes(sample.read(expectations, 64 * 1024)))
     project_bundle = safe_local_path(directory / "project.bundle")
     bundle_stamp = sample.stamp(project_bundle)
     _contents(directory, (*SIDES, "project.bundle") if project_bundle.exists() else SIDES)

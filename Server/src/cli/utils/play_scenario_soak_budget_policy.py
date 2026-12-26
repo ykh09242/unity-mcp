@@ -15,6 +15,7 @@ from cli.utils.play_scenario_soak import (
     _unique_object,
     read_soak_bytes,
 )
+from core.authored_json import authored_json_bytes
 
 POLICY_LIMIT: Final = 8192
 MAX_LIMIT: Final = 2**63 - 1
@@ -105,7 +106,7 @@ def parse_budget_policy(encoded: bytes) -> SavedBudgetPolicy:
         raise SoakContractError("Budget policy exceeds its byte limit")
     _require_shallow(encoded)
     parsed = json.loads(
-        encoded.decode("utf-8"),
+        authored_json_bytes(encoded).decode("utf-8"),
         object_pairs_hook=_unique_object,
         parse_float=_decimal,
         parse_constant=_reject_constant,

@@ -62,12 +62,13 @@ def test_profile_version_requires_exact_supported_integer(version):
         RegressionProfile.model_validate(value)
 
 
-def test_unavailable_launch_keeps_machine_and_human_reports(tmp_path, monkeypatch):
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_unavailable_launch_keeps_machine_and_human_reports(tmp_path, monkeypatch, encoding):
     # Given
     from cli.utils import play_scenario_regression as regression
 
     source = tmp_path / "profile.json"
-    source.write_text(json.dumps(profile_value()), encoding="utf-8")
+    source.write_text(json.dumps(profile_value()), encoding=encoding)
     (tmp_path / "build").mkdir()
 
     def unavailable(_options):

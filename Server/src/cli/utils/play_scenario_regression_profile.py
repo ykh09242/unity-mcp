@@ -11,6 +11,7 @@ from cli.utils.play_scenario_analysis_io import read_bytes, safe_local_path
 from cli.utils.play_scenario_soak import SoakRequest
 from cli.utils.play_scenario_soak import parse_soak_json
 from cli.utils.play_scenario_visual_reports import CheckpointSelection
+from core.authored_json import authored_json_bytes
 
 
 class ProfileValue(BaseModel):
@@ -109,7 +110,9 @@ def profile_path(profile: Path, spelling: str) -> Path:
 
 def load_profile(source: Path) -> RegressionProfile:
     """Freeze path meaning so the retained profile can be read from its output directory."""
-    profile = RegressionProfile.model_validate(parse_soak_json(read_bytes(source, 65536)))
+    profile = RegressionProfile.model_validate(
+        parse_soak_json(authored_json_bytes(read_bytes(source, 65536)))
+    )
     execution = profile.execution.model_copy(
         update={"build_directory": str(profile_path(source, profile.execution.build_directory))}
     )

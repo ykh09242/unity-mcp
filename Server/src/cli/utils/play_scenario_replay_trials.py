@@ -19,6 +19,7 @@ from cli.utils.play_scenario_replay import (
     state_oracle,
 )
 from cli.utils.play_scenario_soak_environment import ENVIRONMENT_FIELDS
+from core.authored_json import authored_json_bytes
 from models.play_scenarios import PlayScenario
 
 
@@ -230,7 +231,7 @@ def run_replay_trials(
     max_trials=128,
 ):
     """Execute admitted original/reduced trials and compare the first observed original signature."""
-    plan = TrialPlan.model_validate_json(read_bytes(plan_path, 32768))
+    plan = TrialPlan.model_validate_json(authored_json_bytes(read_bytes(plan_path, 32768)))
     if not 1 <= max_trials <= 128 or len(candidate_pairs) > 128:
         raise ValueError("Replay trials admit at most 128 paired trials and prepared variants")
     if (1 + len(plan.variants)) * plan.attempts * (2 if reduced_pair else 1) > max_trials:

@@ -86,6 +86,7 @@ def native_stamp(project, package, source, row):
     "fault",
     [
         None,
+        "bom",
         "invalid-InvalidCurve",
         "invalid-Zero",
         "invalid-Huge",
@@ -177,10 +178,12 @@ def test_capture_and_pack_real_files_in_fresh_directories(review, tmp_path, monk
         expected,
         spec,
     )
+    if fault == "bom":
+        expected.write_bytes(expected.read_text(encoding="utf-8").encode("utf-8-sig"))
     result = invoke("pack-pair", project, "--artifacts", destination, "--expectations", expected)
     if fault and fault.startswith("invalid-"):
         assert "serialized_reference_mismatch" in result.output
-    if fault:
+    if fault and fault != "bom":
         assert result.exit_code != 0 and not (destination / "pair.json").exists()
     else:
         assert result.exit_code == 0, result.output

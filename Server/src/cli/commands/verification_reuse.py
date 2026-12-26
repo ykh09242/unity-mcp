@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import click
+from core.authored_json import authored_json_bytes
 
 
 def register_reuse_commands(group):
@@ -40,7 +41,11 @@ def register_reuse_commands(group):
         from services.verification.input_chunks import decode_object
 
         def capture():
-            expected = decode_object(read_bytes(environment, 8192)) if environment else None
+            expected = (
+                decode_object(authored_json_bytes(read_bytes(environment, 8192)))
+                if environment
+                else None
+            )
             files = {"source": source, "dependencies": dependency, "settings": setting}
             return capture_scope(
                 project, revision, files, runtime_inputs, unresolved, output, expected

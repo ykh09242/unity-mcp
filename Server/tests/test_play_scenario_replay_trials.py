@@ -14,9 +14,11 @@ from .test_play_scenario_player_assurance import verified_bundle
 from .test_play_scenario_replay import definition, observe, replay_controls
 
 
-@pytest.mark.parametrize("missing", [True, False])
+@pytest.mark.parametrize(
+    "missing,encoding", [(True, "utf-8"), (False, "utf-8"), (False, "utf-8-sig")]
+)
 def test_one_factor_trials_use_the_same_checkpoint_before_and_after_reduction(
-    tmp_path, replay_controls, missing
+    tmp_path, replay_controls, missing, encoding
 ):
     pair, simulate, launches = replay_controls
     full = definition()
@@ -40,7 +42,8 @@ def test_one_factor_trials_use_the_same_checkpoint_before_and_after_reduction(
                     {"axis": "input", "step_index": 2, "field": "key", "value": "b"},
                 ],
             }
-        )
+        ),
+        encoding=encoding,
     )
     args = [
         "trial-replay",
