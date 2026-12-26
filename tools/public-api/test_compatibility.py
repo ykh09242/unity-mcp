@@ -107,7 +107,13 @@ def verify(checker: Path, scratch: Path) -> None:
         )
         if diagnostic is not None and diagnostic not in output:
             raise AssertionError(f"{name}: missing {diagnostic} in {output}")
-        compile_source(candidate.with_name("Rebuilt.dll"), client, candidate, ok=source_ok)
+        rebuild = compile_source(
+            candidate.with_name("Rebuilt.dll"), client, candidate, ok=source_ok
+        )
+        if not source_ok and diagnostic not in rebuild:
+            raise AssertionError(
+                f"{name}: missing compiler diagnostic for {diagnostic} in {rebuild}"
+            )
         existing = candidate.with_name("Client.dll")
         shutil.copyfile(old_client, existing)
         run("dotnet", "exec", "--runtimeconfig", runtime_config, existing, exit_code=binary_exit)

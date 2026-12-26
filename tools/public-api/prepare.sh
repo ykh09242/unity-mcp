@@ -9,7 +9,14 @@ destination=$(cd "$destination" && (pwd -W 2>/dev/null || pwd))
 revision=$(tr -d '\r\n' < "$repo/tools/public-api/baseline.txt")
 [[ "$revision" =~ ^[a-f0-9]{40}$ ]] || { echo "Expected a full public API baseline commit" >&2; exit 1; }
 if ! git -C "$repo" cat-file -e "$revision^{commit}" 2>/dev/null; then
-  git -C "$repo" fetch --no-tags --depth=1 origin "$revision"
+  depth=()
+  shallow=$(git -C "$repo" rev-parse --is-shallow-repository)
+  case "$shallow" in
+    true) depth=(--depth=1) ;;
+    false) ;;
+    *) echo "Unknown repository history depth" >&2; exit 1 ;;
+  esac
+  git -C "$repo" fetch --no-tags --no-write-fetch-head --no-recurse-submodules "${depth[@]}" origin "$revision"
 fi
 test "$(git -C "$repo" rev-parse "$revision^{commit}")" = "$revision"
 git -C "$repo" archive "$revision" MCPForUnity/Editor MCPForUnity/Runtime | tar -xf - -C "$destination"

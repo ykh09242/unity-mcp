@@ -57,8 +57,9 @@ python tools/prepare_source_pin_history.py --revision <checked-commit>
 This helper first validates the committed package, manifest and generated source-input
 agreement using the same metadata rules as the checker. An available local commit
 needs no network. A missing pin is fetched by its validated full SHA only from the fixed
-public fork `https://github.com/ykh09242/unity-mcp.git`, with a 60-second timeout and
-depth one. The helper does not follow metadata-supplied URLs or configured remotes,
+public fork `https://github.com/ykh09242/unity-mcp.git`, with a 60-second timeout.
+Only an already shallow checkout uses depth one. A complete clone fetches the
+commit with its missing history to preserve ancestry. The helper does not follow metadata-supplied URLs or configured remotes,
 prompt for credentials, fetch tags/submodules, update branch refs or overwrite
 `FETCH_HEAD`. It verifies the fetched object is exactly the requested commit.
 
@@ -104,7 +105,7 @@ selected by `mcpSkillRevision`; an available but stale pin fails the check.
 
 Before verification, `python tools/prepare_source_pin_history.py --revision HEAD --component skill`
 reads the independent skill pin from committed package metadata and prepares a missing
-commit with the same fixed-fork, exact-SHA, depth-one fetch and timeout described above.
+commit with the same fixed-fork, exact-SHA, checkout-aware fetch and timeout described above.
 This works in shallow checkouts without replacing refs, changing checkout files or
 overwriting `FETCH_HEAD`. Invalid pins and unavailable commits fail preparation; the
 offline content check still runs to report missing history. Existing server metadata,

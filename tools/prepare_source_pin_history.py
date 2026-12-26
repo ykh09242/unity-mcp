@@ -33,6 +33,8 @@ class PreparedSkillHistory:
 def fetch_pin(repo: Path, pin: str) -> None:
     """Fetch only the selected object from the fixed public fork without updating refs."""
     require(digest(pin, 40), "Expected a full immutable source pin")
+    shallow = git(repo, "rev-parse", "--is-shallow-repository").strip()
+    require(shallow in (b"true", b"false"), "Unknown repository history depth")
     result = subprocess.run(
         [
             "git",
@@ -47,7 +49,7 @@ def fetch_pin(repo: Path, pin: str) -> None:
             "-C",
             str(repo),
             "fetch",
-            "--depth=1",
+            *(["--depth=1"] if shallow == b"true" else []),
             "--no-tags",
             "--no-write-fetch-head",
             "--no-recurse-submodules",

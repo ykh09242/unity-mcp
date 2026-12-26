@@ -1,7 +1,9 @@
 """History preparation fetches only validated missing pins; the checker stays offline."""
 
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 
 import pytest
@@ -37,23 +39,9 @@ def test_missing_pin_restores_offline_comparison_without_changing_refs(
     repo, source, pin, checked = missing_history(history, tmp_path)
     refs = git(repo, "for-each-ref")
     fetch_head = (repo / ".git/FETCH_HEAD").read_bytes()
-    fetched = []
-
-    def local_fetch(target, selected):
-        fetched.append(selected)
-        git(
-            target,
-            "fetch",
-            "--depth=1",
-            "--no-tags",
-            "--no-write-fetch-head",
-            source.as_uri(),
-            selected,
-        )
-
-    monkeypatch.setattr(preparation, "fetch_pin", local_fetch)
+    monkeypatch.setattr(preparation, "FORK_GIT_URL", source.as_uri())
     assert preparation.prepare(repo, checked) == preparation.PreparedHistory(checked, pin, True)
-    assert fetched == [pin]
+    assert git(repo, "rev-parse", "--is-shallow-repository") == "true"
     report = drift.inspect(repo, checked, checked)
     assert report["state"] == "current" and drift.exit_status(report) == 0
     assert git(repo, "for-each-ref") == refs
@@ -113,7 +101,11 @@ def test_network_failure_stays_unavailable_with_sanitized_diagnostics(
     assert drift.inspect(repo, checked)["state"] == "unavailable"
 
 
-def test_fetch_uses_fixed_fork_exact_sha_no_credentials_and_bounded_timeout(tmp_path, monkeypatch):
+@pytest.mark.parametrize("shallow", [True, False])
+def test_fetch_uses_fixed_fork_exact_sha_no_credentials_and_bounded_timeout(
+    tmp_path, monkeypatch, shallow
+):
+    monkeypatch.setattr(preparation, "git", lambda *_: b"true" if shallow else b"false")
     calls = []
 
     def run(command, **kwargs):
@@ -125,7 +117,8 @@ def test_fetch_uses_fixed_fork_exact_sha_no_credentials_and_bounded_timeout(tmp_
     preparation.fetch_pin(tmp_path, pin)
     command, kwargs = calls[0]
     assert command[-2:] == ["https://github.com/ykh09242/unity-mcp.git", pin]
-    for flag in ("--depth=1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules"):
+    assert ("--depth=1" in command) is shallow
+    for flag in ("--no-tags", "--no-write-fetch-head", "--no-recurse-submodules"):
         assert flag in command
     assert "credential.helper=" in command and "http.extraHeader=" in command
     assert kwargs["timeout"] == 60 and kwargs["capture_output"]
@@ -133,7 +126,52 @@ def test_fetch_uses_fixed_fork_exact_sha_no_credentials_and_bounded_timeout(tmp_
     assert kwargs["env"]["GCM_INTERACTIVE"] == "Never"
 
 
+def test_missing_pin_preserves_complete_clone_and_fetches_parent(history, tmp_path, monkeypatch):
+    source, parent, commit_id = history
+    repo = tmp_path / "target"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    git(repo, "fetch", "--no-tags", source.as_uri(), parent)
+    previous = (repo / ".git/FETCH_HEAD").read_bytes()
+    refs = git(repo, "for-each-ref")
+    monkeypatch.setattr(preparation, "FORK_GIT_URL", source.as_uri())
+    assert preparation.ensure_pin(repo, commit_id)
+    assert git(repo, "rev-parse", "--is-shallow-repository") == "false"
+    assert git(repo, "rev-parse", commit_id + "^") == parent
+    assert git(repo, "for-each-ref") == refs
+    assert (repo / ".git/FETCH_HEAD").read_bytes() == previous
+
+
+@pytest.mark.parametrize("shallow", [False, True])
+def test_public_api_baseline_fetch_keeps_history_depth(history, tmp_path, shallow):
+    bash = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else shutil.which("bash")
+    if not bash or not Path(bash).is_file():
+        pytest.skip("Bash required for public API preparation")
+    source, parent, commit_id = history
+    repo = tmp_path / "api"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    git(repo, "remote", "add", "origin", source.as_uri())
+    git(repo, "fetch", *(["--depth=1"] if shallow else []), "--no-tags", "origin", parent)
+    previous = (repo / ".git/FETCH_HEAD").read_bytes()
+    refs = git(repo, "for-each-ref")
+    script = (Path(__file__).parents[1] / "public-api/prepare.sh").read_text(encoding="utf-8")
+    fragment = script[script.index("if ! git") : script.index('git -C "$repo" archive')]
+    subprocess.run(
+        [bash, "-euc", "repo=.; revision=$1\n" + fragment, "prepare", commit_id],
+        cwd=repo,
+        check=True,
+        timeout=30,
+    )
+    assert git(repo, "rev-parse", "--is-shallow-repository") == str(shallow).lower()
+    if not shallow:
+        assert git(repo, "rev-parse", commit_id + "^") == parent
+    assert git(repo, "for-each-ref") == refs
+    assert (repo / ".git/FETCH_HEAD").read_bytes() == previous
+
+
 def test_failed_git_fetch_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setattr(preparation, "git", lambda *_: b"false")
     monkeypatch.setattr(
         preparation.subprocess,
         "run",
