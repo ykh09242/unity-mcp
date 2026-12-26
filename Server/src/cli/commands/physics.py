@@ -8,6 +8,7 @@ from cli.utils.parsers import admit_json_inputs, load_finite_json
 from cli.utils.connection import handle_unity_errors, run_command, get_config
 from cli.utils.key_values import reject_repeated_key
 from cli.utils.output import format_output
+from services.physics_graphics_inputs import alias_write_error
 
 
 def _coerce_cli_value(value: str):
@@ -20,7 +21,7 @@ def _coerce_cli_value(value: str):
         return value
 
 
-def _parse_properties(properties):
+def _parse_properties(properties, action):
     """Parse every key=value argument before sending a configuration request."""
     parsed = {}
     for item in properties:
@@ -29,6 +30,8 @@ def _parse_properties(properties):
             raise click.BadParameter(f"Expected key=value, got {item!r}.", param_hint="properties")
         reject_repeated_key(key, parsed, "properties")
         parsed[key] = _coerce_cli_value(value)
+    if reason := alias_write_error(action, parsed):
+        raise click.BadParameter(reason, param_hint="properties")
     return parsed
 
 
@@ -285,7 +288,7 @@ def simulate(steps, step_size, dimension):
 def configure_material(path, dimension, properties):
     """Configure a physics material asset (key=value ...)."""
     config = get_config()
-    props = _parse_properties(properties)
+    props = _parse_properties(properties, "configure_physics_material")
     result = run_command(
         "manage_physics",
         {
@@ -362,7 +365,7 @@ def add_joint(target, joint_type, connected_body, dimension):
 def configure_joint(target, joint_type, component_index, properties):
     """Configure a joint on a GameObject (key=value ...)."""
     config = get_config()
-    props = _parse_properties(properties)
+    props = _parse_properties(properties, "configure_joint")
     params = {"action": "configure_joint", "target": target, "properties": props}
     if joint_type is not None:
         if not joint_type.strip():
@@ -622,7 +625,7 @@ def get_rigidbody(target, dimension, search_method):
 def configure_rigidbody(target, dimension, properties):
     """Configure Rigidbody properties (key=value ...)."""
     config = get_config()
-    props = _parse_properties(properties)
+    props = _parse_properties(properties, "configure_rigidbody")
     params = {"action": "configure_rigidbody", "target": target, "properties": props}
     if dimension:
         params["dimension"] = dimension

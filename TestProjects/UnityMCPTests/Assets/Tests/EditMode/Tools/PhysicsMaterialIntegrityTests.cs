@@ -329,6 +329,39 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsTrue(JToken.DeepEquals(before, Snapshot(material)));
         }
 
+        [TestCase("3d", "dynamic_friction", "dynamicFriction")]
+        [TestCase("3d", "frictionCombine", "friction_combine")]
+        [TestCase("2d", "friction", "FRICTION")]
+        public void DuplicateMaterialFieldsPreserveValuesAndBytes(string dimension, string key, string alias)
+        {
+            var material = CreateMaterial(dimension);
+            var before = Snapshot(material);
+            int dirty = EditorUtility.GetDirtyCount(material);
+            string path = AssetDatabase.GetAssetPath(material);
+            var bytes = File.ReadAllBytes(path);
+            foreach (var (first, second) in new[] { (key, alias), (alias, key) })
+            {
+                var result = Call(
+                    Configure(
+                        material,
+                        dimension,
+                        new JObject
+                        {
+                            ["bounciness"] = 0.5f,
+                            [first] = 0,
+                            [second] = 1,
+                        }
+                    )
+                );
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                StringAssert.Contains(first, result.Value<string>("error"));
+                StringAssert.Contains(second, result.Value<string>("error"));
+                Assert.IsTrue(JToken.DeepEquals(before, Snapshot(material)));
+                Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(material));
+                CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
+            }
+        }
+
         [Test]
         public void ValidAliasesPreserveSuccessfulOrderAndScalarForms()
         {
@@ -339,11 +372,9 @@ namespace MCPForUnityTests.Editor.Tools
                     "3D",
                     new JObject
                     {
-                        ["dynamic_friction"] = "0",
-                        ["dynamicFriction"] = 0.3,
-                        ["staticFriction"] = 0,
+                        ["dynamic_friction"] = 0.3,
+                        ["staticFriction"] = "0",
                         ["bounciness"] = 0.25,
-                        ["friction_combine"] = "minimum",
                         ["frictionCombine"] = "multiply",
                     }
                 )
@@ -354,7 +385,7 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(0.25f, material.bounciness);
             Assert.AreEqual(Combine3D.Multiply, material.frictionCombine);
             CollectionAssert.AreEqual(
-                new[] { "dynamicFriction", "dynamicFriction", "staticFriction", "bounciness", "frictionCombine", "frictionCombine" },
+                new[] { "dynamicFriction", "staticFriction", "bounciness", "frictionCombine" },
                 result["data"]["changed"].ToObject<string[]>()
             );
         }

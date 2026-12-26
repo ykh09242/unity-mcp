@@ -22,6 +22,33 @@ namespace MCPForUnityTests.Editor.Tools
             return JObject.FromObject(ManagePhysics.HandleCommand(data));
         }
 
+        [TestCase("3d")]
+        [TestCase("2d")]
+        public void DuplicatePhysicsSettingRejectsInEitherOrder(string dimension)
+        {
+            var before = Send("get_settings", dimension, new JObject())["data"];
+            bool original = dimension == "2d" ? Physics2D.queriesHitTriggers : UnityEngine.Physics.queriesHitTriggers;
+            try
+            {
+                foreach (var (first, second) in new[] { ("queriesHitTriggers", "QUERIESHITTRIGGERS"), ("QUERIESHITTRIGGERS", "queriesHitTriggers") })
+                {
+                    var settings = new JObject { [first] = original, [second] = !original };
+                    var result = Send("set_settings", dimension, new JObject { ["settings"] = settings });
+                    Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                    StringAssert.Contains(first, result.Value<string>("error"));
+                    StringAssert.Contains(second, result.Value<string>("error"));
+                    Assert.IsTrue(JToken.DeepEquals(before, Send("get_settings", dimension, new JObject())["data"]));
+                }
+            }
+            finally
+            {
+                if (dimension == "2d" && Physics2D.queriesHitTriggers != original)
+                    Physics2D.queriesHitTriggers = original;
+                if (dimension == "3d" && UnityEngine.Physics.queriesHitTriggers != original)
+                    UnityEngine.Physics.queriesHitTriggers = original;
+            }
+        }
+
         [TestCase("queriesHitTriggers", "'bad'", true)]
         [TestCase("gravity", "[1,2]", false)]
         [TestCase("gravity", "[1,null,3]", false)]

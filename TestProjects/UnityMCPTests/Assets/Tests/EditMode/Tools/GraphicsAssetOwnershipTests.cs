@@ -98,6 +98,36 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void SkyboxAliasesAreCheckedAgainstTheActiveShader()
+        {
+            var material = Track(new Material(RequireShader()));
+            string path = PathFor(false, "Duplicate.mat");
+            AssetDatabase.CreateAsset(material, path);
+            AssetDatabase.SaveAssetIfDirty(material);
+            RenderSettings.skybox = material;
+            string before = EditorJsonUtility.ToJson(material);
+            byte[] bytes = File.ReadAllBytes(Full(path));
+            Assert.IsFalse(material.HasProperty("Glossiness"), "This fixture needs the underscore fallback.");
+            foreach (var (first, second) in new[] { ("_Glossiness", "Glossiness"), ("Glossiness", "_Glossiness") })
+            {
+                var result = Send(
+                    "skybox_set_properties",
+                    new JObject
+                    {
+                        ["properties"] = new JObject { [first] = 0.25f, [second] = 0.75f },
+                    }
+                );
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                StringAssert.Contains("Conflicting keys", result.Value<string>("error"));
+                Assert.AreEqual(before, EditorJsonUtility.ToJson(material));
+                CollectionAssert.AreEqual(bytes, File.ReadAllBytes(Full(path)));
+            }
+            var valid = Send("skybox_set_properties", new JObject { ["properties"] = new JObject { ["Glossiness"] = 0.75f } });
+            Assert.IsTrue(valid.Value<bool>("success"), valid.ToString());
+            Assert.AreEqual(0.75f, material.GetFloat("_Glossiness"));
+        }
+
+        [Test]
         public void NullSkyboxScalarDoesNotSaveOtherChanges()
         {
             var material = Track(new Material(RequireShader()));
@@ -220,6 +250,26 @@ namespace MCPForUnityTests.Editor.Tools
             CollectionAssert.AreEqual(metadata, File.ReadAllBytes(Full(path) + ".meta"));
             Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(material));
             CollectionAssert.AreEqual(bytes, File.ReadAllBytes(Full(path)));
+        }
+
+        [Test]
+        public void PipelineRejectsPublicAndSerializedAliasesBeforeWriting()
+        {
+            var renderer = Track(ScriptableObject.CreateInstance(RequireType("UniversalRendererData")));
+            AssetDatabase.CreateAsset(renderer, PathFor(false, "Renderer.asset"));
+            var pipeline = NewPipeline(renderer, false);
+            string path = AssetDatabase.GetAssetPath(pipeline);
+            byte[] bytes = File.ReadAllBytes(Full(path));
+            string before = EditorJsonUtility.ToJson(pipeline);
+            foreach (var (first, second) in new[] { ("renderScale", "m_RenderScale"), ("m_RenderScale", "renderScale") })
+            {
+                var changes = new JObject { [first] = 0.5f, [second] = 0.8f };
+                var result = Send("pipeline_set_settings", new JObject { ["settings"] = changes });
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                StringAssert.Contains("Conflicting keys", result.Value<string>("error"));
+                Assert.AreEqual(before, EditorJsonUtility.ToJson(pipeline));
+                CollectionAssert.AreEqual(bytes, File.ReadAllBytes(Full(path)));
+            }
         }
 
         [TestCase("renderScale")]

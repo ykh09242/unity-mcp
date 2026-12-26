@@ -209,6 +209,8 @@ namespace MCPForUnity.Editor.Tools.Graphics
                         return new ErrorResponse($"Effect '{name}' requires either flat parameter fields or a 'parameters' object.");
                     fields = nested.Properties();
                 }
+                if (ToolParams.RejectDuplicateWrites(fields, key => ResolveVolumeField(type, key)?.Name) is ErrorResponse duplicate)
+                    return duplicate;
                 var component = add.Invoke(staging, new object[] { type, true });
                 if (component == null)
                     return new ErrorResponse($"Failed to create effect '{name}'.");
@@ -351,6 +353,8 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (parameters == null)
                 return new ErrorResponse("'parameters' dict is required.");
 
+            if (ToolParams.RejectDuplicateWrites(parameters.Properties(), key => ResolveVolumeField(effectType, key)?.Name) is ErrorResponse duplicate)
+                return duplicate;
             var setParams = new List<string>();
             var failedParams = new List<string>();
             foreach (var prop in parameters.Properties())
@@ -784,6 +788,12 @@ namespace MCPForUnity.Editor.Tools.Graphics
             public int GetHashCode(object obj) => RuntimeHelpers.GetHashCode(obj);
         }
 
+        private static FieldInfo ResolveVolumeField(Type type, string key)
+        {
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
+            return string.IsNullOrEmpty(key) ? null : type.GetField(key, flags) ?? type.GetField(StringCaseUtility.ToCamelCase(key), flags);
+        }
+
         // --- Helper: Set a VolumeParameter field value via reflection ---
         // VolumeParameter<T> has: overrideState (bool), value (T)
         internal static bool SetVolumeParameter(object component, string fieldName, JToken value)
@@ -794,13 +804,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (component is UnityEngine.Object && GraphicsMutationGuard.Validate(component) != null)
                 return false;
 
-            var field = component.GetType().GetField(fieldName, BindingFlags.Public | BindingFlags.Instance);
-            if (field == null)
-            {
-                // Try camelCase conversion from snake_case
-                string camelCase = StringCaseUtility.ToCamelCase(fieldName);
-                field = component.GetType().GetField(camelCase, BindingFlags.Public | BindingFlags.Instance);
-            }
+            var field = ResolveVolumeField(component.GetType(), fieldName);
             if (field == null)
                 return false;
 

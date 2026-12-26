@@ -109,6 +109,24 @@ def test_refuses_unapplied_physics_inputs(mock_unity, action, params, key, tool)
         assert key in refused_member_input(name, {"action": action, **params})
 
 
+@pytest.mark.parametrize(
+    ("action", "field", "first", "second"),
+    [
+        ("configure_rigidbody", "properties", "mass", "MASS"),
+        ("configure_rigidbody", "properties", "drag", "linear_damping"),
+        ("configure_physics_material", "properties", "dynamic_friction", "dynamicFriction"),
+        ("set_settings", "settings", "gravity", "Gravity"),
+    ],
+)
+def test_duplicate_physics_writes_fail_before_transport(mock_unity, action, field, first, second):
+    for left, right in [(first, second), (second, first)]:
+        result = asyncio.run(
+            manage_physics(SimpleNamespace(), action=action, **{field: {left: 5, right: 7}})
+        )
+        assert not result["success"] and first in result["message"] and second in result["message"]
+        assert not mock_unity
+
+
 def test_create_material_forwards(mock_unity):
     result = asyncio.run(
         manage_physics(

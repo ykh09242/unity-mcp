@@ -163,6 +163,13 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (ownershipError != null)
                 return ownershipError;
 
+            string ResolveProperty(string name) =>
+                skyMat.HasProperty(name) ? name
+                : skyMat.HasProperty("_" + name) ? "_" + name
+                : null;
+            if (ToolParams.RejectDuplicateWrites(((JObject)propsRaw).Properties(), ResolveProperty) is ErrorResponse duplicate)
+                return duplicate;
+
             var set = new List<string>();
             var failed = new List<string>();
             var observedProperties = new List<string>();
@@ -172,17 +179,11 @@ namespace MCPForUnity.Editor.Tools.Graphics
             {
                 foreach (var kvp in (JObject)propsRaw)
                 {
-                    string propName = kvp.Key;
-                    if (!skyMat.HasProperty(propName))
+                    string propName = ResolveProperty(kvp.Key);
+                    if (propName == null)
                     {
-                        string altName = "_" + propName;
-                        if (skyMat.HasProperty(altName))
-                            propName = altName;
-                        else
-                        {
-                            failed.Add(kvp.Key);
-                            continue;
-                        }
+                        failed.Add(kvp.Key);
+                        continue;
                     }
 
                     if (GraphicsHelpers.ContainsNull(kvp.Value))

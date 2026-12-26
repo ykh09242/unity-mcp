@@ -160,6 +160,31 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(0, ownedScene.rootCount);
         }
 
+        [TestCase("lightmapResolution", "LIGHTMAP_RESOLUTION")]
+        [TestCase("maxBounces", "bounce_count")]
+        [TestCase("compressLightmaps", "lightmap_compression")]
+        public void DuplicateLightingSettingsRefuseBeforeWriting(string key, string alias)
+        {
+            var settings = OwnedLightingSettings();
+            string before = EditorJsonUtility.ToJson(settings);
+            int dirty = EditorUtility.GetDirtyCount(settings);
+            foreach (var (first, second) in new[] { (key, alias), (alias, key) })
+            {
+                var changes = new JObject
+                {
+                    ["directSampleCount"] = 6,
+                    [first] = 1,
+                    [second] = 2,
+                };
+                var result = Send("bake_set_settings", new JObject { ["settings"] = changes });
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                StringAssert.Contains(first, result.Value<string>("error"));
+                StringAssert.Contains(second, result.Value<string>("error"));
+                Assert.AreEqual(before, EditorJsonUtility.ToJson(settings));
+                Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(settings));
+            }
+        }
+
         [TestCase("bounceCount")]
         [TestCase("bounce_count")]
         [TestCase("maxBounces")]

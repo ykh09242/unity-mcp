@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using MCPForUnity.Editor.Services.Transport;
 using Newtonsoft.Json;
@@ -96,8 +97,51 @@ namespace MCPForUnity.Editor.Helpers
         /// </summary>
         public ErrorResponse RefuseIgnored(string action, params string[] keys)
         {
-            string[] ignored = keys.Where(key => GetToken(key) is JToken token && token.Type != JTokenType.Null).ToArray();
+            // A null alias cannot mask an ignored non-null value under the other spelling.
+            bool Supplied(string spelling) => _params[spelling] is JToken token && token.Type != JTokenType.Null;
+            string[] ignored = keys.Where(key => Supplied(key) || Supplied(ToSnakeCase(key)) || Supplied(ToCamelCase(key))).ToArray();
             return ignored.Length == 0 ? null : new ErrorResponse($"{action} does not apply {string.Join(", ", ignored)}.", new { ignored });
+        }
+
+        // Resolve names against the actual writer. Unsupported keys retain each action's existing policy.
+        internal static ErrorResponse RejectDuplicateWrites(IEnumerable<JProperty> fields, Func<string, string> resolve)
+        {
+            var seen = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var field in fields)
+            {
+                string destination = resolve(field.Name);
+                if (destination == null)
+                    continue;
+                if (seen.TryGetValue(destination, out string previous))
+                    return new ErrorResponse($"Conflicting keys '{previous}' and '{field.Name}' target the same property.");
+                seen.Add(destination, field.Name);
+            }
+            return null;
+        }
+
+        internal ErrorResponse RejectConflictingAliases(params string[] keys)
+        {
+            foreach (var key in keys)
+            {
+                string alias = ToCamelCase(key);
+                if (_params[key] != null && _params[alias] != null && !JToken.DeepEquals(_params[key], _params[alias]))
+                    return new ErrorResponse($"Conflicting aliases '{key}' and '{alias}'.");
+            }
+            return null;
+        }
+
+        internal ErrorResponse RejectConflictingValues(params string[] keys)
+        {
+            string first = null;
+            foreach (var key in keys)
+            {
+                if (!Has(key))
+                    continue;
+                if (first != null && !JToken.DeepEquals(GetRaw(first), GetRaw(key)))
+                    return new ErrorResponse($"Conflicting aliases '{first}' and '{key}'.");
+                first = key;
+            }
+            return null;
         }
 
         internal static void CheckKeys(JObject values, string context, params string[] allowed)

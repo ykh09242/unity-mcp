@@ -29,6 +29,43 @@ namespace MCPForUnityTests.Editor.Tools
 
         [TestCase(false)]
         [TestCase(true)]
+        public void RigidbodyAliasesFailBeforeSettersInEitherOrder(bool twoD)
+        {
+            var go = Body(twoD);
+            var body = twoD ? (Component)go.GetComponent<Rigidbody2D>() : go.GetComponent<Rigidbody>();
+            int dirty = EditorUtility.GetDirtyCount(body);
+            var before = Send(go, "get_rigidbody", new JObject())["data"];
+            foreach (
+                var (key, alias) in new[]
+                {
+                    ("mass", "MASS"),
+                    ("drag", "linearDamping"),
+                    ("angular_drag", "AngularDamping"),
+                    ("linearDamping", "linear_damping"),
+                }
+            )
+            {
+                foreach (var (first, second) in new[] { (key, alias), (alias, key) })
+                {
+                    var properties = new JObject { [first] = 5, [second] = 7 };
+                    var result = Send(go, "configure_rigidbody", new JObject { ["properties"] = properties });
+                    Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                    StringAssert.Contains(first, result.Value<string>("error"));
+                    StringAssert.Contains(second, result.Value<string>("error"));
+                    Assert.IsTrue(JToken.DeepEquals(before, Send(go, "get_rigidbody", new JObject())["data"]));
+                    Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(body));
+                }
+            }
+            var valid = Send(go, "configure_rigidbody", JObject.Parse("{properties:{MASS:5,drag:1,angular_damping:2}}"));
+            Assert.IsTrue(valid.Value<bool>("success"), valid.ToString());
+            var after = Send(go, "get_rigidbody", new JObject())["data"];
+            Assert.AreEqual(5f, after.Value<float>("mass"));
+            Assert.AreEqual(1f, after.Value<float>("linearDamping"));
+            Assert.AreEqual(2f, after.Value<float>("angularDamping"));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
         public void RigidbodyNullFailsBeforeAnySetter(bool twoD)
         {
             var go = Body(twoD);
@@ -255,6 +292,26 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsTrue(response.Value<bool>("success"), response.ToString());
             Assert.AreEqual(8, joint.motor.motorSpeed);
             Assert.AreEqual(30, joint.motor.maxMotorTorque);
+        }
+
+        [TestCase("hinge", "{motor:{force:2},properties:{motor:{Force:4}}}")]
+        [TestCase("hinge", "{spring:{damper:1},properties:{useSpring:false}}")]
+        [TestCase("spring", "{spring:{targetPosition:1},properties:{minDistance:2}}")]
+        [TestCase("configurable", "{drive:{xDrive:{positionSpring:1}},properties:{xDrive:{positionSpring:2}}}")]
+        public void OverlappingJointPatchRefusesBeforeMutation(string type, string json)
+        {
+            var go = Body();
+            Assert.IsTrue(Send(go, "add_joint", new JObject { ["joint_type"] = type }).Value<bool>("success"));
+            var joint = go.GetComponent<Joint>();
+            var before = EditorJsonUtility.ToJson(joint);
+            var fields = JObject.Parse(json);
+            foreach (var request in new[] { fields, new JObject(fields.Properties().Reverse()) })
+            {
+                var result = Send(go, "configure_joint", request);
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                StringAssert.Contains("conflicts", result.Value<string>("error"));
+                Assert.AreEqual(before, EditorJsonUtility.ToJson(joint));
+            }
         }
 
         [Test]

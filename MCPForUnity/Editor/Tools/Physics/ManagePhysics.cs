@@ -44,6 +44,26 @@ namespace MCPForUnity.Editor.Tools.Physics
             if (string.IsNullOrEmpty(action))
                 return new ErrorResponse("'action' parameter is required.");
 
+            var conflict = action switch
+            {
+                "set_collision_matrix" => p.RejectConflictingAliases("layer_a", "layer_b"),
+                "assign_physics_material" => p.RejectConflictingAliases("material_path"),
+                "add_joint" => p.RejectConflictingAliases("connected_body"),
+                "apply_force" => p.RejectConflictingAliases(
+                    "force_type",
+                    "force_mode",
+                    "explosion_force",
+                    "explosion_position",
+                    "explosion_radius",
+                    "upwards_modifier"
+                ),
+                "simulate_step" => p.RejectConflictingAliases("step_size"),
+                "shapecast" => p.RejectConflictingAliases("capsule_direction"),
+                _ => null,
+            };
+            if (conflict != null)
+                return conflict;
+
             try
             {
                 switch (action)

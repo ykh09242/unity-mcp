@@ -58,6 +58,8 @@ namespace MCPForUnity.Editor.Tools.Graphics
         {
             selection = null;
             var p = new ToolParams(parameters);
+            if (p.RejectConflictingAliases("renderer_index") is ErrorResponse conflict)
+                return conflict;
             var targetToken = p.GetRaw("target");
             if (targetToken != null && targetToken.Type != JTokenType.Null && targetToken.Type != JTokenType.String)
                 return new ErrorResponse("'target' must be a renderer asset path/name/instance ID or camera name/ID string.");

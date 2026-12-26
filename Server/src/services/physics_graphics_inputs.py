@@ -15,7 +15,60 @@ def _ignored(action: str, params: dict[str, Any], *fields: str) -> str | None:
     return None
 
 
+# Fixed names only. The Editor resolves shader fields and serialized paths against
+# the selected object, where two similar spellings may be different properties.
+_LIGHTING_KEYS = {
+    "baked_gi": "bakedgi",
+    "realtime_gi": "realtimegi",
+    "lightmap_resolution": "lightmapresolution",
+    "lightmap_max_size": "lightmapmaxsize",
+    "direct_sample_count": "directsamplecount",
+    "indirect_sample_count": "indirectsamplecount",
+    "environment_sample_count": "environmentsamplecount",
+    "bounce_count": "bouncecount",
+    "maxbounces": "bouncecount",
+    "max_bounces": "bouncecount",
+    "mixed_bake_mode": "mixedbakemode",
+    "compresslightmaps": "lightmapcompression",
+    "compress_lightmaps": "lightmapcompression",
+    "lightmap_compression": "lightmapcompression",
+    "ao_max_distance": "aomaxdistance",
+}
+_DAMPING_KEYS = {"drag": "lineardamping", "angulardrag": "angulardamping"}
+
+
+def alias_write_error(action: str, values: dict[str, Any]) -> str | None:
+    seen = {}
+    for name, value in values.items():
+        if not isinstance(name, str):
+            continue
+        key = name.lower()
+        if action == "bake_set_settings":
+            key = _LIGHTING_KEYS.get(key, key)
+            if value is None:
+                if key == "bouncecount":
+                    return f"'{name}' cannot be null."
+                continue
+        elif action in {"configure_rigidbody", "configure_physics_material"}:
+            key = key.replace("_", "")
+            if action == "configure_rigidbody":
+                key = _DAMPING_KEYS.get(key, key)
+        elif action != "set_settings":
+            # Direct joint keys are case-sensitive reflection member names.
+            return None
+        if key in seen:
+            return f"Conflicting keys '{seen[key]}' and '{name}' target the same property."
+        seen[key] = name
+    return None
+
+
 def operation_input_error(source: str, action: str, params: dict[str, Any]) -> str | None:
+    if source == "manage_physics" or (
+        source == "manage_graphics" and action == "bake_set_settings"
+    ):
+        values = params.get("settings" if action.endswith("set_settings") else "properties")
+        if isinstance(values, dict) and (reason := alias_write_error(action, values)):
+            return reason
     if source == "manage_graphics":
         if action == "volume_create":
             return _ignored(action, params, "position", "size")

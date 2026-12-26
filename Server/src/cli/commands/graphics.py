@@ -6,6 +6,7 @@ from cli.utils.connection import handle_unity_errors, run_command, get_config
 from cli.utils.key_values import reject_repeated_key
 from cli.utils.output import format_output
 from cli.utils.parsers import load_finite_json, NonFiniteJsonError, refuse_blank
+from services.physics_graphics_inputs import alias_write_error
 
 
 @click.group("graphics")
@@ -398,6 +399,8 @@ def bake_set_settings(setting):
     """Set lighting/bake settings."""
     config = get_config()
     settings = _key_values("--setting", setting, _coerce_cli_value)
+    if reason := alias_write_error("bake_set_settings", settings):
+        raise click.BadParameter(reason, param_hint="--setting")
     params = {"action": "bake_set_settings", "settings": settings}
     result = run_command("manage_graphics", params, config)
     click.echo(format_output(result, config.format))

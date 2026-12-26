@@ -21,10 +21,37 @@ namespace MCPForUnityTests.Editor.Tools
     {
         public UnityEngine.Object[] m_RendererFeatures = new UnityEngine.Object[17];
         public float retained = 3;
+
+        [Serializable]
+        public class FeatureSettings
+        {
+            public float retained = 1;
+            public float nestedOnly = 2;
+        }
+
+        public FeatureSettings settings = new FeatureSettings();
     }
 
     public class RenderingObservationIntegrityTests
     {
+        [Test]
+        public void RendererFeatureAliasesRespectRealTopLevelAndNestedMembers()
+        {
+            var fixture = ScriptableObject.CreateInstance<RendererObservationFixture>();
+            try
+            {
+                using var serialized = new SerializedObject(fixture);
+                foreach (var (first, second) in new[] { ("nestedOnly", "settings.nestedOnly"), ("settings.nestedOnly", "nestedOnly") })
+                    Assert.IsNotNull(RendererFeatureOps.CheckFeatureWrites(serialized, new JObject { [first] = 1, [second] = 2 }));
+                Assert.IsNull(RendererFeatureOps.CheckFeatureWrites(serialized, new JObject { ["retained"] = 1, ["settings.retained"] = 2 }));
+                Assert.IsFalse(serialized.hasModifiedProperties);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(fixture);
+            }
+        }
+
         [Test]
         public void RendererObservation_BoundsFeatureSlotsAndRetainsPartialFailure()
         {

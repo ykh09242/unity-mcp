@@ -30,6 +30,34 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (string.IsNullOrEmpty(action))
                 return new ErrorResponse("'action' parameter is required.");
 
+            var conflict = action switch
+            {
+                "volume_create" => p.RejectConflictingAliases("is_global", "profile_path"),
+                "volume_set_properties" => p.RejectConflictingAliases("is_global", "blend_distance"),
+                "bake_create_light_probe_group" => p.RejectConflictingAliases("grid_size"),
+                "bake_create_reflection_probe" => p.RejectConflictingAliases("box_projection"),
+                "feature_configure" => p.RejectConflictingValues("properties", "settings"),
+                "skybox_set_material" => p.RejectConflictingAliases("material_path") ?? p.RejectConflictingValues("material", "path", "material_path"),
+                "skybox_set_properties" => p.RejectConflictingValues("properties", "parameters"),
+                "skybox_set_ambient" => p.RejectConflictingAliases("ambient_mode", "sky_color", "equator_color", "ground_color")
+                    ?? p.RejectConflictingValues("ambient_mode", "mode")
+                    ?? p.RejectConflictingValues("color", "sky_color"),
+                "skybox_set_fog" => p.RejectConflictingAliases("fog_mode", "fog_enabled", "fog_color", "fog_density", "fog_start", "fog_end")
+                    ?? p.RejectConflictingValues("fog_mode", "mode")
+                    ?? p.RejectConflictingValues("fog_enabled", "enabled")
+                    ?? p.RejectConflictingValues("fog_color", "color")
+                    ?? p.RejectConflictingValues("fog_density", "density")
+                    ?? p.RejectConflictingValues("fog_start", "start")
+                    ?? p.RejectConflictingValues("fog_end", "end"),
+                "skybox_set_reflection" => p.RejectConflictingAliases("reflection_mode", "cubemap_path")
+                    ?? p.RejectConflictingValues("reflection_mode", "mode")
+                    ?? p.RejectConflictingValues("path", "cubemap_path"),
+                "skybox_set_sun" => p.RejectConflictingValues("target", "name"),
+                _ => null,
+            };
+            if (conflict != null)
+                return conflict;
+
             try
             {
                 switch (action)

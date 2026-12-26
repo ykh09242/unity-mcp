@@ -202,6 +202,16 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 if (initialProperties is JObject propertiesToken)
                 {
                     using var serialized = new SerializedObject(feature);
+                    if (p.Has("name") && propertiesToken["m_Name"] != null)
+                        return new ErrorResponse("'name' conflicts with 'properties.m_Name'.");
+                    if (material != null)
+                    {
+                        using var slot = FindMaterialSlot(serialized);
+                        if (slot != null && propertiesToken[slot.propertyPath] != null)
+                            return new ErrorResponse($"'material' conflicts with 'properties.{slot.propertyPath}'.");
+                    }
+                    if (CheckFeatureWrites(serialized, propertiesToken) is ErrorResponse duplicate)
+                        return duplicate;
                     var result = StageFeatureProperties(serialized, propertiesToken);
                     serialized.ApplyModifiedProperties();
                     changed.AddRange(result.changed);
@@ -490,6 +500,8 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 return ownershipError;
 
             using var serialized = new SerializedObject(feature);
+            if (CheckFeatureWrites(serialized, propertiesToken) is ErrorResponse duplicate)
+                return duplicate;
             var result = StageFeatureProperties(serialized, propertiesToken);
             foreach (string key in result.failed)
                 if (GraphicsHelpers.ContainsNull(propertiesToken[key]))
@@ -763,6 +775,19 @@ namespace MCPForUnity.Editor.Tools.Graphics
             return props;
         }
 
+        private static SerializedProperty FindFeatureProperty(SerializedObject serialized, string key) =>
+            serialized.FindProperty(key) ?? serialized.FindProperty($"settings.{key}");
+
+        internal static ErrorResponse CheckFeatureWrites(SerializedObject serialized, JObject properties)
+        {
+            string ResolvePath(string key)
+            {
+                using var property = FindFeatureProperty(serialized, key);
+                return property?.propertyPath;
+            }
+            return ToolParams.RejectDuplicateWrites(properties.Properties(), ResolvePath);
+        }
+
         private static (List<string> changed, List<string> failed) StageFeatureProperties(SerializedObject so, JObject propertiesToken)
         {
             var changed = new List<string>();
@@ -770,35 +795,25 @@ namespace MCPForUnity.Editor.Tools.Graphics
 
             foreach (var prop in propertiesToken.Properties())
             {
-                using var sProp = so.FindProperty(prop.Name);
-                if (sProp != null)
-                {
-                    if (GraphicsHelpers.SetSerializedValue(sProp, prop.Value))
-                        changed.Add(prop.Name);
-                    else
-                        failed.Add(prop.Name);
-                }
+                using var property = FindFeatureProperty(so, prop.Name);
+                if (property != null && GraphicsHelpers.SetSerializedValue(property, prop.Value))
+                    changed.Add(prop.Name);
                 else
-                {
-                    // Try nested: "settings.fieldName"
-                    string nested = $"settings.{prop.Name}";
-                    using var nestedProp = so.FindProperty(nested);
-                    if (nestedProp != null && GraphicsHelpers.SetSerializedValue(nestedProp, prop.Value))
-                        changed.Add(prop.Name);
-                    else
-                        failed.Add(prop.Name);
-                }
+                    failed.Add(prop.Name);
             }
 
             return (changed, failed);
         }
+
+        private static SerializedProperty FindMaterialSlot(SerializedObject serialized) =>
+            serialized.FindProperty("m_PassMaterial") ?? serialized.FindProperty("passMaterial");
 
         private static bool TrySetMaterial(ScriptableObject feature, Material material)
         {
             using (var so = new SerializedObject(feature))
             {
                 // FullScreenPassRendererFeature uses "m_PassMaterial" or "passMaterial"
-                using var matProp = so.FindProperty("m_PassMaterial") ?? so.FindProperty("passMaterial");
+                using var matProp = FindMaterialSlot(so);
                 if (matProp != null && matProp.propertyType == SerializedPropertyType.ObjectReference)
                 {
                     matProp.objectReferenceValue = material;

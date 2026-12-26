@@ -131,6 +131,8 @@ namespace MCPForUnity.Editor.Tools.Physics
             if (p.GetRaw("properties") is JToken input && input.Type != JTokenType.Null && input is not JObject)
                 return new ErrorResponse("'properties' must be an object.");
             var properties = p.GetRaw("properties") as JObject;
+            if (connectedGo != null && properties?["connectedBody"] != null)
+                return new ErrorResponse("'connected_body' conflicts with 'properties.connectedBody'.");
             var propertyChanges = PrepareProperties(jointComponentType, properties);
 
             var joint = Undo.AddComponent(go, jointComponentType);
@@ -215,6 +217,9 @@ namespace MCPForUnity.Editor.Tools.Physics
                     return error;
             }
 
+            var properties = p.GetRaw("properties") as JObject;
+            if (properties != null && CheckSectionWrites(p, joint, properties) is ErrorResponse conflict)
+                return conflict;
             var changes = new List<Action>();
 
             var configured = new List<string>();
@@ -345,7 +350,6 @@ namespace MCPForUnity.Editor.Tools.Physics
             }
 
             // Direct property setting
-            var properties = p.GetRaw("properties") as JObject;
             if (properties != null)
             {
                 foreach (var change in PrepareProperties(joint.GetType(), properties))
@@ -490,6 +494,45 @@ namespace MCPForUnity.Editor.Tools.Physics
             if (totalCount == 1)
                 return joints3D.Length == 1 ? (Component)joints3D[0] : joints2D[0];
 
+            return null;
+        }
+
+        // A direct patch can extend a structured section. Only overlapping members conflict.
+        private static ErrorResponse CheckSectionWrites(ToolParams request, Component joint, JObject properties)
+        {
+            ErrorResponse CheckPatch(string name, JObject section)
+            {
+                if (properties[name] is not JObject direct)
+                    return null;
+                foreach (var field in section.Properties())
+                    if (direct.GetValue(field.Name, StringComparison.OrdinalIgnoreCase) != null)
+                        return new ErrorResponse($"'{field.Path}' conflicts with 'properties.{name}.{field.Name}'.");
+                return null;
+            }
+
+            if (joint is HingeJoint)
+            {
+                foreach (var (section, flag) in new[] { ("motor", "useMotor"), ("limits", "useLimits"), ("spring", "useSpring") })
+                {
+                    if (request.GetRaw(section) is not JObject values)
+                        continue;
+                    if (properties[flag] != null)
+                        return new ErrorResponse($"'{section}' enables '{flag}' and conflicts with 'properties.{flag}'.");
+                    if (CheckPatch(section, values) is ErrorResponse duplicate)
+                        return duplicate;
+                }
+            }
+            if (joint is SpringJoint && request.GetRaw("spring") is JObject spring)
+                foreach (var field in spring.Properties())
+                {
+                    string key = field.Name == "targetPosition" ? "minDistance" : field.Name;
+                    if (properties[key] != null)
+                        return new ErrorResponse($"'{field.Path}' conflicts with 'properties.{key}'.");
+                }
+            if (joint is ConfigurableJoint && request.GetRaw("drive") is JObject drive)
+                foreach (var field in drive.Properties())
+                    if (field.Value is JObject values && CheckPatch(field.Name, values) is ErrorResponse duplicate)
+                        return duplicate;
             return null;
         }
 

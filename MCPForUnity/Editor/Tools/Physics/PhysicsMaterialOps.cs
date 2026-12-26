@@ -36,6 +36,8 @@ namespace MCPForUnity.Editor.Tools.Physics
             if (dimension != "3d" && dimension != "2d")
                 return new ErrorResponse($"Invalid dimension: '{dimension}'. Use '3d' or '2d'.");
 
+            if (p.RejectConflictingAliases("dynamic_friction", "static_friction", "friction_combine", "bounce_combine") is ErrorResponse conflict)
+                return conflict;
             var ignored =
                 dimension == "2d"
                     ? p.RefuseIgnored("2D create_physics_material", "dynamic_friction", "static_friction", "friction_combine", "bounce_combine", "properties")
@@ -83,6 +85,9 @@ namespace MCPForUnity.Editor.Tools.Physics
 
             if (dimension != "3d" && dimension != "2d")
                 return new ErrorResponse($"Invalid dimension: '{dimension}'. Use '3d' or '2d'.");
+
+            if (ToolParams.RejectDuplicateWrites(properties.Properties(), PropertyKey) is ErrorResponse duplicate)
+                return duplicate;
 
             if (dimension == "2d")
                 return Configure2D(path, properties);
@@ -382,6 +387,8 @@ namespace MCPForUnity.Editor.Tools.Physics
         // Configure helpers
         // =====================================================================
 
+        private static string PropertyKey(string name) => name.ToLowerInvariant().Replace("_", "");
+
         private static readonly HashSet<string> Valid3DMatKeys = new HashSet<string>
         {
             "dynamicfriction",
@@ -397,7 +404,7 @@ namespace MCPForUnity.Editor.Tools.Physics
             var unknown = new List<string>();
             foreach (var prop in properties.Properties())
             {
-                string key = prop.Name.ToLowerInvariant().Replace("_", "");
+                string key = PropertyKey(prop.Name);
                 if (!Valid3DMatKeys.Contains(key))
                     unknown.Add(prop.Name);
             }
@@ -416,7 +423,7 @@ namespace MCPForUnity.Editor.Tools.Physics
             var setters = new List<Action>();
             foreach (var prop in properties.Properties())
             {
-                string key = prop.Name.ToLowerInvariant().Replace("_", "");
+                string key = PropertyKey(prop.Name);
                 switch (key)
                 {
                     case "dynamicfriction":
@@ -485,7 +492,7 @@ namespace MCPForUnity.Editor.Tools.Physics
             var unknown = new List<string>();
             foreach (var prop in properties.Properties())
             {
-                string key = prop.Name.ToLowerInvariant().Replace("_", "");
+                string key = PropertyKey(prop.Name);
                 if (!Valid2DMatKeys.Contains(key))
                     unknown.Add(prop.Name);
             }
@@ -500,7 +507,7 @@ namespace MCPForUnity.Editor.Tools.Physics
             var setters = new List<Action>();
             foreach (var prop in properties.Properties())
             {
-                string key = prop.Name.ToLowerInvariant().Replace("_", "");
+                string key = PropertyKey(prop.Name);
                 switch (key)
                 {
                     case "friction":

@@ -303,6 +303,45 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsTrue(AssetDatabase.Contains(component));
         }
 
+        [TestCase("dirtIntensity", "dirt_intensity")]
+        [TestCase("dirt_intensity", "dirtIntensity")]
+        public void VolumeAliasesRejectBeforeCreatingOrUpdatingBloom(string first, string second)
+        {
+            var type = GraphicsHelpers.ResolveVolumeComponentType("Bloom");
+            if (type?.GetField("dirtIntensity") == null || type.GetField("dirt_intensity") != null)
+                Assert.Ignore("This Bloom version does not use the dirtIntensity fallback.");
+            string name = UniqueName();
+            var fields = new JObject
+            {
+                ["intensity"] = 1,
+                [first] = 2,
+                [second] = 3,
+            };
+            var effect = new JObject { ["type"] = "Bloom", ["parameters"] = fields };
+            var request = new JObject { ["name"] = name, ["effects"] = new JArray(effect) };
+            var rejected = Send("volume_create", request);
+            Assert.IsFalse(rejected.Value<bool>("success"), rejected.ToString());
+            StringAssert.Contains("Conflicting keys", rejected.Value<string>("error"));
+            Assert.AreEqual(0, ownedScene.rootCount);
+
+            effect["parameters"] = new JObject { ["intensity"] = 4, [first] = 1 };
+            var volume = ReturnedVolume(Send("volume_create", request));
+            var bloom = (UnityEngine.Object)Components((UnityEngine.Object)Member(volume, "sharedProfile"))[0];
+            string before = EditorJsonUtility.ToJson(bloom);
+            var update = Send(
+                "volume_set_effect",
+                new JObject
+                {
+                    ["target"] = name,
+                    ["effect"] = "Bloom",
+                    ["parameters"] = fields,
+                }
+            );
+            Assert.IsFalse(update.Value<bool>("success"), update.ToString());
+            StringAssert.Contains("Conflicting keys", update.Value<string>("error"));
+            Assert.AreEqual(before, EditorJsonUtility.ToJson(bloom));
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void ValidatedEffectsPersistTheirRequestedValues(bool existingProfile)

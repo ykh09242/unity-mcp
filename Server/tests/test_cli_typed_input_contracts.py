@@ -307,6 +307,107 @@ KEYED_OPTIONS = [
 ]
 
 
+@pytest.mark.parametrize(
+    "command,action,tool,left,right,other",
+    [
+        ("configure-rigidbody", "configure_rigidbody", "manage_rigidbody", "mass", "MASS", "drag"),
+        (
+            "configure-rigidbody",
+            "configure_rigidbody",
+            "manage_rigidbody",
+            "drag",
+            "linearDamping",
+            "mass",
+        ),
+        (
+            "configure-rigidbody",
+            "configure_rigidbody",
+            "manage_rigidbody",
+            "angular_drag",
+            "AngularDamping",
+            "mass",
+        ),
+        (
+            "configure-rigidbody",
+            "configure_rigidbody",
+            "manage_rigidbody",
+            "linear_damping",
+            "linearDamping",
+            "angularDrag",
+        ),
+        (
+            "configure-material",
+            "configure_physics_material",
+            "manage_physics_materials",
+            "dynamic_friction",
+            "dynamicFriction",
+            "bounciness",
+        ),
+        (
+            "configure-material",
+            "configure_physics_material",
+            "manage_physics_materials",
+            "friction",
+            "FRICTION",
+            "bounciness",
+        ),
+        (
+            "bake-set-settings",
+            "bake_set_settings",
+            "manage_light_baking",
+            "maxBounces",
+            "bounce_count",
+            "directSampleCount",
+        ),
+        (
+            "bake-set-settings",
+            "bake_set_settings",
+            "manage_light_baking",
+            "lightmapResolution",
+            "lightmap_resolution",
+            "directSampleCount",
+        ),
+        (
+            "bake-set-settings",
+            "bake_set_settings",
+            "manage_light_baking",
+            "compressLightmaps",
+            "lightmap_compression",
+            "directSampleCount",
+        ),
+    ],
+)
+def test_duplicate_write_destinations_fail_before_transport(
+    monkeypatch, command, action, tool, left, right, other
+):
+    from services.batch_member_checks import refused_member_input
+
+    lighting = action == "bake_set_settings"
+    group = "graphics" if lighting else "physics"
+    field = "settings" if lighting else "properties"
+    args = [group, command]
+    if command == "configure-rigidbody":
+        args.extend(["--target", "A"])
+    elif command == "configure-material":
+        args.extend(["--path", "Assets/P.mat"])
+        if left == "friction":
+            args.extend(["--dimension", "2d"])
+
+    def pair(key, value):
+        return ["--setting", key, str(value)] if lighting else [f"{key}={value}"]
+
+    sent = recorder(monkeypatch, group)
+    for first, second in [(left, right), (right, left)]:
+        result = invoke([*args, *pair(first, 1), *pair(second, 2)])
+        assert result.exit_code == 2 and first in result.output and second in result.output
+        assert not sent
+        for source in (tool, "manage_" + group):
+            error = refused_member_input(source, {"action": action, field: {first: 1, second: 2}})
+            assert first in error and second in error
+    assert invoke([*args, *pair(left, 1), *pair(other, 2)]).exit_code == 0
+    assert sent[0][1][field] == {left: 1, other: 2}
+
+
 @pytest.mark.parametrize("command,first,repeated,distinct,key,payload", KEYED_OPTIONS)
 def test_typed_cli_rejects_duplicate_keys_in_both_orders(
     monkeypatch, command, first, repeated, distinct, key, payload

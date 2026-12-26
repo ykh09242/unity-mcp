@@ -229,10 +229,14 @@ namespace MCPForUnity.Editor.Tools.Graphics
             if (settingsToken == null || !settingsToken.HasValues)
                 return new ErrorResponse("'settings' parameter is required (dict of property name to value).");
 
+            // Null scalar fallbacks keep the current value, except bounce count's literal fallback.
+            var writes = settingsToken.Properties().Where(prop => prop.Value.Type != JTokenType.Null);
+            if (ToolParams.RejectDuplicateWrites(writes, LightingSettingKey) is ErrorResponse duplicate)
+                return duplicate;
             var prepared = new List<(string name, Func<LightingSettings, bool> apply)>();
             foreach (var prop in settingsToken.Properties())
             {
-                if (prop.Value.Type == JTokenType.Null)
+                if (prop.Value.Type == JTokenType.Null && LightingSettingKey(prop.Name) == "bouncecount")
                     return new ErrorResponse($"'{prop.Name}' cannot be null.");
                 Func<LightingSettings, bool> apply = null;
                 try
@@ -689,15 +693,31 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 data["maxBounces"] = prop.GetValue(settings);
         }
 
+        private static string LightingSettingKey(string name) =>
+            name.ToLowerInvariant() switch
+            {
+                "baked_gi" => "bakedgi",
+                "realtime_gi" => "realtimegi",
+                "lightmap_resolution" => "lightmapresolution",
+                "lightmap_max_size" => "lightmapmaxsize",
+                "direct_sample_count" => "directsamplecount",
+                "indirect_sample_count" => "indirectsamplecount",
+                "environment_sample_count" => "environmentsamplecount",
+                "bounce_count" or "maxbounces" or "max_bounces" => "bouncecount",
+                "mixed_bake_mode" => "mixedbakemode",
+                "compresslightmaps" or "compress_lightmaps" or "lightmap_compression" => "lightmapcompression",
+                "ao_max_distance" => "aomaxdistance",
+                var key => key,
+            };
+
         // Prepare supported settings before creating or modifying LightingSettings.
         // Scalar fallback values are read at application time to retain ordered alias behavior.
         private static bool TryPrepareLightingSetting(string name, JToken value, out Func<LightingSettings, bool> apply)
         {
             apply = null;
-            switch (name.ToLowerInvariant())
+            switch (LightingSettingKey(name))
             {
                 case "bakedgi":
-                case "baked_gi":
                     ParamCoercion.CoerceBool(value, false);
                     apply = settings =>
                     {
@@ -707,7 +727,6 @@ namespace MCPForUnity.Editor.Tools.Graphics
                     return true;
 
                 case "realtimegi":
-                case "realtime_gi":
                     ParamCoercion.CoerceBool(value, false);
 #if UNITY_6000_7_OR_NEWER
                     apply = settings => TrySetRealtimeGI(settings, value);
@@ -742,7 +761,6 @@ namespace MCPForUnity.Editor.Tools.Graphics
 #endif
 
                 case "lightmapresolution":
-                case "lightmap_resolution":
                     ParamCoercion.CoerceFloat(value, 0);
                     apply = settings =>
                     {
@@ -752,7 +770,6 @@ namespace MCPForUnity.Editor.Tools.Graphics
                     return true;
 
                 case "lightmapmaxsize":
-                case "lightmap_max_size":
                     ParamCoercion.CoerceInt(value, 0);
                     apply = settings =>
                     {
@@ -762,7 +779,6 @@ namespace MCPForUnity.Editor.Tools.Graphics
                     return true;
 
                 case "directsamplecount":
-                case "direct_sample_count":
                     ParamCoercion.CoerceInt(value, 0);
                     apply = settings =>
                     {
@@ -772,7 +788,6 @@ namespace MCPForUnity.Editor.Tools.Graphics
                     return true;
 
                 case "indirectsamplecount":
-                case "indirect_sample_count":
                     ParamCoercion.CoerceInt(value, 0);
                     apply = settings =>
                     {
@@ -782,7 +797,6 @@ namespace MCPForUnity.Editor.Tools.Graphics
                     return true;
 
                 case "environmentsamplecount":
-                case "environment_sample_count":
                     ParamCoercion.CoerceInt(value, 0);
                     apply = settings =>
                     {
@@ -792,9 +806,6 @@ namespace MCPForUnity.Editor.Tools.Graphics
                     return true;
 
                 case "bouncecount":
-                case "bounce_count":
-                case "maxbounces":
-                case "max_bounces":
                     var bounceProperty = typeof(LightingSettings).GetProperty("bounceCount", BindingFlags.Public | BindingFlags.Instance);
                     if (bounceProperty == null || !bounceProperty.CanWrite)
                         bounceProperty = typeof(LightingSettings).GetProperty("maxBounces", BindingFlags.Public | BindingFlags.Instance);
@@ -805,7 +816,6 @@ namespace MCPForUnity.Editor.Tools.Graphics
                     return true;
 
                 case "mixedbakemode":
-                case "mixed_bake_mode":
                     if (TryParseEnum<MixedLightingMode>(value, out var mlm) && Enum.IsDefined(typeof(MixedLightingMode), mlm))
                     {
                         apply = settings =>
@@ -817,10 +827,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
                     }
                     return false;
 
-                case "compresslightmaps":
-                case "compress_lightmaps":
                 case "lightmapcompression":
-                case "lightmap_compression":
                     var strVal = value?.ToString() ?? "";
                     if (!System.Enum.TryParse<LightmapCompression>(strVal, true, out var compression))
                     {
@@ -850,7 +857,6 @@ namespace MCPForUnity.Editor.Tools.Graphics
                     return true;
 
                 case "aomaxdistance":
-                case "ao_max_distance":
                     ParamCoercion.CoerceFloat(value, 0);
                     apply = settings =>
                     {

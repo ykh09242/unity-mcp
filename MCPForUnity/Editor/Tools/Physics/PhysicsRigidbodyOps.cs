@@ -11,12 +11,18 @@ namespace MCPForUnity.Editor.Tools.Physics
 {
     internal static class PhysicsRigidbodyOps
     {
+        private static string PropertyKey(string name) =>
+            name.ToLowerInvariant().Replace("_", "") switch
+            {
+                "drag" => "lineardamping",
+                "angulardrag" => "angulardamping",
+                var key => key,
+            };
+
         private static readonly HashSet<string> Valid3DKeys = new HashSet<string>
         {
             "mass",
-            "drag",
             "lineardamping",
-            "angulardrag",
             "angulardamping",
             "usegravity",
             "iskinematic",
@@ -29,9 +35,7 @@ namespace MCPForUnity.Editor.Tools.Physics
         {
             "mass",
             "gravityscale",
-            "drag",
             "lineardamping",
-            "angulardrag",
             "angulardamping",
             "bodytype",
             "simulated",
@@ -187,6 +191,8 @@ namespace MCPForUnity.Editor.Tools.Physics
                 return new ErrorResponse("'properties' parameter is required and must be a non-empty object.");
             if (PhysicsValidationOps.RejectNullValues(properties) is ErrorResponse error)
                 return error;
+            if (ToolParams.RejectDuplicateWrites(properties.Properties(), PropertyKey) is ErrorResponse duplicate)
+                return duplicate;
 
             string searchMethod = p.Get("search_method");
             string dimensionParam = p.Get("dimension")?.ToLowerInvariant();
@@ -233,7 +239,7 @@ namespace MCPForUnity.Editor.Tools.Physics
             var unknown = new List<string>();
             foreach (var prop in properties.Properties())
             {
-                string key = prop.Name.ToLowerInvariant().Replace("_", "");
+                string key = PropertyKey(prop.Name);
                 if (!Valid3DKeys.Contains(key))
                     unknown.Add(prop.Name);
             }
@@ -246,7 +252,7 @@ namespace MCPForUnity.Editor.Tools.Physics
 
             foreach (var prop in properties.Properties())
             {
-                string key = prop.Name.ToLowerInvariant().Replace("_", "");
+                string key = PropertyKey(prop.Name);
                 switch (key)
                 {
                     case "mass":
@@ -254,7 +260,6 @@ namespace MCPForUnity.Editor.Tools.Physics
                         changes.Add(() => rb.mass = newMass);
                         changed.Add("mass");
                         break;
-                    case "drag":
                     case "lineardamping":
 #if UNITY_6000_0_OR_NEWER
                         var newLinearDamping = prop.Value.ReadScalar<float>();
@@ -265,7 +270,6 @@ namespace MCPForUnity.Editor.Tools.Physics
 #endif
                         changed.Add("linearDamping");
                         break;
-                    case "angulardrag":
                     case "angulardamping":
 #if UNITY_6000_0_OR_NEWER
                         var newAngularDamping = prop.Value.ReadScalar<float>();
@@ -375,7 +379,7 @@ namespace MCPForUnity.Editor.Tools.Physics
             var unknown = new List<string>();
             foreach (var prop in properties.Properties())
             {
-                string key = prop.Name.ToLowerInvariant().Replace("_", "");
+                string key = PropertyKey(prop.Name);
                 if (!Valid2DKeys.Contains(key))
                     unknown.Add(prop.Name);
             }
@@ -388,7 +392,7 @@ namespace MCPForUnity.Editor.Tools.Physics
 
             foreach (var prop in properties.Properties())
             {
-                string key = prop.Name.ToLowerInvariant().Replace("_", "");
+                string key = PropertyKey(prop.Name);
                 switch (key)
                 {
                     case "mass":
@@ -401,7 +405,6 @@ namespace MCPForUnity.Editor.Tools.Physics
                         changes.Add(() => rb2d.gravityScale = newGravityScale);
                         changed.Add("gravityScale");
                         break;
-                    case "drag":
                     case "lineardamping":
 #if UNITY_6000_0_OR_NEWER
                         var newLinearDamping = prop.Value.ReadScalar<float>();
@@ -412,7 +415,6 @@ namespace MCPForUnity.Editor.Tools.Physics
 #endif
                         changed.Add("linearDamping");
                         break;
-                    case "angulardrag":
                     case "angulardamping":
 #if UNITY_6000_0_OR_NEWER
                         var newAngularDamping = prop.Value.ReadScalar<float>();

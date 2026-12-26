@@ -218,6 +218,13 @@ namespace MCPForUnity.Editor.Tools.Graphics
             using (var so = new SerializedObject(pipelineAsset))
             {
                 // Public setters write immediately. Check the entire request before the first setter.
+                string ResolvePath(string key)
+                {
+                    using var setting = FindSetting(so, key);
+                    return setting?.propertyPath;
+                }
+                if (ToolParams.RejectDuplicateWrites(settingsToken.Properties(), ResolvePath) is ErrorResponse duplicate)
+                    return duplicate;
                 foreach (var field in settingsToken.Properties())
                 {
                     if (!GraphicsHelpers.ContainsNull(field.Value))
