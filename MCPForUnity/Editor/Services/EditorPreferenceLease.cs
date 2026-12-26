@@ -264,7 +264,7 @@ namespace MCPForUnity.Editor.Services
             string path = Checked("state.json");
             // The cross-process lock makes a previous uncommitted stage safe to discard.
             File.Delete(stage);
-            byte[] bytes = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(record));
+            byte[] bytes = Encoding.UTF8.GetBytes(PersistedJson.Serialize(record));
             AtomicFilePublication.StageNew(stage, output => output.Write(bytes, 0, bytes.Length));
             if (!File.Exists(path))
                 AtomicFilePublication.Create(stage, path);

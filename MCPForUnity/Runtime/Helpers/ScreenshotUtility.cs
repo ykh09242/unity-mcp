@@ -1188,7 +1188,9 @@ namespace MCPForUnity.Runtime.Helpers
 
         private static string BuildFileName(string fileName)
         {
-            string name = string.IsNullOrWhiteSpace(fileName) ? $"screenshot-{DateTime.Now:yyyyMMdd-HHmmss}" : fileName.Trim();
+            string name = string.IsNullOrWhiteSpace(fileName)
+                ? $"screenshot-{DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)}"
+                : fileName.Trim();
 
             if (
                 name == "."

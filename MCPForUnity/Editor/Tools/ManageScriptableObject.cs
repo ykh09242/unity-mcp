@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services;
+using MCPForUnity.Editor.Services.Transport;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
@@ -2289,7 +2290,7 @@ namespace MCPForUnity.Editor.Tools
                         return true;
 
                     case SerializedPropertyType.String:
-                        prop.stringValue = valueToken.Type == JTokenType.Null ? null : valueToken.ToString();
+                        prop.stringValue = valueToken.Type == JTokenType.Null ? null : Runtime.Serialization.JsonScalarConversion.InvariantText(valueToken);
                         message = "Set string.";
                         return true;
 
@@ -2519,6 +2520,19 @@ namespace MCPForUnity.Editor.Tools
                         return false;
                     }
 
+                    ToolParams.CheckKeys(
+                        keyObj,
+                        "AnimationCurve key",
+                        "time",
+                        "value",
+                        "inSlope",
+                        "outSlope",
+                        "inTangent",
+                        "outTangent",
+                        "weightedMode",
+                        "inWeight",
+                        "outWeight"
+                    );
                     float time = keyObj["time"]?.ReadScalar<float?>() ?? 0f;
                     float value = keyObj["value"]?.ReadScalar<float?>() ?? 0f;
                     float inSlope = keyObj["inSlope"]?.ReadCurveTangent() ?? keyObj["inTangent"]?.ReadCurveTangent() ?? 0f;
@@ -2792,7 +2806,7 @@ namespace MCPForUnity.Editor.Tools
             {
                 try
                 {
-                    var parsed = JToken.Parse(token.ToString());
+                    var parsed = TransportJson.ParseToken(token.ToString());
                     if (parsed is JArray arr)
                     {
                         @params[paramName] = arr;

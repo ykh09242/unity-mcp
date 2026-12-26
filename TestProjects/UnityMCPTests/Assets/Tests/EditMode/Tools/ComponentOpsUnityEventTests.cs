@@ -71,6 +71,26 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(2, call0.FindPropertyRelative("m_CallState").enumValueIndex);
         }
 
+        [Test, SetCulture("de-DE")]
+        public void UnityEventStringArgumentKeepsTheDecimalPoint()
+        {
+            var comp = testGo.AddComponent<UnityEventTestComponent>();
+            var call = new JObject
+            {
+                ["m_Target"] = new JObject { ["instanceID"] = testGo.GetInstanceIDCompat() },
+                ["m_TargetAssemblyTypeName"] = "UnityEngine.GameObject, UnityEngine",
+                ["m_MethodName"] = "SendMessage",
+                ["m_Mode"] = 5,
+                ["m_Arguments"] = new JObject { ["m_StringArgument"] = 1.5 },
+                ["m_CallState"] = 2,
+            };
+            var value = new JObject { ["m_PersistentCalls"] = new JObject { ["m_Calls"] = new JArray(call) } };
+            Assert.IsTrue(ComponentOps.SetProperty(comp, "onSimpleEvent", value, out string error), error);
+            using var serialized = new SerializedObject(comp);
+            var calls = serialized.FindProperty("onSimpleEvent.m_PersistentCalls.m_Calls");
+            Assert.AreEqual("1.5", calls.GetArrayElementAtIndex(0).FindPropertyRelative("m_Arguments.m_StringArgument").stringValue);
+        }
+
         [Test]
         public void SetProperty_UnityEvent_MultiplePersistentCalls_AllPersist()
         {

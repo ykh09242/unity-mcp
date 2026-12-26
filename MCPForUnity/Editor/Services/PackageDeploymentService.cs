@@ -372,7 +372,7 @@ namespace MCPForUnity.Editor.Services
                 throw new IOException("The backup folder overlaps the installed package.");
             Directory.CreateDirectory(backupRoot);
 
-            string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", System.Globalization.CultureInfo.InvariantCulture);
             string backupPath = Path.Combine(backupRoot, $"backup_{stamp}_{Guid.NewGuid():N}");
 
             try

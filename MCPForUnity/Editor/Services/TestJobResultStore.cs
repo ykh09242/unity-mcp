@@ -242,7 +242,7 @@ namespace MCPForUnity.Editor.Services
 
         internal static JObject Row(TestRunTestResult result, out byte[] line)
         {
-            var row = JObject.FromObject(result.ToSerializable());
+            var row = JObject.FromObject(result.ToSerializable(), JsonSerializer.Create());
             var truncated = (JArray)row["truncated_fields"];
             var original = (JObject)row["original_field_bytes"];
             foreach (string key in new[] { "name", "fullName", "state", "message", "stackTrace", "output" })
@@ -399,7 +399,7 @@ namespace MCPForUnity.Editor.Services
                         ["generation"] = generation,
                         ["mode"] = mode,
                         ["completed_unix_ms"] = completed,
-                        ["summary"] = JObject.FromObject(summary.ToSerializable()),
+                        ["summary"] = JObject.FromObject(summary.ToSerializable(), JsonSerializer.Create()),
                         ["truncated_result_count"] = truncatedCount,
                         ["state_counts"] = states,
                         ["count"] = count,
@@ -722,8 +722,10 @@ namespace MCPForUnity.Editor.Services
                         (string)row["testId"],
                         (string)row["reloadIdentity"],
                         (int?)row["identityGeneration"] ?? 0,
-                        row["truncated_fields"]?.HasValues == true ? row["truncated_fields"].ToObject<string[]>() : null,
-                        row["original_field_bytes"]?.HasValues == true ? row["original_field_bytes"].ToObject<Dictionary<string, int>>() : null
+                        row["truncated_fields"]?.HasValues == true ? row["truncated_fields"].ToObject<string[]>(JsonSerializer.Create()) : null,
+                        row["original_field_bytes"]?.HasValues == true
+                            ? row["original_field_bytes"].ToObject<Dictionary<string, int>>(JsonSerializer.Create())
+                            : null
                     );
             }
 

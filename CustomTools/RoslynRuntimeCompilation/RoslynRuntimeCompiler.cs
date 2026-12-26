@@ -584,7 +584,7 @@ public class RoslynRuntimeCompiler : MonoBehaviour
 
         var entry = new CompilationHistoryEntry
         {
-            timestamp = System.DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+            timestamp = System.DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture),
             sourceCode = sourceCode,
             typeName = typeName,
             methodName = methodName,
@@ -634,7 +634,7 @@ public class RoslynRuntimeCompiler : MonoBehaviour
                 System.IO.Directory.CreateDirectory(historyDir);
             }
 
-            string timestamp = System.DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            string timestamp = System.DateTime.Now.ToString("yyyyMMdd_HHmmss", System.Globalization.CultureInfo.InvariantCulture);
             string filename = $"RoslynHistory_{timestamp}.json";
 
             string json = JsonUtility.ToJson(new HistoryWrapper { entries = _sharedHistory }, true);
@@ -676,7 +676,9 @@ public class RoslynRuntimeCompiler : MonoBehaviour
                 System.IO.Directory.CreateDirectory(scriptsDir);
             }
 
-            string timestamp = System.DateTime.Parse(entry.timestamp).ToString("yyyyMMdd_HHmmss");
+            string timestamp = System
+                .DateTime.ParseExact(entry.timestamp, "yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)
+                .ToString("yyyyMMdd_HHmmss", System.Globalization.CultureInfo.InvariantCulture);
             string filename = $"{entry.typeName}_{timestamp}.cs";
 
             // Add header comment

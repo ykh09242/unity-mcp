@@ -372,7 +372,9 @@ namespace MCPForUnity.Editor.Helpers
 
         private static string BuildFileName(string fileName)
         {
-            string baseName = string.IsNullOrWhiteSpace(fileName) ? $"screenshot-{DateTime.Now:yyyyMMdd-HHmmss}.png" : SanitizeFileName(fileName);
+            string baseName = string.IsNullOrWhiteSpace(fileName)
+                ? $"screenshot-{DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)}.png"
+                : SanitizeFileName(fileName);
 
             if (!baseName.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
                 baseName += ".png";
@@ -395,7 +397,7 @@ namespace MCPForUnity.Editor.Helpers
         {
             string trimmed = (fileName ?? string.Empty).Trim();
             if (string.IsNullOrEmpty(trimmed))
-                return $"screenshot-{DateTime.Now:yyyyMMdd-HHmmss}.png";
+                return $"screenshot-{DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)}.png";
 
             string candidate = trimmed;
             string normalizedSeparators = candidate.Replace('\\', '/');
@@ -406,7 +408,7 @@ namespace MCPForUnity.Editor.Helpers
             }
 
             if (string.IsNullOrWhiteSpace(candidate) || candidate == "." || candidate == "..")
-                candidate = $"screenshot-{DateTime.Now:yyyyMMdd-HHmmss}.png";
+                candidate = $"screenshot-{DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)}.png";
 
             char[] invalidChars = Path.GetInvalidFileNameChars();
             foreach (char invalidChar in invalidChars)

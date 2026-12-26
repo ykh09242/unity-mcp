@@ -218,7 +218,7 @@ namespace MCPForUnity.Editor.Services
 
         private static void Cache(Record record)
         {
-            SessionState.SetString(KeyRecord, JsonConvert.SerializeObject(record));
+            SessionState.SetString(KeyRecord, PersistedJson.Serialize(record));
             SessionState.SetBool(KeyEnabled, record.OriginalEnabled);
             SessionState.SetInt(KeyOptions, record.OriginalOptions);
             SessionState.SetBool(KeyPending, record.Status == "pending");
@@ -228,7 +228,7 @@ namespace MCPForUnity.Editor.Services
         {
             if (string.IsNullOrEmpty(text) || Encoding.UTF8.GetByteCount(text) > MaximumRecordBytes)
                 return null;
-            var record = JsonConvert.DeserializeObject<Record>(
+            var record = PersistedJson.Deserialize<Record>(
                 text,
                 new JsonSerializerSettings { MaxDepth = 4, MissingMemberHandling = MissingMemberHandling.Error }
             );
@@ -318,7 +318,7 @@ namespace MCPForUnity.Editor.Services
                 if (prior == null || prior.Status == "pending" && prior.Run != record.Run)
                     throw new IOException("Settings recovery is owned by another or unverified run.");
             }
-            string text = JsonConvert.SerializeObject(record);
+            string text = PersistedJson.Serialize(record);
             byte[] bytes = Encoding.UTF8.GetBytes(text);
             if (bytes.Length > MaximumRecordBytes)
                 throw new IOException("Settings recovery record is too large.");

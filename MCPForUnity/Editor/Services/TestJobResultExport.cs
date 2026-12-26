@@ -42,7 +42,7 @@ namespace MCPForUnity.Editor.Services
             lock (store.Gate)
             {
                 JObject manifest = store.Manifest(jobId, descriptor);
-                var summary = manifest["summary"].ToObject<TestRunSummary>();
+                var summary = manifest["summary"].ToObject<TestRunSummary>(JsonSerializer.Create());
                 // Check the authenticated generation before accepting even a previously cached chunk.
                 // Older job histories may omit inconclusive when its value is zero.
                 if (
@@ -357,7 +357,7 @@ namespace MCPForUnity.Editor.Services
                         {
                             writer.WriteStartElement("property");
                             writer.WriteAttributeString("name", "unity_summary_" + property.Name);
-                            writer.WriteAttributeString("value", XmlText(property.Value.ToString()));
+                            writer.WriteAttributeString("value", XmlText(Runtime.Serialization.JsonScalarConversion.InvariantText(property.Value)));
                             writer.WriteEndElement();
                         }
                         writer.WriteEndElement();

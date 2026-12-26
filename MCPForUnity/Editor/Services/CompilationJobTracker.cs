@@ -622,7 +622,7 @@ namespace MCPForUnity.Editor.Services
 
         private void WriteCheckpoint() =>
             _save(
-                JsonConvert.SerializeObject(
+                PersistedJson.Serialize(
                     new
                     {
                         schema = 2,
@@ -861,7 +861,7 @@ namespace MCPForUnity.Editor.Services
             {
                 string saved = read();
                 if (!string.IsNullOrEmpty(saved))
-                    checkpoint = JsonConvert.DeserializeObject<OwnedCompilationReservation.Checkpoint>(saved) ?? new OwnedCompilationReservation.Checkpoint();
+                    checkpoint = PersistedJson.Deserialize<OwnedCompilationReservation.Checkpoint>(saved) ?? new OwnedCompilationReservation.Checkpoint();
             }
             catch (Exception)
             {
@@ -871,7 +871,7 @@ namespace MCPForUnity.Editor.Services
             var owner = new OwnedCompilationReservation(checkpoint, interruptedBeforeDispatch: interruptedBeforeDispatch);
             owner.Changed = () =>
             {
-                string encoded = owner.State == null ? "" : JsonConvert.SerializeObject(owner.State);
+                string encoded = owner.State == null ? "" : PersistedJson.Serialize(owner.State);
                 write(encoded);
                 if (read() != encoded)
                     throw new InvalidDataException("Unity did not retain the compilation reservation checkpoint.");

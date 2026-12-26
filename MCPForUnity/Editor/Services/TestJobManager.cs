@@ -540,7 +540,7 @@ namespace MCPForUnity.Editor.Services
                     }
                     if (Encoding.UTF8.GetByteCount(row.ToString(Formatting.None)) > RowBytes)
                         continue;
-                    var job = row.ToObject<PersistedJob>();
+                    var job = row.ToObject<PersistedJob>(JsonSerializer.Create());
                     if (linked)
                     {
                         // Missing or changed lists must not become an unfiltered run.
@@ -738,7 +738,7 @@ namespace MCPForUnity.Editor.Services
                     snapshot = new PersistedState { current_job_id = _currentJobId, jobs = jobs };
                     foreach (var persisted in jobs)
                     {
-                        int Size() => Encoding.UTF8.GetByteCount(JsonConvert.SerializeObject(persisted));
+                        int Size() => Encoding.UTF8.GetByteCount(PersistedJson.Serialize(persisted));
                         int size = Size();
                         if (size <= RowBytes)
                             continue;
@@ -774,7 +774,7 @@ namespace MCPForUnity.Editor.Services
                     }
                 }
 
-                string encoded = JsonConvert.SerializeObject(snapshot);
+                string encoded = PersistedJson.Serialize(snapshot);
                 if (Encoding.UTF8.GetByteCount(encoded) > HistoryBytes + selectionSize)
                     throw new InvalidDataException("Test job metadata exceeds its byte limit.");
                 if (beforeWrite != null && !beforeWrite())
@@ -1095,7 +1095,7 @@ namespace MCPForUnity.Editor.Services
                 }
             }
             string digest = null;
-            JToken frozenFilters = filterOptions == null ? JValue.CreateNull() : JObject.FromObject(filterOptions);
+            JToken frozenFilters = filterOptions == null ? JValue.CreateNull() : JObject.FromObject(filterOptions, JsonSerializer.Create());
             if (requestedId != null)
             {
                 if (
@@ -1324,7 +1324,7 @@ namespace MCPForUnity.Editor.Services
         }
 
         private static TestFilterOptions FiltersFor(JObject admission) =>
-            admission["filters"].Type == JTokenType.Null ? null : admission["filters"].ToObject<TestFilterOptions>();
+            admission["filters"].Type == JTokenType.Null ? null : admission["filters"].ToObject<TestFilterOptions>(JsonSerializer.Create());
 
         private static void RequireSupportedPolicy(ITestRunnerService runner, TestFilterOptions options)
         {

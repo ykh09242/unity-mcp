@@ -345,7 +345,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                         continue;
                     }
                     object value = property.GetValue(options);
-                    result[name] = value == null ? JValue.CreateNull() : JToken.FromObject(value);
+                    result[name] = value == null ? JValue.CreateNull() : JToken.FromObject(value, Newtonsoft.Json.JsonSerializer.Create());
                 }
                 catch (Exception)
                 {

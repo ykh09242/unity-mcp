@@ -22,7 +22,8 @@ namespace MCPForUnity.Editor.Tools.Profiler
 
         private static bool HasPackage => MemoryProfilerType != null;
 
-        internal static string DefaultSnapshotName(DateTime now) => $"snapshot_{now:yyyyMMdd_HHmmss}_{Guid.NewGuid():N}.snap";
+        internal static string DefaultSnapshotName(DateTime now) =>
+            $"snapshot_{now.ToString("yyyyMMdd_HHmmss", System.Globalization.CultureInfo.InvariantCulture)}_{Guid.NewGuid():N}.snap";
 
         internal static async Task<object> TakeSnapshotAsync(JObject @params)
         {

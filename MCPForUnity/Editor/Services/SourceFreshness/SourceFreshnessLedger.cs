@@ -33,7 +33,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 var data = root["data"] as JObject;
                 if (data == null || (string)root["checksum"] != SourceSnapshot.Hash(data.ToString(Formatting.None)))
                     throw new FormatException();
-                _before = data["before"]?.ToObject<SourceSnapshot>();
+                _before = data["before"]?.ToObject<SourceSnapshot>(JsonSerializer.Create());
                 CompileId = (string)data["compile_id"];
                 RequestDomain = (string)data["domain"];
                 _verifiedToken = (string)data["verified_token"];
@@ -56,7 +56,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
         {
             var data = new JObject
             {
-                ["before"] = _before == null ? null : JObject.FromObject(_before),
+                ["before"] = _before == null ? null : JObject.FromObject(_before, JsonSerializer.Create()),
                 ["compile_id"] = CompileId,
                 ["domain"] = RequestDomain,
                 ["verified_token"] = _verifiedToken,
@@ -146,10 +146,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 return Set("incomplete", "loaded_output_identity_mismatch_or_unavailable", snapshot, compilation);
             // The current disk/loaded pair can agree while differing from the last successful build.
             string identities = SourceSnapshot.Hash(
-                JsonConvert.SerializeObject(
-                    compilation.Assemblies.OrderBy(a => a.Name, StringComparer.Ordinal).Select(a => new[] { a.Name, a.OutputMvid }),
-                    Formatting.None
-                )
+                PersistedJson.Serialize(compilation.Assemblies.OrderBy(a => a.Name, StringComparer.Ordinal).Select(a => new[] { a.Name, a.OutputMvid }))
             );
             if (
                 compilation.Generation < _verifiedGeneration

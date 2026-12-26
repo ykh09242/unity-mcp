@@ -1290,7 +1290,8 @@ namespace MCPForUnity.Editor.Helpers
                         return true;
 
                     case SerializedPropertyType.String:
-                        prop.stringValue = value == null || value.Type == JTokenType.Null ? string.Empty : value.ToString();
+                        prop.stringValue =
+                            value == null || value.Type == JTokenType.Null ? string.Empty : Runtime.Serialization.JsonScalarConversion.InvariantText(value);
                         return true;
 
                     case SerializedPropertyType.Enum:

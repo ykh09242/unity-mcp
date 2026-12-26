@@ -375,6 +375,50 @@ namespace MCPForUnityTests.Editor.Tools
 
         #region Mixed References Test
 
+        [TestCase(1.5, "1.5")]
+        [TestCase(42, "42")]
+        [TestCase("1,5", "1,5")]
+        [SetCulture("de-DE")]
+        public void StringPatchesAndGraphicsSettingsUseInvariantNumbers(object value, string expected)
+        {
+            var token = new JValue(value);
+            var result = ToJObject(
+                ManageScriptableObject.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "create",
+                        ["typeName"] = "ComplexStressSO",
+                        ["folderPath"] = _runRoot,
+                        ["assetName"] = "InvariantText",
+                        ["patches"] = new JArray(
+                            new JObject
+                            {
+                                ["propertyPath"] = "stringValue",
+                                ["op"] = "set",
+                                ["value"] = token,
+                            }
+                        ),
+                    }
+                )
+            );
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            string path = (string)result["data"]["path"];
+            _createdAssets.Add(path);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            var asset = AssetDatabase.LoadAssetAtPath<ComplexStressSO>(path);
+            Assert.AreEqual(expected, asset.stringValue);
+            using var serialized = new SerializedObject(asset);
+            var property = serialized.FindProperty("stringValue");
+            property.stringValue = "previous";
+            Assert.IsTrue(MCPForUnity.Editor.Tools.Graphics.GraphicsHelpers.SetSerializedValue(property, token));
+            Assert.AreEqual(expected, property.stringValue);
+            var convert = typeof(MCPForUnity.Editor.Tools.Graphics.RenderPipelineOps).GetMethod(
+                "ConvertPropertyValue",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static
+            );
+            Assert.AreEqual(expected, convert.Invoke(null, new object[] { token, typeof(string) }));
+        }
+
         [Test]
         public void MixedReferences_SetMaterialAndIntInOneCall()
         {

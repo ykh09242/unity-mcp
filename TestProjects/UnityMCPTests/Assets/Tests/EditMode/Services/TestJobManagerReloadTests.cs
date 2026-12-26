@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Services;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using NUnit.Framework.Interfaces;
@@ -103,6 +104,38 @@ namespace MCPForUnityTests.Editor.Services
             ServiceField.SetValue(null, null);
             TestRunStatus.MarkFinished();
             PlayModeOptionsGuard.Clear();
+        }
+
+        [Test]
+        [Parallelizable(ParallelScope.None)]
+        public void QueuedAdmissionAndJobHistorySurviveProjectJsonSettings()
+        {
+            var previous = JsonConvert.DefaultSettings;
+            try
+            {
+                JsonConvert.DefaultSettings = () =>
+                    new JsonSerializerSettings
+                    {
+                        DefaultValueHandling = DefaultValueHandling.Ignore,
+                        NullValueHandling = NullValueHandling.Ignore,
+                        TypeNameHandling = TypeNameHandling.All,
+                        PreserveReferencesHandling = PreserveReferencesHandling.Objects,
+                    };
+                string id = TestJobManager.StartJob(TestMode.EditMode, new TestFilterOptions { TestNames = new[] { "Fixture.Test" } });
+                _jobs.Clear();
+                ManagerField("_currentJobId").SetValue(null, null);
+                InvokeManager("TryRestoreFromSessionState");
+                Assert.AreEqual(id, TestJobManager.CurrentJobId);
+                Assert.AreEqual(0, _jobs[id].CompletedTests);
+                JObject admission = _jobs[id].RunAdmission;
+                Assert.AreEqual("queued", (string)admission["phase"]);
+                Assert.AreEqual("Fixture.Test", (string)admission["filters"]["TestNames"][0]);
+                Assert.AreEqual(JTokenType.Null, admission["filters"]["GroupNames"].Type);
+            }
+            finally
+            {
+                JsonConvert.DefaultSettings = previous;
+            }
         }
 
         [TearDown]

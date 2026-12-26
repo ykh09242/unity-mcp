@@ -395,6 +395,34 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
+        [TestCase("en-US")]
+        [TestCase("de-DE")]
+        [TestCase("fa-IR")]
+        public void JUnitSummaryNumbersUseInvariantText(string culture)
+        {
+            var previous = Thread.CurrentThread.CurrentCulture;
+            string root = Path.Combine(Path.GetTempPath(), "mcp-junit-culture-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(culture);
+                var store = (TestJobResultStore)TestJobResultStoreTests.NewStore(root);
+                const string id = TestJobResultStoreTests.JobId;
+                var summary = new TestRunSummary(1, 1, 0, 0, 1.234, "Passed");
+                var result = new TestRunResult(summary, new[] { new TestRunTestResult("Test", "Fixture.Test", "Passed", 1.234, null, null, null) });
+                var descriptor = store.Save(id, "EditMode", result, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                JObject page = TestJobResultExport.Read(store, id, descriptor, summary, "junit", null);
+                var document = new XmlDocument { XmlResolver = null };
+                document.LoadXml((string)page["content"]);
+                Assert.AreEqual("1.234", ((XmlElement)document.SelectSingleNode("//property[@name='unity_summary_durationSeconds']")).GetAttribute("value"));
+            }
+            finally
+            {
+                Thread.CurrentThread.CurrentCulture = previous;
+                Directory.Delete(root, true);
+            }
+        }
+
         [TestCase(double.NaN)]
         [TestCase(double.PositiveInfinity)]
         [TestCase(-1.0)]
