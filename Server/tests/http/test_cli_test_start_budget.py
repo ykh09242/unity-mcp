@@ -1,6 +1,7 @@
 """Exercise the CLI HTTP client, REST admission and Hub with an inert Editor."""
 
 import json
+import math
 import time
 
 import httpx
@@ -31,11 +32,12 @@ async def test_test_start_forwards_only_the_remaining_long_wait_to_unity(
 ):
     _, _, peer, other, server = environment
     requests = []
-    budgets = []
+    deadlines = []
 
     async def respond():
         request = http_request_budget.get()
-        budgets.append(request.budget.expires_at - request.started_at)
+        # Subtracting the start from a rounded deadline can move an exact 300 s by one ULP.
+        deadlines.append((request.started_at, request.budget.expires_at, request.scope.when()))
         frame = peer.executes[-1]
         if frame["name"] == "get_compile_job":
             peer.reply = (
@@ -76,13 +78,15 @@ async def test_test_start_forwards_only_the_remaining_long_wait_to_unity(
     for (path, body, seconds), index in zip(requests, (0, -1)):
         assert path == ("/api/context-command" if guarded else "/api/command")
         assert seconds == pytest.approx(timeout if index == 0 else timeout - elapsed, abs=2)
+        started_at, expires_at, scope_deadline = deadlines[index]
         if seconds > 300:
             assert body["params"]["timeout_seconds"] == seconds
-            assert budgets[index] == pytest.approx(seconds + 5)
-            assert peer.executes[index]["timeout"] == pytest.approx(seconds)
+            assert expires_at == scope_deadline == started_at + (seconds + 5)
+            assert peer.executes[index]["timeout"] == seconds
         else:
             assert "timeout_seconds" not in body["params"]
-            assert budgets[index] == peer.executes[index]["timeout"] == 300
+            assert expires_at == scope_deadline == started_at + 300
+            assert peer.executes[index]["timeout"] == 300
     if legacy:
         assert 500 < peer.executes[1]["timeout"] <= requests[1][2]
     assert "timeout_seconds" not in params
@@ -90,17 +94,20 @@ async def test_test_start_forwards_only_the_remaining_long_wait_to_unity(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "command,timeout,explicit",
+    "command,timeout,explicit,forward_timeout",
     [
-        ("get_compile_job", None, {}),
-        ("get_compile_job", 0.25, {}),
-        ("get_compile_job", 600, {"timeoutSeconds": 7}),
-        ("get_compile_job", 600, {"timeout_seconds": 7}),
-        ("read_console", 600, {}),
+        ("get_compile_job", None, {}, False),
+        ("get_compile_job", 0.25, {}, False),
+        ("get_compile_job", math.nextafter(300, 0), {}, False),
+        ("get_compile_job", 300, {}, False),
+        ("get_compile_job", math.nextafter(300, math.inf), {}, True),
+        ("get_compile_job", 600, {"timeoutSeconds": 7}, False),
+        ("get_compile_job", 600, {"timeout_seconds": 7}, False),
+        ("read_console", 600, {}, False),
     ],
 )
-async def test_ordinary_calls_and_explicit_native_timeouts_remain_unchanged(
-    monkeypatch, command, timeout, explicit
+async def test_only_long_compile_waits_without_explicit_native_timeouts_are_forwarded(
+    monkeypatch, command, timeout, explicit, forward_timeout
 ):
     sent = []
 
@@ -116,4 +123,5 @@ async def test_ordinary_calls_and_explicit_native_timeouts_remain_unchanged(
     )
     config = CLIConfig(timeout=600, unity_instance=A_HASH)
     await connection.send_command(command, dict(explicit), config, timeout=timeout)
-    assert sent == [(explicit, timeout or 600)]
+    expected = {"timeout_seconds": timeout} if forward_timeout else explicit
+    assert sent == [(expected, timeout or 600)]

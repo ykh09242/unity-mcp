@@ -777,13 +777,13 @@ async def test_registered_observation_budget_reaches_selection_and_final_dispatc
 
     async def selection(self, *args, **kwargs):
         request = http_request_budget.get()
-        observed.append(request.budget.expires_at - request.started_at)
+        observed.append((request.started_at, request.budget.expires_at))
         return await inject(self, *args, **kwargs)
 
     async def reply(message):
         command_hub.sent.append(message)
         request = http_request_budget.get()
-        observed.append(request.budget.active.expires_at - request.started_at)
+        observed.append((request.started_at, request.budget.active.expires_at))
         data = {}
         if tool == "manage_editor":
             data.update(job_id=message["params"]["job_id"], status="succeeded")
@@ -800,7 +800,9 @@ async def test_registered_observation_budget_reaches_selection_and_final_dispatc
     assert result.structured_content["success"] is True
     assert len(command_hub.sent) == 1
     assert command_hub.sent[0]["timeout"] == max(300, expected - 5)
-    assert observed == [expected, expected]
+    assert len(observed) == 2
+    started_at = observed[0][0]
+    assert observed == [(started_at, started_at + expected)] * 2
 
 
 @pytest.mark.asyncio
