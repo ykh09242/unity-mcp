@@ -18,6 +18,7 @@ import threading
 import time
 
 from core.config import config
+from utils.os_paths import os_base_dir
 from services.credential_lease import (
     CredentialLease,
     CredentialLeaseError,
@@ -90,15 +91,7 @@ def state_root() -> Path:
         if not Path(override).is_absolute():
             raise ValueError("Reference graph directory must be absolute")
         return Path(override)
-    if sys.platform == "win32":
-        base = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData/Local")))
-    elif sys.platform == "darwin":
-        base = Path.home() / "Library/Application Support"
-    else:
-        base = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state")))
-    if not base.is_absolute():
-        raise ValueError("OS state directory must be absolute")
-    return base / "unity-mcp/reference-graphs"
+    return os_base_dir(os.environ, sys.platform) / "unity-mcp/reference-graphs"
 
 
 def local_user() -> str:

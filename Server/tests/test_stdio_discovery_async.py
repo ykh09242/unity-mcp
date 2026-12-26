@@ -600,6 +600,27 @@ def public_selection(local_discovery, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("transport,button", [("http", "Connect"), ("stdio", "Start Session")])
+async def test_empty_inventory_names_the_transport_button(
+    local_discovery, public_selection, monkeypatch, transport, button
+):
+    pool, _, _, ctx = local_discovery
+    monkeypatch.setattr(config, "transport_mode", transport)
+
+    async def no_sessions(**kwargs):
+        return SimpleNamespace(sessions={})
+
+    async def no_editors():
+        return []
+
+    monkeypatch.setattr(PluginHub, "get_sessions", no_sessions)
+    monkeypatch.setattr(pool, "discover_fresh_inventory", no_editors)
+    result = await public_selection(ctx, "Main")
+    assert not result["success"]
+    assert f"press '{button}'" in result["error"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "selector,expected_scans", [("Main@deadbeef", ["Main@deadbeef"]), ("dead", ["all"])]
 )

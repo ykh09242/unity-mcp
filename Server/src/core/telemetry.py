@@ -32,6 +32,7 @@ from core.package_version import (
 )
 
 from core.endpoint_logging import endpoint_for_log, protect_httpx_endpoint_logs
+from utils.os_paths import os_base_dir
 
 try:
     import httpx
@@ -261,14 +262,8 @@ class TelemetryConfig:
 
     def _get_data_directory(self) -> Path:
         """Get directory for storing telemetry data"""
-        if os.name == "nt":  # Windows
-            base_dir = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
-        elif os.name == "posix":  # macOS/Linux
-            # uname exists on POSIX; Windows never reaches this branch.
-            if "darwin" in os.uname().sysname.lower():  # pylint: disable=no-member
-                base_dir = Path.home() / "Library" / "Application Support"
-            else:  # Linux
-                base_dir = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+        if os.name in {"nt", "posix"}:
+            base_dir = os_base_dir(os.environ, sys.platform, data=True)
         else:
             base_dir = Path.home() / ".unity-mcp"
 

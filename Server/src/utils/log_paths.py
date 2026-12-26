@@ -17,6 +17,8 @@ import posixpath
 import sys
 from collections.abc import Mapping
 
+from utils.os_paths import os_base_dir
+
 
 def resolve_log_dir(
     *,
@@ -43,13 +45,4 @@ def resolve_log_dir(
             raise ValueError("UNITY_MCP_LOG_DIR must be an absolute path")
         return resolved
 
-    if platform == "darwin":
-        return os.path.expanduser("~/Library/Application Support/UnityMCP/Logs")
-
-    if platform == "win32":
-        base = env.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local")
-        return os.path.join(base, "UnityMCP", "Logs")
-
-    # Linux/BSD and anything else: XDG_STATE_HOME per freedesktop.org basedir spec.
-    base = env.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
-    return os.path.join(base, "UnityMCP", "Logs")
+    return str(os_base_dir(env, platform) / "UnityMCP/Logs")

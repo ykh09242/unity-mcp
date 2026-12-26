@@ -4,10 +4,75 @@ from __future__ import annotations
 
 import os
 import ntpath
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 
 from utils.log_paths import resolve_log_dir
+
+
+def test_server_log_stays_outside_launch_directory_with_relative_bases(tmp_path):
+    cwd = tmp_path / "launch"
+    cwd.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    env = dict(
+        os.environ,
+        HOME=str(home),
+        USERPROFILE=str(home),
+        LOCALAPPDATA="relative",
+        XDG_STATE_HOME="relative",
+        DISABLE_TELEMETRY="true",
+        PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"),
+    )
+    env.pop("UNITY_MCP_LOG_DIR", None)
+    subprocess.run(
+        [sys.executable, "-B", "-c", "import main; main.logger.error('setup-log-check')"],
+        cwd=cwd,
+        env=env,
+        check=True,
+        timeout=60,
+    )
+    assert not list(cwd.iterdir())
+    logs = list(home.rglob("unity_mcp_server.log"))
+    assert len(logs) == 1
+    assert "setup-log-check" in logs[0].read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+@pytest.mark.parametrize("value", [None, "", "rel", "C:rel", r"\rel", "absolute"])
+def test_os_bases_do_not_depend_on_launch_directory(monkeypatch, tmp_path, platform, value):
+    from core import telemetry
+    from services.reference_graph import service
+
+    monkeypatch.chdir(tmp_path)
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(sys, "platform", platform)
+    windows = platform == "win32"
+    state = home / ("AppData/Local" if windows else ".local/state")
+    data = home / ("AppData/Roaming" if windows else ".local/share")
+    if value == "absolute":
+        value = r"C:\data" if windows else "/var/data"
+        state = data = Path(value)
+    for name in ("UNITY_MCP_LOG_DIR", "UNITY_MCP_REFERENCE_GRAPH_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("LOCALAPPDATA", "APPDATA", "XDG_STATE_HOME", "XDG_DATA_HOME"):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    assert Path(resolve_log_dir()) == state / "UnityMCP/Logs"
+    assert service.state_root() == state / "unity-mcp/reference-graphs"
+    config = SimpleNamespace(enabled=False)
+    assert telemetry.TelemetryConfig._get_data_directory(config) == data / "UnityMCP"
+    monkeypatch.setenv("UNITY_MCP_REFERENCE_GRAPH_DIR", "relative")
+    with pytest.raises(ValueError, match="absolute"):
+        service.state_root()
+    assert not list(tmp_path.iterdir())
 
 
 class TestEnvOverride:
