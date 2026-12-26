@@ -108,6 +108,7 @@ class _CommandBudget:
     test_start: bool = False
     test_job_id: str | None = None
     test_target: str | None = None
+    accepting_instance: str | None = None
     status_read: dict | None = None
 
     cleanup_deadline: float | None = None

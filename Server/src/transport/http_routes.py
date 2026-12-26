@@ -105,7 +105,7 @@ def _accepting_headers(session_hash):
 
 def _command_timeout_response(budget, command):
     evidence = budget.execution_evidence()
-    target = evidence.test_target if evidence.test_start and evidence.dispatched else None
+    target = evidence.accepting_instance if evidence.dispatched else None
     return JSONResponse(
         bound_response(budget.timeout_response(command)), headers=_accepting_headers(target)
     )
@@ -582,6 +582,15 @@ def install_http_routes(
                 )
             requested_test_id = None
             test_start = command_type.lower() == "run_tests" and not is_test_cleanup(params)
+            if session_details is not None and (
+                test_start
+                or command_type.lower() in {"batch_execute", "batch_apply_preview"}
+                or command_type.lower() == "refresh_unity" and addresses_job(command_type, params)
+                or command_type == "manage_packages"
+                and params.get("action") in ("list_packages", "search_packages")
+            ):
+                # Keep the dispatch snapshot even if the response deadline interrupts the Hub.
+                budget.accepting_instance = session_details.hash
             if test_start:
                 budget.test_start = True
                 budget.phase = "test_job_capability"
@@ -661,14 +670,7 @@ def install_http_routes(
                     ),
                     status_code=503,
                 )
-            headers = {}
-            if session_details is not None and (
-                test_start
-                or command_type.lower() in {"batch_execute", "batch_apply_preview"}
-                or command_type == "manage_packages"
-                and params.get("action") in ("list_packages", "search_packages")
-            ):
-                headers = _accepting_headers(session_details.hash)
+            headers = _accepting_headers(budget.accepting_instance)
             from models.unity_response import checked_job_receipt
 
             result = checked_job_receipt(command_type, params, result)
