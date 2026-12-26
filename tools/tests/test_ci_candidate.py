@@ -60,7 +60,9 @@ def test_workflow_fixture_build_inputs_select_their_own_checks(name, event):
             for _ in properties:
                 if "$(" not in path:
                     break
-                path = re.sub(r"\$\(([^)]*)\)", lambda match: properties[match[1]], path)
+                path = re.sub(
+                    r"\$\(([^)]*)\)", lambda match, values=properties: values[match[1]], path
+                )
             assert "$(" not in path, include
             source = (project_file.parent / path).resolve()
             assert source.is_file(), source
