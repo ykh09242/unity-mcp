@@ -19,7 +19,7 @@ namespace MCPForUnity.Editor.Helpers
 {
     public sealed class ErrorResponse
     {
-        public ErrorResponse(string message) { }
+        public ErrorResponse(string message, object data = null) { }
     }
 }
 
@@ -41,6 +41,8 @@ namespace MCPForUnity.Editor.Services.Transport
     }
 
     internal sealed class ResponseLimitException : Exception { }
+
+    internal sealed class InvalidResponseJsonException : JsonSerializationException { }
 
     internal static class BoundedResponseJson
     {

@@ -50,6 +50,11 @@ def main():
         ),
         section(
             source,
+            "private static bool DeadlineElapsed(QueuedCommand",
+            "        private static bool IsCurrentStdioProgress",
+        ),
+        section(
+            source,
             "private static void ReleaseInput",
             "        private static ulong ReadUInt64BigEndian",
         ),

@@ -1,4 +1,5 @@
 using System;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Editor.Services.Transport.Transports;
@@ -31,6 +32,22 @@ internal static class Program
 
     private static void RunFixture(string[] args)
     {
+        foreach (string literal in new[] { "2026-12-23T10:00:00Z", "2026-12-23T10:00:00.1234567+05:30", "/Date(1198908717056)/", "ordinary" })
+        {
+            string encoded = new JArray(literal).ToString(Formatting.None);
+            foreach (JToken token in new JToken[] { new JValue(encoded), new JArray(encoded), new JArray(literal) })
+                Check(ToolParams.CoerceStringArray(token, strict: true)[0] == literal, "String array text changed.");
+            var settings = new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error };
+            string json = new JObject { ["name"] = literal }.ToString(Formatting.None);
+            JToken name = TransportJson.ParseObject(json, settings)["name"];
+            Check(name.Type == JTokenType.String && (string)name == literal, "Nested JSON text changed.");
+            try
+            {
+                TransportJson.ParseObject("{\"name\":1,\"name\":2}", settings);
+                throw new InvalidOperationException("Duplicate field accepted.");
+            }
+            catch (JsonException) { }
+        }
         foreach (var text in new[] { "null", "true", "123", "\"text\"", "{", "{\"type\":", "{} {}", "{}/*tail*/" })
         {
             string response = StdioBridgeHost.Run(Prepare(text, out _));
