@@ -9,7 +9,7 @@ import struct
 import sys
 import threading
 import time
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -629,6 +629,27 @@ async def test_negotiated_editor_clock_survives_tcp_reload(monkeypatch, skew_ms,
             connection.disconnect()
 
 
+def expire_on_failed_reconnect(monkeypatch):
+    """Let the real peer reach the wire cut before advancing the transport clock."""
+    select_connection = uc.get_unity_connection
+    clock = Mock(wraps=time)
+    budget = watchdog_timeout(5)
+    expired = threading.Event()
+
+    def reconnect(instance):
+        try:
+            return select_connection(instance)
+        except ConnectionError:
+            clock.monotonic.return_value = time.monotonic() + budget
+            expired.set()
+            raise
+
+    monkeypatch.setattr(uc, "time", clock)
+    monkeypatch.setattr(uc, "get_unity_connection", reconnect)
+    monkeypatch.setattr(config, "command_total_timeout", budget)
+    return expired
+
+
 @pytest.mark.parametrize("asynchronous", [True, False])
 @pytest.mark.parametrize("applied", [True, False])
 @pytest.mark.parametrize("skew_ms", [None, -60000, 60000])
@@ -640,7 +661,7 @@ async def test_deadline_after_queued_proof_uses_latest_wire_attempt(
     sample = int(time.time() * 1000) + skew_ms if skew_ms is not None else None
     with resume_peer(mode, reloads=0, clock_sample=sample) as (port, commands, mutation, _):
         connection = configure(monkeypatch, port, reconnect_failures=1000)
-        monkeypatch.setattr(config, "command_total_timeout", 1.0)
+        expired = expire_on_failed_reconnect(monkeypatch)
         try:
             args = ("manage_scene", {"action": "save"})
             if asynchronous:
@@ -649,6 +670,7 @@ async def test_deadline_after_queued_proof_uses_latest_wire_attempt(
                 )
             else:
                 response = uc.send_command_with_retry(*args, instance_id=connection.instance_id)
+            assert expired.is_set()
             assert mutation.is_set() is applied
             if applied:
                 assert len(commands) == 2
@@ -760,7 +782,7 @@ async def test_partial_reply_then_reset_during_resume_header_keeps_original_unce
 
         monkeypatch.setattr(uc, "get_unity_connection", reconnect)
         monkeypatch.setattr(config, "max_retries", 0)
-        monkeypatch.setattr(config, "command_total_timeout", 1.5)
+        expire_on_failed_reconnect(monkeypatch)
         try:
             with prepared_receipt("deadbeef") as receipt:
                 send = (
