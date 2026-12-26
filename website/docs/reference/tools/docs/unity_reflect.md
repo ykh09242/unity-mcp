@@ -54,7 +54,7 @@ A `dict` containing the Unity response. The exact shape depends on the action.
 }
 ```
 
-Returns type metadata (namespace, assembly, base class, interfaces) plus the names of the methods, properties, fields and events declared on the type itself, its extension methods and any obsolete members — no signatures. Inherited members are not listed (`Rigidbody` does not show `transform`); `get_member` does find inherited instance members. A cheap way to confirm an API exists in the editor that is actually open, instead of trusting what the model remembers.
+Returns type metadata (namespace, assembly, base class, interfaces) plus the names of the methods, properties, fields and events declared on the type itself, its extension methods and any obsolete members. Use `get_member` for signatures and inherited members such as `Rigidbody.transform`.
 
 ### Get the exact signature of one member
 
@@ -68,7 +68,7 @@ Returns type metadata (namespace, assembly, base class, interfaces) plus the nam
 }
 ```
 
-Methods come back with `overload_count` and one entry per overload. The lookup includes inherited instance members and tries methods, properties, fields and events in that order; extension methods are tried last.
+Methods come back with `overload_count` and one entry per overload. The lookup includes inherited public instance members, inherited class statics and instance members of base interfaces. It tries methods, properties, fields, events and then extension methods. Signatures preserve `in`, `out` and `ref` parameters and distinguish `ref` from `ref readonly` returns.
 
 ### Resolve an ambiguous short name
 

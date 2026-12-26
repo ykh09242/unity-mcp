@@ -386,15 +386,21 @@ namespace MCPForUnity.Editor.Tools
                 );
             }
 
-            // Use flags without DeclaredOnly to find inherited members
-            var flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static;
+            // FlattenHierarchy includes class statics. Interfaces require an explicit walk of inherited instance members.
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.FlattenHierarchy;
+            var members = type.GetMember(memberName, flags).AsEnumerable();
+            if (type.IsInterface)
+                members = members.Concat(type.GetInterfaces().SelectMany(parent => parent.GetMember(memberName, BindingFlags.Public | BindingFlags.Instance)));
+            // GetMember also accepts a trailing wildcard. Only exact names belong to this request.
+            var exact = members.Where(member => member.Name == memberName).ToArray();
+            var visible = exact.Where(member => !exact.Any(other => Hides(other, member))).ToArray();
 
             // Try methods first
-            var methods = type.GetMethods(flags).Where(m => !m.IsSpecialName && m.Name == memberName).ToArray();
+            var methods = visible.OfType<MethodInfo>().Where(m => !m.IsSpecialName).ToArray();
 
             if (methods.Length > 0)
             {
-                var overloads = methods.Select(m => FormatMethodDetail(m)).ToArray();
+                var overloads = methods.Select(m => FormatMethodDetail(m, type)).ToArray();
                 return new SuccessResponse(
                     $"Member '{memberName}' on '{FormatTypeName(type)}'.",
                     new
@@ -410,7 +416,7 @@ namespace MCPForUnity.Editor.Tools
             }
 
             // Try properties
-            var properties = type.GetProperties(flags).Where(pr => pr.Name == memberName).ToArray();
+            var properties = visible.OfType<PropertyInfo>().ToArray();
             if (properties.Length > 1)
             {
                 return new SuccessResponse(
@@ -422,7 +428,7 @@ namespace MCPForUnity.Editor.Tools
                         member_name = memberName,
                         member_type = "property",
                         overload_count = properties.Length,
-                        overloads = properties.Select(FormatPropertyDetail).ToArray(),
+                        overloads = properties.Select(property => FormatPropertyDetail(property, type)).ToArray(),
                     }
                 );
             }
@@ -437,7 +443,7 @@ namespace MCPForUnity.Editor.Tools
                         type_name = FormatTypeName(type),
                         member_name = memberName,
                         member_type = "property",
-                        property_type = FormatTypeName(prop.PropertyType),
+                        property_type = FormatReturnType(prop.PropertyType, prop.GetMethod),
                         can_read = prop.CanRead,
                         can_write = prop.CanWrite,
                         is_static = (prop.GetMethod ?? prop.SetMethod)?.IsStatic ?? false,
@@ -449,7 +455,7 @@ namespace MCPForUnity.Editor.Tools
             }
 
             // Try fields
-            var field = type.GetField(memberName, flags);
+            var field = visible.OfType<FieldInfo>().FirstOrDefault();
             if (field != null)
             {
                 return new SuccessResponse(
@@ -472,7 +478,7 @@ namespace MCPForUnity.Editor.Tools
             }
 
             // Try events
-            var evt = type.GetEvent(memberName, flags);
+            var evt = visible.OfType<EventInfo>().FirstOrDefault();
             if (evt != null)
             {
                 return new SuccessResponse(
@@ -484,6 +490,7 @@ namespace MCPForUnity.Editor.Tools
                         member_name = memberName,
                         member_type = "event",
                         event_handler_type = FormatTypeName(evt.EventHandlerType),
+                        is_static = (evt.AddMethod ?? evt.RemoveMethod)?.IsStatic ?? false,
                         is_obsolete = evt.GetCustomAttribute<ObsoleteAttribute>() != null,
                         declaring_type = evt.DeclaringType != type ? FormatTypeName(evt.DeclaringType) : null,
                     }
@@ -494,7 +501,7 @@ namespace MCPForUnity.Editor.Tools
             var extMethods = FindExtensionMethodInfos(type, memberName);
             if (extMethods.Length > 0)
             {
-                var overloads = extMethods.Select(m => FormatMethodDetail(m)).ToArray();
+                var overloads = extMethods.Select(m => FormatMethodDetail(m, m.ReflectedType)).ToArray();
                 return new SuccessResponse(
                     $"Extension method '{memberName}' on '{FormatTypeName(type)}'.",
                     new
@@ -899,43 +906,69 @@ namespace MCPForUnity.Editor.Tools
 
         // --- Method Formatting ---
 
-        private static object[] FormatIndexParameters(PropertyInfo property)
+        private static bool Hides(MemberInfo derived, MemberInfo inherited)
         {
-            return property
-                .GetIndexParameters()
-                .Select(parameter => (object)new { name = parameter.Name, type = FormatTypeName(parameter.ParameterType) })
-                .ToArray();
+            if (derived.MemberType != inherited.MemberType || derived.DeclaringType == inherited.DeclaringType)
+                return false;
+            if (!derived.DeclaringType.IsSubclassOf(inherited.DeclaringType) && !derived.DeclaringType.GetInterfaces().Contains(inherited.DeclaringType))
+                return false;
+            if (derived is MethodInfo method && inherited is MethodInfo parent)
+                return method.GetGenericArguments().Length == parent.GetGenericArguments().Length
+                    && method.GetParameters().Select(p => p.ParameterType).SequenceEqual(parent.GetParameters().Select(p => p.ParameterType));
+            if (derived is PropertyInfo property && inherited is PropertyInfo inheritedProperty)
+                return property
+                    .GetIndexParameters()
+                    .Select(p => p.ParameterType)
+                    .SequenceEqual(inheritedProperty.GetIndexParameters().Select(p => p.ParameterType));
+            return true;
         }
 
-        private static object FormatPropertyDetail(PropertyInfo property)
+        private static string FormatParameterType(ParameterInfo parameter)
+        {
+            string type = FormatTypeName(parameter.ParameterType);
+            if (!parameter.ParameterType.IsByRef)
+                return type;
+            if (parameter.IsOut)
+                return (parameter.IsIn ? "ref " : "out ") + type;
+            return (parameter.IsIn && parameter.IsDefined(typeof(IsReadOnlyAttribute), false) ? "in " : "ref ") + type;
+        }
+
+        private static string FormatReturnType(Type type, MethodInfo accessor)
+        {
+            if (!type.IsByRef)
+                return FormatTypeName(type);
+            bool readOnly = accessor?.ReturnParameter.IsDefined(typeof(IsReadOnlyAttribute), false) == true;
+            return (readOnly ? "ref readonly " : "ref ") + FormatTypeName(type);
+        }
+
+        private static object[] FormatIndexParameters(PropertyInfo property)
+        {
+            return property.GetIndexParameters().Select(parameter => (object)new { name = parameter.Name, type = FormatParameterType(parameter) }).ToArray();
+        }
+
+        private static object FormatPropertyDetail(PropertyInfo property, Type queriedType)
         {
             return new
             {
-                property_type = FormatTypeName(property.PropertyType),
+                property_type = FormatReturnType(property.PropertyType, property.GetMethod),
                 can_read = property.CanRead,
                 can_write = property.CanWrite,
                 is_static = (property.GetMethod ?? property.SetMethod)?.IsStatic ?? false,
                 is_obsolete = property.GetCustomAttribute<ObsoleteAttribute>() != null,
-                declaring_type = property.DeclaringType != property.ReflectedType ? FormatTypeName(property.DeclaringType) : null,
+                declaring_type = property.DeclaringType != queriedType ? FormatTypeName(property.DeclaringType) : null,
                 index_parameters = FormatIndexParameters(property),
             };
         }
 
-        private static object FormatMethodDetail(MethodInfo m)
+        private static object FormatMethodDetail(MethodInfo m, Type queriedType)
         {
             var parameters = m.GetParameters()
                 .Select(param =>
                 {
-                    string prefix = "";
-                    if (param.IsOut)
-                        prefix = "out ";
-                    else if (param.ParameterType.IsByRef)
-                        prefix = "ref ";
-
                     return new
                     {
                         name = param.Name,
-                        type = prefix + FormatTypeName(param.ParameterType),
+                        type = FormatParameterType(param),
                         has_default = param.HasDefaultValue,
                         default_value = param.HasDefaultValue ? FormatDefaultValue(param.DefaultValue) : null,
                         is_params = param.IsDefined(typeof(ParamArrayAttribute)),
@@ -949,7 +982,7 @@ namespace MCPForUnity.Editor.Tools
             return new
             {
                 signature,
-                return_type = FormatTypeName(m.ReturnType),
+                return_type = FormatReturnType(m.ReturnType, m),
                 parameters,
                 is_static = m.IsStatic,
                 is_virtual = m.IsVirtual && !m.IsFinal,
@@ -958,14 +991,14 @@ namespace MCPForUnity.Editor.Tools
                 generic_arguments = m.IsGenericMethod ? m.GetGenericArguments().Select(a => a.Name).ToArray() : null,
                 is_obsolete = obsoleteAttr != null,
                 obsolete_message = obsoleteAttr?.Message,
-                declaring_type = m.DeclaringType != m.ReflectedType ? FormatTypeName(m.DeclaringType) : null,
+                declaring_type = m.DeclaringType != queriedType ? FormatTypeName(m.DeclaringType) : null,
             };
         }
 
         private static string FormatMethodSignature(MethodInfo m)
         {
             string staticPrefix = m.IsStatic ? "static " : "";
-            string returnType = FormatTypeName(m.ReturnType);
+            string returnType = FormatReturnType(m.ReturnType, m);
             string name = m.Name;
 
             if (m.IsGenericMethod)
@@ -977,16 +1010,8 @@ namespace MCPForUnity.Editor.Tools
             var paramStrings = m.GetParameters()
                 .Select(param =>
                 {
-                    string prefix = "";
-                    if (param.IsOut)
-                        prefix = "out ";
-                    else if (param.ParameterType.IsByRef)
-                        prefix = "ref ";
-
-                    if (param.IsDefined(typeof(ParamArrayAttribute)))
-                        prefix = "params ";
-
-                    return prefix + FormatTypeName(param.ParameterType) + " " + param.Name;
+                    string prefix = param.IsDefined(typeof(ParamArrayAttribute)) ? "params " : "";
+                    return prefix + FormatParameterType(param) + " " + param.Name;
                 });
 
             return $"{staticPrefix}{returnType} {name}({string.Join(", ", paramStrings)})";

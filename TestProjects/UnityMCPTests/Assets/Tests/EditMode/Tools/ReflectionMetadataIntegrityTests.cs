@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.InteropServices;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Tools;
 using Newtonsoft.Json.Linq;
@@ -45,6 +46,10 @@ namespace MCPForUnityTests.EditMode.Tools
             var types = new[]
             {
                 typeof(ReflectionMetadataFixture),
+                typeof(ReflectionStaticDerived),
+                typeof(IReflectionChild),
+                typeof(ReflectionReferenceFixture),
+                typeof(UnityEngine.MonoBehaviour),
                 typeof(ReflectionMetadataIntList),
                 typeof(ReflectionMetadataStringList),
                 typeof(ReflectionMetadataDerived),
@@ -97,6 +102,67 @@ namespace MCPForUnityTests.EditMode.Tools
             shortNames.Clear();
             foreach (var entry in previousShortNames)
                 shortNames[entry.Key] = entry.Value;
+        }
+
+        [Test]
+        public void InheritedObjectStaticsRemainVisibleThroughAUnitySubclass()
+        {
+            var destroy = Member(typeof(UnityEngine.MonoBehaviour), "Destroy");
+            Assert.IsTrue((bool)destroy["data"]["found"]);
+            Assert.IsTrue(destroy["data"]["overloads"].Any(m => (bool)m["is_static"] && (string)m["declaring_type"] == "Object"));
+            var equals = Member(typeof(ReflectionStaticDerived), "Equals")["data"]["overloads"];
+            Assert.IsTrue(equals.Any(m => (bool)m["is_static"] && m["parameters"].Count() == 2));
+            Assert.IsTrue(equals.Any(m => !(bool)m["is_static"] && m["parameters"].Count() == 1));
+        }
+
+        [TestCase("Run", "method")]
+        [TestCase("Value", "property")]
+        [TestCase("Count", "field")]
+        [TestCase("Changed", "event")]
+        public void InheritedMembersRetainTheirDeclaringType(string name, string kind)
+        {
+            var result = Member(typeof(ReflectionStaticDerived), name)["data"];
+            Assert.AreEqual(kind, (string)result["member_type"]);
+            var detail = result["overloads"]?.Single() ?? result;
+            Assert.AreEqual(nameof(ReflectionStaticBase), (string)detail["declaring_type"]);
+            Assert.IsTrue((bool)detail["is_static"]);
+            if (kind == "field")
+                return;
+            var inherited = Member(typeof(IReflectionChild), name)["data"];
+            Assert.AreEqual(kind, (string)inherited["member_type"]);
+            Assert.AreEqual(nameof(IReflectionParent), (string)(inherited["overloads"]?.Single() ?? inherited)["declaring_type"]);
+        }
+
+        [Test]
+        public void HiddenStaticAppearsOnceAlongsideDifferentOverloads()
+        {
+            var methods = Member(typeof(ReflectionStaticDerived), "Hidden")["data"]["overloads"];
+            Assert.AreEqual(2, methods.Count());
+            Assert.IsNull((string)methods.Single(m => !m["parameters"].Any())["declaring_type"]);
+            Assert.IsFalse((bool)Member(typeof(ReflectionStaticDerived), "Private")["data"]["found"]);
+        }
+
+        [Test]
+        public void SignatureAndParametersAgreeOnNativeDirectionAndByRefModifiers()
+        {
+            var method = Member(typeof(ReflectionReferenceFixture), "Pass")["data"]["overloads"].Single();
+            string[] expected = { "int[]", "int[]", "in int", "out int", "ref int", "ref int", "ref int", "int[]" };
+            CollectionAssert.AreEqual(expected, method["parameters"].Select(p => (string)p["type"]).ToArray());
+            Assert.IsTrue((bool)method["parameters"].Last()["is_params"]);
+            Assert.AreEqual("void Pass(int[] a, int[] b, in int c, out int d, ref int e, ref int f, ref int g, params int[] h)", (string)method["signature"]);
+            var properties = Member(typeof(ReflectionReferenceFixture), "Item")["data"]["overloads"];
+            Assert.AreEqual("ref int", (string)properties.Single(p => (string)p["index_parameters"][0]["type"] == "in int")["property_type"]);
+            Assert.AreEqual("ref readonly int", (string)properties.Single(p => (string)p["index_parameters"][0]["type"] == "string")["property_type"]);
+        }
+
+        [TestCase("Reference", "Value", "ref int")]
+        [TestCase("ReadOnlyReference", "ReadOnlyValue", "ref readonly int")]
+        public void ReturnsAndPropertiesRetainByRefModifiers(string method, string property, string expected)
+        {
+            var row = Member(typeof(ReflectionReferenceFixture), method)["data"]["overloads"].Single();
+            Assert.AreEqual(expected, (string)row["return_type"]);
+            StringAssert.StartsWith(expected + " ", (string)row["signature"]);
+            Assert.AreEqual(expected, (string)Member(typeof(ReflectionReferenceFixture), property)["data"]["property_type"]);
         }
 
         [Test]
@@ -388,6 +454,54 @@ namespace MCPForUnityTests.EditMode.Tools
             Assert.IsNotNull(field, name);
             return field;
         }
+    }
+
+    public class ReflectionStaticBase
+    {
+        public static int Count;
+        public static int Value => 1;
+        public static event Action Changed
+        {
+            add { }
+            remove { }
+        }
+
+        public static void Run() { }
+
+        public static void Hidden() { }
+
+        public static void Hidden(int value) { }
+
+        private static void Private() { }
+    }
+
+    public class ReflectionStaticDerived : ReflectionStaticBase
+    {
+        public static new void Hidden() { }
+    }
+
+    public interface IReflectionParent
+    {
+        void Run();
+        int Value { get; }
+        event Action Changed;
+    }
+
+    public interface IReflectionChild : IReflectionParent { }
+
+    public class ReflectionReferenceFixture
+    {
+        private int value;
+        public ref int Value => ref value;
+        public ref readonly int ReadOnlyValue => ref value;
+        public ref int this[in int key] => ref value;
+        public ref readonly int this[string key] => ref value;
+
+        public ref int Reference() => ref value;
+
+        public ref readonly int ReadOnlyReference() => ref value;
+
+        public void Pass([Out] int[] a, [In, Out] int[] b, in int c, out int d, ref int e, [In] ref int f, [In, Out] ref int g, params int[] h) => d = 0;
     }
 
     public class ReflectionMetadataFixture
