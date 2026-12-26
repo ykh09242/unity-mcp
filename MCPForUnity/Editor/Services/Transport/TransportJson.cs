@@ -89,11 +89,11 @@ namespace MCPForUnity.Editor.Services.Transport
             return animation;
         }
 
-        internal static JObject ParseObject(string json)
+        internal static JObject ParseObject(string json, JsonLoadSettings settings = null)
         {
             using (var reader = new JsonTextReader(new StringReader(json)) { DateParseHandling = DateParseHandling.None })
             {
-                var value = JObject.Load(reader);
+                var value = JObject.Load(reader, settings);
                 // Match JObject.Parse: consume the rest so trailing non-comment content still fails.
                 while (reader.Read()) { }
                 return value;

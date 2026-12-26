@@ -18,6 +18,7 @@
     <Compile Include="BoundaryStubs.cs" />
     <Compile Include="../../../../MCPForUnity/Runtime/PlayScenarios/PlayScenarioLogBuffer.cs" />
     <Compile Include="../../../../MCPForUnity/Editor/Services/CompilationJobTracker.cs" />
+    <Compile Include="../../../../MCPForUnity/Editor/Services/PersistedJson.cs" />
     <Compile Include="../../../../MCPForUnity/Editor/Services/OwnedCompilationReservation.cs" />
   </ItemGroup>
 </Project>

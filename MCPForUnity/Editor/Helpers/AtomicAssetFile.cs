@@ -19,9 +19,13 @@ namespace MCPForUnity.Editor.Helpers
 
         internal static FileStream OpenRead(string path) => OpenSource(Checked(path));
 
-        internal static string ReadTextSnapshot(string path, out string digest)
+        internal static string ReadTextSnapshot(string path, out string digest) => ReadTextSnapshot(path, out digest, out _);
+
+        internal static string ReadTextSnapshot(string path, out string digest, out bool utf8Bom)
         {
             using var source = OpenRead(path);
+            utf8Bom = source.ReadByte() == 0xEF && source.ReadByte() == 0xBB && source.ReadByte() == 0xBF;
+            source.Position = 0;
             using var sha = new ArtifactDigest();
             using var reader = new StreamReader(sha.TrackReads(source), Encoding.UTF8, true, 16384);
             string text = reader.ReadToEnd();

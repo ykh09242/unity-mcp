@@ -24,6 +24,8 @@ namespace MCPForUnity.Runtime.Serialization
             || type == typeof(long)
             || type == typeof(ulong);
 
+        public static string InvariantText(JToken token) => token is JValue scalar ? scalar.ToString(CultureInfo.InvariantCulture) : token?.ToString();
+
         public static object Read(JToken token, Type targetType)
         {
             Type type = Nullable.GetUnderlyingType(targetType) ?? targetType;
@@ -31,7 +33,7 @@ namespace MCPForUnity.Runtime.Serialization
                 throw new ArgumentException($"Unsupported scalar type '{type.Name}'.");
             if (token == null || token.Type == JTokenType.Null)
                 return Nullable.GetUnderlyingType(targetType) != null ? null : Activator.CreateInstance(type);
-            string text = token is JValue scalar ? scalar.ToString(CultureInfo.InvariantCulture) : token.ToString();
+            string text = InvariantText(token);
             try
             {
                 if (type.IsEnum)

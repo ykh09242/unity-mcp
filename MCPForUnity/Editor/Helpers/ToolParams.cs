@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using MCPForUnity.Editor.Services.Transport;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -99,6 +100,32 @@ namespace MCPForUnity.Editor.Helpers
             return ignored.Length == 0 ? null : new ErrorResponse($"{action} does not apply {string.Join(", ", ignored)}.", new { ignored });
         }
 
+        internal static void CheckKeys(JObject values, string context, params string[] allowed)
+        {
+            if (values == null)
+                return;
+            var unknown = values.Properties().Select(p => p.Name).Except(allowed, StringComparer.Ordinal).ToArray();
+            if (unknown.Length != 0)
+                throw new ArgumentException($"Unknown {context} keys: {string.Join(", ", unknown)}. Supported: {string.Join(", ", allowed)}.");
+        }
+
+        internal static JToken RequireValue(JObject values, string key)
+        {
+            var token = values?[key];
+            if (token == null || token.Type is JTokenType.Null or JTokenType.Undefined)
+                throw new ArgumentException($"'{key}' is required and cannot be null.");
+            return token;
+        }
+
+        internal static string Choice(JToken token, string key, string fallback, params string[] choices)
+        {
+            if (token == null || token.Type == JTokenType.Null)
+                return fallback;
+            string supplied = token.Type == JTokenType.String ? token.Value<string>().Trim() : null;
+            return choices.FirstOrDefault(choice => string.Equals(choice, supplied, StringComparison.OrdinalIgnoreCase))
+                ?? throw new ArgumentException($"Invalid '{key}'. Expected one of: {string.Join(", ", choices)}.");
+        }
+
         /// <summary>
         /// Get raw JToken for complex types.
         /// Supports both snake_case and camelCase automatically.
@@ -150,8 +177,8 @@ namespace MCPForUnity.Editor.Helpers
                 {
                     try
                     {
-                        var parsed = JArray.Parse(trimmed);
-                        return ReadStringArray(parsed, strict);
+                        if (TransportJson.ParseToken(trimmed) is JArray parsed)
+                            return ReadStringArray(parsed, strict);
                     }
                     catch (JsonException) { /* not a valid JSON array, treat as plain string */ }
                 }
@@ -172,7 +199,7 @@ namespace MCPForUnity.Editor.Helpers
                     {
                         try
                         {
-                            array = JArray.Parse(inner);
+                            array = TransportJson.ParseToken(inner) as JArray ?? array;
                         }
                         catch (JsonException) { /* use original array */ }
                     }
