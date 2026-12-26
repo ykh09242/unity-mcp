@@ -629,6 +629,11 @@ namespace MCPForUnityTests.EditMode.Windows
             string prefix = toolCatalog ? "tools" : "resources";
             var wholeCatalog = root.Q<Foldout>(prefix + "-catalog-actions");
             var matching = root.Q(prefix + "-actions");
+            if (toolCatalog)
+            {
+                StringAssert.Contains("need consent stay off", root.Q<Button>("enable-all-button").tooltip);
+                StringAssert.Contains("need consent stay off", root.Q<Button>("enable-matching-tools").tooltip);
+            }
             var group = root.Q<Toggle>(className: "group-header-checkbox");
             Assert.IsFalse(wholeCatalog.value);
             Assert.IsTrue(matching.ClassListContains("catalog-hidden"));

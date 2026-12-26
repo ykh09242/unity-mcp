@@ -21,7 +21,7 @@
             </ui:VisualElement>
             <ui:VisualElement name="tools-actions" class="catalog-matching-actions catalog-hidden">
                 <ui:VisualElement class="catalog-toolbar">
-                    <ui:Button name="enable-matching-tools" text="Enable matching (0)" class="tool-action-button" enabled="false" />
+                    <ui:Button name="enable-matching-tools" text="Enable matching (0)" tooltip="Enable matching tools. Tools that still need consent stay off." class="tool-action-button" enabled="false" />
                     <ui:Button name="disable-matching-tools" text="Disable matching (0)" class="tool-action-button" enabled="false" />
                 </ui:VisualElement>
             </ui:VisualElement>
@@ -29,7 +29,7 @@
                 <ui:Label name="tools-bulk-scope" class="help-text" text="These actions apply across the catalog, including tools hidden by filters." />
                 <ui:VisualElement class="catalog-toolbar">
                     <ui:Button name="recommended-tools-button" text="Use Recommended" class="tool-action-button" tooltip="Select essential built-in tools and turn off optional groups. Custom tools and explicit consent settings are kept." />
-                    <ui:Button name="enable-all-button" text="Enable All" class="tool-action-button" tooltip="Enable every discovered tool. Explicit consent is granted per tool." />
+                    <ui:Button name="enable-all-button" text="Enable All" class="tool-action-button" tooltip="Enable tools across the whole catalog. Tools that still need consent stay off." />
                     <ui:Button name="disable-all-button" text="Disable All" class="tool-action-button" tooltip="Disable every discovered tool." />
                 </ui:VisualElement>
             </ui:Foldout>
