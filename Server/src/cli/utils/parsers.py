@@ -267,6 +267,12 @@ def native_json_params(command, source):
     """Check guarded native fields before a JSON decoder can collapse duplicate keys."""
     from services.animator_actions import unique_animation_fields
 
+    if command == "execute_custom_tool":
+        from services.custom_command_input import custom_call
+
+        value = load_finite_json(source, object_pairs_hook=_batch_json_object)
+        custom_call(value)
+        return value
     if command.lower() == "manage_animation":
         return load_finite_json(source, object_pairs_hook=unique_animation_fields)
     if command.lower() in GUARDED_COMMANDS | {

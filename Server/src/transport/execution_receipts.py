@@ -1131,6 +1131,15 @@ async def execute_receipted_rest(
     from starlette.responses import JSONResponse
     from transport.local_project_context import ContextCommand, ReceiptCommand
 
+    # The public REST decoder checks this before model validation. Direct
+    # callers supplying a raw body must obey the same rule before we issue a key.
+    if isinstance(raw_body, dict) and raw_body.get("type") == "execute_custom_tool":
+        from services.custom_command_input import custom_call
+
+        try:
+            custom_call(raw_body.get("params", {}))
+        except ValueError:
+            raise ReceiptInvalid("invalid_custom_command") from None
     model = ContextCommand if route == "/api/context-command" else ReceiptCommand
     body = raw_body if isinstance(raw_body, model) else model.model_validate(raw_body)
     if options is None:

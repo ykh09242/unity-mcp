@@ -21,6 +21,7 @@ from models.connection_diagnosis import no_unity_instances_response
 from core.server_runtime import ServerRuntime
 from services.addressable_prefab import prefab_parameters
 from services.addressable_snapshot import SNAPSHOT_ACTIONS, rest_snapshot_parameters
+from services.custom_command_input import custom_call
 from services.custom_tool_service import run_project_discovery
 from services.execution_receipt_identity import ReceiptConflict, ReceiptInvalid
 from services.test_selectors import (
@@ -282,15 +283,10 @@ def install_http_routes(
             params = body.get("params", {})
             unity_instance = body.get("unity_instance")
 
-            policy_command = command_type
-            policy_params = params
-            if command_type == "execute_custom_tool":
-                policy_command = (
-                    policy_params.get("tool_name") or policy_params.get("name") or command_type
-                )
-                policy_params = policy_params.get("parameters") or policy_params.get("params") or {}
-                if not isinstance(policy_params, dict):
-                    policy_params = {}
+            custom = command_type == "execute_custom_tool"
+            policy_command, policy_params = (
+                custom_call(params) if custom else (command_type, params)
+            )
             started_at = asyncio.get_running_loop().time()
             budget = _CommandBudget(
                 started_at + PluginHub._command_timeouts(policy_command, policy_params)[1]
@@ -299,7 +295,9 @@ def install_http_routes(
             token = http_request_budget.set(_HttpRequestBudget(started_at, budget, scope))
             try:
                 async with scope:
-                    return await _execute_cli_command(command_type, params, unity_instance)
+                    return await _execute_cli_command(
+                        policy_command, policy_params, unity_instance, custom=custom
+                    )
             except TimeoutError:
                 if not scope.expired():
                     raise
@@ -337,14 +335,10 @@ def install_http_routes(
 
         async def context_command(body: ContextCommand, *, started_at: float) -> JSONResponse:
             context = LocalProjectContext()
-            policy_command = body.type
-            policy_params = body.params
-            if body.type == "execute_custom_tool":
-                name = body.params.get("tool_name") or body.params.get("name")
-                policy_command = name if isinstance(name, str) else body.type
-                policy_params = body.params.get("parameters") or body.params.get("params") or {}
-                if not isinstance(policy_params, dict):
-                    policy_params = {}
+            custom = body.type == "execute_custom_tool"
+            policy_command, policy_params = (
+                custom_call(body.params) if custom else (body.type, body.params)
+            )
             budget = _CommandBudget(
                 started_at + PluginHub._command_timeouts(policy_command, policy_params)[1]
             )
@@ -363,7 +357,11 @@ def install_http_routes(
                             context.refuse(context.refusal or "project_context_unavailable")
                         )
                     result = await _execute_cli_command(
-                        body.type, body.params, body.unity_instance, _selected=selected
+                        policy_command,
+                        policy_params,
+                        body.unity_instance,
+                        custom=custom,
+                        _selected=selected,
                     )
                 if context.refusal is not None:
                     evidence = budget.execution_evidence()
@@ -403,7 +401,7 @@ def install_http_routes(
                 http_request_budget.reset(budget_token)
 
         async def _execute_cli_command(
-            command_type, params, unity_instance, _selected=None
+            command_type, params, unity_instance, *, custom, _selected=None
         ) -> JSONResponse:
             if _selected is not None:
                 session_id, session_details = _selected
@@ -424,7 +422,7 @@ def install_http_routes(
 
             # Custom tool execution - must be checked BEFORE the final PluginHub.send_command call
             # This applies to both cases: with or without explicit unity_instance
-            if command_type == "execute_custom_tool":
+            if custom:
                 # session_id and session_details are already set above
                 if not session_id or not session_details:
                     return JSONResponse(
@@ -434,28 +432,6 @@ def install_http_routes(
                         },
                         status_code=503,
                     )
-                tool_name = None
-                tool_params = {}
-                if isinstance(params, dict):
-                    tool_name = params.get("tool_name") or params.get("name")
-                    tool_params = params.get("parameters") or params.get("params") or {}
-
-                if not tool_name:
-                    return JSONResponse(
-                        {
-                            "success": False,
-                            "error": "Missing 'tool_name' for execute_custom_tool",
-                        },
-                        status_code=400,
-                    )
-                if tool_params is None:
-                    tool_params = {}
-                if not isinstance(tool_params, dict):
-                    return JSONResponse(
-                        {"success": False, "error": "Tool parameters must be an object/dict"},
-                        status_code=400,
-                    )
-
                 # Prefer a concrete hash for project-scoped tools.
                 unity_instance_hint = unity_instance
                 if session_details and session_details.hash:
@@ -475,7 +451,7 @@ def install_http_routes(
 
                 service = runtime.custom_tools
                 result = await service.execute_tool(
-                    project_id, tool_name, unity_instance_hint, tool_params
+                    project_id, command_type, unity_instance_hint, params
                 )
                 context = local_project_context.get()
                 failure = result.data if isinstance(result.data, dict) else {}

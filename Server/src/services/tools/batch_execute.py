@@ -25,6 +25,7 @@ from services.batch_member_checks import (
 )
 from services.batch_preview_receipt import preview_reply_is_exact as _preview_reply_is_exact
 from services.operation_permissions import (
+    _NATIVE_COMMANDS,
     authorize_remote_operation,
     native_batch_parameters,
     remote_operation_allowed,
@@ -231,6 +232,7 @@ async def batch_execute(
         )
 
     normalized_commands: list[dict[str, Any]] = []
+    custom_names: set[str] = set()
     for index, command in enumerate(commands):
         if not isinstance(command, dict):
             raise ValueError(
@@ -255,7 +257,11 @@ async def batch_execute(
 
         # The peer signs the original spelling for target previews. Keep it on
         # the wire after verifying that native key conversion has a unique result.
-        native_batch_parameters(params)
+        if config.http_remote_hosted or tool_name.casefold() in _NATIVE_COMMANDS:
+            native_batch_parameters(params)
+        else:
+            reject_member_routing(params)
+            custom_names.add(tool_name)
         if tool_name.casefold() == "manage_script":
             from utils.script_paths import mark_script_directory
 
@@ -284,6 +290,23 @@ async def batch_execute(
                 f"Command at index {index} ({direct}) returns server-validated evidence; call it directly"
             )
     unity_instance = await get_unity_instance_from_context(ctx)
+    if custom_names:
+        from services.custom_tool_service import (
+            CustomToolService,
+            resolve_project_id_for_unity_instance,
+            run_project_discovery,
+        )
+
+        project_id = await run_project_discovery(
+            resolve_project_id_for_unity_instance, unity_instance
+        )
+        if not project_id:
+            raise ValueError("Custom batch members require a selected Unity project.")
+        # This project-scoped view excludes reserved names and global fallback
+        # tools. Check the complete batch before any settings read or dispatch.
+        registered = await CustomToolService.get_instance().list_registered_tools(project_id)
+        if custom_names.difference(tool.name for tool in registered):
+            raise ValueError("Batch contains an unregistered tool for the selected project.")
     try:
         max_commands = await _get_max_commands_from_editor_state(ctx, unity_instance)
     except SharedReadCapacityError:

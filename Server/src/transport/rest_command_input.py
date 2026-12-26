@@ -20,6 +20,7 @@ from services.animator_actions import (
     validate_animation_envelope,
 )
 from services.tools.response_work import response_work
+from services.custom_command_input import custom_call
 from services.execution_receipt_identity import ReceiptOptions
 from transport.execution_receipts import rest_receipt_options
 from transport.local_project_context import ContextCommand, ReceiptCommand
@@ -118,12 +119,9 @@ def _decode_envelope(text: str, guarded: bool) -> RestEnvelope | InputFailure:
             return InputFailure.INVALID
         validate_animation_envelope(name, params)
         if name == "execute_custom_tool":
-            tool_name = params.get("tool_name") or params.get("name")
-            if not isinstance(tool_name, str) or not tool_name.strip():
-                return InputFailure.INVALID
-            for key in ("parameters", "params"):
-                if key in params and not isinstance(params[key], dict):
-                    return InputFailure.INVALID
+            # Model construction erases duplicate-field evidence. Keep the
+            # submitted keys intact for the execution receipt fingerprint.
+            custom_call(params)
         if "execution" in body:
             validated = (ContextCommand if guarded else ReceiptCommand).model_validate(body)
             return ReceiptedCommand(validated, rest_receipt_options(validated))
