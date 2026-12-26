@@ -328,7 +328,9 @@ def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
                 legacy_aligned or isinstance(outcome, dict) and outcome.get("index") == index
             )
             checked = normalize_requested_job(
-                item.get("result"), command.get("params") or {} if aligned else {}
+                item.get("result"),
+                command.get("params") or {} if aligned else {},
+                command=item["tool"],
             )
             if checked.get("success") is not True:
                 item["result"] = checked

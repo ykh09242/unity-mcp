@@ -67,10 +67,10 @@ from transport.rest_command_input import (
 logger = logging.getLogger("mcp-for-unity-server")
 
 
-async def _command_response(result, headers=None, *, model=False):
+async def _command_response(result, headers=None, *, model=False, command=None):
     def encode():
         payload = result.model_dump() if model else result
-        return JSONResponse(bound_response(payload), headers=headers)
+        return JSONResponse(bound_response(payload, command=command), headers=headers)
 
     return await encode_command_response(encode, large=needs_response_worker(result))
 
@@ -474,7 +474,9 @@ def install_http_routes(
                 ):
                     # Catalog admission may refuse a poll before it reaches the Hub guard.
                     context.refuse(failure["reason"], failure)
-                return await _command_response(result, model=True)
+                return await _command_response(
+                    result, model=True, command=("execute_custom_tool", params)
+                )
 
             # Runs only for a real dispatch owner. Receipt lookups and duplicate-key
             # requests keep the submitted parameters and retain their original fingerprint.
@@ -582,11 +584,11 @@ def install_http_routes(
             if command_type.lower() in {"get_test_job", "cancel_test_job"}:
                 from services.test_selectors import normalize_requested_job
 
-                checked = normalize_requested_job(result, params)
+                checked = normalize_requested_job(result, params, command=command_type.lower())
                 if not checked.get("success"):
                     result = checked
             if test_start:
-                reply = normalize_unity_response(result)
+                reply = normalize_unity_response(result, command=(command_type, params))
                 projected = project_test_start(
                     reply,
                     requested_test_id,
@@ -594,7 +596,7 @@ def install_http_routes(
                 )
                 if projected is not reply:
                     result = projected
-            return await _command_response(result, headers)
+            return await _command_response(result, headers, command=(command_type, params))
 
         @mcp.custom_route("/api/instances", methods=["GET", "POST"])
         async def cli_instances_route(request: Request) -> JSONResponse:

@@ -98,6 +98,11 @@ async def test_raw_extra_is_rejected_when_installed_sdk_wire_exceeds_budget(monk
     result = await admit(raw, monkeypatch)
     # Then: only the constant-sized tool error reaches SDK serialization.
     assert result.is_error
+    assert result.structured_content["data"] == {
+        "reason": "response_payload_limit",
+        "execution": "completed",
+        "retry_safe": False,
+    }
     assert len(wire_bytes(result)) <= 500
 
 

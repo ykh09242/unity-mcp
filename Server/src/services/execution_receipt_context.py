@@ -158,5 +158,8 @@ def observe_native_result(result: dict) -> None:
     owner = execution_owner.get()
     if owner is not None and isinstance(result, dict):
         data = result.get("data")
-        if isinstance(data, dict) and data.get("reason") == "outcome_unknown":
+        if isinstance(data, dict) and (
+            data.get("reason") == "outcome_unknown"
+            or (data.get("reason") == "response_payload_limit" and data.get("outcome") == "unknown")
+        ):
             owner.mark_unknown()

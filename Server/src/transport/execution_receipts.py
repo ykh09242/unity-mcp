@@ -37,6 +37,7 @@ from models.response_limits import (
     MAX_RESPONSE_RETAINED_BYTES,
     ResponseOwner,
     bounded_json_text,
+    response_limit_error,
     response_owner,
     response_size,
 )
@@ -159,6 +160,11 @@ def _receipt_meta(view: ReceiptView, *, replayed: bool = False) -> dict:
     return {"version": 1, **metadata, "replayed": replayed}
 
 
+def _receipt_limit_result(view: ReceiptView) -> ToolResult:
+    error = response_limit_error(execution="completed" if view.status == "completed" else "unknown")
+    return ToolResult(content=error["error"], structured_content=error, is_error=True)
+
+
 def _delivery_parts(result: ToolResult):
     """Measure the full delivery, including meta omitted from the retained projection."""
     native = result.to_mcp_result()
@@ -182,7 +188,7 @@ def _delivery_parts(result: ToolResult):
         max_bytes=MAX_RESPONSE_BYTES - 32768,
     )
     if charge is None:
-        raise ReceiptUnavailable("execution_receipt_response_limit")
+        return None
     return content, structured, meta, error, charge
 
 
@@ -190,6 +196,12 @@ async def _with_receipt(
     parts, view: ReceiptView, *, large: bool = False, replayed: bool = False
 ) -> ToolResult:
     """Reserve on the request loop before the SDK materializes another copy."""
+    if parts is None and not replayed:
+        # The journal already owns the original projection. A larger delivery
+        # (e.g. excluded protocol metadata) cannot change that observed history.
+        parts = _delivery_parts(_receipt_limit_result(view))
+    if parts is None:
+        raise ReceiptUnavailable("execution_receipt_response_limit")
     _working.reserve(parts[-1] + METADATA_WORKING_BYTES, _delivery_owner())
     return await response_work(lambda: _materialize_receipt(parts, view, replayed), large=large)
 
@@ -249,7 +261,11 @@ def _outcome_unknown(value) -> bool:
     """Preserve CORE-01's explicit uncertainty instead of upgrading an error to success."""
     if not isinstance(value, dict):
         return False
-    if set(value) == {"http_status", "body"} and isinstance(value["body"], dict):
+    if (
+        len(value) == 2
+        and set(value) == {"http_status", "body"}
+        and isinstance(value["body"], dict)
+    ):
         value = value["body"]
     data = value.get("data")
     return value.get("error") == "outcome_unknown" or (
@@ -534,7 +550,14 @@ class PreparedExecution:
                 lambda: collapse_json_mirror(result, MAX_RESPONSE_BYTES - 32768), large=large
             )
             if reduced is None:
-                raise ReceiptUnavailable("execution_receipt_response_limit")
+                # The handler returned, but the rejected payload must never be
+                # retained or replaced by a fabricated replayable result.
+                view = await self._finish(
+                    "unknown" if _outcome_unknown(wire.structured_content) else "completed",
+                    None,
+                    "result_too_large" if self.options.retain_result else None,
+                )
+                return view, _receipt_limit_result(view)
             result = reduced
             wire = _public_projection(result)
         raw = None

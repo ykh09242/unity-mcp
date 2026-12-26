@@ -60,7 +60,7 @@ async def cancel_test_job(
         return MCPResponse(success=False, error="Invalid native test cancellation response")
     from services.test_selectors import normalize_requested_job
 
-    value = normalize_requested_job(value, {"job_id": job_id})
+    value = normalize_requested_job(value, {"job_id": job_id}, command="cancel_test_job")
     try:
         return (
             await complete_job(

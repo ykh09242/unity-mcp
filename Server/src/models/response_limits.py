@@ -10,7 +10,7 @@ from collections.abc import Iterator, MutableMapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cache
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, AnyUrl
 from pydantic_core import SchemaSerializer, to_json
@@ -81,13 +81,27 @@ class ResponseOwner:
 response_owner: ContextVar[ResponseOwner | None] = ContextVar("unity_response_owner", default=None)
 
 
-def response_limit_error(reason: str = "response_payload_limit") -> dict[str, Any]:
+ExecutionState = Literal["completed", "unknown"]
+
+
+def response_limit_error(
+    reason: str = "response_payload_limit", *, execution: ExecutionState | None = None
+) -> dict[str, Any]:
     """Return a constant-sized error without retaining or echoing rejected data."""
-    return {
+    error: dict[str, Any] = {
         "success": False,
         "error": "Unity response exceeds supported limits",
         "data": {"reason": reason},
     }
+    if execution is not None:
+        # A returned handler is not proof of any particular Unity postcondition.
+        error["data"].update(execution=execution, retry_safe=False)
+        if execution == "unknown":
+            error["data"]["outcome"] = "unknown"
+        error["hint"] = "inspect_state_before_retry"
+        status = "The handler returned." if execution == "completed" else "Execution is uncertain."
+        error["error"] = f"{status} Response exceeds limits. Do not repeat the call."
+    return error
 
 
 @cache
@@ -509,9 +523,31 @@ def response_size(
     return finish(retained)
 
 
-def bound_response(value: Any) -> Any:
-    """Apply an independent bound before normalization or final serialization."""
-    return response_limit_error() if response_size(value) is None else value
+def observation_only(name: str, params: dict, *, native: bool) -> bool:
+    """Recognize observations for delivery guidance, never for dispatch admission."""
+    from services.operation_policy import OperationMode, resolve_operation_policy
+
+    if name in ("get_execution_receipt", "read_response"):
+        return True
+    action = params.get("action")
+    if name == "read_console":
+        return action is None or isinstance(action, str) and action.lower() == "get"
+    mode = resolve_operation_policy(name, params, native=native).mode
+    if mode == OperationMode.CONTROL:
+        # The control lane also carries cancellation requests.
+        return name != "cancel_test_job" and not (
+            isinstance(action, str) and "cancel" in action.lower()
+        )
+    return mode == OperationMode.SHARED_READ
+
+
+def bound_response(value: Any, *, command: tuple[str, dict] | None = None) -> Any:
+    """Keep a command's delivery failure distinct from reads and unsent refusals."""
+    if response_size(value) is not None:
+        return value
+    if command is not None and not observation_only(*command, native=True):
+        return response_limit_error(execution="unknown")
+    return response_limit_error()
 
 
 def bounded_json_text(

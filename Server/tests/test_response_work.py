@@ -255,9 +255,9 @@ async def test_rest_sizing_and_encoding_leave_loop_without_losing_headers(monkey
     payload = {"success": True, "data": ["data" * 2048] * 32}
     original = http_routes.bound_response
 
-    def check(value):
+    def check(value, **kwargs):
         assert threading.get_ident() != owner
-        return original(value)
+        return original(value, **kwargs)
 
     monkeypatch.setattr(http_routes, "bound_response", check)
     header = "X-Unity-MCP-Accepting-Instance"

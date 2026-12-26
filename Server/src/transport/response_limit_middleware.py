@@ -22,7 +22,9 @@ from core.batch_limits import ABSOLUTE_MAX_COMMANDS_PER_BATCH
 from models.tool_outcome import is_execution_failure
 from models.response_limits import (
     MAX_RESPONSE_BYTES,
+    ExecutionState,
     ResponseOwner,
+    observation_only,
     response_owner,
     response_size,
     response_limit_error,
@@ -135,9 +137,11 @@ def _bounded_raw_copy(raw: CallToolResult) -> _WireCallToolResult | None:
     return _WireCallToolResult.model_validate(projection)
 
 
-def _limit_tool_result() -> ToolResult:
-    error = response_limit_error()
-    return ToolResult(content=error, structured_content=error, is_error=True)
+def _limit_tool_result(execution: ExecutionState | None = "completed") -> ToolResult:
+    error = response_limit_error(execution=execution)
+    return ToolResult(
+        content=error["error"] if execution else error, structured_content=error, is_error=True
+    )
 
 
 async def prepare_raw_tool_result(raw: CallToolResult) -> ToolResult:
@@ -286,6 +290,7 @@ class ResponseLimitMiddleware(ResponseCatalogLimits):
     async def on_call_tool(self, context: MiddlewareContext, call_next: CallNext) -> ToolResult:
         request = getattr(context, "message", None)
         compact = _compact_execution(request)
+        execution: ExecutionState | None = "completed"
         try:
             result = await call_next(context)
         except FastMCPError as error:
@@ -296,7 +301,12 @@ class ResponseLimitMiddleware(ResponseCatalogLimits):
             limit = min(MCP_RESULT_BYTES, 56 * 1024) if compact else MCP_RESULT_BYTES
             if response_size(message, max_bytes=limit - 2048) is not None:
                 raise
+            execution = "unknown"
             result = ToolResult(content=[TextContent(type="text", text=message)], is_error=True)
+        if isinstance(name := getattr(request, "name", None), str):
+            arguments = getattr(request, "arguments", None) or {}
+            if isinstance(arguments, dict) and observation_only(name, arguments, native=False):
+                execution = None
         large = needs_response_worker(result)
         delivery = (
             await capture_response_delivery(context.fastmcp_context)
@@ -308,26 +318,36 @@ class ResponseLimitMiddleware(ResponseCatalogLimits):
             # Executor workers deliberately do not inherit a live request context.
             token = response_delivery.set(delivery)
             try:
-                return self.admit_tool_result(result, compact=compact)
+                return self.admit_tool_result(result, compact=compact, execution=execution)
             finally:
                 response_delivery.reset(token)
 
         return await response_work(admit, large=large)
 
-    def admit_tool_result(self, result, *, final_delivery=True, compact=False):
+    def admit_tool_result(
+        self,
+        result,
+        *,
+        final_delivery=True,
+        compact=False,
+        execution: ExecutionState | None = "completed",
+    ):
         """Share the existing ordinary projection/admission with detached waits."""
+        if not final_delivery:
+            # Only the detached, read-only wait serializer uses this path.
+            execution = None
         if type(result) is CreateWaitTaskResult:
             if (
                 response_size(result, max_bytes=min(MCP_RESULT_BYTES, MAX_RESPONSE_BYTES - 32_768))
                 is None
             ):
-                return _limit_tool_result()
+                return _limit_tool_result(None)
             return result
         raw = getattr(result, "_raw_mcp_result", None)
         if raw is not None:
             base = raw if type(raw) is _WireCallToolResult else _bounded_raw_copy(raw)
             if base is None:
-                return _limit_tool_result()
+                return _limit_tool_result(execution)
             # FastMCP 4.2.1 overlays public middleware edits on protocol-only fields.
             # Make that same projection on a trusted model before measuring it.
             wire = base.model_copy(
@@ -360,7 +380,7 @@ class ResponseLimitMiddleware(ResponseCatalogLimits):
                 else None
             )
             if reduced is None:
-                return _limit_tool_result()
+                return _limit_tool_result(execution)
             result = reduced
         if raw is not None:
             # Eligibility and stored/alias/extra bounds precede this allocation.

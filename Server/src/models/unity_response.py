@@ -28,6 +28,11 @@ def result_delivery_uncertain(detail: object) -> bool:
     """A missing result can follow either an uncertain dispatch or verified completion."""
     return isinstance(detail, dict) and (
         detail.get("reason") == "outcome_unknown"
+        or (
+            detail.get("reason") == "response_payload_limit"
+            and detail.get("execution") in ("completed", "unknown")
+            and detail.get("retry_safe") is False
+        )
         or (detail.get("dispatch") == "dispatched" and detail.get("outcome") == "unknown")
         or (
             detail.get("execution") == "completed"
@@ -49,17 +54,17 @@ def start_was_refused(response: dict) -> bool:
     )
 
 
-def extract_unity_result(response: Any) -> Any:
+def extract_unity_result(response: Any, *, command: tuple[str, dict] | None = None) -> Any:
     """Extract bounded native JSON for callers that own response adaptation."""
-    response = bound_response(response)
+    response = bound_response(response, command=command)
     if isinstance(response, dict) and response.get("status") == "success" and "result" in response:
         return response["result"]
     return normalize_unity_response(response)
 
 
-def normalize_unity_response(response: Any) -> Any:
+def normalize_unity_response(response: Any, *, command: tuple[str, dict] | None = None) -> Any:
     """Normalize Unity's {status,result} payloads into MCPResponse shape."""
-    response = bound_response(response)
+    response = bound_response(response, command=command)
     if not isinstance(response, dict):
         return response
 

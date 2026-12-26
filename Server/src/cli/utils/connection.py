@@ -532,9 +532,9 @@ async def send_command(
             elif native_command in {"get_test_job", "cancel_test_job"}:
                 from services.test_selectors import normalize_requested_job
 
-                result = normalize_requested_job(raw_result, params)
+                result = normalize_requested_job(raw_result, params, command=native_command)
             else:
-                result = normalize_unity_response(raw_result)
+                result = normalize_unity_response(raw_result, command=(native_command, params))
             if native_command in {"batch_execute", "batch_apply_preview"}:
                 from services.batch_member_checks import check_raw_batch
 

@@ -23,7 +23,7 @@ from services.credential_lease import (
     require_credential_lease,
 )
 from models.models import MCPResponse
-from models.unity_response import normalize_unity_response
+from models.unity_response import extract_unity_result, normalize_unity_response
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -249,15 +249,28 @@ async def send_with_unity_instance(
             if command_type in {"get_test_job", "cancel_test_job"}:
                 from services.test_selectors import normalize_requested_job
 
-                raw = normalize_requested_job(_public_response_value(raw), params)
+                raw = normalize_requested_job(
+                    _public_response_value(raw), params, command=command_type
+                )
             from services.tools.response_work import needs_response_worker, response_work
 
             raw = _public_response_value(raw)
             if observer is not None:
                 observer(raw)
             observe_native_result(raw)
-            adapt = _response_adapter or normalize_unity_response
-            return await response_work(lambda: adapt(raw), large=needs_response_worker(raw))
+
+            def adapt():
+                if _response_adapter is None:
+                    return normalize_unity_response(raw, command=(command_type, params))
+                if _response_adapter is extract_unity_result:
+                    return extract_unity_result(raw, command=("execute_custom_tool", params))
+                return _response_adapter(raw)
+
+            adapted = await response_work(adapt, large=needs_response_worker(raw))
+            if adapted is not raw:
+                # The independent consumer bound can lose an admitted native result.
+                observe_native_result(adapted)
+            return adapted
         except CredentialLeaseError:
             if transport_returned:
                 return _observed_unity_response(
@@ -322,7 +335,7 @@ async def send_with_unity_instance(
         from services.test_selectors import normalize_requested_job
 
         params = args[1] if len(args) > 1 else kwargs.get("params", {})
-        public = normalize_requested_job(public, params)
+        public = normalize_requested_job(public, params, command=args[0])
     if observer is not None:
         observer(public)
     observe_native_result(public)

@@ -65,6 +65,8 @@ async def sdk_wire(
     scene=False,
     search=False,
     mirror=False,
+    result_text=None,
+    protocol_meta=None,
 ):
     """Use the installed public SDK wire adapter and actual receipt middleware/store."""
     monkeypatch.setattr(config, "transport_mode", "stdio")
@@ -110,7 +112,10 @@ async def sdk_wire(
                     else {"checked": checked, "count": count}
                 ),
                 isError=as_error,
-                _meta={"application": {"sensitive_example": "explicit retained output"}},
+                _meta={
+                    "application": {"sensitive_example": "explicit retained output"},
+                    **(protocol_meta or {}),
+                },
             )
         )
 
@@ -118,6 +123,11 @@ async def sdk_wire(
     from services.tools.read_response import read_response
 
     server.tool(name="read_response")(read_response)
+
+    @server.tool(name="large_mutation")
+    async def large_mutation() -> dict:
+        counts["body"] += 1
+        return {"success": True, "data": {"result": result_text}}
 
     @server.tool(name="execute_code")
     async def code(action: str, code: str) -> ToolResult:
@@ -346,6 +356,77 @@ async def test_compact_receipt_replay_and_lookup_bind_verified_project(
             if name == "lookup":
                 captured = captured["result"]["structuredContent"]
             assert captured["data"]["result"] == "x" * 68000
+        assert counts["body"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("receipted", [False, True])
+@pytest.mark.parametrize("wide", [False, True])
+async def test_oversized_mutation_reports_execution_or_retains_result(
+    tmp_path, monkeypatch, receipted, wide
+):
+    # A single non-BMP character widens the entire 33 MiB mirror in memory.
+    value = "x" * (33 * 1024 * 1024 - 1) + ("🌏" if wide else "x")
+    async with sdk_wire(tmp_path, monkeypatch, result_text=value) as (runtime, counts, call):
+        params = {"name": "large_mutation", "arguments": {}}
+        if receipted:
+            params["_meta"] = {META_KEY: options(runtime)}
+        first = (await call("tools/call", params, "first"))["result"]
+        reply = first["structuredContent"]
+        if wide:
+            assert first["isError"] is True
+            assert reply["data"]["reason"] == "response_payload_limit"
+            assert reply["data"]["execution"] == "completed"
+            assert reply["data"]["retry_safe"] is False
+            assert reply["hint"] == "inspect_state_before_retry"
+            assert "Do not repeat" in first["content"][0]["text"]
+        else:
+            assert first["isError"] is False
+            handle = reply["delivery"]
+            assert handle["state"] == "retained"
+            read = await call(
+                "tools/call",
+                {
+                    "name": "read_response",
+                    "arguments": {"response_id": handle["response_id"], "format": "text"},
+                },
+                "read",
+            )
+            assert "x" * 512 in read["result"]["structuredContent"]["data"]["text"]
+        if receipted:
+            receipt = first["_meta"][META_KEY]
+            assert receipt["status"] == "completed"
+            assert receipt["result_unavailable_reason"] == "result_too_large"
+            duplicate = (await call("tools/call", params, "duplicate"))["result"]
+            assert duplicate["_meta"][META_KEY] == {**receipt, "replayed": True}
+            assert duplicate["structuredContent"]["error"] == "receipt_result_unavailable"
+        assert counts["body"] == 1
+
+
+@pytest.mark.asyncio
+async def test_excess_delivery_metadata_preserves_committed_receipt(tmp_path, monkeypatch):
+    # Protocol fields are omitted from the retained projection, but still
+    # charged on initial delivery after the journal commits.
+    monkeypatch.setattr("transport.execution_receipts.MAX_RESPONSE_BYTES", 32768 + 4096)
+    meta = {"io.modelcontextprotocol/test": "x" * 10_000}
+    async with sdk_wire(tmp_path, monkeypatch, protocol_meta=meta) as (runtime, counts, call):
+        params = {
+            "name": "receipt_exercise",
+            "arguments": {"checked": 7},
+            "_meta": {META_KEY: options(runtime)},
+        }
+        first = (await call("tools/call", params, "first"))["result"]
+        assert first["isError"] is True
+        assert first["structuredContent"]["data"] == {
+            "reason": "response_payload_limit",
+            "execution": "completed",
+            "retry_safe": False,
+        }
+        receipt = first["_meta"][META_KEY]
+        assert receipt["result_available"] is True
+        duplicate = (await call("tools/call", params, "duplicate"))["result"]
+        assert duplicate["_meta"][META_KEY] == {**receipt, "replayed": True}
+        assert duplicate["structuredContent"] == {"checked": 7, "count": 17}
         assert counts["body"] == 1
 
 
@@ -1286,6 +1367,7 @@ async def test_discarded_core01_unknown_remains_unknown_in_public_receipt(tmp_pa
         "hub-authentication",
         "transport-authentication",
         "transport-exception",
+        "transport-response-limit",
     ],
 )
 async def test_outer_transport_unknown_cannot_be_hidden_by_handler(tmp_path, monkeypatch, seam):
@@ -1333,6 +1415,8 @@ async def test_outer_transport_unknown_cannot_be_hidden_by_handler(tmp_path, mon
             monkeypatch.setattr(config, "http_remote_hosted", True)
 
             async def ended():
+                if seam == "transport-response-limit":
+                    return
                 raise CredentialLeaseError()
 
             async def authority(user_id):
@@ -1341,15 +1425,24 @@ async def test_outer_transport_unknown_cannot_be_hidden_by_handler(tmp_path, mon
             async def returned(*args, **kwargs):
                 if seam == "transport-exception":
                     raise RuntimeError("controlled outer failure")
+                if seam == "transport-response-limit":
+                    return {"success": True, "data": {"invalid": float("nan")}}
                 return {"success": True, "data": {}}
 
             monkeypatch.setattr(transport_module, "require_credential_lease", authority)
             monkeypatch.setattr(hub_module.PluginHub, "send_command_for_instance", returned)
             result = await transport_module.send_with_unity_instance(
-                None, "Controlled@" + PROJECT, "ping", {}
+                None,
+                "Controlled@" + PROJECT,
+                "execute_code" if seam == "transport-response-limit" else "ping",
+                {},
             )
         data = result.data if hasattr(result, "data") else result["data"]
-        assert data["reason"] == "outcome_unknown"
+        if seam == "transport-response-limit":
+            assert data["reason"] == "response_payload_limit"
+            assert data["retry_safe"] is False
+        else:
+            assert data["reason"] == "outcome_unknown"
         # When the application handles that canonical error and supplies its own body.
         return ToolResult(structured_content={"success": True})
 
