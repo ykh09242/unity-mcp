@@ -243,7 +243,9 @@ def peer(monkeypatch):
 
     def build_request(self, *args, **kwargs):
         request = build(self, *args, **kwargs)
-        advance("encode")
+        if not state.elapsed:
+            advance("encode")
+        advance("each_encode")
         return request
 
     monkeypatch.setattr(httpx.AsyncClient, "build_request", build_request)
@@ -268,7 +270,7 @@ def peer(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("guarded", [False, True])
 @pytest.mark.parametrize("token,legacy", [(False, False), (True, False), (True, True)])
-@pytest.mark.parametrize("step", ["verbose", "client", "auth"])
+@pytest.mark.parametrize("step", ["verbose", "client", "auth", "encode"])
 @pytest.mark.parametrize("delay", [599.875, 600, 601, 21, 300])
 async def test_budget_at_final_post(peer, guarded, token, legacy, step, delay):
     peer.step, peer.delay, peer.legacy = step, delay, legacy
@@ -295,6 +297,19 @@ async def test_budget_at_final_post(peer, guarded, token, legacy, step, delay):
         assert timeout == pytest.approx(600 - delay)
         assert body["params"].get("timeout_seconds") == (timeout if delay < 300 else None)
     assert "timeout_seconds" not in params
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guarded", [False, True])
+async def test_updated_native_allowance_cannot_overrun_the_deadline(peer, guarded):
+    peer.step, peer.delay = "each_encode", 300
+    cfg = CLIConfig(
+        timeout=600, unity_instance="a" * 16, expected_project_root="/Owned" if guarded else None
+    )
+    with pytest.raises(connection.UnityCommandError) as exc:
+        await connection.send_command("run_tests", {}, cfg)
+    assert exc.value.response["data"]["dispatch"] == "not_dispatched"
+    assert [body["type"] for _, body, _ in peer.requests] == ["get_compile_job"]
 
 
 @pytest.mark.asyncio
