@@ -77,10 +77,10 @@ async def manage_editor(
         Literal["scene_loaded", "first_frame"] | None, "Optional bounded readiness wait for play"
     ] = None,
     timeout_seconds: Annotated[
-        int,
+        int | None,
         Field(ge=1, le=86400, strict=True),
         "Play readiness observation budget in seconds; expiry does not stop Play Mode",
-    ] = 300,
+    ] = None,
     job_id: Annotated[
         str | None,
         "Readiness job ID to poll or cancel. play with wait_until accepts a 32-character UUID to start or reuse a retained job.",
@@ -104,6 +104,12 @@ async def manage_editor(
         "Token returned by set_game_view_size; retained for the latest 16 changes in this editor session",
     ] = None,
 ) -> dict[str, Any]:
+    if wait_until is not None and action != "play":
+        return {"success": False, "error": "wait_until requires play"}
+    if timeout_seconds is not None and wait_until is None:
+        return {"success": False, "error": "timeout_seconds requires wait_until"}
+    if timeout_seconds is None:
+        timeout_seconds = 300
     # Get active instance from request state (injected by middleware)
     unity_instance = await get_unity_instance_from_context(ctx)
 

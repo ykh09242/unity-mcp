@@ -522,6 +522,8 @@ namespace MCPForUnity.Editor.Tools
             // Support both single property or properties object
             JObject properties = @params["properties"] as JObject;
 
+            if (string.IsNullOrEmpty(propertyName) && valueToken != null)
+                return new ErrorResponse("'value' requires a property name.");
             if (string.IsNullOrEmpty(propertyName) && (properties == null || !properties.HasValues))
             {
                 return new ErrorResponse("Either 'property'+'value' or 'properties' object is required for 'set_property' action.");

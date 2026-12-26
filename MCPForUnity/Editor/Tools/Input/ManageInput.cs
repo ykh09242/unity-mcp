@@ -41,6 +41,18 @@ namespace MCPForUnity.Editor.Tools.Input
             try
             {
                 InputSimulationRequest request = InputSimulationRequest.Parse(parameters);
+                string[] allowed = request.Action switch
+                {
+                    "ui_click" or "player_status" or "release_player" => new[] { "action", "target" },
+                    "pair_player" => new[] { "action", "target", "device" },
+                    "key" => new[] { "action", "key", "state", "frames" },
+                    "mouse" => new[] { "action", "button", "position", "state", "frames" },
+                    "touch" => new[] { "action", "touch_id", "position", "state", "frames" },
+                    "gamepad" => new[] { "action", "control", "value", "state", "frames" },
+                    "wheel" => new[] { "action", "delta" },
+                    _ => new[] { "action" },
+                };
+                ToolParams.CheckKeys(parameters, request.Action, allowed);
                 if (request.Action == "status")
                     return Status();
                 if (request.Action == "player_status")

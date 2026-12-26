@@ -115,6 +115,16 @@ def normalize_script_edits(
                 e[canonical] = supplied[0]
 
         merge_name("methodName", "method_name", "target", "method")
+        if op in ("anchor_insert", "insert_method") and "position" in e:
+            position = e["position"]
+            allowed = (
+                ("before", "after")
+                if op == "anchor_insert"
+                else ("before", "after", "start", "end")
+            )
+            if not isinstance(position, str) or position.strip().lower() not in allowed:
+                raise ValueError(f"{op} position must be one of {', '.join(allowed)}")
+            e["position"] = position.strip().lower()
         before = (e.get("position") or "after").strip().lower() == "before"
         merge_name("afterMethodName", "after", "after_method")
         merge_name("beforeMethodName", "before", "before_method")

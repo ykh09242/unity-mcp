@@ -15,6 +15,20 @@ from services.registry import get_registered_tools
 # ── Fixture ──────────────────────────────────────────────────────────
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "action,params",
+    [
+        ("stop", {"wait_until": "first_frame"}),
+        ("stop", {"timeout_seconds": 300}),
+        ("play", {"timeout_seconds": 1}),
+    ],
+)
+async def test_readiness_options_require_waiting_play(mock_unity, action, params):
+    result = await manage_editor(SimpleNamespace(), action, **params)
+    assert not result["success"] and not mock_unity
+
+
 @pytest.fixture
 def mock_unity(monkeypatch):
     captured: dict[str, object] = {}

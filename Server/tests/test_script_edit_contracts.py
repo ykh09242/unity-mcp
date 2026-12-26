@@ -11,6 +11,22 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+
+@pytest.mark.parametrize("op", ["anchor_insert", "insert_method"])
+@pytest.mark.parametrize("position", ["sideways", "", None, 2])
+def test_invalid_insert_position_is_not_an_append(op, position):
+    from services.script_edit_normalization import normalize_script_edits
+
+    result = normalize_script_edits(
+        [{"op": op, "position": position, "replacement": "x"}], "Sample"
+    )
+    assert isinstance(result, dict) and result["success"] is False
+    valid = normalize_script_edits(
+        [{"op": op, "position": " AFTER ", "afterMethodName": "Run", "replacement": "x"}], "Sample"
+    )
+    assert valid[0]["position"] == "after"
+
+
 script_edits = importlib.import_module("services.tools.script_apply_edits")
 
 

@@ -31,6 +31,17 @@ def bridge(monkeypatch):
     [
         (
             lambda: components.manage_components(
+                None,
+                "set_property",
+                target="Enemy",
+                component_type="Rigidbody",
+                properties={"mass": 2},
+                value=None,
+            ),
+            "value requires",
+        ),
+        (
+            lambda: components.manage_components(
                 None, "add", target="Enemy", component_type="Rigidbody", property="mass", value=5
             ),
             "does not accept property/value",

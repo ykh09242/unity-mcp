@@ -68,6 +68,21 @@ class InputResponse(TypedDict, total=False):
     data: JsonValue
 
 
+_INPUT_FIELDS = {
+    "status": (),
+    "release_all": (),
+    "ui_click": ("target",),
+    "player_status": ("target",),
+    "pair_player": ("target", "device"),
+    "release_player": ("target",),
+    "key": ("key", "state", "frames"),
+    "mouse": ("button", "position", "state", "frames"),
+    "touch": ("touch_id", "state", "position", "frames"),
+    "gamepad": ("control", "value", "state", "frames"),
+    "wheel": ("delta",),
+}
+
+
 class InputCommand(BaseModel):
     """Parse action-specific arguments before a command reaches Unity."""
 
@@ -88,6 +103,9 @@ class InputCommand(BaseModel):
     @model_validator(mode="after")
     def check_action_arguments(self) -> "InputCommand":
         """Reject commands whose supplied state cannot be meaningfully applied."""
+        ignored = self.model_fields_set.difference(_INPUT_FIELDS[self.action], {"action"})
+        if ignored:
+            raise ValueError(f"{self.action} does not apply {', '.join(sorted(ignored))}")
         match self.action:
             case "ui_click":
                 if self.target is None:
@@ -180,16 +198,18 @@ async def manage_input(
     key: Annotated[
         str | None, "Input System Key enum name, for example A, Space or LeftShift"
     ] = None,
-    state: Annotated[InputState, "press or release; mouse/touch also support move"] = "press",
+    state: Annotated[
+        InputState | None, "press (default) or release; mouse/touch also support move"
+    ] = None,
     frames: Annotated[
-        FrameCount, "Hold for this many game Input System updates (dynamic or fixed)"
-    ] = 1,
+        FrameCount | None, "Hold for this many game Input System updates (default 1)"
+    ] = None,
     position: Annotated[
         tuple[ScreenCoordinate, ScreenCoordinate] | None,
         "Screen pixel x,y; required for mouse move and touch press/move",
     ] = None,
-    button: Annotated[InputButton, "Mouse button"] = "left",
-    touch_id: Annotated[TouchId, "Independent touch contact ID (1..10)"] = 1,
+    button: Annotated[InputButton | None, "Mouse button (default left)"] = None,
+    touch_id: Annotated[TouchId | None, "Independent touch contact ID (1..10, default 1)"] = None,
     control: Annotated[GamepadControl | None, "Named gamepad stick, trigger or button"] = None,
     value: Annotated[
         AnalogScalar | tuple[AnalogScalar, AnalogScalar] | None,
@@ -204,7 +224,7 @@ async def manage_input(
 ) -> InputResponse:
     """Validate bounded input parameters and forward using the selected Unity instance."""
     try:
-        command = InputCommand(
+        supplied = dict(
             action=action,
             target=target,
             key=key,
@@ -218,16 +238,16 @@ async def manage_input(
             delta=delta,
             device=device,
         )
+        command = InputCommand.model_validate(
+            {key: item for key, item in supplied.items() if item is not None}
+        )
     except ValidationError as exc:
         return {"success": False, "error": f"Invalid input simulation parameters: {exc}"}
     unity_instance = await get_unity_instance_from_context(ctx)
     # Input events are effects; a reload retry must not replay a click or press.
-    payload = command.model_dump(mode="json", exclude_none=True)
-    if action in ("gamepad", "wheel", "player_status", "pair_player", "release_player"):
-        allowed = {"action", "target", "control", "value", "delta", "device"}
-        if action == "gamepad":
-            allowed.update(("state", "frames"))
-        payload = {key: value for key, value in payload.items() if key in allowed}
+    payload = command.model_dump(
+        mode="json", exclude_none=True, include={"action", *_INPUT_FIELDS[command.action]}
+    )
     response = await send_with_unity_instance(
         async_send_command_with_retry,
         unity_instance,

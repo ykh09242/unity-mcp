@@ -62,6 +62,15 @@ namespace MCPForUnity.Editor.Tools
             if ((action is "play" or "get_play_mode_job" or "cancel_play_mode_job") && (@params["jobId"] != null || @params["waitUntil"] != null))
                 return new ErrorResponse("Use job_id and wait_until for Editor readiness.");
 
+            if (action != "play" && p.RefuseIgnored(action, "wait_until", "timeout_seconds") is ErrorResponse ignored)
+                return ignored;
+            if (
+                action == "play"
+                && (@params["wait_until"] == null || @params["wait_until"].Type == JTokenType.Null)
+                && p.RefuseIgnored(action, "timeout_seconds") is ErrorResponse timeout
+            )
+                return timeout;
+
             string nameKey =
                 action == "add_tag" || action == "remove_tag" ? "tagName"
                 : action == "add_layer" || action == "remove_layer" ? "layerName"

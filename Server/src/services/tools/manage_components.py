@@ -196,6 +196,9 @@ async def manage_components(
             "message": "Missing required parameter 'value' for single property. Use null to clear an object reference.",
         }
 
+    if action == "set_property" and not property and value_supplied:
+        return {"success": False, "message": "value requires a property name."}
+
     if action == "set_property" and not property and not properties:
         return {
             "success": False,

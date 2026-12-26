@@ -21,6 +21,10 @@ from transport.unity_transport import send_with_unity_instance
 from transport.legacy.unity_connection import async_send_command_with_retry
 
 
+_OMITTED = object()
+_DEFAULT = Field(default_factory=lambda: _OMITTED)
+
+
 @mcp_for_unity_tool(
     description=(
         "Execute arbitrary C# code inside the Unity Editor. "
@@ -71,7 +75,7 @@ async def execute_code(
             "For 'execute' only; replay uses the saved setting. "
             "Not a full sandbox — advanced bypass is possible. Default: true.",
         ),
-    ] = True,
+    ] = _DEFAULT,
     index: Annotated[
         int | None,
         Field(strict=True, description="History entry index to replay (for 'replay' action)."),
@@ -82,14 +86,14 @@ async def execute_code(
             strict=True,
             description="Number of history entries to return (for 'get_history' action, 1-50). Default: 10.",
         ),
-    ] = 10,
+    ] = _DEFAULT,
     compiler: Annotated[
         Literal["auto", "roslyn", "codedom"],
         "Compiler backend for 'execute' action. "
         "'auto' uses Roslyn if Microsoft.CodeAnalysis is installed, else falls back to CodeDom. "
         "'roslyn' forces Roslyn; supported language features depend on the installed Microsoft.CodeAnalysis version. "
         "'codedom' forces legacy CSharpCodeProvider; language support depends on the Unity installation. Default: auto.",
-    ] = "auto",
+    ] = _DEFAULT,
     response_mode: Annotated[
         Literal["auto", "inline"],
         "Auto pages results above 56 KiB including MCP text and structured copies. "
@@ -104,6 +108,21 @@ async def execute_code(
         ),
     ] = None,
 ) -> dict[str, Any]:
+    if safety_checks is _DEFAULT or safety_checks is _OMITTED:
+        safety_checks = None
+    if limit is _DEFAULT or limit is _OMITTED:
+        limit = None
+    if compiler is _DEFAULT or compiler is _OMITTED:
+        compiler = None
+    fields = {
+        "execute": {"code": code, "safety_checks": safety_checks, "compiler": compiler},
+        "replay": {"history_id": history_id, "index": index},
+        "get_history": {"limit": limit},
+    }
+    for owner, options in fields.items():
+        for key, argument in options.items():
+            if action != owner and argument is not None:
+                return {"success": False, "message": f"{key} requires {owner}."}
     params_dict: dict[str, Any] = {"action": action}
 
     if action == "execute":
@@ -113,8 +132,8 @@ async def execute_code(
                 "message": "Parameter 'code' is required for 'execute' action.",
             }
         params_dict["code"] = code
-        params_dict["safety_checks"] = safety_checks
-        params_dict["compiler"] = compiler
+        params_dict["safety_checks"] = True if safety_checks is None else safety_checks
+        params_dict["compiler"] = compiler or "auto"
     elif action == "replay":
         if (history_id is None) == (index is None):
             return {
@@ -128,7 +147,7 @@ async def execute_code(
         else:
             params_dict["index"] = index
     elif action == "get_history":
-        params_dict["limit"] = max(1, min(limit, 50))
+        params_dict["limit"] = max(1, min(limit if limit is not None else 10, 50))
 
     params_dict = {k: v for k, v in params_dict.items() if v is not None}
 

@@ -132,6 +132,33 @@ namespace MCPForUnityTests.EditMode.Tools
                 Assert.IsFalse((bool)entry["success"]);
         }
 
+        [TestCase("th-TH")]
+        [TestCase("ar-SA")]
+        [TestCase("fi-FI")]
+        public void HistoryTimestampsStayInGregorianUtc(string culture)
+        {
+            var previous = Thread.CurrentThread.CurrentCulture;
+            try
+            {
+                Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(culture);
+                ExecuteCode.HandleCommand(new JObject { ["action"] = "clear_history" });
+                var before = DateTime.UtcNow.AddSeconds(-1);
+                typeof(ExecuteCode).GetMethod("AddToHistory", Flags).Invoke(null, new object[] { "return 1;", new SuccessResponse("ok"), 0d, true, "auto" });
+                var history = JObject.FromObject(ExecuteCode.HandleCommand(new JObject { ["action"] = "get_history" }));
+                var timestamp = DateTime.ParseExact(
+                    (string)history["data"]["entries"][0]["timestamp"],
+                    "yyyy-MM-ddTHH:mm:ssZ",
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AdjustToUniversal
+                );
+                Assert.That(timestamp, Is.InRange(before, DateTime.UtcNow));
+            }
+            finally
+            {
+                Thread.CurrentThread.CurrentCulture = previous;
+            }
+        }
+
         [Test]
         public void HistoryPreviewStopsWritingAtItsOwnSmallLimit()
         {

@@ -127,6 +127,13 @@ namespace MCPForUnity.Editor.Tools
 
             string action = actionResult.Value.ToLowerInvariant();
 
+            if (action != ActionReplay && p.RefuseIgnored(action, "history_id", "index") is ErrorResponse selector)
+                return selector;
+            if (action != ActionExecute && p.RefuseIgnored(action, "code", "safety_checks", "compiler") is ErrorResponse execution)
+                return execution;
+            if (action != ActionGetHistory && p.RefuseIgnored(action, "limit") is ErrorResponse limit)
+                return limit;
+
             // Transport commands already have an exclusive lease. A direct call
             // during a yield must not reset the worker's compiler or clear history.
             if (_compilingSnippet && action != ActionGetHistory)
@@ -1027,7 +1034,7 @@ namespace MCPForUnity.Editor.Tools
                     success = result is SuccessResponse,
                     resultPreview = preview,
                     elapsedMs = Math.Round(elapsedMs, 1),
-                    timestamp = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"),
+                    timestamp = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture),
                     safetyChecksEnabled = safetyChecks,
                     compiler = compiler,
                 }

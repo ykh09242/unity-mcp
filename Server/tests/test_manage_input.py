@@ -64,7 +64,25 @@ async def test_integer_click_target_keeps_integer_identity(unity_route):
     await manage_input(SimpleNamespace(), "ui_click", target=target)
     # Then: no name conversion can accidentally resolve a different object.
     assert unity_route.call_args.args[3]["target"] == target
-    assert "key" not in unity_route.call_args.args[3]
+    assert unity_route.call_args.args[3] == {"action": "ui_click", "target": target}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "args",
+    [
+        dict(action="gamepad", control="buttonSouth", key="Space", position=(0, 1)),
+        dict(action="wheel", delta=(0, 1), frames=1),
+        dict(action="status", state="press"),
+        dict(action="ui_click", target=1, button="left"),
+        dict(action="release_all", touch_id=1),
+        dict(action="player_status", target=2, device="gamepad"),
+    ],
+)
+async def test_unused_input_is_refused_before_dispatch(unity_route, args):
+    result = await manage_input(SimpleNamespace(), **args)
+    assert result["success"] is False
+    unity_route.assert_not_called()
 
 
 @pytest.mark.asyncio

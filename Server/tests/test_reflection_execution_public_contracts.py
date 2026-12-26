@@ -189,8 +189,7 @@ cases = [
     ('execute_code', {'action': 'get_history'}, {'action': 'get_history', 'limit': 10}),
     *[('execute_code', {'action': 'replay', 'index': index}, {'action': 'replay', 'index': int(index)})
       for index in (0, 1, -1)],
-    ('execute_code', {'action': 'clear_history', 'code': 'return 0;', 'safety_checks': False},
-     {'action': 'clear_history'}),
+    ('execute_code', {'action': 'clear_history'}, {'action': 'clear_history'}),
 ]
 
 async def invoke(client, tool, payload, mode):
@@ -234,6 +233,9 @@ async def main():
                 ('unity_reflect', {'action': 'search', 'query': 'Fixture', 'scope': 'ALL'}),
                 ('unity_reflect', {'action': 'unknown'}),
                 ('execute_code', {'action': 'execute', 'code': None}),
+                ('execute_code', {'action': 'clear_history', 'code': 'return 0;', 'safety_checks': False}),
+                *[('execute_code', {'action': 'clear_history', key: value})
+                  for key, value in (('index', 0), ('history_id','f'*32), ('compiler','auto'), ('limit',10), ('safety_checks',True))],
                 ('execute_code', {'action': 'execute', 'code': 'return 0;', 'safety_checks': None}),
                 ('execute_code', {'action': 'get_history', 'limit': None}),
                 ('execute_code', {'action': 'replay', 'index': None}),
