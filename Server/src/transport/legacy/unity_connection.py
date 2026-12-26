@@ -169,6 +169,7 @@ from transport.command_resume import (
     CLOCK_CAPABILITY,
     ORIGIN_CAPABILITY,
     queued_origin,
+    public_stdio_selection,
     CommandResumeProtocolError,
     CommandResumeInvocation,
     CommandResumeInterrupted,
@@ -281,13 +282,30 @@ class _StdioTargetUnavailable(ConnectionError):
         self.reason = reason
 
 
+class _StdioProjectChanged(_StdioTargetUnavailable):
+    """A previously selected project no longer owns the resolved endpoint."""
+
+
 def _project_key(target: UnityInstanceInfo | None) -> tuple[str, str] | None:
     return (target.id, target.path) if target is not None else None
 
 
+def _public_project() -> tuple[str, str] | None:
+    selection = public_stdio_selection.get()
+    return selection.project if selection is not None else None
+
+
+def _remember_public_project(project: tuple[str, str] | None) -> None:
+    # Publication is optional. Even a failed handshake can be followed by
+    # another command in the same public callback.
+    selection = public_stdio_selection.get()
+    if selection is not None and selection.project is None:
+        selection.project = project
+
+
 def _require_project(expected: tuple[str, str] | None, target: UnityInstanceInfo | None) -> None:
     if expected is not None and _project_key(target) != expected:
-        raise _StdioTargetUnavailable(
+        raise _StdioProjectChanged(
             f"Unity instance '{expected[0]}' is now advertised by another project",
             "stale_connection",
         )
@@ -1118,7 +1136,8 @@ class UnityConnection:
         command_sent = False
         launch_followed = False
         # Snapshot values before waiting for a busy wire, including for direct senders.
-        project = _expected_project or _project_key(self.selected_target)
+        public_project = _public_project()
+        project = _expected_project or public_project or _project_key(self.selected_target)
 
         def check_cancelled():
             if _cancelled is not None and _cancelled.is_set():
@@ -1151,6 +1170,7 @@ class UnityConnection:
         def admission_refusal(*, connected: bool):
             # A continuation may change wires only after its first body was sent.
             # The original selection still owns every pre-dispatch wait.
+            _require_project(public_project, self.selected_target)
             _require_project(project, self.selected_target)
             reason = None
             if self._retired or (_operation_guard is not None and not _operation_guard()):
@@ -2100,6 +2120,7 @@ class UnityConnectionPool:
                 raise ConnectionError("Unity connection pool generation was retired")
             self._check_selection_epoch(epoch)
         target = self.resolve_instance(instance_identifier)
+        _require_project(_public_project(), target)
         _require_project(selection.project, target)
         # Even a failed connect supplies the identity for a longer shared waiter.
         selection.project = (target.id, target.path)
@@ -2797,9 +2818,11 @@ def _select_stdio_sync(
     instance_id: str | None, deadline: float | None, owner: CommandResumeOwner | None
 ) -> UnityConnection:
     selection = _ConnectionSelection(deadline)
-    if owner is not None:
-        selection.project = owner.stdio_project
-    connection = selection.run(get_unity_connection, instance_id)
+    selection.project = (owner.stdio_project if owner is not None else None) or _public_project()
+    try:
+        connection = selection.run(get_unity_connection, instance_id)
+    finally:
+        _remember_public_project(selection.project)
     if owner is not None:
         _bind_command_project(owner, connection.selected_target, selection.project)
     return connection
@@ -3436,8 +3459,12 @@ async def _shared_selection(
         # Resolution strips surrounding whitespace. Other aliases still need their own validation.
         selector = instance_id.strip() if instance_id is not None else None
         # Do not share a floating default lookup with a command that pins its first choice.
-        default_lookup = selector is None and not metadata and command_owner is None
         project = command_owner.stdio_project if command_owner is not None else None
+        if not metadata:
+            project = project or _public_project()
+        default_lookup = (
+            selector is None and not metadata and command_owner is None and project is None
+        )
         while True:
             key = _SelectionKey(epoch, selector, metadata, default_lookup, project)
             pool._check_selection_epoch(epoch)
@@ -3514,6 +3541,8 @@ async def _shared_selection(
                 # Reusing the caller's remaining time must not start a new project selection.
                 project = owner.selection.project
             finally:
+                if command_owner is not None:
+                    _remember_public_project(owner.selection.project)
                 owner.waiters -= 1
                 if owner.waiters == 0 and not owner.task.done():
                     owner.abandon()
@@ -3731,7 +3760,12 @@ async def _async_send_command_response(
     except _StdioTargetUnavailable as error:
         if resume_owner.invocation is not None and resume_owner.invocation.dispatched:
             return _stdio_continuation_unavailable(command_type)
-        refusal = MCPResponse(success=False, error=str(error), data={"reason": error.reason})
+        # A public target change can now be detected before nested operation admission.
+        if isinstance(error, _StdioProjectChanged) and _public_project() is not None:
+            reason = "operation_target_changed"
+            refusal = MCPResponse(success=False, error=reason, data={"reason": reason})
+        else:
+            refusal = MCPResponse(success=False, error=str(error), data={"reason": error.reason})
         if _preserve_queue_refusal and connection is None and resume_owner.invocation is None:
             return VerifiedNotDispatched(refusal.model_dump())
         return refusal

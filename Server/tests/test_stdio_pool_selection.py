@@ -41,6 +41,106 @@ def selection_pool(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sender", ["async", "sync", "receipt_sync"])
+@pytest.mark.parametrize("same_path", [False, True])
+@pytest.mark.parametrize("failure", ["offline", "auth", "retired"])
+async def test_public_failed_connect_keeps_first_project_for_callback(
+    selection_pool, monkeypatch, failure, same_path, sender
+):
+    pool, targets = selection_pool
+    first = targets["Main@deadbeef"]
+    second = first.model_copy(
+        update={"path": first.path if same_path else "/Elsewhere/Main/Assets", "port": 6500}
+    )
+    monkeypatch.setattr(config, "transport_mode", "stdio")
+    monkeypatch.setattr(uc, "_unity_connection_pool", pool)
+    sent = []
+    connects = []
+
+    class Context:
+        async def get_state(self, key, default=None):
+            return first.id if key == "unity_instance" else default
+
+    def connect(connection, **kwargs):
+        connects.append(connection.port)
+        if len(connects) == 1:
+            targets[first.id] = second
+            if failure == "retired":
+                raise ConnectionError("Unity connection was retired")
+            if failure == "auth":
+                connection._handshake_failure = uc.StdioAuthenticationError("invalid greeting")
+            return False
+        connection.sock = Mock()
+        return True
+
+    def send(connection, *args, **kwargs):
+        sent.append(connection.selected_target.path)
+        return {"success": True}
+
+    def blocking(ctx):
+        try:
+            return uc.send_command_with_retry(
+                "manage_scene", {"action": "save"}, instance_id=first.id
+            )
+        except uc._StdioTargetUnavailable as error:
+            return {"success": False, "data": {"reason": error.reason}}
+
+    async def asynchronous(ctx):
+        result = await uc.async_send_command_with_retry(
+            "manage_scene", {"action": "save"}, instance_id=first.id
+        )
+        return result if isinstance(result, dict) else result.model_dump()
+
+    monkeypatch.setattr(uc.UnityConnection, "connect", connect)
+    monkeypatch.setattr(uc.UnityConnection, "send_command", send)
+    wrapped = operation_invocation.wrap_tool(
+        asynchronous if sender == "async" else blocking, "manage_scene", "manage_scene"
+    )
+    # Receipt-owned callbacks execute in a clean Context with explicit delegation.
+    receipt = Mock(expires_at=time.monotonic() + 30) if sender == "receipt_sync" else None
+    token = uc.execution_owner.set(receipt)
+    try:
+        result = await wrapped(Context())
+    finally:
+        uc.execution_owner.reset(token)
+    if same_path:
+        assert result["success"]
+        assert sent == [first.path]
+    else:
+        assert result["success"] is False
+        assert result["data"]["reason"] in {"operation_target_changed", "stale_connection"}
+        assert sent == []
+        assert connects == [first.port]
+        # The old selection belongs only to the failed invocation.
+        assert (await wrapped(Context()))["success"]
+        assert sent == [second.path]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("known", [False, True])
+async def test_public_local_callback_does_not_require_a_connected_editor(
+    selection_pool, monkeypatch, known
+):
+    pool, targets = selection_pool
+    first = targets["Main@deadbeef"]
+    monkeypatch.setattr(config, "transport_mode", "stdio")
+    monkeypatch.setattr(uc, "_unity_connection_pool", pool)
+    monkeypatch.setattr(uc.UnityConnection, "connect", lambda *args, **kwargs: False)
+    if not known:
+        monkeypatch.setattr(pool, "resolve_instance", Mock(side_effect=ConnectionError("offline")))
+
+    class Context:
+        async def get_state(self, key, default=None):
+            return first.id if key == "unity_instance" else default
+
+    async def local(ctx):
+        return {"success": True, "local": True}
+
+    result = await operation_invocation.wrap_tool(local, "manage_scene", "manage_scene")(Context())
+    assert result == {"success": True, "local": True}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("command", ["manage_scene", "get_test_job"])
 @pytest.mark.parametrize("same_path", [False, True])
 async def test_public_legacy_selection_preserves_the_path_for_nested_commands(

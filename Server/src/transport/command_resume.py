@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from contextvars import ContextVar
 from threading import Event
@@ -20,6 +21,28 @@ ORIGIN_CAPABILITY: Final = "command_resume_origin_v1"
 CLOCK_CAPABILITY: Final = "command_resume_clock_v1"
 # Set only by the uninvoked public owner after a validated same-process rebind.
 queued_origin: ContextVar[str | None] = ContextVar("queued_command_origin", default=None)
+
+
+@dataclass(slots=True)
+class PublicStdioSelection:
+    """Keep the first resolved project even if its socket was never published."""
+
+    project: tuple[str, str] | None = field(default=None, repr=False)
+
+    @contextmanager
+    def bind(self):
+        token = public_stdio_selection.set(self)
+        try:
+            yield
+        finally:
+            public_stdio_selection.reset(token)
+
+
+public_stdio_selection: ContextVar[PublicStdioSelection | None] = ContextVar(
+    "public_stdio_selection", default=None
+)
+
+
 ResumeAction = Literal["new", "status", "resume", "cancel"]
 _STATES: Final = frozenset(
     {"queued", "executing", "completed", "canceled", "expired", "unknown", "unavailable"}

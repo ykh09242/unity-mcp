@@ -50,6 +50,7 @@ from services.registry.operation_target import (
     OperationTarget,
     capture_public_target as capture_target,
 )
+from transport.command_resume import PublicStdioSelection, public_stdio_selection
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -454,6 +455,7 @@ def wrap_tool(
         check_public_authority = None
         target = None
         instance = None
+        selection = public_stdio_selection.get() or PublicStdioSelection()
         preview_contract = (
             preview_registration.contracts.get(params.get("action"))
             if trusted and preview_registration is not None
@@ -487,7 +489,11 @@ def wrap_tool(
                 if check_public_authority is None:
                     raise CredentialLeaseError()
                 guard = guard_graph_edit(check_public_authority)
-            with guard, bind_edit_target(target) if edit_composition else nullcontext():
+            with (
+                selection.bind(),
+                guard,
+                bind_edit_target(target) if edit_composition else nullcontext(),
+            ):
                 if inspect.iscoroutinefunction(function):
                     value = await function(*args, **kwargs)
                 else:
@@ -532,8 +538,9 @@ def wrap_tool(
 
             user = (await require_credential_lease()).user_id
         try:
-            async with asyncio.timeout_at(expires_at):
-                target = await capture_target(instance, user_id=user, deadline=expires_at)
+            with selection.bind():
+                async with asyncio.timeout_at(expires_at):
+                    target = await capture_target(instance, user_id=user, deadline=expires_at)
         except OperationScopeChanged:
             return refusal_result(_refusal("operation_target_changed"))
         if target is None:

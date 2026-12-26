@@ -530,6 +530,34 @@ async def test_waiting_for_a_selection_owner_does_not_retarget_a_command(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("same_path", [False, True])
+async def test_public_failed_authentication_keeps_the_project_for_the_first_command(
+    editor, same_path
+):
+    from services.registry.operation_invocation import wrap_tool
+
+    editor.forged.add(A)
+
+    async def handler(ctx):
+        assert not editor.pool._connections
+        editor.launch(B, publish=False)
+        editor.publish(B, path=PATH if same_path else "/Elsewhere/Game/Assets")
+        await asyncio.to_thread(editor.pool.discover_all_instances, True)
+        return await uc.async_send_command_with_retry(
+            "manage_scene", {"action": "save"}, instance_id=INSTANCE
+        )
+
+    ctx = SimpleNamespace(get_state=AsyncMock(return_value=INSTANCE))
+    reply = await wrap_tool(handler, "manage_scene", "manage_scene")(ctx)
+    if same_path:
+        assert launch_of(reply) == B
+        assert editor.frames == [(B, "manage_scene")]
+    else:
+        assert reply.data["reason"] == "operation_target_changed"
+        assert editor.frames == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_path", [False, True])
 async def test_public_job_observation_can_change_sessions_only_within_the_project(
     editor, same_path
 ):

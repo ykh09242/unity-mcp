@@ -76,18 +76,20 @@ def submit_owned_executor(loop, executor, function: Callable[..., T], *args) -> 
     existing executor behavior.
     """
     from services.registry.operation_context import capture_operation_worker, current_operation
-    from transport.command_resume import queued_origin
+    from transport.command_resume import public_stdio_selection, queued_origin
     from transport.command_budget import status_observation
     from transport.native_arbitration import pending_dispatch
 
     owner = execution_owner.get()
     origin = queued_origin.get()
+    selection = public_stdio_selection.get()
     observation = status_observation.get()
     dispatch = pending_dispatch.get()
     if (
         owner is None
         and current_operation.get() is None
         and origin is None
+        and (selection is None or selection.project is None)
         and observation is None
         and dispatch is None
     ):
@@ -103,6 +105,8 @@ def submit_owned_executor(loop, executor, function: Callable[..., T], *args) -> 
         context.run(status_observation.set, observation)
     if origin is not None:
         context.run(queued_origin.set, origin)
+    if selection is not None and selection.project is not None:
+        context.run(public_stdio_selection.set, selection)
     operation_pin = capture_operation_worker(context)
     pin = None
     try:
