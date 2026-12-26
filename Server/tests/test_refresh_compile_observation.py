@@ -8,6 +8,7 @@ import pytest
 
 from services.tools import refresh_unity as refresh
 from tests.test_compile_job_contracts import native_job
+from tests.test_refresh_selection_budget import routed_refresh  # noqa: F401
 
 
 @pytest.mark.asyncio
@@ -517,6 +518,136 @@ async def test_interrupted_resume_keeps_same_job_without_claiming_dispatch(
         == send.await_args.args[3]["compile_id"]
     )
     send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [False, True])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "matching",
+        "absent",
+        "other_job",
+        "other_editor",
+        "conflicting_target",
+        "not_started",
+        "busy",
+        "preexisting",
+        "recovery",
+        "verified",
+        "unknown",
+    ],
+)
+async def test_dispatch_classification_precedes_any_compile_evidence(
+    summary_peer, monkeypatch, wait, case
+):
+    from transport.native_arbitration import VerifiedNotDispatched
+
+    reason = {
+        "busy": "native_job_active",
+        "preexisting": "preexisting_compile",
+        "recovery": "recovery_required",
+        "unknown": "outcome_unknown",
+    }.get(case, "rejected")
+
+    async def reject(_sender, instance, command, params, **options):
+        assert command == "refresh_unity"
+        data = {
+            "reason": reason,
+            "compilation_goal_satisfied": True,
+            "source_revision_confirmed": True,
+            "follow_up": {"next_call": {"tool": "get_compile_job", "arguments": {}}},
+        }
+        reply = {"success": False, "error": "rejected", "data": data}
+        if case != "absent":
+            job_id = "d" * 32 if case == "other_job" else params["compile_id"]
+            data["compilation"] = native_job(job_id, "success")
+            data["editor_target"] = {"instance": instance, "generation": "3" * 32}
+        if case == "other_editor":
+            data["editor_target"] = FOREIGN
+        if case == "conflicting_target":
+            reply["editor_target"] = {"instance": instance, "generation": "7" * 32}
+        if case in {"busy", "preexisting", "recovery"}:
+            data.update(compile_requested=False, refresh_triggered=False)
+        elif case == "not_started":
+            data["execution"] = "not_started"
+        elif case == "verified":
+            return VerifiedNotDispatched(reply)
+        elif case != "unknown":
+            data["dispatch"] = "not_dispatched"
+        return reply
+
+    send = AsyncMock(side_effect=reject)
+    monkeypatch.setattr(refresh.unity_transport, "send_with_unity_instance", send)
+    result = await refresh.refresh_unity(
+        None, compile="request", wait_for_ready=wait, timeout_seconds=5
+    )
+    send.assert_awaited_once()
+    summary_peer.state_reader.assert_not_awaited()
+    assert not result.success and result.error == "rejected"
+    data = result.data
+    assert data["reason"] == reason
+    assert data["compilation_goal_satisfied"] is data["source_revision_confirmed"] is False
+    assert data["compilation"]["outcome"] == "unknown"
+    assert data["compilation_observation_age_seconds"] is None
+    assert data["last_successful_compilation"] is None
+    if case == "unknown":
+        assert data["compilation"]["reason"] == "observation_unavailable"
+        assert data["follow_up"]["action"] == "poll_same_job"
+        assert data["follow_up"]["next_call"]["arguments"] == {
+            "compile_id": send.await_args.args[3]["compile_id"],
+            "unity_instance": send.await_args.args[1],
+        }
+    else:
+        assert data["compilation"]["reason"] == "not_dispatched"
+        if case == "recovery":
+            assert data["follow_up"] == {"action": "inspect_native_recovery"}
+        else:
+            assert "follow_up" not in data
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [False, True])
+@pytest.mark.parametrize("success", [False, True])
+async def test_mcp_dispatch_refusal_cannot_return_a_successful_compilation(
+    monkeypatch, routed_refresh, wait, success
+):
+    from fastmcp import Client
+
+    async def refuse(_fn, instance, command, params, **kwargs):
+        assert command == "refresh_unity"
+        return {
+            "success": success,
+            "error": "rejected",
+            "data": {
+                "dispatch": "not_dispatched",
+                "compilation": native_job(params["compile_id"], "success"),
+            },
+        }
+
+    instances = [SimpleNamespace(id=INSTANCE, hash="b" * 16, port=6400)]
+    monkeypatch.setattr(
+        routed_refresh.middleware, "_discover_instances", AsyncMock(return_value=instances)
+    )
+    routed_refresh.send.side_effect = refuse
+    async with Client(routed_refresh.server) as client:
+        result = await client.call_tool(
+            "refresh_unity",
+            {
+                "unity_instance": "bbb",
+                "compile": "request",
+                "wait_for_ready": wait,
+                "timeout_seconds": 5,
+            },
+            raise_on_error=False,
+        )
+    assert result.structured_content is not None, result.content
+    payload = result.structured_content.get("result", result.structured_content)
+    assert not payload["success"] and payload["error"] == "rejected"
+    assert payload["data"]["dispatch"] == "not_dispatched"
+    assert payload["data"]["compilation_goal_satisfied"] is False
+    assert "follow_up" not in payload["data"]
+    routed_refresh.send.assert_awaited_once()
 
 
 @pytest.mark.asyncio

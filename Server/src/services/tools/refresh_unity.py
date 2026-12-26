@@ -29,7 +29,7 @@ from transport.command_timeout import (
     stdio_request_deadline as refresh_request_deadline,
 )
 from transport.command_budget import command_outcome_unknown
-from transport.native_arbitration import wait_for_dispatch
+from transport.native_arbitration import VerifiedNotDispatched, wait_for_dispatch
 import transport.legacy.unity_connection as _legacy_conn
 from services.state.external_changes_scanner import external_changes_scanner
 import services.resources.editor_state as editor_state
@@ -574,14 +574,17 @@ async def refresh_unity(
                 )
                 or "recovery_required" in ((readiness or {}).get("blocking_reasons") or [])
             )
-            data["follow_up"] = compile_follow_up(
-                compilation,
-                unity_instance or dirty_instance,
-                recovery_required=requires_recovery,
-                source=parse_freshness(data["source_freshness"])
-                if data.get("source_freshness") is not None
-                else None,
-            )
+            if compilation["reason"] == "not_dispatched" and not requires_recovery:
+                data.pop("follow_up", None)
+            else:
+                data["follow_up"] = compile_follow_up(
+                    compilation,
+                    unity_instance or dirty_instance,
+                    recovery_required=requires_recovery,
+                    source=parse_freshness(data["source_freshness"])
+                    if data.get("source_freshness") is not None
+                    else None,
+                )
             data["source_revision_confirmed"] = False
             if native_coordination is None and compilation["native_coordination"] is not None:
                 data["native_coordination"] = compilation["native_coordination"]
@@ -663,18 +666,38 @@ async def refresh_unity(
             )
         )
 
+    # A prior or contradictory ledger entry cannot acknowledge a refused start.
+    failed = not response_dict.get("success", True)
+    refused = (
+        isinstance(response, VerifiedNotDispatched)
+        or start_was_refused(response_dict)
+        or is_reloading_rejection(response_dict)
+        or (
+            failed
+            and isinstance(native_data, dict)
+            and native_data.get("reason")
+            in ("native_job_active", "recovery_required", "preexisting_compile")
+            and native_data.get("compile_requested") is False
+            and native_data.get("refresh_triggered") is False
+        )
+    )
+    uncertain = failed and result_delivery_uncertain(native_data)
     if compile_id and not compile_targets_agree(dirty_instance, response_dict):
-        if response_dict.get("success", True):
+        if not refused and not failed:
             return identity_error()
         # Keep a refusal or lost delivery distinct from an acknowledgement.
         # No foreign target may be used to resume readiness or job observation.
-        compilation = unknown_compile_job(
-            compile_id, "not_dispatched" if _refused(response_dict) else "observation_unavailable"
-        )
         detail = dict(native_data) if isinstance(native_data, dict) else {}
         for key in ("editor_target", "unity_instance", "source_freshness", "native_coordination"):
             detail.pop(key, None)
-        return with_compilation({**response_dict, "data": detail})
+        response_dict = {**response_dict, "data": detail}
+        uncertain = True
+    if refused or uncertain:
+        if compile_id:
+            compilation = unknown_compile_job(
+                compile_id, "not_dispatched" if refused else "observation_unavailable"
+            )
+        return with_compilation({**response_dict, "success": False})
     if compile_id and isinstance(native_data, dict):
         compilation = parse_compile_job(
             native_data.get("compilation"),
@@ -683,22 +706,8 @@ async def refresh_unity(
         )
         if compilation["reason"] != "tracking_unsupported":
             compilation_observed_at = time.monotonic()
-    if not response_dict.get("success", True):
+    if failed:
         err = (response_dict.get("error") or response_dict.get("message") or "").lower()
-        outcome = response_dict.get("data")
-        if _refused(response_dict) or (
-            isinstance(outcome, dict)
-            and outcome.get("reason") in ("native_job_active", "recovery_required")
-            and outcome.get("compile_requested") is False
-            and outcome.get("refresh_triggered") is False
-        ):
-            if compile_id and compilation["reason"] == "tracking_unsupported":
-                compilation = unknown_compile_job(compile_id, "not_dispatched")
-            return with_compilation(response_dict)
-        if result_delivery_uncertain(outcome):
-            if compile_id and compilation["reason"] == "tracking_unsupported":
-                compilation = unknown_compile_job(compile_id, "observation_unavailable")
-            return with_compilation(response_dict)
         is_connection_lost = is_connection_lost_after_send(response_dict) or (
             ("timeout" in err or "timed out" in err) and compile == "request"
         )
