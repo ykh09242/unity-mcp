@@ -170,7 +170,6 @@
         "Server/src/models/*",
         "Server/src/transport/test_*",
         "Server/src/transport/execution_receipts.py",
-        "Server/src/services/tool_execution_outcomes.py",
         "tools/generate_sdk_compatibility.py",
         ".github/workflows/python-tests.yml"
       ],

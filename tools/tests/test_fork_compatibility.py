@@ -1,5 +1,6 @@
 """Selected upstream history maps to explicit checks without executing upstream code."""
 
+from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
@@ -96,11 +97,12 @@ def test_nonancestral_range_is_refused(history):
         compat.inspect_range(root, "HEAD", start, inventory, path)
 
 
-def test_actual_inventory_maps_the_four_required_drift_families():
+def test_actual_inventory_maps_required_drift_families():
     inventory = compat.load_inventory()
     cases = {
         "Server/src/services/tools/manage_physics.py": "catalog",
         "Server/src/core/config.py": "defaults",
+        "Server/src/models/tool_outcome.py": "protocol",
         "Server/src/transport/plugin_hub.py": "ownership",
         "MCPForUnity/package.json": "identity",
     }
@@ -108,6 +110,31 @@ def test_actual_inventory_maps_the_four_required_drift_families():
         impacts, remaining = compat.select(inventory, [path])
         assert not remaining
         assert check in {c for row in impacts for c in row["checks"]}
+
+
+def assert_owner_patterns_match_tracked_paths(root, inventory):
+    tracked = compat.git(root, "ls-files", "-z").decode().rstrip("\0").split("\0")
+    missing = [
+        f"{row['id']}: {owner}"
+        for row in inventory["invariants"]
+        for owner in row["owners"]
+        if not any(fnmatchcase(path, owner) for path in tracked)
+    ]
+    assert not missing, f"Unmatched fork compatibility owners: {missing}"
+
+
+def test_committed_inventory_owners_match_tracked_fork_paths():
+    assert_owner_patterns_match_tracked_paths(compat.ROOT, compat.load_inventory())
+
+
+def test_owner_inventory_accepts_real_globs_and_detects_unmatched_globs(history):
+    root, _start, inventory, _path = history
+    owners = inventory["invariants"][0]["owners"]
+    owners[:] = ["own*.py"]
+    assert_owner_patterns_match_tracked_paths(root, inventory)
+    owners.append("no_such/*")
+    with pytest.raises(AssertionError, match="no_such"):
+        assert_owner_patterns_match_tracked_paths(root, inventory)
 
 
 @pytest.mark.parametrize("path", ["../escape.py", "/outside.py", "C:/outside.py", "tools\\test.py"])

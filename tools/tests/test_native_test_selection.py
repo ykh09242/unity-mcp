@@ -347,6 +347,29 @@ def test_repository_manifest_method_inventory_is_valid():
     path = Path(__file__).parents[1] / "unity-native-groups.json"
     data = json.loads(path.read_text())
     all_methods = {method for group in data["groups"].values() for method in group["methods"]}
+    root = path.parents[1]
+    roots = (root / "TestProjects/UnityMCPTests/Assets/Tests", root / "tools/experiments")
+    fixture_sources = {}
+    missing = []
+    for qualified in sorted(all_methods):
+        namespace, fixture, method = qualified.rsplit(".", 2)
+        fixture_key = namespace, fixture
+        if fixture_key not in fixture_sources:
+            sources = (
+                candidate.read_text(encoding="utf-8")
+                for source_root in roots
+                for candidate in source_root.rglob(f"{fixture}*.cs")
+            )
+            fixture_sources[fixture_key] = [
+                source
+                for source in sources
+                if re.search(rf"\bnamespace\s+{re.escape(namespace)}\s*[{{;]", source)
+                and re.search(rf"\bclass\s+{re.escape(fixture)}\b", source)
+            ]
+        declaration = rf"\bpublic\s+(?:async\s+)?[\w.<>\[\],]+\s+{re.escape(method)}\s*\("
+        if not any(re.search(declaration, source) for source in fixture_sources[fixture_key]):
+            missing.append(qualified)
+    assert not missing, f"Missing native test declarations: {missing}"
     for name in data["groups"]:
         selection = qa.load_selection(path, [name], "win32")
         pattern = execution_pattern(selection)

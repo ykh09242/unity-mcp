@@ -258,7 +258,7 @@
         "MCPForUnityTests.EditMode.Tools.BuildReportPersistenceTests.DetailsPageAndComparisonReportAddedRemovedAndSizeChangesRatherThanFileLength",
         "MCPForUnityTests.EditMode.Tools.BuildReportPersistenceTests.RetentionAndShardsKeepSummaryAndAllBoundedDetailRows",
         "MCPForUnityTests.EditMode.Tools.BuildReportPersistenceTests.LargeDetailLatePageReadsOnlyItsShardsAndKeepsCorruptionVisible",
-        "MCPForUnityTests.EditMode.Tools.BuildReportPersistenceTests.SixtyFourReportHistoryBenchmarkKeepsLegacyCompatibilityAndReducesAllocation",
+        "MCPForUnityTests.EditMode.Tools.BuildReportPersistenceTests.SixtyFourReportHistoryBenchmarkKeepsLegacyCompatibilityAndReducesAllocationEvents",
         "MCPForUnityTests.EditMode.Tools.BuildReportPersistenceTests.ReplacementDoesNotDeleteGenerationWithUnknownFilesOrMismatchedOwner",
         "MCPForUnityTests.EditMode.Tools.BuildReportPersistenceTests.OptionalStorageFailureCannotChangeSuccessfulBuildOutcome",
         "MCPForUnityTests.EditMode.Tools.BuildReportPersistenceTests.CorruptionExpiryAndUnsafeIdsAreExplicitWithoutLeakingFilesystemPaths"
@@ -387,7 +387,7 @@
         "MCPForUnityTests.Editor.Services.CompilationJobTrackerTests.PersistedRequestCannotEraseItsExplicitEligibility",
         "MCPForUnityTests.Editor.Services.CompilationJobTrackerTests.PersistenceFailureNeverCertifiesSuccess",
         "MCPForUnityTests.Editor.Tools.RefreshUnityTests.OwnedRefreshCycleIsTrackedWithoutIssuingARedundantVoidRequest",
-        "MCPForUnityTests.Editor.Tools.RefreshUnityTests.ExplicitCompileReservesBeforeTriggerAndPreStartThrowReleases",
+        "MCPForUnityTests.Editor.Tools.RefreshUnityTests.ExplicitCompilePersistsHandoffBeforeTriggerAndRetainsUncertainThrow",
         "MCPForUnityTests.Editor.Tools.RefreshUnityTests.BusyCompilationLeavesPendingSourcesForAnExplicitRefreshAfterIdle",
         "MCPForUnityTests.Editor.Tools.RefreshUnityTests.InvalidInput_IsRejectedBeforeRefreshCompileOrReadinessChecks",
         "MCPForUnityTests.Editor.Tools.RefreshUnityTests.SupportedOptionForms_ReachRuntimeGuard",

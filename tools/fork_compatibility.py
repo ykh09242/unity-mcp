@@ -167,7 +167,7 @@ def run_checks(root, inventory, report, output):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     run_dir = Path(tempfile.mkdtemp(prefix="compatibility-", dir=output)).resolve()
-    results = []
+    results = report["validation"]["checks"]
     for check_id in report["check_ids"]:
         check = inventory["checks"][check_id]
         log = run_dir / (check_id + ".log")
@@ -242,7 +242,12 @@ def main():
         ROOT, args.base, args.head, inventory, INVENTORY, all_checks=args.all_checks
     )
     if args.run_checks:
-        run_checks(ROOT, inventory, report, args.output.parent)
+        try:
+            run_checks(ROOT, inventory, report, args.output.parent)
+        except Exception as error:
+            report["validation"].update(
+                status="failed", reason=f"{type(error).__name__}: {error}"[:2000]
+            )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return 1 if report["validation"]["status"] == "failed" else 0
