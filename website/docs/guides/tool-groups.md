@@ -85,7 +85,11 @@ Existing saved selections remain intact. When an original tool already has a sav
 
 On the Unity MCP window's **Tools** page, each row shows a readable feature name, its technical ID and a short purpose. **User Interface** distinguishes **uGUI / Canvas** (`manage_ugui`) from UI Toolkit source, document, inspection, element and capture operations. Compatibility rows include **(all actions)** in their name.
 
-Search names, IDs, descriptions and groups, or filter enabled/disabled tools without changing their selection. Group counts report enabled tools; a mixed checkbox indicates a partially enabled group. Expand **Details** for output information or tool-specific settings. Camera capture settings remain on `capture_camera` and the compatibility camera tool.
+Search names, IDs, descriptions and groups, or filter enabled and disabled tools without changing their selection. Expand **Details** for output information or tool-specific settings. Camera capture settings remain on `capture_camera` and the compatibility camera tool.
+
+- While a filter is active, **Enable matching** and **Disable matching** apply to the displayed results. Check the count on the button before applying the change. Clear the filter to restore group controls. A mixed checkbox indicates a partially enabled group.
+- Expand **All tools and presets** or **All resource actions** to change the entire catalog, including hidden rows. **Enable All** and **Enable matching** leave tools awaiting consent disabled. Review those tools individually.
+- In a narrow window, use the page selector to switch between Tools and Resources. Settings search can take you directly to a setting. Press Escape to leave search and return focus.
 
 The confirmation below the controls distinguishes saved settings from settings actually received by the server. After changing Editor toggles, use `manage_tools(action="sync")` for a local connection and refresh the client inventory.
 

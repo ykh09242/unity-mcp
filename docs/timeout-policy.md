@@ -157,6 +157,20 @@ exists only after admission and submission. If the server repeatedly returns
 `external_changes_scan_pending` near 30 seconds despite progress, compare the
 running server's source commit with the package pin in `mcpforunity://doctor`.
 
+The CLI shares an explicit `--timeout` across Editor selection, source
+preparation, compilation checks and the request to start tests. For example,
+`unity-mcp --timeout 600 editor tests --wait 120` gives admission up to 600
+seconds. After submission, `--wait 120` allows 120 seconds to observe the job.
+If a status read times out, the CLI can observe the same job ID again within
+that wait. Native initialization and test execution limits remain independent.
+
+At the dispatch boundary, an expired request cannot start a new test, analysis
+or automatic refresh. A local `test_admission_deadline` response with
+`test_job_created=false` confirms that no test was submitted. If the start
+could have reached Unity, `test_start_not_confirmed` preserves the available
+job identity. Inspect that job or the Editor before submitting another start.
+A timed-out read never cancels the underlying job.
+
 ## Test discovery and native startup
 
 `get_tests(timeout_seconds=1800)` allows a 30-minute total discovery observation
