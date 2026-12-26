@@ -741,10 +741,17 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                 if starting_compile:
                     raise compile_transport_failure()
                 raise UnityConnectionError("Protected request outcome unknown.")
-            if observing_source and native_command == "get_compile_job":
+            if observing_source:
                 from services.test_selectors import normalize_capability_probe
 
-                result = normalize_capability_probe(raw_result)
+                result = (
+                    normalize_capability_probe(raw_result)
+                    if native_command == "get_compile_job"
+                    else normalize_unity_response(raw_result, command=(native_command, params))
+                )
+                result = bind_compile_target(
+                    result, raw_result, cfg.unity_instance, observation=True
+                )
             elif native_command in {"get_test_job", "cancel_test_job"}:
                 from services.test_selectors import normalize_requested_job
 

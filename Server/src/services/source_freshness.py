@@ -7,6 +7,7 @@ from typing import Literal
 
 from models.unity_response import start_was_refused
 from models.source_freshness import SourceFreshness, parse_freshness
+from services.compile_projection import compile_editor_target, compile_targets_agree
 from services.operation_permissions import remote_operation_allowed
 from services import test_start_timing as timing
 from services.test_selectors import legacy_test_capability, normalize_capability_probe
@@ -88,13 +89,16 @@ async def ensure_source_freshness(
         )
         if on_refusal is not None and isinstance(response, VerifiedNotDispatched):
             on_refusal()
-        reply = response.model_dump() if hasattr(response, "model_dump") else response
-        if after_response is not None:
-            after_response(command, params, reply)
-        return reply
+        return response.model_dump() if hasattr(response, "model_dump") else response
 
     return await observe_source_freshness(
-        send, permitted, deadline=deadline, refresh_policy=refresh_policy, imported_by=imported_by
+        send,
+        permitted,
+        deadline=deadline,
+        refresh_policy=refresh_policy,
+        imported_by=imported_by,
+        instance=instance,
+        after_response=after_response,
     )
 
 
@@ -107,7 +111,16 @@ def target_changed(reply):
     )
 
 
-async def observe_source_freshness(send, permitted, *, deadline, refresh_policy, imported_by=None):
+async def observe_source_freshness(
+    send,
+    permitted,
+    *,
+    deadline,
+    refresh_policy,
+    imported_by=None,
+    instance=None,
+    after_response=None,
+):
     """Shared bounded protocol; adapters retain target and per-dispatch authority."""
     if refresh_policy not in ("never", "if_needed"):
         raise ValueError("refresh_policy must be never or if_needed")
@@ -116,6 +129,19 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy,
     imported = imported_by is not None
     compiled = False
     pending: SourceFreshness | None = None
+    expected = None
+
+    async def dispatch(command, params):
+        nonlocal expected
+        reply = await send(command, params)
+        # Bind before unwrapping a capability reply or settling a verification child.
+        if not compile_targets_agree(instance, expected, reply):
+            return {"success": False, "data": {"reason": "operation_target_changed"}}
+        if expected is None and (target := compile_editor_target(reply)):
+            expected = {"editor_target": target}
+        if after_response is not None:
+            after_response(command, params, reply)
+        return reply
 
     def unavailable(reason):
         if reason == "observation_deadline" and pending is not None:
@@ -142,7 +168,7 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy,
         if not permission:
             return unavailable("read_permission_required")
         try:
-            reply = await send(
+            reply = await dispatch(
                 "get_compile_job", {"compile_id": compile_id, "observe_source": True}
             )
         except TimeoutError:
@@ -242,7 +268,7 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy,
         if time.monotonic() >= deadline:
             return unavailable("observation_deadline")
         try:
-            reply = await send("refresh_unity", params)
+            reply = await dispatch("refresh_unity", params)
         except Exception:
             return SourceFreshness(
                 reason="refresh_outcome_unknown", compile_id=compile_id if imported else None

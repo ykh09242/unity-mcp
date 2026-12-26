@@ -593,6 +593,8 @@ def install_http_routes(
                 ) or unity_instance
 
                 async def read_capability(command, arguments):
+                    from services.compile_projection import compile_targets_agree
+
                     # An unbound start may need this extra probe. Share the
                     # start deadline while keeping its dispatch evidence separate.
                     remaining = min(
@@ -620,6 +622,8 @@ def install_http_routes(
                             if not current or current.socket_id != id(context.selection.websocket):
                                 context.refuse("project_context_changed")
                         raise ConnectionError("Editor disconnected during the test capability read")
+                    if not compile_targets_agree(budget.test_target, reply):
+                        return {"success": False, "error": "compile_editor_identity_unverified"}
                     return reply
 
                 try:

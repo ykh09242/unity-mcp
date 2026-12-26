@@ -93,7 +93,11 @@ async def prepare_test_start(params, config, *, deadline, send, inventory):
     from services.source_freshness import observe_source_freshness
 
     evidence = await observe_source_freshness(
-        dispatch, permitted, deadline=deadline, refresh_policy="if_needed"
+        dispatch,
+        permitted,
+        deadline=deadline,
+        refresh_policy="if_needed",
+        instance=selected.unity_instance,
     )
     if evidence.status != "observed_current":
         raise UnityCommandError(

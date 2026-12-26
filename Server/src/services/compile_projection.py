@@ -47,6 +47,14 @@ def compile_targets_agree(instance, *envelopes):
     return len(generations) <= 1
 
 
+def compile_editor_target(envelope):
+    """Keep only the checked Editor identity across reads, independent of wrapper shape."""
+    for layer in _target_layers(envelope):
+        if target := parse_editor_target(layer):
+            return {"instance": target[0], "generation": target[1]}
+    return None
+
+
 def bind_compile_envelope(result, raw_result, instance, *, observation=False):
     """Keep an explicit identity failure if transport normalization hid a conflict."""
     if not isinstance(result, dict):
@@ -55,12 +63,8 @@ def bind_compile_envelope(result, raw_result, instance, *, observation=False):
         # The next read compares generations across replies. Preserve a target
         # carried only by the discarded wrapper, outside the strict job schema.
         if "editor_target" not in result and not parse_editor_target(result.get("data")):
-            for layer in _target_layers(raw_result):
-                if target := parse_editor_target(layer):
-                    return {
-                        **result,
-                        "editor_target": {"instance": target[0], "generation": target[1]},
-                    }
+            if target := compile_editor_target(raw_result):
+                return {**result, "editor_target": target}
         return result
     if observation:
         return {"success": False, "error": "compile_editor_identity_unverified"}
