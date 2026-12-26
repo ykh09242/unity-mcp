@@ -384,6 +384,12 @@ async def test_passive_batch_preserves_member_order_and_ignores_malformed_status
             params = {
                 "commands": [{"tool": "get_test_job", "params": {"job_id": "job"}} for _ in jobs]
             }
+            if len(flags) == 2:
+                rejected = {"status": "success", "result": reply, "isError": True}
+                await mod.unity_transport.send_with_unity_instance(
+                    AsyncMock(return_value=rejected), "hash", "batch_execute", params
+                )
+                assert not policy.await_args.kwargs["retired"].is_set()
             assert (
                 await mod.unity_transport.send_with_unity_instance(
                     AsyncMock(return_value=reply), "hash", "batch_execute", params

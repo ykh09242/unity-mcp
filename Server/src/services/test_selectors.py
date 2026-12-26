@@ -84,8 +84,8 @@ class TestCapabilityUnavailable(ValueError):
         }
 
 
-def _capability_envelope_ok(reply):
-    """Both the transport and the native handler must permit interpreting a probe."""
+def completed_envelope(reply):
+    """Check a single protocol envelope before using its result as positive evidence."""
     return (
         isinstance(reply, dict)
         and reply.get("success", True) is True
@@ -105,9 +105,9 @@ def _normalize_completed_probe(reply, error, *, command=None):
         return normalized
     nested = reply.get("result") if isinstance(reply, dict) else None
     if (
-        _capability_envelope_ok(reply)
-        and (not isinstance(nested, dict) or _capability_envelope_ok(nested))
-        and _capability_envelope_ok(normalized)
+        completed_envelope(reply)
+        and (not isinstance(nested, dict) or completed_envelope(nested))
+        and completed_envelope(normalized)
         and normalized.get("success") is True
     ):
         return normalized
@@ -216,6 +216,32 @@ def has_test_start_refusal(data):
     )
 
 
+def uncertain_test_dispatch(frame):
+    """Uncertain delivery cannot prove either a started job or a clean refusal."""
+    return isinstance(frame, dict) and (
+        frame.get("reason") == "outcome_unknown"
+        or frame.get("outcome") == "unknown"
+        or frame.get("dispatch") == "dispatched"
+        and frame.get("phase") == "result_delivery"
+    )
+
+
+def confirmed_test_dispatch(frame):
+    """Validate the dispatch layer before consuming job or batch evidence."""
+    return completed_envelope(frame) and not any(
+        has_test_start_refusal(value) or uncertain_test_dispatch(value)
+        for value in (frame, frame.get("data"))
+    )
+
+
+def _contradicts_test_refusal(frame):
+    return any(
+        isinstance(value, dict)
+        and (value.get("test_job_created", False) is not False or uncertain_test_dispatch(value))
+        for value in (frame, frame.get("data"))
+    )
+
+
 def normalize_test_start_envelope(reply):
     """Inspect both layers before an adapter discards a transport or handler marker.
 
@@ -229,15 +255,23 @@ def normalize_test_start_envelope(reply):
     handler = nested if wrapped else reply
     if not wrapped and "success" not in reply:
         return reply
-    # status=success means dispatch succeeded, even for a handler refusal.
-    if handler.get("success") is False and reply.get("success", False) is False:
+    if handler.get("success") is False:
+        # A native refusal can authorize another start. Only a clean transport
+        # can deliver that proof. Its status describes dispatch, not the handler.
+        if wrapped and (
+            "success" in reply
+            or reply.get("status") != "success"
+            or not completed_envelope(reply)
+            or _contradicts_test_refusal(reply)
+        ):
+            return test_start_recovery(None)
+        if handler.get("_mcp_status") == "pending":
+            return test_start_recovery(None)
+        if has_test_start_refusal(handler.get("data")) and _contradicts_test_refusal(handler):
+            return test_start_recovery(None)
         return handler
     for frame in (reply, handler) if wrapped else (reply,):
-        if (
-            not _capability_envelope_ok(frame)
-            or has_test_start_refusal(frame)
-            or has_test_start_refusal(frame.get("data"))
-        ):
+        if not confirmed_test_dispatch(frame):
             return test_start_recovery(None)
     if wrapped:
         outer_data, inner_data = reply.get("data"), handler.get("data")

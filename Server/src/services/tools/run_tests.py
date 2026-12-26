@@ -354,8 +354,12 @@ def _passive_job_observer(instance, user_id, command, params):
             return
         if not isinstance(raw, dict):
             return
-        envelope = raw.get("result") if raw.get("status") == "success" else raw
-        data = envelope.get("data") if isinstance(envelope, dict) else None
+        from models.unity_response import normalize_batch_envelope
+
+        envelope = normalize_batch_envelope(raw)
+        if envelope.get("error") == "batch_result_not_confirmed":
+            return
+        data = envelope.get("data")
         members = data.get("results") if isinstance(data, dict) else None
         if not isinstance(members, list) or not isinstance(commands, list):
             return

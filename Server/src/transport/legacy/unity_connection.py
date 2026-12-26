@@ -1524,16 +1524,29 @@ class UnityConnection:
                             for key in ("_mcp_status", "error", "success", "isError")
                         )
                     ):
-                        from services.test_selectors import _capability_envelope_ok
+                        from services.test_selectors import completed_envelope
 
-                        if not _capability_envelope_ok(wire_reply.payload):
+                        if not completed_envelope(wire_reply.payload):
                             return {"success": False, "error": "invalid_job_observation_response"}
                     if reply is not wire_reply:
+                        return resp
+                    if (
+                        command_type in {"batch_execute", "batch_apply_preview"}
+                        and isinstance(resp.get("result"), dict)
+                        and (resp.get("status") != "success" or resp.keys() - {"status", "result"})
+                    ):
+                        # Keep extra status and target evidence for indexed checks.
+                        # A plain successful frame retains its legacy unwrapped shape.
                         return resp
                     if resp.get("status") == "error":
                         err = resp.get("error") or resp.get("message", "Unknown Unity error")
                         raise Exception(err)
-                    return resp.get("result", {})
+                    result = resp.get("result", {})
+                    if command_type in {"refresh_unity", "get_compile_job"}:
+                        from services.compile_projection import bind_compile_envelope
+
+                        return bind_compile_envelope(result, resp, self.instance_id)
+                    return result
                 except (CommandResumeAbandoned, CommandResumeInterrupted, _StdioTargetUnavailable):
                     raise
                 except Exception as e:

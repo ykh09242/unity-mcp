@@ -4,7 +4,12 @@ import pytest
 
 from services import batch_member_checks
 from tests.http.test_local_project_context import environment, hub_environment, payload  # noqa: F401
-from tests.test_batch_settlement import failed_start_batch, start
+from tests.test_batch_settlement import (
+    check_wrapped_decision,
+    failed_start_batch,
+    start,
+    wrapped_batch,
+)
 from tests.test_execution_receipt_integration import options
 from tests.test_start_identity import assert_recovery
 from transport import http_routes
@@ -54,7 +59,7 @@ def test_batch_result_callers_forward_the_original_target():
                 )
     assert callers == {
         ("services/tools/batch_execute.py", "check_batch_members"): 1,
-        ("services/batch_member_checks.py", "check_batch_members"): 2,
+        ("services/batch_member_checks.py", "check_batch_members"): 1,
         ("cli/utils/connection.py", "check_raw_batch"): 1,
         ("transport/http_routes.py", "check_raw_batch"): 1,
         ("transport/execution_receipts.py", "check_raw_batch"): 1,
@@ -64,7 +69,9 @@ def test_batch_result_callers_forward_the_original_target():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
 @pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
-@pytest.mark.parametrize("case", ["exception", "projected", "conflict", "historical"])
+@pytest.mark.parametrize(
+    "case", ["exception", "projected", "conflict", "historical", "outer", "historical_outer"]
+)
 async def test_batch_recovery_survives_receipt_replay_and_lookup(
     environment, tmp_path, monkeypatch, route, operation, case
 ):
@@ -83,7 +90,10 @@ async def test_batch_recovery_survives_receipt_replay_and_lookup(
     monkeypatch.setattr(main, "execute_receipted_rest", execute)
     monkeypatch.setattr(http_routes, "rest_receipt_control", lookup)
     try:
-        commands = [start("A"), {"tool": "read_console", "params": {}}, start("C")]
+        outer = case.endswith("outer")
+        commands = [start("A")]
+        if not outer:
+            commands.extend([{"tool": "read_console", "params": {}}, start("C")])
         params = {"commands": commands}
         if operation == "batch_apply_preview":
             params["preview"] = {"token": "fixture"}
@@ -92,11 +102,14 @@ async def test_batch_recovery_survives_receipt_replay_and_lookup(
             request.pop("expected_project")
         request["execution"] = options(runtime, project=a.project_hash)
         variant = {"conflict": "foreign", "historical": "projected"}.get(case, case)
-        a.reply = failed_start_batch(commands, variant)
+        marker = {"_mcp_status": "pending"}
+        a.reply = (
+            wrapped_batch(commands, marker) if outer else failed_start_batch(commands, variant)
+        )
         if case == "conflict":
             a.reply["data"]["outcomes"][1]["state"] = "failed"
         with monkeypatch.context() as issued:
-            if case == "historical":
+            if case.startswith("historical"):
                 # Simulate a receipt already stored by a peer that trusted a projected failure.
                 issued.setattr(batch_member_checks, "check_raw_batch", lambda reply, *_: reply)
             first = (await client.post(route, json=request)).json()
@@ -115,6 +128,14 @@ async def test_batch_recovery_survives_receipt_replay_and_lookup(
         stored = (await client.post("/api/command", json=read)).json()["structuredContent"]
         retained = stored["result"]["structuredContent"]["body"]
         assert [frame["name"] for frame in a.executes] == [operation] and not b.executes
+        if outer:
+            check_wrapped_decision(second, commands, marker, a.project_hash)
+            if case == "historical_outer":
+                assert retained == a.reply
+            else:
+                check_wrapped_decision(first, commands, marker, a.project_hash)
+                assert first["data"] == second["data"] == retained["data"]
+            return
         assert first["success"] is second["success"] is retained["success"] is False
         assert first["data"] == retained["data"]
         data = second["data"]

@@ -1700,6 +1700,58 @@ def test_contradictory_start_cannot_grant_harness_ownership(monkeypatch, marker,
         assert sent[0] in lh._message(reply)
 
 
+@pytest.mark.parametrize("mode", ["EditMode", "PlayMode"])
+@pytest.mark.parametrize("owned", [True, False])
+@pytest.mark.parametrize(
+    "outer",
+    [
+        {},
+        {"status": "error"},
+        {"error": "rejected"},
+        {"isError": True},
+        {"_mcp_status": "pending"},
+        {"success": False},
+        {"success": True},
+        {"success": False, "error": "rejected"},
+        {"data": {"reason": "outcome_unknown", "command": "run_tests"}},
+        {"data": {"dispatch": "dispatched", "phase": "result_delivery", "outcome": "unknown"}},
+        {"data": {"test_job_created": True}},
+        {"test_job_created": True},
+    ],
+)
+def test_only_clean_busy_allows_second_harness_start(monkeypatch, mode, owned, outer):
+    source = {"status": "observed_current", "source_token": "token", "session_id": "owned"}
+    monkeypatch.setattr(lh, "_utf_source", lambda *args: {**source, "test_job_identity": owned})
+    waits = []
+    monkeypatch.setattr(lh.time, "sleep", waits.append)
+    sent = []
+
+    def send(command, params, **kwargs):
+        assert command == "run_tests" and kwargs["max_retries"] == 0
+        sent.append(params["mode"]["job_id"] if owned else None)
+        if len(sent) > 1:
+            return {"success": True, "data": {"job_id": sent[0] or "legacy"}}
+        busy = {
+            "success": False,
+            "error": "tests_running",
+            "data": {"test_job_created": False, "retry_after_ms": 1},
+        }
+        return {"status": "success", "result": busy, **outer}
+
+    job, reply = lh._start_utf(send, mode, "editor", None, 2, 50)
+    if not outer:
+        assert sent == [sent[0], sent[0]] and waits == [0.001]
+        assert job == (sent[0] or "legacy")
+        return
+    assert len(sent) == 1 and job is None and not waits
+    assert reply["error"] == "test_start_not_confirmed"
+    if owned:
+        assert reply["data"]["job_id"] == reply["data"]["next_read"]["job_id"] == sent[0]
+        assert sent[0] in lh._message(reply)
+    else:
+        assert reply["data"] == {"ownership": "unavailable", "unity_instance": "editor"}
+
+
 @pytest.mark.parametrize(
     "outer",
     [{"error": "rejected"}, {"status": "error"}, {"isError": True}, {"_mcp_status": "pending"}],

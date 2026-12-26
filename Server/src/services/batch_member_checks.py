@@ -383,16 +383,12 @@ def check_raw_batch(reply, params, instance=None, *, original_envelope=None):
     """Retain the transport envelope while validating members in an executed raw batch."""
     commands = params.get("commands") if isinstance(params, dict) else None
     if isinstance(commands, list) and all(isinstance(command, dict) for command in commands):
-        if (
-            isinstance(reply, dict)
-            and reply.get("status") == "success"
-            and isinstance(reply.get("result"), dict)
-        ):
-            check_batch_members(
-                reply["result"], commands, instance, original_envelope=original_envelope or reply
-            )
-        else:
-            check_batch_members(reply, commands, instance, original_envelope=original_envelope)
+        checked = check_batch_members(
+            reply, commands, instance, original_envelope=original_envelope
+        )
+        if isinstance(reply, dict) and "success" not in reply and checked is reply.get("result"):
+            return reply
+        return checked
     return reply
 
 
@@ -484,7 +480,7 @@ def _check_test_start(
     command, item, outcome, aligned, counted_success, instance, *, requires_result
 ):
     """Project recovery even for existing failures. Flag rows that need a failure decision."""
-    from services.test_selectors import is_test_cleanup, project_test_start
+    from services.test_selectors import confirmed_test_dispatch, is_test_cleanup, project_test_start
 
     params = command.get("params") if str(command.get("tool")).lower() == "run_tests" else None
     params = params if isinstance(params, dict) else {}
@@ -516,6 +512,7 @@ def _check_test_start(
     if (
         not attempted
         or item.get("callSucceeded") is not True
+        or not confirmed_test_dispatch(item)
         or outcome is not None
         and outcome.get("state") != "succeeded"
         or modes
@@ -554,10 +551,14 @@ def check_batch_members(
     reply: Any, commands: list[dict[str, Any]], instance=None, *, original_envelope=None
 ) -> Any:
     """Bind native job and UI evidence to the original indexed batch member."""
-    from models.unity_response import JOB_COMMANDS, checked_job_receipt
+    from models.unity_response import JOB_COMMANDS, checked_job_receipt, normalize_batch_envelope
 
     if not isinstance(reply, dict):
         return reply
+    if original_envelope is None:
+        original_envelope = reply
+    reply = normalize_batch_envelope(reply)
+    unconfirmed = reply.get("error") == "batch_result_not_confirmed"
     data = reply.get("data") if isinstance(reply.get("data"), dict) else {}
     results = data.get("results") if isinstance(data.get("results"), list) else []
     outcomes = data.get("outcomes")
@@ -594,6 +595,11 @@ def check_batch_members(
     attempted = data.get("attemptedCount")
     recount = bool(legacy_aligned and results) or type(attempted) is int and attempted > 0
     native_success = reply.get("success") is True
+    if unconfirmed and isinstance(original_envelope, dict):
+        # Preserve the claimed attempted scope, never the claimed success. Older
+        # Editors can omit all result rows and have no indexed attempt count.
+        original = original_envelope.get("result", original_envelope)
+        native_success = isinstance(original, dict) and original.get("success") is True
     for index in range(max(len(commands), len(results))):
         if index == omitted:
             # The invocation settled, but there is no receipt or postcondition to project.
@@ -630,6 +636,19 @@ def check_batch_members(
         test_member = (
             str(command.get("tool")).lower() == "run_tests" or str(tool).lower() == "run_tests"
         )
+        if unconfirmed and (counted_success or requires_result):
+            # A failed transport neither acknowledges an attempt nor proves
+            # refusal. Keep the submitted address only, even for omitted rows.
+            item.pop("result", None)
+            item.pop("resultOmitted", None)
+            item["error"] = "batch_result_not_confirmed"
+            _fail_member(reply, item, outcome)
+            recount = True
+            if test_member:
+                _check_test_start(
+                    command, item, outcome, aligned, True, instance, requires_result=True
+                )
+            continue
         if "resultOmitted" in item:
             # The same evidence decides whether a missing row or a missing
             # body needs recovery. A malformed marker cannot hide a start.
@@ -661,21 +680,73 @@ def check_batch_members(
                     checked_slots.add(index)
                 recount = True
             continue
-        if str(tool).lower() == "refresh_unity":
+        if "refresh_unity" in {str(tool).lower(), str(command.get("tool")).lower()}:
+            from models.unity_response import result_delivery_uncertain
             from services.compile_projection import project_compile_response
+            from services.test_selectors import confirmed_test_dispatch
 
             result = item.get("result")
             if not isinstance(result, dict):
                 continue
             params = command.get("params")
             requested = params.get("compile_id") if aligned and isinstance(params, dict) else None
+            nested = result.get("result")
+            confirmed = (
+                aligned
+                and item.get("notExecuted", False) is False
+                and item.get("callSucceeded") is True
+                and (outcome is None or outcome.get("state") == "succeeded")
+                and confirmed_test_dispatch(item)
+                and confirmed_test_dispatch(result)
+                and (not isinstance(nested, dict) or confirmed_test_dispatch(nested))
+            )
+            candidate = result
+            uncertain = False
+            if not confirmed:
+                # No poll for a skipped or rejected refresh. Keep genuine
+                # diagnostics and remove positive evidence from conflicting rows.
+                detail = result.get("data")
+                job = detail.get("compilation") if isinstance(detail, dict) else None
+                uncertain = (
+                    aligned
+                    and item.get("notExecuted", False) is False
+                    and (outcome is None or outcome.get("state") == "failed")
+                    and result.get("success") is False
+                    and isinstance(params, dict)
+                    and str(params.get("compile", "request")).lower() != "none"
+                    and (
+                        result_delivery_uncertain(detail)
+                        or isinstance(job, dict)
+                        and job.get("reason")
+                        in ("compilation_trigger_outcome_unknown", "observation_unavailable")
+                    )
+                )
+                if uncertain:
+                    candidate = {**result, "data": {**detail, "compilation": None}}
+                else:
+                    requested = None
+                if result.get("success") is not False:
+                    candidate = {
+                        "success": False,
+                        "error": "invalid_batch_compile_result",
+                        "data": {"compilation": None},
+                    }
+                if counted_success:
+                    attempted = outcome is not None and outcome.get("state") in (
+                        "succeeded",
+                        "failed",
+                    )
+                    _fail_member(reply, item, outcome if attempted else None)
+                    recount = True
             projected = project_compile_response(
-                result,
+                candidate,
                 {"compile_id": requested},
                 instance,
                 original_envelope,
                 reply,
                 item,
+                outcome,
+                uncertain=uncertain,
             )
             # Batch consumers can retain references to the original row and data.
             if projected is not result:

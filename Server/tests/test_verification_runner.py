@@ -405,12 +405,59 @@ async def test_pre_dispatch_native_refusals_leave_capacity_for_another_run(refus
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "outer",
+    [{}, {"test_job_created": True}, {"reason": "outcome_unknown", "command": "run_tests"}],
+)
+async def test_legacy_refusal_requires_clean_transport(outer):
+    io = IO()
+    native = io.native
+    submitted = []
+
+    async def wrapped(command, params, deadline):
+        if command != "run_tests":
+            return await native(command, params, deadline)
+        submitted.append(command)
+        return {
+            "status": "success",
+            "result": {"success": False, "error": "unsupported_native_test_control"},
+            "data": outer,
+        }
+
+    io.native = wrapped
+    report = await run(io, test_mode="EditMode")
+    child = next(item for item in report["children"] if item["kind"] == "tests")
+    assert submitted == ["run_tests"]
+    assert child["dispatch"] == ("unknown" if outer else "refused")
+    assert report["native_settled"] is (not outer)
+    assert not any(command in {"get_test_job", "cancel_test_job"} for command, _ in io.calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "reply",
     [
         {"success": False, "error": "Failed to receive native acknowledgment"},
         {"success": False, "error": "tests_running", "data": {"reason": "tests_running"}},
         {"success": False, "error": "tests_running", "settled": True},
         {"success": False, "error": "tests_running", "data": {"test_job_created": 0}},
+        *(
+            {
+                "status": "success",
+                **outer,
+                "result": {
+                    "success": False,
+                    "error": "tests_running",
+                    "data": {"test_job_created": False},
+                },
+            }
+            for outer in (
+                {"error": "rejected"},
+                {"status": "error"},
+                {"isError": True},
+                {"_mcp_status": "pending"},
+                {"success": False},
+            )
+        ),
         {
             "success": False,
             "error": "unsupported_native_test_control",

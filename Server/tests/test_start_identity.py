@@ -26,12 +26,15 @@ REFUSALS = [
     {"reason": "command_not_dispatched"},
 ]
 FOREIGN = "f" * 32
-ENVELOPE_CONFLICTS = [
+TRANSPORT_CONFLICTS = [
     {"status": "error"},
     {"error": "rejected"},
     {"success": False},
     {"_mcp_status": "pending"},
     {"isError": True},
+]
+ENVELOPE_CONFLICTS = [
+    *TRANSPORT_CONFLICTS,
     *({"data": marker} for marker in REFUSALS),
 ]
 START_CASES = [
@@ -81,6 +84,22 @@ def test_refusal_preserved_only_on_failure(marker):
     assert project_test_start(refusal, "A") is refusal
     legacy = project_test_start(acknowledgement(None, "foreign", marker), None)
     assert legacy["success"] is False and legacy["data"] == {"ownership": "unavailable"}
+
+
+@pytest.mark.parametrize("outer", [{}, *TRANSPORT_CONFLICTS, {"success": True}])
+def test_stdio_busy_requires_clean_dispatch_before_retry(reply_connection, outer):
+    busy = {"success": False, "error": "tests_running", "data": {"test_job_created": False}}
+    reply = {"status": "success", "result": busy, **outer}
+    conn, sock = reply_connection(json.dumps(reply).encode())
+    result = conn.send_command("run_tests", {"mode": {"job_id": "A"}}, max_attempts=0)
+    assert len(sock.sent) == 2
+    for _ in range(2):
+        result = project_test_start(result, "A", "Editor")
+        if outer:
+            assert_recovery(result, "A")
+            assert result["data"]["unity_instance"] == "Editor"
+        else:
+            assert result == busy
 
 
 @pytest.mark.asyncio

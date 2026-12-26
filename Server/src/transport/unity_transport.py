@@ -260,11 +260,26 @@ async def send_with_unity_instance(
             observe_native_result(raw)
 
             def adapt():
+                if (
+                    command_type in {"batch_execute", "batch_apply_preview"}
+                    and isinstance(raw, dict)
+                    and isinstance(raw.get("result"), dict)
+                ):
+                    # The indexed batch checker needs both envelopes and the selected target.
+                    from models.response_limits import bound_response
+
+                    return bound_response(raw, command=(command_type, params))
                 if _response_adapter is None:
-                    return normalize_unity_response(raw, command=(command_type, params))
-                if _response_adapter is extract_unity_result:
+                    result = normalize_unity_response(raw, command=(command_type, params))
+                elif _response_adapter is extract_unity_result:
                     return extract_unity_result(raw, command=("execute_custom_tool", params))
-                return _response_adapter(raw)
+                else:
+                    result = _response_adapter(raw)
+                if command_type in {"refresh_unity", "get_compile_job"}:
+                    from services.compile_projection import bind_compile_envelope
+
+                    return bind_compile_envelope(result, raw, unity_instance)
+                return result
 
             adapted = await response_work(adapt, large=needs_response_worker(raw))
             if adapted is not raw:

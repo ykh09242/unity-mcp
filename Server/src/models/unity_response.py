@@ -62,11 +62,44 @@ def extract_unity_result(response: Any, *, command: tuple[str, dict] | None = No
     return normalize_unity_response(response)
 
 
+def normalize_batch_envelope(reply: dict) -> dict:
+    """Keep a transport conflict visible until the original commands can be rebound."""
+    from services.test_selectors import confirmed_test_dispatch
+
+    nested = reply.get("result")
+    wrapped = isinstance(nested, dict)
+    if not wrapped and "success" not in reply:
+        return reply
+    handler = nested if wrapped else reply
+    # A normally delivered partial batch has its own error and can contain
+    # successful members. A failed transport cannot vouch for any of them.
+    failed = handler.get("success") is False
+    invalid_transport = wrapped and (
+        not confirmed_test_dispatch(reply) or failed and "success" in reply
+    )
+    invalid_handler = (
+        handler.get("_mcp_status") == "pending" if failed else not confirmed_test_dispatch(handler)
+    )
+    if invalid_transport or invalid_handler:
+        return {
+            "success": False,
+            "error": "batch_result_not_confirmed",
+            "data": handler.get("data"),
+        }
+    if wrapped and "success" not in handler and reply.get("status") == "success":
+        return {**handler, "success": True}
+    return handler
+
+
 def normalize_unity_response(response: Any, *, command: tuple[str, dict] | None = None) -> Any:
     """Normalize Unity's {status,result} payloads into MCPResponse shape."""
     response = bound_response(response, command=command)
     if not isinstance(response, dict):
         return response
+
+    if command and command[0].lower() in {"batch_execute", "batch_apply_preview"}:
+        if isinstance(response.get("result"), dict) or "success" in response:
+            return normalize_batch_envelope(response)
 
     if command and command[0].lower() == "run_tests":
         from services.test_selectors import is_test_cleanup, normalize_test_start_envelope
