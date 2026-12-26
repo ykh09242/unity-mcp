@@ -1,6 +1,7 @@
 """Exercise final CLI setup using a displaced clock, including the nested source writes."""
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import httpx
@@ -11,6 +12,93 @@ from cli.main import cli
 from cli.utils import connection, source_freshness
 from cli.utils.config import CLIConfig
 from tests.test_source_freshness_contracts import current
+
+
+@pytest.mark.parametrize("guarded", [False, True])
+@pytest.mark.parametrize("stage", ["import", "compile", "start"])
+@pytest.mark.parametrize(
+    "failure,unsent",
+    [
+        (None, True),  # Local setup failed before the transport acquired the request.
+        (httpx.ConnectError, True),
+        (httpx.ConnectTimeout, True),
+        (httpx.PoolTimeout, True),
+        (httpx.WriteTimeout, False),
+        (httpx.ReadTimeout, False),
+    ],
+)
+def test_cli_reports_only_possible_dispatches(monkeypatch, guarded, stage, failure, unsent):
+    preceding = ["get_compile_job"]
+    if stage == "compile":
+        preceding.extend(["refresh_unity", "get_compile_job"])
+    attempts = []
+    delivered = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        attempts.append((request.url.path, body))
+        command = body["type"]
+        if len(attempts) > len(preceding):
+            if not unsent:
+                delivered.append(command)
+            raise failure("synthetic failure", request=request)
+        delivered.append(command)
+        reply = {"success": True}
+        if command == "get_compile_job":
+            proof = dict(current(), test_job_identity=True)
+            if stage != "start":
+                proof["status"] = "changed"
+            reply["source_freshness"] = proof
+        return httpx.Response(200, json=reply)
+
+    def authenticate(_):
+        if failure is None and delivered == preceding:
+            raise connection.UnityConnectionError("synthetic setup failure")
+        return {}
+
+    monkeypatch.setattr(
+        "cli.utils.project_context.resolve_project_context",
+        lambda cfg, *args, **kwargs: replace(
+            cfg, expected_project_root="/Owned" if guarded else None
+        ),
+    )
+    monkeypatch.setattr(connection, "_auth_headers", authenticate)
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+    result = CliRunner().invoke(
+        cli,
+        ["--format", "json", "--verbose", "--instance", "a" * 16, "editor", "tests", "--wait", "1"],
+    )
+    assert result.exit_code == 1, result.output
+    response = json.loads(result.stdout)
+    timing = json.loads(result.stderr.split("test_start_timing ")[1])
+    assert "synthetic" not in result.output
+    assert len(attempts) == len(preceding) + (failure is not None)
+    endpoint = "/api/context-command" if guarded else "/api/command"
+    assert all(path == endpoint for path, _ in attempts)
+    target = "run_tests" if stage == "start" else "refresh_unity"
+    assert delivered == (preceding if unsent else [*preceding, target])
+    assert timing["outcome"] == ("unknown" if stage == "start" and not unsent else "not_dispatched")
+    data = response["data"]
+    if stage != "start":
+        proof = data["source_freshness"]
+        assert proof["reason"] == (
+            "refresh_not_dispatched" if unsent else "refresh_outcome_unknown"
+        )
+        expected = (
+            attempts[-1][1]["params"]["compile_id"] if stage == "compile" and not unsent else None
+        )
+        assert proof.get("compile_id") == expected
+    elif unsent:
+        assert connection.not_dispatched(response)
+        assert data["test_job_created"] is False
+        assert "next_read" not in data and "job_id" not in data
+    else:
+        assert response["error"] == "test_start_not_confirmed"
+        assert data["next_read"]["job_id"] == attempts[-1][1]["params"]["mode"]["job_id"]
 
 
 @pytest.mark.parametrize("failure", ["outer", "inner", "status_only", None])

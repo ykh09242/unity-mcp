@@ -738,20 +738,6 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
             return result
     except (UnityCommandError, UnityCommandTimeoutError):
         raise
-    except httpx.ConnectError as e:
-        if suite_request:
-            raise SuiteTransportError(unsent=True) from None
-        if starting_compile:
-            raise compile_transport_failure(refused=True) from None
-        if starting_tests:
-            timing.answer("not_dispatched")
-        if execution is not None:
-            raise _protected_refusal() from None
-        raise UnityConnectionError(
-            f"Cannot connect to Unity MCP server at {cfg.host}:{cfg.port}. "
-            f"Make sure the server is running and Unity is connected.\n"
-            f"Error: {e}"
-        )
     except httpx.HTTPStatusError as e:
         _raise_known_no_editor(e.response)
         if execution is not None or (
@@ -809,21 +795,36 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
             f"HTTP error from server: {e.response.status_code} - {e.response.text}"
         )
     except Exception as error:
+        # Pool acquisition and connection setup happen before HTTP can send a body.
+        # A write or read timeout may follow an accepted command.
+        unsent = not entered_post or isinstance(
+            error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+        )
         if suite_request:
-            raise SuiteTransportError(
-                unsent=not entered_post
-                or isinstance(error, (httpx.ConnectTimeout, httpx.PoolTimeout))
-            ) from None
-        if starting_compile and (
-            not entered_post or isinstance(error, (httpx.ConnectTimeout, httpx.PoolTimeout))
-        ):
-            raise compile_transport_failure(refused=True) from None
-        if execution is not None and (
-            not entered_post or isinstance(error, (httpx.ConnectTimeout, httpx.PoolTimeout))
-        ):
+            raise SuiteTransportError(unsent=unsent) from None
+        if unsent:
+            if starting_compile or (observing_source and native_command == "refresh_unity"):
+                raise compile_transport_failure(refused=True) from None
             if starting_tests:
                 timing.answer("not_dispatched")
-            raise _protected_refusal() from None
+            if execution is not None:
+                raise _protected_refusal() from None
+            if starting_tests:
+                raise UnityCommandError(
+                    {
+                        "success": False,
+                        "code": "test_job_transport_error",
+                        "error": PUBLIC_CONNECTION_ERROR,
+                        "data": {"dispatch": "not_dispatched", "test_job_created": False},
+                        "hint": "No tests were started. Check the connection before retrying.",
+                    }
+                ) from None
+        if isinstance(error, httpx.ConnectError):
+            raise UnityConnectionError(
+                f"Cannot connect to Unity MCP server at {cfg.host}:{cfg.port}. "
+                f"Make sure the server is running and Unity is connected.\n"
+                f"Error: {error}"
+            ) from error
         if (starting_tests or starting_compile) and isinstance(
             error,
             (
