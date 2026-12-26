@@ -406,9 +406,10 @@ namespace MCPForUnity.Editor.Tools.Build
     {
         internal const string StorageKey = "MCPForUnity.Build.QueuedV1";
         internal const string WritingKey = "MCPForUnity.Build.QueuedWritingV1";
+        internal static Action<string, string> WriteCheckpoint = SessionState.SetString;
         private static readonly BuildQueueJournal Journal = new(
             () => SessionState.GetString(StorageKey, ""),
-            value => SessionState.SetString(StorageKey, value),
+            value => WriteCheckpoint(StorageKey, value),
             () => SessionState.GetBool(WritingKey, false),
             value => SessionState.SetBool(WritingKey, value),
             Path.GetFullPath(Path.Combine(Application.dataPath, ".."))
@@ -614,11 +615,16 @@ namespace MCPForUnity.Editor.Tools.Build
             BuildRunner.ScheduleCheckpointBuild(job, child);
         }
 
+        private static void RequireStartWindow(BuildQueueEntry entry)
+        {
+            if (entry.Cancelled || entry.DeadlineUnixMs <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+                throw new InvalidOperationException(entry.Cancelled ? "Build was explicitly cancelled." : "Queued build expired before native invocation.");
+        }
+
         internal static void Prepare(BuildQueueChild child)
         {
             BuildQueueEntry entry = Entries.Single(item => item.Children.Contains(child));
-            if (entry.Cancelled || entry.DeadlineUnixMs <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
-                throw new InvalidOperationException(entry.Cancelled ? "Build was explicitly cancelled." : "Queued build expired before native invocation.");
+            RequireStartWindow(entry);
             if (child.UnsupportedPreparation && !Preparations.ContainsKey(child.JobId))
                 throw new InvalidOperationException("Queued build preparation cannot be reconstructed safely after reload; no native build was invoked.");
             if (EditorApplication.isPlayingOrWillChangePlaymode || BuildPipeline.isBuildingPlayer)
@@ -633,10 +639,12 @@ namespace MCPForUnity.Editor.Tools.Build
             child.Phase = "preparing";
             child.Observe(BuildJobStore.GetBuildJob(child.JobId));
             entries = Journal.Save(Entries);
+            RequireStartWindow(entry);
             if (child.SwitchTarget && EditorUserBuildSettings.activeBuildTarget != child.Target)
             {
                 if (!EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetMapping.GetTargetGroup(child.Target), child.Target))
                     throw new InvalidOperationException($"Failed to switch to build platform '{child.Target}'.");
+                RequireStartWindow(entry);
             }
             if (child.Backend.HasValue)
             {
@@ -646,7 +654,10 @@ namespace MCPForUnity.Editor.Tools.Build
                     PlayerSettings.SetScriptingBackend(named, backend);
             }
             if (Preparations.TryGetValue(child.JobId, out Action beforeBuild))
+            {
+                RequireStartWindow(entry);
                 beforeBuild();
+            }
         }
 
         private static void ValidatePlan(BuildQueueChild child)
@@ -719,11 +730,10 @@ namespace MCPForUnity.Editor.Tools.Build
                 })
             );
 
-        internal static void ValidateNativeAdmission(BuildQueueChild child)
+        internal static BuildQueueEntry ValidateNativeAdmission(BuildQueueChild child)
         {
             BuildQueueEntry entry = Entries.Single(item => item.Children.Contains(child));
-            if (entry.Cancelled || entry.DeadlineUnixMs <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
-                throw new InvalidOperationException("Build was cancelled or expired before native invocation.");
+            RequireStartWindow(entry);
             if (child.Phase != "preparing")
                 throw new InvalidOperationException("Build continuation is not eligible for native invocation.");
             if (EditorApplication.isPlayingOrWillChangePlaymode || BuildPipeline.isBuildingPlayer)
@@ -739,6 +749,8 @@ namespace MCPForUnity.Editor.Tools.Build
             }
             ValidatePlan(child);
             ValidateProfile(child);
+            RequireStartWindow(entry);
+            return entry;
         }
 
         private static void ValidateForeignOwners(BuildQueueEntry entry, BuildQueueChild child)
@@ -749,9 +761,20 @@ namespace MCPForUnity.Editor.Tools.Build
 
         internal static void MarkNativeStarted(BuildQueueChild child)
         {
-            ValidateNativeAdmission(child);
+            BuildQueueEntry entry = ValidateNativeAdmission(child);
             child.Phase = "native_started";
-            entries = Journal.Save(Entries);
+            try
+            {
+                entries = Journal.Save(Entries);
+                RequireStartWindow(entry);
+            }
+            catch
+            {
+                // The caller has not invoked BuildPlayer. Complete must not renew the
+                // next child's start window on the strength of this checkpoint alone.
+                child.Phase = "preparing";
+                throw;
+            }
         }
 
         internal static void Complete(BuildJob job)

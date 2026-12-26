@@ -401,6 +401,55 @@ namespace MCPForUnityTests.EditMode.Tools
             }
         }
 
+        [TestCase("preparing")]
+        [TestCase("native_started")]
+        public void BatchExpiryWhilePersistingNativeStartDoesNotInvokeOrRenew(string phase)
+        {
+            var batch = new BatchJob(BuildJobStore.CreateBatchId()) { State = BuildJobState.Building };
+            var first = Job();
+            var second = Job();
+            batch.Children.AddRange(new[] { first, second });
+            var entry = BuildQueueEntry.Single(first, Options(first));
+            entry.Id = batch.JobId;
+            entry.Batch = true;
+            entry.Children.Add(BuildQueueChild.Capture(second, Options(second)));
+            long expired = DateTimeOffset.UtcNow.AddSeconds(-1).ToUnixTimeMilliseconds();
+            bool injected = false;
+            int preparations = 0;
+            var write = BuildQueueCheckpoint.WriteCheckpoint;
+            try
+            {
+                BuildQueueCheckpoint.WriteCheckpoint = (key, value) =>
+                {
+                    write(key, value);
+                    if (!injected && entry.Children[0].Phase == phase)
+                    {
+                        injected = true;
+                        entry.DeadlineUnixMs = expired;
+                    }
+                };
+                BuildQueueCheckpoint.Enqueue(entry, () => preparations++, batch.Children, batch);
+                LogAssert.Expect(LogType.Error, new Regex("expired before native invocation"));
+                Advance();
+                Advance();
+                Assert.IsTrue(injected);
+                Assert.AreEqual(phase == "preparing" ? 0 : 1, preparations);
+                Assert.Zero(invocations);
+                Assert.AreEqual(expired, entry.DeadlineUnixMs);
+                SimulateDomainLoss();
+                Restore();
+                for (int step = 0; step < 6; step++)
+                    Advance();
+                Assert.Zero(invocations);
+                Assert.AreEqual(BuildJobState.Failed, BuildJobStore.GetBatchJob(batch.JobId).State);
+                Assert.IsFalse(BuildRunner.HasNativeOwner || BuildRunner.NativeRecoveryRequired);
+            }
+            finally
+            {
+                BuildQueueCheckpoint.WriteCheckpoint = write;
+            }
+        }
+
         [TestCase(false, false)]
         [TestCase(false, true)]
         [TestCase(true, false)]
