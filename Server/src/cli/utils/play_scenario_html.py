@@ -183,18 +183,27 @@ def _run(
     attachments: _Attachments,
     *,
     retained: bool = False,
+    standalone: bool = False,
     suite_conflict: str | None = None,
 ) -> str:
     run = (_RetainedRunReport if retained else _RunReport).model_validate(raw)
+    # Suite children were checked against the parent's plan, which can be absent
+    # from a compact child. Only a standalone report supplies its own plan here.
+    conflict = (
+        run.success_conflict(run.repeat_count)
+        if standalone and run.status == "succeeded"
+        else suite_conflict
+    )
+    selected = "failed" if conflict else run.status
     soak = raw.get("soak")
-    outcome = soak.get("status") if isinstance(soak, dict) else run.status
+    outcome = soak.get("status") if isinstance(soak, dict) else selected
     infrastructure = run.infrastructure_errors(check_exit=outcome == "succeeded")
-    if suite_conflict or (outcome == "succeeded" and infrastructure):
+    if outcome == "succeeded" and (selected != "succeeded" or infrastructure):
         outcome = "failed"
     result = f"<h2>{escape(name)}</h2>{_status(outcome)}"
     if isinstance(soak, dict):
         result += (
-            f"<p>Soak session outcome above. Retained iteration outcome: {_status(run.status)}</p>"
+            f"<p>Soak session outcome above. Retained iteration outcome: {_status(selected)}</p>"
         )
         result += _details("Soak session counts and failure", soak)
         result += f"<p>Metric scope: {_text(raw.get('metric_scope', 'selected iteration'))}</p>"
@@ -202,7 +211,7 @@ def _run(
         result += f"<p>Player exit code: {_text(raw.get('exit_code'))}</p>"
     result += _details("Finalization state", raw.get("finalization_state"))
     result += f'<p class="muted">Job {_text(run.job_id)} &middot; {_duration(run.started_unix_ms, run.finished_unix_ms)}</p>'
-    for error in (run.error, *infrastructure):
+    for error in (run.error, conflict if standalone else None, *infrastructure):
         if error:
             result += f'<p class="error">{_text(error)}</p>'
     result += _details("Execution provenance", run.reproduction)
@@ -401,7 +410,7 @@ def render_html(
             content = heading + "</section>" + content
         elif isinstance(raw.get("scenario"), dict) and isinstance(raw.get("status"), str):
             title = str(raw["scenario"].get("name", "Scenario run"))[:256]
-            content = "<section>" + _run(raw, title, attachments) + "</section>"
+            content = "<section>" + _run(raw, title, attachments, standalone=True) + "</section>"
         else:
             raise HtmlReportError("Expected a saved scenario run or suite report")
         supplemental = ""

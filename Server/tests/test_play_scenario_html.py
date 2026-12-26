@@ -235,6 +235,7 @@ def test_main_cli_exposes_offline_export_command():
 def test_parent_soak_timeout_cannot_be_hidden_by_successful_retained_iteration():
     # Given an overall timed-out soak with a successful last ordinary iteration.
     raw = report()
+    raw["steps"][0]["status"] = "passed"
     raw.update(
         status="succeeded", soak={"status": "timed_out", "passed_iterations": 2}, exit_code=1
     )
@@ -243,7 +244,19 @@ def test_parent_soak_timeout_cannot_be_hidden_by_successful_retained_iteration()
     # Then the parent outcome is shown before the explicitly labeled iteration outcome.
     assert "timed_out" in html
     assert html.index("timed_out") < html.index("Retained iteration outcome")
+    assert 'Retained iteration outcome: <span class="status good">succeeded' in html
     assert "Player exit code: 1" in html
+
+
+@pytest.mark.parametrize("overall", ["timed_out", "succeeded"])
+def test_soak_selected_step_conflict_cannot_certify_success(overall):
+    raw = report()
+    raw.update(status="succeeded", soak={"status": overall})
+    html = render_html(raw)
+    expected = "timed_out" if overall == "timed_out" else "failed"
+    assert f'class="status bad">{expected}' in html.split("Retained iteration outcome")[0]
+    assert 'Retained iteration outcome: <span class="status bad">failed' in html
+    assert "non-passed step" in html
 
 
 def test_persistence_failure_is_visible_despite_recorded_execution_success():

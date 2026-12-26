@@ -133,6 +133,42 @@ def _repeated_report(evidence, requested, declared, states, released):
     return raw
 
 
+@pytest.mark.parametrize(
+    "states,released,steps,reason",
+    [
+        ([], True, [], None),
+        (["passed"], True, [{"status": "passed"}], None),
+        ([], False, [], "did not release"),
+        ([], True, [{"status": "failed"}], "non-passed step"),
+        (["passed"], True, [{"status": "skipped"}], "non-passed step"),
+        (["failed"], True, [], "non-passed iterations"),
+    ],
+)
+def test_standalone_and_suite_html_agree_with_reopened_junit(
+    tmp_path, states, released, steps, reason
+):
+    raw = _repeated_report("embedded", 1, 1, states, released)
+    child = raw["scenarios"][0]["report"]
+    child["exit_code"] = 0
+    if steps:
+        child["steps"] = steps
+    xml = ElementTree.fromstring(junit_xml(raw))
+    assert xml.get("errors") == str(int(bool(reason)))
+    for document, name, badges in ((child, "run", 1), (raw, "suite", 3)):
+        source, output = tmp_path / f"{name}.json", tmp_path / f"{name}.html"
+        payload = json.dumps(document).encode()
+        source.write_bytes(payload)
+        play_scenario_html.export_html(source, output)
+        html = output.read_text(encoding="utf-8")
+        assert source.read_bytes() == payload
+        if reason:
+            assert reason in html and reason in xml.find("testcase/error").text
+            assert 'class="status good">succeeded' not in html
+            assert html.count('class="status bad">failed') >= badges
+        else:
+            assert html.count('class="status good">succeeded') == badges
+
+
 @pytest.mark.parametrize("evidence", ["embedded", "statusless", "retained"])
 @pytest.mark.parametrize(
     "requested,declared,states,released,ok",
