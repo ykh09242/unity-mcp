@@ -401,6 +401,50 @@ namespace MCPForUnityTests.EditMode.Tools
             }
         }
 
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        public void BatchRenewsOnlyAfterAChildStarts(bool expiredWhileIdle, bool reload)
+        {
+            var batch = new BatchJob(BuildJobStore.CreateBatchId()) { State = BuildJobState.Building };
+            var first = Job();
+            var second = Job();
+            batch.Children.AddRange(new[] { first, second });
+            var entry = BuildQueueEntry.Single(first, Options(first));
+            entry.Id = batch.JobId;
+            entry.Batch = true;
+            entry.Children.Add(BuildQueueChild.Capture(second, Options(second)));
+            long expired = DateTimeOffset.UtcNow.AddSeconds(-1).ToUnixTimeMilliseconds();
+            if (expiredWhileIdle)
+                entry.DeadlineUnixMs = expired;
+            var invoke = BuildRunner.BuildPlayerForQueuedBuild;
+            BuildRunner.BuildPlayerForQueuedBuild = options =>
+            {
+                Entries.Single().DeadlineUnixMs = expired;
+                return invoke(options);
+            };
+            BuildQueueCheckpoint.Enqueue(entry, jobs: batch.Children, batch: batch);
+            if (!expiredWhileIdle)
+            {
+                ExpectInvocationFailure();
+                for (int step = 0; step < 6 && invocations == 0; step++)
+                    Advance();
+                Assert.AreEqual(1, invocations);
+                if (reload)
+                {
+                    SimulateDomainLoss();
+                    Restore();
+                }
+                Assert.Greater(Entries.Single().DeadlineUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                ExpectInvocationFailure();
+            }
+            for (int step = 0; step < 6; step++)
+                Advance();
+            Assert.AreEqual(expiredWhileIdle ? 0 : 2, invocations);
+            Assert.AreEqual(BuildJobState.Failed, BuildJobStore.GetBatchJob(batch.JobId).State);
+            Assert.IsFalse(BuildRunner.HasNativeOwner);
+        }
+
         [Test]
         public void BatchRestorationRetainsCompletedChildAndInvokesOnlyQueuedChild()
         {

@@ -58,7 +58,7 @@ namespace MCPForUnity.Editor.Tools.Build
             {
                 if (Encoding.UTF8.GetByteCount(json) > MaxBytes)
                     throw new InvalidDataException("Build continuation storage exceeds its limit.");
-                JObject root = JObject.Parse(json);
+                JObject root = TransportJson.ParseObject(json);
                 int? version = (int?)root["version"];
                 if (
                     (version != 1 && version != 2)
@@ -71,8 +71,8 @@ namespace MCPForUnity.Editor.Tools.Build
                 JToken signed = version == 1 ? root["entries"] : new JArray(root["entries"], root["history"]);
                 if ((string)root["sha256"] != Hash(signed.ToString(Formatting.None)))
                     throw new InvalidDataException("Build continuation storage checksum is invalid.");
-                var entries = root["entries"].ToObject<List<BuildQueueEntry>>();
-                history = version == 1 ? new List<BuildQueueTombstone>() : root["history"].ToObject<List<BuildQueueTombstone>>();
+                var entries = root["entries"].ToObject<List<BuildQueueEntry>>(JsonSerializer.Create());
+                history = version == 1 ? new List<BuildQueueTombstone>() : root["history"].ToObject<List<BuildQueueTombstone>>(JsonSerializer.Create());
                 Validate(entries);
                 ValidateHistory(entries, history);
                 return entries;
@@ -103,8 +103,8 @@ namespace MCPForUnity.Editor.Tools.Build
                 nextHistory.Add(Tombstone(entry));
                 entries.Remove(entry);
             }
-            JArray body = JArray.FromObject(entries);
-            JArray retained = JArray.FromObject(nextHistory);
+            JArray body = JArray.FromObject(entries, JsonSerializer.Create());
+            JArray retained = JArray.FromObject(nextHistory, JsonSerializer.Create());
             int budget = MaxBytes;
             if (admitting)
                 budget -= entries.Where(entry => !entry.Settled).Sum(entry => EntryTransitionBytes + entry.Children.Count * ChildTransitionBytes);
@@ -130,7 +130,7 @@ namespace MCPForUnity.Editor.Tools.Build
                         break;
                     int index = entries.IndexOf(entry);
                     var tombstone = Tombstone(entry);
-                    JObject token = JObject.FromObject(tombstone);
+                    JObject token = JObject.FromObject(tombstone, JsonSerializer.Create());
                     // Account for the comma entering/leaving each array.
                     bytes += Encoding.UTF8.GetByteCount(token.ToString(Formatting.None)) + (retained.Count > 0 ? 1 : 0);
                     bytes -= Encoding.UTF8.GetByteCount(body[index].ToString(Formatting.None)) + (body.Count > 1 ? 1 : 0);
@@ -763,6 +763,18 @@ namespace MCPForUnity.Editor.Tools.Build
             // same bounded public-job retention and report observation on those paths.
             BuildJobStore.SetLastCompleted(job);
             BuildQueueChild child = entry.Children.Single(item => item.JobId == job.JobId);
+            // A native build may outlive its admission window. Persist the next
+            // child's window with this completion, never on replay or idle expiry.
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (
+                entry.Batch
+                && !entry.Cancelled
+                && entry.CurrentIndex + 1 < entry.Children.Count
+                && entry.Children[entry.CurrentIndex] == child
+                && child.Phase != "terminal"
+                && (child.Phase == "native_started" || entry.DeadlineUnixMs > now)
+            )
+                entry.DeadlineUnixMs = now + BuildQueueJournal.StartWindowMs;
             child.Observe(job);
             child.Phase = "terminal";
             Preparations.Remove(job.JobId);

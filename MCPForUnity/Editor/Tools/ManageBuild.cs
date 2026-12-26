@@ -83,6 +83,10 @@ namespace MCPForUnity.Editor.Tools
 
             if (!ValidActions.Contains(action))
                 return new ErrorResponse($"Unknown action '{action}'. Valid actions: {string.Join(", ", ValidActions)}");
+            if (action == "platform" && p.RefuseIgnored(action, "scripting_backend", "development") is ErrorResponse ignoredPlatform)
+                return ignoredPlatform;
+            if (action == "profiles" && string.IsNullOrWhiteSpace(p.Get("profile")) && p.RefuseIgnored(action, "activate") is ErrorResponse ignoredActivate)
+                return ignoredActivate;
             if (GuardError(@params, action) is string error)
                 return new ErrorResponse(error);
             if (@params.Property("dryRun") != null || @params.Property("expectedPlanSha256") != null)
