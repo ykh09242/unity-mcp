@@ -14,8 +14,7 @@ from cli.utils.config import CLIConfig
 from tests.test_source_freshness_contracts import current
 
 
-@pytest.fixture
-def inventory(monkeypatch):
+def _install_inventory(monkeypatch):
     # Keep discovery on the real client path. Inject command setup failures
     # and encoding costs only at the intended native POST, never at its GET.
     state = SimpleNamespace(active=False, reads=0)
@@ -99,9 +98,8 @@ def test_httpx_encoding_failure_precedes_dispatch(monkeypatch, protected, comman
         (httpx.ReadTimeout, False),
     ],
 )
-def test_cli_reports_only_possible_dispatches(
-    monkeypatch, inventory, guarded, stage, failure, unsent
-):
+def test_cli_reports_only_possible_dispatches(monkeypatch, guarded, stage, failure, unsent):
+    inventory = _install_inventory(monkeypatch)
     preceding = ["get_compile_job"]
     if stage == "compile":
         preceding.extend(["refresh_unity", "get_compile_job"])
@@ -226,7 +224,8 @@ def test_protected_legacy_reply_must_not_erase_handler_errors(monkeypatch, failu
 
 
 @pytest.fixture
-def peer(monkeypatch, inventory):
+def peer(monkeypatch):
+    inventory = _install_inventory(monkeypatch)
     state = SimpleNamespace(
         elapsed=0, requests=[], step="auth", delay=0, after=1, legacy=False, fail=False, dirty=0
     )
