@@ -33,7 +33,9 @@ def selection_pool(monkeypatch):
             status="running",
         )
     monkeypatch.setattr(pool, "resolve_instance", lambda identity: targets[identity])
-    monkeypatch.setattr(uc, "get_unity_connection_pool", lambda: pool)
+    # Target validation reads the singleton directly. Patching just the getter
+    # leaves a previous test's pool visible to capture_stdio_target.
+    monkeypatch.setattr(uc, "_unity_connection_pool", pool)
     monkeypatch.setattr(uc.UnityConnection, "_ensure_live_connection", lambda self: None)
     monkeypatch.setattr(uc.UnityConnection, "send_command", lambda *a, **kw: {"success": True})
     yield pool, targets
@@ -47,13 +49,12 @@ def selection_pool(monkeypatch):
 async def test_public_failed_connect_keeps_first_project_for_callback(
     selection_pool, monkeypatch, failure, same_path, sender
 ):
-    pool, targets = selection_pool
+    _, targets = selection_pool
     first = targets["Main@deadbeef"]
     second = first.model_copy(
         update={"path": first.path if same_path else "/Elsewhere/Main/Assets", "port": 6500}
     )
     monkeypatch.setattr(config, "transport_mode", "stdio")
-    monkeypatch.setattr(uc, "_unity_connection_pool", pool)
     sent = []
     connects = []
 
@@ -124,7 +125,6 @@ async def test_public_local_callback_does_not_require_a_connected_editor(
     pool, targets = selection_pool
     first = targets["Main@deadbeef"]
     monkeypatch.setattr(config, "transport_mode", "stdio")
-    monkeypatch.setattr(uc, "_unity_connection_pool", pool)
     monkeypatch.setattr(uc.UnityConnection, "connect", lambda *args, **kwargs: False)
     if not known:
         monkeypatch.setattr(pool, "resolve_instance", Mock(side_effect=ConnectionError("offline")))
@@ -146,10 +146,9 @@ async def test_public_local_callback_does_not_require_a_connected_editor(
 async def test_public_legacy_selection_preserves_the_path_for_nested_commands(
     selection_pool, monkeypatch, command, same_path
 ):
-    pool, targets = selection_pool
+    _, targets = selection_pool
     target = targets["Main@deadbeef"]
     monkeypatch.setattr(config, "transport_mode", "stdio")
-    monkeypatch.setattr(uc, "_unity_connection_pool", pool)
     sent = []
 
     class Context:
@@ -941,6 +940,7 @@ async def test_longer_waiter_retries_expired_physical_connect_budget(
         return
     selected = await following
     if command:
+        assert uc._unity_connection_pool is pool
         assert selected == {"success": True}
         sent.assert_called_once()
     else:
