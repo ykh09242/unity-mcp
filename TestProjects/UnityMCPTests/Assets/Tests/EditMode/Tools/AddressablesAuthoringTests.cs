@@ -287,6 +287,14 @@ namespace MCPForUnityTests.Editor.Tools
         [OneTimeTearDown]
         public void Restore() => scenes.RestoreRunnerBootstrap();
 
+        private JObject RegistrationIntent(string path) =>
+            new JObject
+            {
+                ["asset_path"] = path,
+                ["entry_guid"] = AssetDatabase.AssetPathToGUID(path),
+                ["group_guid"] = (string)Get(second, "Guid"),
+            };
+
         internal static object Get(object value, string name)
         {
             var property = value.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);

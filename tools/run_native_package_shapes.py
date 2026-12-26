@@ -128,6 +128,7 @@ PROFILES = {
         (
             TESTS / "Tools/AddressablesAuthoringTests.cs",
             TESTS / "Tools/AddressablesReferenceFixture.cs",
+            TESTS / "Services/ScopedConsentTestState.cs",
             TESTS / "Services/StdioBridgeReconnectTests.Peer.cs",
             TESTS / "Helpers/PrefabTestSceneFixture.cs",
             SHAPES / "PrefabPersistenceTests.cs",

@@ -10,14 +10,6 @@ namespace MCPForUnityTests.Editor.Tools
 {
     public partial class AddressablesAuthoringTests
     {
-        private JObject RegistrationIntent(string path) =>
-            new JObject
-            {
-                ["asset_path"] = path,
-                ["entry_guid"] = AssetDatabase.AssetPathToGUID(path),
-                ["group_guid"] = (string)Get(second, "Guid"),
-            };
-
         [TestCase(null)]
         [TestCase("ui/logo")]
         public void RegisterExistingAssetPreservesReferencesAndReplaysWithoutMutation(string customAddress)

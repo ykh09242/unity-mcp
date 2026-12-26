@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import json
+import re
 import sys
 import xml.etree.ElementTree as ET
 
@@ -56,6 +57,44 @@ def test_profiles_cover_exact_native_shapes():
     used = [profile.packages for profile in shapes.PROFILES.values() if profile.packages]
     assert all(packages in used for packages in shapes.NATIVE_PACKAGES.values())
     assert all(packages in shapes.NATIVE_PACKAGES.values() for packages in used)
+
+
+@pytest.mark.parametrize("name", shapes.PROFILES)
+def test_native_profile_phases_resolve_in_staged_sources(name):
+    profile = shapes.PROFILES[name]
+    sources = [
+        path.read_text(encoding="utf-8")
+        for destination, path in shapes.fixture_sources(profile).items()
+        if destination.endswith(".cs")
+    ]
+    fixtures = [
+        source
+        for source in sources
+        if re.search(rf"\bclass\s+{re.escape(profile.test_class)}\b", source)
+    ]
+    for phase in profile.phases:
+        for method in phase:
+            declaration = rf"\bpublic\s+[\w.<>]+\s+{re.escape(method)}\s*\("
+            assert any(re.search(declaration, fixture) for fixture in fixtures), method
+
+
+def test_legacy_addressables_stages_the_consent_and_registration_declarations():
+    profile = shapes.PROFILES["addressables-legacy"]
+    sources = [
+        path.read_text(encoding="utf-8")
+        for destination, path in shapes.fixture_sources(profile).items()
+        if destination.endswith(".cs")
+    ]
+    assert any(
+        re.search(r"\bnamespace\s+MCPForUnityTests\.Editor\.Services\b", source)
+        and re.search(r"\bclass\s+ScopedConsentTestState\b", source)
+        for source in sources
+    ), "Legacy Addressables fixtures need ScopedConsentTestState"
+    assert any(
+        re.search(r"\bpartial\s+class\s+AddressablesAuthoringTests\b", source)
+        and re.search(r"\bprivate\s+JObject\s+RegistrationIntent\s*\(", source)
+        for source in sources
+    ), "Legacy Addressables fixtures need RegistrationIntent"
 
 
 def test_runner_rejects_mixed_suites_existing_roots_and_wrong_editor(tmp_path):
