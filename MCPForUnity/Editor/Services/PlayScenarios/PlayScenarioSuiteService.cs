@@ -272,7 +272,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             try
             {
                 if (_runner.Running)
-                    _runner.Tick(Now, EditorReady && !PlayScenarioService.IsBusy);
+                    _runner.Tick(Now, EditorReady && !PlayScenarioService.IsBusy, () => Now);
                 if (!_runner.Running)
                     FinalizeReport();
             }

@@ -508,7 +508,9 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             return projection?.Update(state, snapshot) ?? snapshot;
         }
 
-        private static void RequestPlay()
+        private static void RequestPlay() => RequestPlayCore(() => Synchronize(true), () => EditorApplication.isPlaying = true);
+
+        internal static void RequestPlayCore(Action checkpoint, Action enterPlay)
         {
             if (_restoreReportError != null || _engine?.Running != true || _engine.State.Phase != "starting")
                 return;
@@ -524,11 +526,22 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 Synchronize(true);
                 return;
             }
-            _engine.State.PlayRequested = true;
-            Synchronize(true);
+            var owner = _engine;
+            owner.State.PlayRequested = true;
+            checkpoint();
+            // Synchronization drains logs and persists the reservation. It can finish the
+            // job or consume the rest of the startup budget before the setter runs.
+            if (_engine != owner || !owner.Running || owner.State.Phase != "starting")
+                return;
+            if (Now >= owner.State.DeadlineUnixMs)
+            {
+                owner.State.PlayRequested = false;
+                Tick();
+                return;
+            }
             try
             {
-                EditorApplication.isPlaying = true;
+                enterPlay();
             }
             catch (Exception exception)
             {

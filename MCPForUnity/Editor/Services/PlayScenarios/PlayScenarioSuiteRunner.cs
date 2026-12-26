@@ -153,7 +153,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             checkpoint();
         }
 
-        internal void Tick(long now, bool canStart)
+        internal void Tick(long now, bool canStart, Func<long> admissionClock = null)
         {
             if (!Running)
                 return;
@@ -269,6 +269,16 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             child.Status = "running";
             // Commit the reservation and exact frozen queue before the first possible Play-entry reload.
             checkpoint();
+            // A large frozen queue can take the rest of the suite budget to persist.
+            // No child was dispatched, so stop without sending a cancellation for this reservation.
+            now = Math.Max(now, admissionClock?.Invoke() ?? now);
+            if (now >= State.DeadlineUnixMs)
+            {
+                child.Status = "pending";
+                RequestStop("timed_out", "Suite execution budget expired.", now);
+                Finish(now);
+                return;
+            }
             try
             {
                 int remaining = (int)Math.Max(1, (State.DeadlineUnixMs - now + 999) / 1000);

@@ -833,6 +833,54 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void PlayRequestRechecksDeadlineAfterCheckpoint(bool expire)
+        {
+            if (PlayScenarioSuiteService.IsBusy || EditorApplication.isPlayingOrWillChangePlaymode)
+                Assert.Ignore("An idle Edit Mode editor is required.");
+            var run = StartingRun();
+            var engine = new PlayScenarioEngine(run, new CountingHost());
+            var root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "MCPPlayAdmission-" + run.JobId)).FullName;
+            try
+            {
+                Service.GetField("_storeRoot", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, root);
+                Service.GetField("_engine", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, engine);
+                Service.GetField("_logs", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, null);
+                Service.GetField("_finalized", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, false);
+                int writes = 0;
+                int entries = 0;
+                void Checkpoint()
+                {
+                    writes++;
+                    Assert.IsTrue(run.PlayRequested);
+                    if (expire)
+                    {
+                        run.StartedUnixMs -= 60000;
+                        run.DeadlineUnixMs -= 60000;
+                    }
+                    Service.GetMethod("Synchronize", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new object[] { true });
+                }
+                PlayScenarioService.RequestPlayCore(Checkpoint, () => entries++);
+                PlayScenarioService.RequestPlayCore(Checkpoint, () => entries++);
+                Assert.AreEqual(1, writes);
+                Assert.AreEqual(expire ? 0 : 1, entries);
+                Assert.AreEqual(!expire, run.PlayRequested);
+                Assert.AreEqual(expire ? "timed_out" : "running", run.Status);
+                if (expire)
+                {
+                    Invoke("Restore");
+                    var reply = (SuccessResponse)PlayScenarioService.Status(run.JobId);
+                    Assert.AreEqual("timed_out", (string)((JObject)reply.Data)["status"]);
+                    Assert.AreEqual(0, QueuedPlayRequests());
+                }
+            }
+            finally
+            {
+                Directory.Delete(root, true);
+            }
+        }
+
         [Test]
         public void SuiteCoordinationDoesNotProjectAnActiveReport()
         {

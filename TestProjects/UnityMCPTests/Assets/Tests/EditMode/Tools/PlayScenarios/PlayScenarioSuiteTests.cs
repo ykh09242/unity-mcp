@@ -526,6 +526,31 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             Assert.That(harness.Runner.State.Report.Scenarios.All(child => child.Status == "skipped"), Is.True);
         }
 
+        [TestCase(31000, 0)]
+        [TestCase(31001, 0)]
+        [TestCase(29001, 2)]
+        public void ReservationCheckpointConsumesSuiteBudget(long afterWrite, int expectedTimeout)
+        {
+            var harness = new Harness(Suite("continue"));
+            harness.Runner.Tick(1001, true, () =>
+            {
+                Assert.That(harness.Checkpoints, Is.GreaterThan(0));
+                return afterWrite;
+            });
+            Assert.That(harness.StartTimeout, Is.EqualTo(expectedTimeout));
+            Assert.That(harness.Starts, Is.EqualTo(expectedTimeout == 0 ? 0 : 1));
+            Assert.That(harness.Cancels, Is.Zero);
+            if (expectedTimeout == 0)
+            {
+                var report = harness.Runner.State.Report;
+                Assert.That(report.Status, Is.EqualTo("timed_out"));
+                Assert.That(report.FinishedUnixMs, Is.EqualTo(afterWrite));
+                Assert.That(report.Scenarios.All(child => child.Status == "skipped"), Is.True);
+                harness.Runner.Tick(afterWrite + 1, true);
+                Assert.That(harness.Starts, Is.Zero);
+            }
+        }
+
         [Test]
         public void RestoreOfRunningReservationObservesChildWithoutReplayingStart()
         {
@@ -1431,6 +1456,7 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             internal PlayScenarioSuiteRunner Runner;
             internal JObject Snapshot = new JObject { ["status"] = "running" };
             internal int Starts;
+            internal int StartTimeout;
             internal int Cancels;
             internal bool Busy;
             internal Func<JObject> CancelAction;
@@ -1455,6 +1481,7 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                         Assert.That(state.Report.Scenarios[state.Cursor].Status, Is.EqualTo("running"));
                         Assert.That(Checkpoints, Is.GreaterThan(0), "Reservation must be persisted before Play entry.");
                         Starts++;
+                        StartTimeout = timeout;
                         Snapshot = new JObject { ["status"] = "running" };
                         return Snapshot;
                     },
