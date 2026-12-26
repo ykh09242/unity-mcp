@@ -107,6 +107,31 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsFalse(Directory.Exists(FullPath(Folder)));
         }
 
+        [Test]
+        public void LinkStylesheetPreservesExistingUtf8Bytes([Values("\n", "\r\n")] string newline, [Values] bool bom)
+        {
+            Directory.CreateDirectory(FullPath(Folder));
+            string path = Folder + "/Owned.uxml";
+            string style = Folder + "/Linked.uss";
+            const string root = "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\">";
+            string tail = newline + "    <ui:Label text=\"Kept\" />" + newline + "</ui:UXML>" + newline;
+            File.WriteAllText(FullPath(path), root + tail, new UTF8Encoding(bom));
+            File.WriteAllText(FullPath(style), ".title { color: blue; }");
+            var request = new JObject
+            {
+                ["action"] = "link_stylesheet",
+                ["path"] = path,
+                ["stylesheet"] = style,
+            };
+            var result = Send(request);
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            byte[] saved = File.ReadAllBytes(FullPath(path));
+            string text = Encoding.UTF8.GetString(saved);
+            Assert.That(text, Does.StartWith((bom ? "\uFEFF" : "") + root + newline + "    <").And.EndWith(tail).And.Contain("Linked.uss"));
+            Assert.IsTrue(Send(request).Value<bool>("success"));
+            CollectionAssert.AreEqual(saved, File.ReadAllBytes(FullPath(path)));
+        }
+
         [TestCase("create")]
         [TestCase("update")]
         [TestCase("link_stylesheet")]

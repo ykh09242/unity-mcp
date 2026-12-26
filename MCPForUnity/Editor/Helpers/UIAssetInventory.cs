@@ -63,6 +63,8 @@ namespace MCPForUnity.Editor.Helpers
                     return new ErrorResponse("invalid_ui_inventory_revision");
             }
             int mask = FilterMask(filter);
+            if (mask == 0)
+                return new ErrorResponse("Invalid filter_type. Expected uxml, VisualTreeAsset, uss, StyleSheet or PanelSettings.");
             string key = scope + "\n" + mask.ToString(CultureInfo.InvariantCulture);
             RemoveExpired(Clock());
             long epoch = Epoch;

@@ -235,10 +235,9 @@ namespace MCPForUnityTests.Editor.Tools
                 new JObject
                 {
                     ["referenceResolution"] = new JObject { ["width"] = 64 },
-                    ["reference_resolution"] = new JObject { ["height"] = JValue.CreateNull() },
+                    ["reference_resolution"] = new JObject { ["width"] = 64 },
                     ["dynamicAtlasSettings"] = new JObject { ["minAtlasSize"] = 64 },
                     ["dynamic_atlas_settings"] = new JObject { ["maxAtlasSize"] = 128 },
-                    ["futureUnknownKey"] = "ignored",
                 },
                 changes
             );
@@ -253,6 +252,33 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.AreEqual(128, panel.dynamicAtlasSettings.maxAtlasSize);
             }
             CollectionAssert.AreEqual(new[] { "referenceResolution", "referenceResolution", "dynamicAtlasSettings", "dynamicAtlasSettings" }, changes);
+        }
+
+        [TestCase("{scaleMod:'ConstantPixelSize'}", "scaleMod")]
+        [TestCase("{scaleMode:'bogus'}", "scaleMode")]
+        [TestCase("{referenceResolution:{widht:1}}", "widht")]
+        [TestCase("{dynamicAtlasSettings:{active_filters:'bogus'}}", "activeFilters")]
+        [TestCase("{dynamicAtlasSettings:{maxAtlasSize:'bad'}}", "maxAtlasSize")]
+        [TestCase("{themeStyleSheet:'Assets/NoSuchTheme.tss'}", "themeStyleSheet")]
+        [TestCase("{clearColor:null}", "clearColor")]
+        [TestCase("{clearDepthStencil:null}", "clearDepthStencil")]
+        public void InvalidPanelSettingRejectsWholeRequestBeforeCreationOrUpdate(string json, string key)
+        {
+            string path = assetRoot + "/Strict.asset";
+            var settings = JObject.Parse(json);
+            settings["sortingOrder"] = 13;
+            var rejected = Send("create_panel_settings", path, settings);
+            Assert.IsFalse(rejected.Value<bool>("success"), rejected.ToString());
+            StringAssert.Contains(key, rejected.Value<string>("error"));
+            Assert.IsFalse(File.Exists(AssetPathUtility.GetFullAssetPath(path)));
+            var created = Send("create_panel_settings", path, new JObject { ["sorting_order"] = 3, ["clearColor"] = false });
+            Assert.IsTrue(created.Value<bool>("success"), created.ToString());
+            byte[] before = File.ReadAllBytes(AssetPathUtility.GetFullAssetPath(path));
+            rejected = Send("update_panel_settings", path, settings);
+            Assert.IsFalse(rejected.Value<bool>("success"), rejected.ToString());
+            StringAssert.Contains(key, rejected.Value<string>("error"));
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(AssetPathUtility.GetFullAssetPath(path)));
+            Assert.AreEqual(3, AssetDatabase.LoadAssetAtPath<PanelSettings>(path).sortingOrder);
         }
 
         [TestCase("referenceResolution")]
@@ -320,8 +346,7 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [TestCase("{}")]
-        [TestCase("{unknown_key:1}")]
-        public void CreateEmptyOrUnknownSettingsKeepsObjectPrecedenceOverLegacy(string json)
+        public void CreateEmptySettingsKeepsObjectPrecedenceOverLegacy(string json)
         {
             string path = assetRoot + "/Panel.asset";
             var response = JObject.FromObject(

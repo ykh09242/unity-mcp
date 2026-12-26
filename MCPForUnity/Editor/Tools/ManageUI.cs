@@ -74,6 +74,8 @@ namespace MCPForUnity.Editor.Tools
                     return new ErrorResponse("inventory_revision requires list.");
                 if ((@params["warmup_updates"] != null || @params["warmupUpdates"] != null) && action != "render_ui")
                     return new ErrorResponse("warmup_updates requires render_ui.");
+                if (action == "delete" && new ToolParams(@params).RefuseIgnored(action, "element_name", "stylesheet") is ErrorResponse ignoredDelete)
+                    return ignoredDelete;
                 JToken strictStyleToken = @params["strict_style"];
                 if (strictStyleToken != null && strictStyleToken.Type != JTokenType.Boolean)
                     return new ErrorResponse("strict_style must be a Boolean.");
@@ -652,19 +654,17 @@ namespace MCPForUnity.Editor.Tools
             else
             {
                 // Legacy: support top-level scale_mode / reference_resolution.
-                string scaleMode = p.Get("scale_mode");
-                if (!string.IsNullOrEmpty(scaleMode) && Enum.TryParse<PanelScaleMode>(scaleMode, true, out var mode))
+                var legacy = new JObject();
+                if (p.GetRaw("scale_mode") is JToken scaleMode)
+                    legacy["scaleMode"] = scaleMode;
+                if (p.GetRaw("reference_resolution") is JToken resolution)
                 {
-                    configure += panel => panel.scaleMode = mode;
-                    changes.Add("scaleMode");
+                    var size = PanelObject(resolution, "referenceResolution", "width", "height");
+                    size["width"] ??= 1920;
+                    size["height"] ??= 1080;
+                    legacy["referenceResolution"] = size;
                 }
-                if (p.GetRaw("reference_resolution") is JObject refRes)
-                {
-                    int w = refRes["width"]?.ReadScalar<int?>() ?? 1920;
-                    int h = refRes["height"]?.ReadScalar<int?>() ?? 1080;
-                    configure += panel => panel.referenceResolution = new Vector2Int(w, h);
-                    changes.Add("referenceResolution");
-                }
+                configure = PreparePanelSettingsProperties(legacy, changes);
             }
             using var folders = new AssetFolderScope();
             var ps = CreateDefaultPanelSettings(path, folders, configure);
@@ -804,152 +804,168 @@ namespace MCPForUnity.Editor.Tools
         private static Action<PanelSettings> PreparePanelSettingsProperties(JObject settings, List<string> changes)
         {
             Action<PanelSettings> apply = null;
+            var invalid = new List<string>();
             foreach (var prop in settings)
             {
                 string key = NormalizeKey(prop.Key);
                 JToken val = prop.Value;
 
-                switch (key)
+                int before = changes.Count;
+                try
                 {
-                    // ── Enum properties ─────────────────────────────────────
-                    case "scalemode":
-                        if (TryParseEnum<PanelScaleMode>(val, out var sm))
-                        {
-                            apply += ps => ps.scaleMode = sm;
-                            changes.Add("scaleMode");
-                        }
-                        break;
-
-                    case "screenmatchmode":
-                        if (TryParseEnum<PanelScreenMatchMode>(val, out var smm))
-                        {
-                            apply += ps => ps.screenMatchMode = smm;
-                            changes.Add("screenMatchMode");
-                        }
-                        break;
-
-                    // ── Numeric properties ──────────────────────────────────
-                    case "match":
-                        if (TryFloat(val, out float matchVal))
-                        {
-                            apply += ps => ps.match = Mathf.Clamp01(matchVal);
-                            changes.Add("match");
-                        }
-                        break;
-
-                    case "referencedpi":
-                        if (TryFloat(val, out float refDpi))
-                        {
-                            apply += ps => ps.referenceDpi = refDpi;
-                            changes.Add("referenceDpi");
-                        }
-                        break;
-
-                    case "fallbackdpi":
-                        if (TryFloat(val, out float fbDpi))
-                        {
-                            apply += ps => ps.fallbackDpi = fbDpi;
-                            changes.Add("fallbackDpi");
-                        }
-                        break;
-
-                    case "sortingorder":
-                        if (TryInt(val, out int so))
-                        {
-                            apply += ps => ps.sortingOrder = so;
-                            changes.Add("sortingOrder");
-                        }
-                        break;
-
-                    case "targetdisplay":
-                        if (TryInt(val, out int td))
-                        {
-                            apply += ps => ps.targetDisplay = td;
-                            changes.Add("targetDisplay");
-                        }
-                        break;
-
-                    // ── Bool properties ──────────────────────────────────────
-                    case "clearcolor":
-                        bool clearColor = ParamCoercion.CoerceBool(val, false);
-                        apply += ps => ps.clearColor = clearColor;
-                        changes.Add("clearColor");
-                        break;
-
-                    case "cleardepthstencil":
-                        bool clearDepthStencil = ParamCoercion.CoerceBool(val, false);
-                        apply += ps => ps.clearDepthStencil = clearDepthStencil;
-                        changes.Add("clearDepthStencil");
-                        break;
-
-                    // ── Composite properties ────────────────────────────────
-                    case "referenceresolution":
-                        if (val is JObject resObj)
-                        {
-                            int? width = resObj["width"]?.ReadScalar<int?>();
-                            int? height = resObj["height"]?.ReadScalar<int?>();
-                            apply += ps =>
-                            {
-                                var resolution = ps.referenceResolution;
-                                ps.referenceResolution = new Vector2Int(width ?? resolution.x, height ?? resolution.y);
-                            };
-                            changes.Add("referenceResolution");
-                        }
-                        break;
-
-                    case "colorclearvalue":
-                        if (TryParseColor(val, out Color clr))
-                        {
-                            apply += ps => ps.colorClearValue = clr;
-                            changes.Add("colorClearValue");
-                        }
-                        break;
-
-                    case "dynamicatlassettings":
-                        if (val is JObject daObj)
-                        {
-                            int? minSize = TryInt(daObj["minAtlasSize"], out int parsedMin) ? parsedMin : null;
-                            int? maxSize = TryInt(daObj["maxAtlasSize"], out int parsedMax) ? parsedMax : null;
-                            int? maxSub = TryInt(daObj["maxSubTextureSize"], out int parsedSub) ? parsedSub : null;
-                            DynamicAtlasFilters? filters = TryParseEnum<DynamicAtlasFilters>(daObj["activeFilters"], out var parsedFilters)
-                                ? parsedFilters
-                                : null;
-                            apply += ps =>
-                            {
-                                var atlas = ps.dynamicAtlasSettings;
-                                if (minSize.HasValue)
-                                    atlas.minAtlasSize = minSize.Value;
-                                if (maxSize.HasValue)
-                                    atlas.maxAtlasSize = maxSize.Value;
-                                if (maxSub.HasValue)
-                                    atlas.maxSubTextureSize = maxSub.Value;
-                                if (filters.HasValue)
-                                    atlas.activeFilters = filters.Value;
-                                ps.dynamicAtlasSettings = atlas;
-                            };
-                            changes.Add("dynamicAtlasSettings");
-                        }
-                        break;
-
-                    // ── Asset reference properties ──────────────────────────
-                    case "themestylesheet":
+                    ToolParams.RequireValue(settings, prop.Key);
+                    switch (key)
                     {
-                        string tsPath = val?.ToString();
-                        if (!string.IsNullOrEmpty(tsPath))
-                        {
-                            var ts = AssetDatabase.LoadAssetAtPath<ThemeStyleSheet>(AssetPathUtility.GetContainedAssetPath(tsPath));
-                            if (ts != null)
+                        // ── Enum properties ─────────────────────────────────────
+                        case "scalemode":
+                            if (TryParseEnum<PanelScaleMode>(val, out var sm))
                             {
-                                apply += ps => ps.themeStyleSheet = ts;
-                                changes.Add("themeStyleSheet");
+                                apply += ps => ps.scaleMode = sm;
+                                changes.Add("scaleMode");
                             }
-                        }
-                        break;
-                    }
+                            break;
 
-                    // unknown keys are silently ignored
+                        case "screenmatchmode":
+                            if (TryParseEnum<PanelScreenMatchMode>(val, out var smm))
+                            {
+                                apply += ps => ps.screenMatchMode = smm;
+                                changes.Add("screenMatchMode");
+                            }
+                            break;
+
+                        // ── Numeric properties ──────────────────────────────────
+                        case "match":
+                            if (TryFloat(val, out float matchVal))
+                            {
+                                apply += ps => ps.match = Mathf.Clamp01(matchVal);
+                                changes.Add("match");
+                            }
+                            break;
+
+                        case "referencedpi":
+                            if (TryFloat(val, out float refDpi))
+                            {
+                                apply += ps => ps.referenceDpi = refDpi;
+                                changes.Add("referenceDpi");
+                            }
+                            break;
+
+                        case "fallbackdpi":
+                            if (TryFloat(val, out float fbDpi))
+                            {
+                                apply += ps => ps.fallbackDpi = fbDpi;
+                                changes.Add("fallbackDpi");
+                            }
+                            break;
+
+                        case "sortingorder":
+                            if (TryInt(val, out int so))
+                            {
+                                apply += ps => ps.sortingOrder = so;
+                                changes.Add("sortingOrder");
+                            }
+                            break;
+
+                        case "targetdisplay":
+                            if (TryInt(val, out int td))
+                            {
+                                apply += ps => ps.targetDisplay = td;
+                                changes.Add("targetDisplay");
+                            }
+                            break;
+
+                        // ── Bool properties ──────────────────────────────────────
+                        case "clearcolor":
+                            bool clearColor = ParamCoercion.CoerceBool(val, false);
+                            apply += ps => ps.clearColor = clearColor;
+                            changes.Add("clearColor");
+                            break;
+
+                        case "cleardepthstencil":
+                            bool clearDepthStencil = ParamCoercion.CoerceBool(val, false);
+                            apply += ps => ps.clearDepthStencil = clearDepthStencil;
+                            changes.Add("clearDepthStencil");
+                            break;
+
+                        // ── Composite properties ────────────────────────────────
+                        case "referenceresolution":
+                            {
+                                var resObj = PanelObject(val, prop.Key, "width", "height");
+                                int? width = resObj["width"]?.ReadScalar<int?>();
+                                int? height = resObj["height"]?.ReadScalar<int?>();
+                                apply += ps =>
+                                {
+                                    var resolution = ps.referenceResolution;
+                                    ps.referenceResolution = new Vector2Int(width ?? resolution.x, height ?? resolution.y);
+                                };
+                                changes.Add("referenceResolution");
+                            }
+                            break;
+
+                        case "colorclearvalue":
+                            if (TryParseColor(val, out Color clr))
+                            {
+                                apply += ps => ps.colorClearValue = clr;
+                                changes.Add("colorClearValue");
+                            }
+                            break;
+
+                        case "dynamicatlassettings":
+                            {
+                                var daObj = PanelObject(val, prop.Key, "minAtlasSize", "maxAtlasSize", "maxSubTextureSize", "activeFilters");
+                                int? minSize = daObj["minAtlasSize"]?.ReadScalar<int?>();
+                                int? maxSize = daObj["maxAtlasSize"]?.ReadScalar<int?>();
+                                int? maxSub = daObj["maxSubTextureSize"]?.ReadScalar<int?>();
+                                DynamicAtlasFilters? filters = null;
+                                if (daObj["activeFilters"] != null)
+                                {
+                                    if (!TryParseEnum<DynamicAtlasFilters>(daObj["activeFilters"], out var parsedFilters))
+                                        throw new ArgumentException("Invalid activeFilters.");
+                                    filters = parsedFilters;
+                                }
+                                apply += ps =>
+                                {
+                                    var atlas = ps.dynamicAtlasSettings;
+                                    if (minSize.HasValue)
+                                        atlas.minAtlasSize = minSize.Value;
+                                    if (maxSize.HasValue)
+                                        atlas.maxAtlasSize = maxSize.Value;
+                                    if (maxSub.HasValue)
+                                        atlas.maxSubTextureSize = maxSub.Value;
+                                    if (filters.HasValue)
+                                        atlas.activeFilters = filters.Value;
+                                    ps.dynamicAtlasSettings = atlas;
+                                };
+                                changes.Add("dynamicAtlasSettings");
+                            }
+                            break;
+
+                        // ── Asset reference properties ──────────────────────────
+                        case "themestylesheet":
+                        {
+                            string tsPath = val.Type == JTokenType.String ? val.Value<string>() : null;
+                            if (!string.IsNullOrEmpty(tsPath))
+                            {
+                                var ts = AssetDatabase.LoadAssetAtPath<ThemeStyleSheet>(AssetPathUtility.GetContainedAssetPath(tsPath));
+                                if (ts != null)
+                                {
+                                    apply += ps => ps.themeStyleSheet = ts;
+                                    changes.Add("themeStyleSheet");
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    if (changes.Count == before)
+                        invalid.Add(prop.Key);
+                }
+                catch (ArgumentException error)
+                {
+                    invalid.Add($"{prop.Key} ({error.Message})");
                 }
             }
+            if (invalid.Count > 0)
+                throw new ArgumentException("Invalid or unsupported PanelSettings fields: " + string.Join(", ", invalid));
             return apply ?? (_ => { });
         }
 
@@ -962,12 +978,34 @@ namespace MCPForUnity.Editor.Tools
             return key.Replace("_", "").ToLowerInvariant();
         }
 
+        private static JObject PanelObject(JToken token, string key, params string[] allowed)
+        {
+            if (token is not JObject values || values.Count == 0)
+                throw new ArgumentException($"{key} requires a nonempty object.");
+            var normalized = new JObject();
+            foreach (var property in values.Properties())
+            {
+                string name = allowed.FirstOrDefault(field => NormalizeKey(field) == NormalizeKey(property.Name));
+                if (name == null || normalized.Property(name) != null)
+                    throw new ArgumentException($"Unknown or repeated {key}.{property.Name}.");
+                normalized[name] = ToolParams.RequireValue(values, property.Name);
+            }
+            return normalized;
+        }
+
         private static bool TryParseEnum<T>(JToken token, out T result)
             where T : struct, Enum
         {
             result = default;
             string s = token?.ToString();
-            return !string.IsNullOrEmpty(s) && Enum.TryParse(s, true, out result);
+            if (string.IsNullOrWhiteSpace(s) || !Enum.TryParse(s, true, out result))
+                return false;
+            if (!typeof(T).IsDefined(typeof(FlagsAttribute), false))
+                return !s.Contains(",") && Enum.IsDefined(typeof(T), result);
+            long mask = 0;
+            foreach (T flag in Enum.GetValues(typeof(T)))
+                mask |= Convert.ToInt64(flag);
+            return (Convert.ToInt64(result) & ~mask) == 0;
         }
 
         private static bool TryFloat(JToken token, out float result)
@@ -1011,8 +1049,9 @@ namespace MCPForUnity.Editor.Tools
                 return ColorUtility.TryParseHtmlString(token.ToString(), out color);
             }
 
-            if (token is JObject cObj)
+            if (token is JObject)
             {
+                var cObj = PanelObject(token, "colorClearValue", "r", "g", "b", "a");
                 color = new Color(
                     cObj["r"]?.ReadScalar<float?>() ?? 0f,
                     cObj["g"]?.ReadScalar<float?>() ?? 0f,
@@ -1472,7 +1511,7 @@ namespace MCPForUnity.Editor.Tools
                     MaxResolution = 640;
                 FileName = NormalizeName(ReadRenderFileName(p));
                 var output = ScreenshotUtility.PrepareCaptureResult(
-                    FileName ?? $"ui-render-{DateTime.Now:yyyyMMdd-HHmmss}-{Id}.png",
+                    FileName ?? $"ui-render-{DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)}-{Id}.png",
                     1,
                     true,
                     folderSpec,
@@ -2186,7 +2225,9 @@ namespace MCPForUnity.Editor.Tools
                 bool hasContent = (bool)evidence["hasContent"];
 
                 // Save to Screenshots folder
-                string resolvedName = string.IsNullOrWhiteSpace(fileName) ? $"ui-render-{DateTime.Now:yyyyMMdd-HHmmss}.png" : fileName.Trim();
+                string resolvedName = string.IsNullOrWhiteSpace(fileName)
+                    ? $"ui-render-{DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)}.png"
+                    : fileName.Trim();
                 if (!resolvedName.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
                     resolvedName += ".png";
 
@@ -2313,7 +2354,7 @@ namespace MCPForUnity.Editor.Tools
             if (!File.Exists(fullPath))
                 return new ErrorResponse($"UXML file not found: {uxmlPath}");
 
-            string content = AtomicAssetFile.ReadTextSnapshot(fullPath, out string originalDigest);
+            string content = AtomicAssetFile.ReadTextSnapshot(fullPath, out string originalDigest, out bool utf8Bom);
 
             string xmlError = ReadUxmlContent(content, new List<string>(), out var document, stylesheetPath);
             if (xmlError != null)
@@ -2337,10 +2378,10 @@ namespace MCPForUnity.Editor.Tools
             if (insertIdx < 0)
                 return new ErrorResponse("Could not find insertion point. Ensure UXML has a root <ui:UXML> or <UXML> element.");
 
-            string styleTag = CreateStylesheetTag(stylesheetPath, document.StyleTagName);
+            string styleTag = SourceTextFormat.NewLine(content) + CreateStylesheetTag(stylesheetPath, document.StyleTagName);
             content = content.Insert(insertIdx, styleTag);
 
-            byte[] savedBytes = Utf8NoBom.GetBytes(content);
+            byte[] savedBytes = Utf8NoBom.GetBytes(utf8Bom ? "\uFEFF" + content : content);
             AtomicAssetFile.Replace(fullPath, savedBytes, originalDigest);
             var importError = ImportSavedSource(uxmlPath, savedBytes);
             if (importError != null)
@@ -3339,7 +3380,7 @@ namespace MCPForUnity.Editor.Tools
         {
             var attribute = new XmlDocument().CreateAttribute("src");
             attribute.Value = "project://database/" + stylesheetPath;
-            return $"\n    <{tagName} {attribute.OuterXml} />";
+            return $"    <{tagName} {attribute.OuterXml} />";
         }
 
         // ---- Helpers ----

@@ -181,9 +181,14 @@ namespace MCPForUnityTests.EditMode.Tools
         [Test]
         public void CacheEvictionMakesOldRevisionStaleAndKeepsCompleteResults()
         {
+            Assert.IsNotEmpty(AssetDatabase.CreateFolder(root, "Other"));
             string revision = (string)Data(List())["inventory_revision"];
-            foreach (string filter in new[] { "uxml", "uss", "PanelSettings", "unsupported" })
+            foreach (string filter in new[] { "uxml", "uss", "PanelSettings" })
                 Data(List(filter: filter));
+            var unsupported = List(filter: "unsupported");
+            Assert.IsFalse(unsupported.Value<bool>("success"));
+            StringAssert.Contains("filter_type", unsupported.Value<string>("error"));
+            Data(JObject.FromObject(ManageUI.HandleCommand(new JObject { ["action"] = "list", ["path"] = root + "/Other" })));
             Assert.AreEqual("stale_ui_inventory", (string)List(revision: revision)["error"]);
             Assert.AreEqual(paths.Count, Data(List(100)).Value<int>("total"));
         }
