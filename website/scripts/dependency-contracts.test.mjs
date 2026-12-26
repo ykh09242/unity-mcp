@@ -64,7 +64,24 @@ for (const [name, buffer, expected] of encodingFixtures) {
   });
 }
 
-for (const [name, minimum] of [['tinypool', '2.1.2'], ['postcss-selector-parser', '7.2.0']]) {
+test('search Cheerio preserves text and escapes angle brackets in serialized attributes', () => {
+  const { load } = searchRequire('cheerio');
+  const markup = '<p title="a&lt;b&gt;c">Earth &amp; Moon</p>';
+  const paragraph = load(markup)('p');
+  assert.equal(paragraph.attr('title'), 'a<b>c');
+  assert.equal(paragraph.text(), 'Earth & Moon');
+  assert.equal(paragraph.prop('outerHTML'), markup);
+});
+
+const securityFloors = [
+  ['cross-spawn', '7.1.1'],
+  ['css-what', '8.1.0'],
+  ['parse5', '8.1.1'],
+  ['postcss-selector-parser', '7.2.0'],
+  ['tinypool', '2.1.2'],
+];
+
+for (const [name, minimum] of securityFloors) {
   test(`every locked ${name} includes the published security fixes`, () => {
     const lock = JSON.parse(readFileSync(path.join(siteDir, 'package-lock.json'), 'utf8'));
     const entries = Object.entries(lock.packages)

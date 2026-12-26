@@ -20,6 +20,12 @@ GitHub withdrew the advisory for `braces` 3.0.3 on 2026-10-23. The November 5 np
 
 Treat configured glob patterns and build plugins as trusted build inputs. The library's optional `maxLength` check is covered as an API contract. Docusaurus's glob-based watchers use their ordinary defaults.
 
+## December 26, 2026
+
+The lock selects `cross-spawn` 7.1.2 through its existing range, with overrides for `css-what` 8.1.0 and `parse5` 8.1.1. The selector and HTML parser fixes apply to the build, including the offline search index. Runtime tests cover both byte-buffer and streamed HTML, and production route checks verify indexed CLI and MCP headings and a legacy redirect.
+
+`domutils` 4.1.2 requires a compatible Cheerio selector adapter. A trial override failed on ordinary HTML selection. The six remaining npm advisories originate in `domutils` and propagate through the build graph. Recheck the affected consumer ranges before replacing the older versions. [Release notes, test evidence and rollback](../docs/development/dependency-refresh-2026-12-26-site.md)
+
 ## November 25, 2026
 
 The lock updates 26 transitive entries. Babel 7.29.15 fixes spread evaluation

@@ -13,7 +13,18 @@ const homepage = load(readFileSync(resolve(buildDir, 'index.html'), 'utf8'));
 const siteUrl = homepage('link[rel="canonical"]').attr('href');
 assert.ok(siteUrl, 'the generated homepage must declare the site URL');
 
-for (const route of ['search', 'getting-started/install', 'reference/tools']) {
+const guideAnchors = [
+  ['guides/cli', 'run-the-matching-cli'],
+  ['getting-started/clients', 'manual-client-configuration'],
+  ['reference/tools/testing/run_tests', 'run-specific-tests-by-full-name'],
+];
+
+for (const [route, anchor] of [
+  ['search'],
+  ['getting-started/install'],
+  ['reference/tools'],
+  ...guideAnchors,
+]) {
   test(`published ${route}/ resolves directly to its server-rendered directory index`, () => {
     const path = resolve(buildDir, route, 'index.html');
     assert.ok(existsSync(path), `${route}/ needs an index.html on GitHub Pages`);
@@ -25,5 +36,27 @@ for (const route of ['search', 'getting-started/install', 'reference/tools']) {
     if (route === 'search') {
       assert.equal(document('input[type="search"][name="q"]').length, 1, 'direct search load must render the actual search page before hydration');
     }
+    if (anchor) {
+      assert.equal(document(`#${anchor}`).length, 1, 'the published heading anchor must be unique');
+    }
   });
 }
+
+test('local search indexes the published CLI, MCP client, and test tool anchors', () => {
+  const index = JSON.parse(readFileSync(resolve(buildDir, 'search-index.json'), 'utf8'));
+  const documents = index.flatMap(({ documents }) => documents);
+  for (const [route, anchor] of guideAnchors) {
+    const url = new URL(`${route}/`, siteUrl).pathname;
+    assert.ok(documents.some((entry) => entry.u === url && entry.h === `#${anchor}` && entry.t.trim()), `${url}#${anchor}`);
+  }
+});
+
+test('the legacy game object page redirects to its deployed route', () => {
+  const source = 'reference/tools/core/manage_gameobject';
+  const target = 'reference/tools/legacy/manage_gameobject';
+  const document = load(readFileSync(resolve(buildDir, source, 'index.html'), 'utf8'));
+  const targetUrl = new URL(`${target}/`, siteUrl).pathname;
+  assert.equal(document('link[rel="canonical"]').attr('href'), targetUrl);
+  assert.equal(document('meta[http-equiv="refresh"]').attr('content'), `0; url=${targetUrl}`);
+  assert.ok(existsSync(resolve(buildDir, target, 'index.html')));
+});

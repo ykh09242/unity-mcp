@@ -48,6 +48,8 @@
     },
     "copy-webpack-plugin": "^14.0.0",
     "css-minimizer-webpack-plugin": "^8.0.0",
+    "css-what": "^8.1.0",
+    "parse5": "^8.1.1",
     "postcss-selector-parser": "^7.2.1",
     "tinypool": "^2.2.0",
     "update-notifier": "^7.3.1",
