@@ -408,7 +408,7 @@ def main() -> None:
     origin.add_argument("--archive-file", type=Path, help="Actual local candidate ZIP installed")
     args = parser.parse_args()
     forbidden = args.forbid_source.resolve()
-    source = args.archive_file.resolve() if args.archive_file else args.archive_source
+    source = args.archive_file or args.archive_source
     installed = distribution("ykh09242-unity-mcp-server")
     direct = json.loads(installed.read_text("direct_url.json") or "{}")
     verified_origin = verify_archive_origin(direct, source, args.candidate_sha)

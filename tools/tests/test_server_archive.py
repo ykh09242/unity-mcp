@@ -274,6 +274,37 @@ def test_archive_origin_accepts_consistent_deprecated_hash_alongside_sha256():
         module.verify_archive_origin(direct, source, "a" * 40)
 
 
+def test_archive_main_refuses_link_before_origin_comparison(monkeypatch, tmp_path):
+    module = archive_checker()
+    archive = tmp_path / "archive.zip"
+    archive.write_bytes(b"owned candidate")
+    link = tmp_path / "link.zip"
+    try:
+        link.symlink_to(archive)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege unavailable")
+        raise
+    monkeypatch.setattr(
+        module, "distribution", lambda name: SimpleNamespace(read_text=lambda path: "{}")
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(PROBE),
+            "--forbid-source",
+            str(tmp_path),
+            "--candidate-sha",
+            "a" * 40,
+            "--archive-file",
+            str(link),
+        ],
+    )
+    with pytest.raises(RuntimeError, match="ordinary local ZIP"):
+        module.main()
+
+
 def load_mcp_probe():
     spec = spec_from_file_location("installed_mcp_probe", ROOT / "tools/installed_mcp_probe.py")
     module = module_from_spec(spec)

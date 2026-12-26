@@ -1,6 +1,7 @@
 """Real filesystem/Git boundaries for the standalone lifecycle sample generator."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -96,6 +97,25 @@ def test_dirty_product_source_is_not_labeled_as_commit(repository, tmp_path, sta
     output = tmp_path / "new-sample"
     with pytest.raises(ValueError, match="clean"):
         create_sample(output, repository=repository)
+    assert not output.exists()
+
+
+def test_linked_cache_member_is_refused_before_output(repository, tmp_path):
+    cache = tmp_path / "packages"
+    for name, version in PACKAGES.items():
+        folder = tmp_path / "outside" if name == "com.unity.ugui" else cache / name
+        folder.mkdir(parents=True)
+        (folder / "package.json").write_text(json.dumps({"name": name, "version": version}))
+    member = cache / "com.unity.ugui"
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(tmp_path / "outside"), str(member))
+    else:
+        member.symlink_to(tmp_path / "outside", target_is_directory=True)
+    output = tmp_path / "new-sample"
+    with pytest.raises(ValueError, match="cache"):
+        create_sample(output, cache, repository=repository)
     assert not output.exists()
 
 

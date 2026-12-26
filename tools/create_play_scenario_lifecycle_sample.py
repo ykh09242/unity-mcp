@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import stat
 import subprocess
 
 from unity_ci_packages import copy_source
@@ -68,9 +69,17 @@ def create_sample(
     dependencies = manifest["dependencies"]
     if package_cache is not None:
         for name in CACHED_PACKAGES:
-            folder = (package_cache / name).resolve()
+            member = package_cache / name
+            if (
+                not member.is_dir()
+                or member.is_symlink()
+                or getattr(member.lstat(), "st_file_attributes", 0)
+                & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            ):
+                raise ValueError(f"Required local package cache is unavailable: {name}")
+            folder = member.resolve()
             metadata = folder / "package.json"
-            if not metadata.is_file() or folder.is_symlink():
+            if not metadata.is_file():
                 raise ValueError(f"Required local package cache is unavailable: {name}")
             package = json.loads(metadata.read_text(encoding="utf-8-sig"))
             if package.get("name") != name or package.get("version") != dependencies[name]:
