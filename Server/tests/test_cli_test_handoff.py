@@ -209,6 +209,7 @@ def peer(monkeypatch):
     def handle(request):
         body = json.loads(request.content)
         assert int(request.headers["Content-Length"]) == len(request.content)
+        state.admission.append(request.headers.get("X-Unity-MCP-Admission-Timeout"))
         assert request.headers["Content-Type"] == "application/json"
         assert "Transfer-Encoding" not in request.headers
         assert set(request.extensions["timeout"].values()) == {
@@ -245,6 +246,7 @@ def peer(monkeypatch):
         advance("client")
         return httpx.AsyncClient(transport=httpx.MockTransport(handle))
 
+    state.admission = []
     build = httpx.AsyncClient.build_request
 
     def build_request(self, *args, **kwargs):
@@ -339,6 +341,12 @@ async def test_both_encoding_passes_spend_the_native_and_http_allowance(
     assert timeout == 600 - 2 * delay
     native = timeout if timeout > 300 or body["type"] == "refresh_unity" else None
     assert body["params"].get("timeout_seconds") == native
+    # The server must still stop a late write when the legacy field is omitted.
+    for header, (_, payload, seconds) in zip(peer.admission, peer.requests, strict=True):
+        if payload["type"] == "refresh_unity":
+            assert header is None
+        else:
+            assert header is not None and float(header) == seconds
     assert peer.requests[-1][1]["params"]["test_names"] == params["test_names"]
     assert "timeout_seconds" not in params
 
@@ -365,6 +373,7 @@ async def test_explicit_native_allowance_is_not_rewritten_at_handoff(peer, alias
     assert (await connection.send_command("run_tests", {alias: 7}, cfg))["success"]
     _, body, timeout = peer.requests[-1]
     assert timeout == 450 and peer.builds == 1
+    assert float(peer.admission[-1]) == timeout
     assert {key: value for key, value in body["params"].items() if key.startswith("timeout")} == {
         alias: 7
     }

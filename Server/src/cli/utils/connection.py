@@ -398,7 +398,7 @@ def _build_timed_post(client, url, headers, payload, timeout, remaining_budget, 
         native = min(remaining, MAX_COMMAND_TIMEOUT)
         suffix = (b"," if params else b"") + b'"timeout_seconds":' + str(native).encode() + suffix
     request.headers["Content-Length"] = str(len(prefix) + len(suffix))
-    return request, now, remaining
+    return request, (now, remaining)
 
 
 async def send_command(
@@ -668,8 +668,9 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                 and "timeout_seconds" not in params
                 and "timeoutSeconds" not in params
             )
+            handoff = None
             if deadline is not None and derived:
-                request, now, remaining = _build_timed_post(
+                request, handoff = _build_timed_post(
                     client, url, headers, payload, timeout, remaining_budget, refresh=refresh
                 )
             else:
@@ -680,10 +681,13 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                 request = client.build_request(
                     "POST", url, json=body, headers=headers, timeout=timeout or cfg.timeout
                 )
-                if deadline is not None:
-                    now, remaining = remaining_budget()
             if deadline is not None:
+                now, remaining = handoff or remaining_budget()
                 request.extensions["timeout"] = httpx.Timeout(remaining).as_dict()
+                if execution is None and (starting_tests or native_command == "get_compile_job"):
+                    # Cap server admission independently of the native execution
+                    # timeout, including requests that omit the 300-second default.
+                    request.headers["X-Unity-MCP-Admission-Timeout"] = str(remaining)
                 if starting_tests:
                     timing.step("handoff", now)
             entered_post = True
