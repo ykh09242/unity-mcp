@@ -45,10 +45,12 @@ def compile_targets_agree(instance, *envelopes):
     return len(generations) <= 1
 
 
-def bind_compile_envelope(result, raw_result, instance):
+def bind_compile_envelope(result, raw_result, instance, *, observation=False):
     """Keep an explicit identity failure if transport normalization hid a conflict."""
     if not isinstance(result, dict) or compile_targets_agree(instance, raw_result, result):
         return result
+    if observation:
+        return {"success": False, "error": "compile_editor_identity_unverified"}
     return {**result, "editor_target": None}
 
 

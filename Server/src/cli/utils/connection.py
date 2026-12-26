@@ -733,7 +733,9 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
             else:
                 result = normalize_unity_response(raw_result, command=(native_command, params))
                 if native_command == "get_compile_job":
-                    result = bind_compile_target(result, raw_result, cfg.unity_instance)
+                    result = bind_compile_target(
+                        result, raw_result, cfg.unity_instance, observation=True
+                    )
             if native_command in {"batch_execute", "batch_apply_preview"}:
                 from services.batch_member_checks import check_raw_batch
 
