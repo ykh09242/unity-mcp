@@ -61,7 +61,7 @@ cases = [
      {'action': 'profiler_start', 'enable_callstacks': True, 'log_file': 'Fixture.raw'}),
     (['stop'], {'action': 'profiler_stop'}),
     (['status'], {'action': 'profiler_status'}),
-    (['set-areas', '--area', 'CPU=true', '--area', 'Memory=0', '--area', 'CPU=no'],
+    (['set-areas', '--area', 'CPU=no', '--area', 'Memory=0'],
      {'action': 'profiler_set_areas', 'areas': {'CPU': False, 'Memory': False}}),
     (['set-areas'], {'action': 'profiler_set_areas', 'areas': {}}),
     (['frame-timing'], {'action': 'get_frame_timing'}),
@@ -106,6 +106,7 @@ for args, wire in cases:
         check(json.loads(result.output) == reply, 'single document/diagnostic ' + repr(args))
         print('CLI_WIRE', json.dumps({'args': args, 'requests': sent, 'response': reply}))
 for args in (
+    ['set-areas', '--area', 'CPU=true', '--area', 'Memory=0', '--area', 'CPU=no'],
     ['set-areas', '--area', 'CPU'], ['set-areas', '--area', '=true'],
     ['set-areas', '--area', 'CPU=bad'], ['set-areas', '--area', 'CPU='],
     ['frame-debugger-events', '--page-size', 'nan'],
