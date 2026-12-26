@@ -93,6 +93,27 @@ def png(path, color=(0, 0, 0, 255), size=(2, 2)):
     return path
 
 
+@pytest.mark.parametrize("mode", ["L", "RGB", "P"])
+def test_compare_visual_preserves_one_step_in_eight_bit_png(tmp_path, command_group, mode):
+    left, right = tmp_path / "left.png", tmp_path / "right.png"
+    with Image.new(mode, (2, 2), (16, 16, 16) if mode == "RGB" else 16) as image:
+        if mode == "P":
+            image.putpalette([value for value in range(256) for _ in range(3)])
+        image.save(left)
+        image.putpixel((1, 1), (17, 16, 16) if mode == "RGB" else 17)
+        image.save(right)
+    assert left.read_bytes()[24] == right.read_bytes()[24] == 8
+    config = write_json(tmp_path / "policy.json", policy())
+    for candidate, changed in ((left, 0), (right, 1)):
+        result = CliRunner().invoke(
+            command_group, ["compare-visual", str(left), str(candidate), "--policy", str(config)]
+        )
+        assert result.exit_code == changed, result.output
+        comparison = json.loads(result.output)
+        assert comparison["status"] == ("exceeded" if changed else "within_budget")
+        assert comparison["changed_pixels"] == changed
+
+
 @pytest.mark.parametrize("color_type,channels", [(0, 1), (2, 3), (4, 2), (6, 4)])
 def test_compare_visual_refuses_silent_16_bit_loss(tmp_path, command_group, color_type, channels):
     import struct
@@ -153,6 +174,7 @@ def checkpoint_report(image, step_index=0, iteration=1):
     "mutation",
     [
         None,
+        "16-bit",
         "hash",
         "traversal",
         "unavailable",
@@ -172,7 +194,11 @@ def test_report_pairing_checks_identity_hash_and_containment(command_group, tmp_
     left = write_json(tmp_path / "left.json", checkpoint_report(image, step_index, iteration))
     candidate = checkpoint_report(image, step_index, iteration)
     capture = candidate["steps"][0]["screenshot"]
-    if mutation == "hash":
+    if mutation == "16-bit":
+        deep = tmp_path / "candidate.png"
+        Image.new("I;16", (2, 2), 4096).save(deep)
+        candidate = checkpoint_report(deep)
+    elif mutation == "hash":
         capture["sha256"] = "f" * 64
     elif mutation == "traversal":
         capture["path"] = "../capture.png"
@@ -211,6 +237,10 @@ def test_report_pairing_checks_identity_hash_and_containment(command_group, tmp_
         ],
     )
     assert result.exit_code == (0 if mutation in (None, "last_checkpoint") else 2), result.output
+    if mutation == "16-bit":
+        refusal = json.loads(result.output)
+        assert refusal["status"] == "not_comparable" and not refusal["compared"]
+        assert "16-bit" in refusal["error"]
     if mutation in ("step_past_end", "repeat_past_end"):
         assert "Invalid value for" in result.output
 

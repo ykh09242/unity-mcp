@@ -7,6 +7,7 @@ import subprocess
 from xml.etree import ElementTree
 
 from click.testing import CliRunner
+from PIL import Image
 import pytest
 
 from cli.commands.play_scenario_regression import regression_run
@@ -66,8 +67,6 @@ def test_unusable_visual_reference_prevents_player_launch(tmp_path, monkeypatch,
     if damage == "missing":
         image.unlink()
     elif damage == "16-bit":
-        from PIL import Image
-
         Image.new("I;16", (2, 2), 4096).save(image)
         reference["steps"][0]["screenshot"]["sha256"] = sha256(image.read_bytes()).hexdigest()
     elif damage == "corrupt":
@@ -107,17 +106,22 @@ def test_unusable_visual_reference_prevents_player_launch(tmp_path, monkeypatch,
     assert all(path.read_bytes() == content for path, content in inputs.items())
 
 
-@pytest.mark.parametrize("changed", [False, True])
-def test_admitted_visual_reference_reaches_real_comparison(tmp_path, monkeypatch, changed):
+@pytest.mark.parametrize("candidate", ["identical", "changed", "16-bit"])
+def test_admitted_visual_reference_reaches_real_comparison(tmp_path, monkeypatch, candidate):
     source, _image, _reference = visual_profile(tmp_path)
     inputs = {path: path.read_bytes() for path in tmp_path.iterdir()}
     launches = []
+    changed = candidate == "changed"
 
     def player(options):
         launches.append(options)
         directory = options.output_directory / "child"
         directory.mkdir(parents=True)
-        capture = png(directory / "capture.png", color=(255 if changed else 0, 0, 0, 255))
+        capture = directory / "capture.png"
+        if candidate == "16-bit":
+            Image.new("I;16", (2, 2), 4096).save(capture)
+        else:
+            png(capture, color=(255 if changed else 0, 0, 0, 255))
         report = checkpoint_report(capture)
         report.update(scenario={"name": "Smoke"}, started_unix_ms=100, finished_unix_ms=120)
         report["execution_environment"] = "player"
@@ -133,9 +137,15 @@ def test_admitted_visual_reference_reaches_real_comparison(tmp_path, monkeypatch
     assert len(launches) == 1
     assert launches[0].graphical is True
     assert launches[0].require_verified_payload is True
-    assert result.exit_code == int(changed), result
     assert next(gate for gate in result.gates if gate.name == "native-report").status == "passed"
     gate = next(gate for gate in result.gates if gate.name == "visual-0")
+    assert all(path.read_bytes() == content for path, content in inputs.items())
+    if candidate == "16-bit":
+        assert result.exit_code == 2 and gate.status == "unavailable"
+        assert "16-bit" in gate.detail["error"]
+        assert not (tmp_path / "result" / "visual-0").exists()
+        return
+    assert result.exit_code == int(changed), result
     assert gate.status == ("failed" if changed else "passed")
     assert gate.detail["changed_pixels"] == (4 if changed else 0)
     assert {a["name"] for a in gate.detail["artifacts"]} == {
@@ -148,7 +158,6 @@ def test_admitted_visual_reference_reaches_real_comparison(tmp_path, monkeypatch
     assert portable.count("data:image/png;base64,") == 4
     junit = (tmp_path / "result" / "junit.xml").read_text()
     assert '"checkpoint"' in junit and '"sha256"' in junit
-    assert all(path.read_bytes() == content for path, content in inputs.items())
 
 
 @pytest.mark.parametrize("damage", ["replaced_report", "missing_png", "wrong_requested_resolution"])
