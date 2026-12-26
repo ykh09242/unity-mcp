@@ -71,11 +71,16 @@ def _build_tool_definition(tool_info: dict, function: Callable) -> Tool:
     return registered
 
 
-def declared_tool_catalog_entries(*, request=None) -> list[CatalogEntry]:
-    """Load built-in schemas for offline discovery without registering a server."""
+def declared_tool_catalog_entries(
+    *, request=None, include_schemas: bool = True
+) -> list[CatalogEntry]:
+    """Load offline declarations and any schemas needed by the requested view."""
     list(discover_modules(Path(__file__).parent, __package__))
+    declarations = get_registered_tools()
+    if not include_schemas:
+        return declarations
     entries = []
-    for tool_info in get_registered_tools():
+    for tool_info in declarations:
         if request is not None and (
             request.includes_resources
             or request.tool is not None

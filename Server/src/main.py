@@ -601,7 +601,7 @@ def _build_instructions(project_scoped_tools: bool) -> str:
         if project_scoped_tools
         else "Use this connection's advertised tools."
     )
-    return f"""If listed, read_unity_resource({{}}) opens the Unity guide and search_unity_tools({{"query":"<text>","selection":"agent"}}) finds actions. Host paths use the host file reader. Pair each URI with its listing server. Editor reads can return saved files.
+    return f"""If listed, read_unity_resource({{}}) opens the guide and search_unity_tools({{"query":"<text>","selection":"agent","limit":20}}) finds actions. Host paths use the host file reader. Pair each URI with its listing server. Editor reads may return files.
 
 Use live schemas
 - Find Editors via manage_tools(action="list_instances"). Sessionless tools use unity_instance=Name@hash, native resources use _meta.unity_instance.

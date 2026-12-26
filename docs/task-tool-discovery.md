@@ -1,6 +1,8 @@
 # Action catalog and task discovery
 
-For agent selection, call `search_unity_tools` with `selection="agent"` and `limit=20`.
+For agent selection, call `search_unity_tools` with `{"selection": "agent", "limit": 20}`.
+With `manage_tools`, include `"action": "search"`. Use a smaller explicit limit
+when the host needs shorter pages. An omitted limit still returns up to five rows.
 Keep the complete user request in the agent's context. Read the directory through its final
 `next_offset`. Choose the families whose declared purpose fits the requested outcome.
 Use each returned `family` ID and follow every operation page. Both the directory

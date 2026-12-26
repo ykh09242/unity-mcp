@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 
 def _load_offline_catalog(
-    *, include_resources: bool = True, request=None
+    *, include_resources: bool = True, include_schemas: bool = True, request=None
 ) -> tuple[list[CatalogEntry], list[CatalogResource]]:
     from pathlib import Path
 
@@ -29,7 +29,7 @@ def _load_offline_catalog(
     from services.tools import declared_tool_catalog_entries
     from utils.module_discovery import discover_modules
 
-    entries = declared_tool_catalog_entries(request=request)
+    entries = declared_tool_catalog_entries(request=request, include_schemas=include_schemas)
     if include_resources:
         list(discover_modules(Path(resources_package.__file__).parent, resources_package.__name__))
     return entries, get_registered_resources() if include_resources else []
@@ -200,7 +200,9 @@ def search(
     except ValidationError as error:
         detail = error.errors(include_input=False)[0]
         raise click.UsageError(detail["msg"]) from error
-    entries, resources = _load_offline_catalog()
+    entries, resources = _load_offline_catalog(
+        include_schemas=not (request.selection == "agent" and request.route_surfaces == "resources")
+    )
     result = search_catalog(request, entries, resources=resources)
     config = get_config()
     from cli.utils.resource_guidance import add_resource_guidance
@@ -258,7 +260,9 @@ def families(route_surfaces: RouteSurfaces) -> None:
     import json
     from services.registry.family_catalog import local_family_directory
 
-    entries, resources = _load_offline_catalog()
+    entries, resources = _load_offline_catalog(
+        include_resources=route_surfaces != "tools", include_schemas=False
+    )
     directory = local_family_directory(entries, resources, route_surfaces)
     result = {
         "scope": "local_catalog",

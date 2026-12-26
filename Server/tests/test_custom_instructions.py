@@ -181,6 +181,7 @@ def test_server_appends_guidance_to_actual_fastmcp_instructions(
     monkeypatch.setattr(entry, "register_all_resources", lambda *args, **kwargs: None)
     monkeypatch.setattr(entry.config, "http_remote_hosted", False)
     baseline = entry._build_instructions(project_scoped_tools)
+    assert 'search_unity_tools({"query":"<text>","selection":"agent","limit":20})' in baseline
     default = entry.create_mcp_server(project_scoped_tools)
     custom = entry.create_mcp_server(project_scoped_tools, custom_instructions="Project guidance.")
     assert default.instructions == baseline

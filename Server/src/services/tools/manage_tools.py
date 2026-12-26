@@ -157,7 +157,7 @@ _INTENT_DESCRIPTION = (
     "interact for operating the Editor or running game, edit for changing project content."
 )
 _SEARCH_DESCRIPTION = (
-    'For exhaustive browsing, pass "selection": "agent". Omit query for requests over 512 '
+    'For exhaustive browsing, pass {"selection": "agent", "limit": 20}. Omit query for requests over 512 '
     "characters and use the original locally to choose families. "
     "Supply all search fields together at the top level or in one query object. "
     'To open a family, set "family" to its returned ID in open_family.arguments. '
@@ -470,7 +470,12 @@ async def search_unity_tools(
             result["hint"] = "Supply the original query for the corrected search."
         return result
     entries, visible = await _catalog_inventory(
-        ctx, get_registered_tools(), getattr(ctx.fastmcp, "_tool_discovery", None)
+        ctx,
+        get_registered_tools(),
+        getattr(ctx.fastmcp, "_tool_discovery", None),
+        include_schemas=not (
+            request.selection == "agent" and request.route_surfaces == "resources"
+        ),
     )
     # Ranked search uses the resource inventory for equivalence and term evidence.
     tools_only_browse = request.selection == "agent" and request.route_surfaces == "tools"
@@ -1588,21 +1593,32 @@ def _observation_domains(resources):
     }
 
 
-async def _catalog_inventory(ctx, declarations, discovery, *, only=None, resources_only=False):
+async def _catalog_inventory(
+    ctx, declarations, discovery, *, only=None, resources_only=False, include_schemas=True
+):
     visible = {item.name: item for item in await _visible_tools(ctx)}
     if resources_only:
         return {}, visible
-    return _catalog_entries(declarations, discovery, visible, only=only), visible
+    return _catalog_entries(
+        declarations, discovery, visible, only=only, include_schemas=include_schemas
+    ), visible
 
 
-def _catalog_entries(declarations, discovery, visible, *, only=None):
-    """Retain selectable built-ins and add wire descriptors visible to this request only."""
+def _catalog_entries(declarations, discovery, visible, *, only=None, include_schemas=True):
+    """Retain selectable built-ins and visible tools, adding wire descriptors when needed."""
     registered = discovery.definitions if discovery is not None else visible
     entries = {
         entry["name"]: entry
         for entry in declarations
         if entry["name"] in registered and (only is None or entry["name"] == only)
     }
+    if not include_schemas:
+        # Resource browsing only needs the difference between declared and visible names
+        # to suppress reads whose parent tool is hidden.
+        for name in visible:
+            if only is None or name == only:
+                entries.setdefault(name, {"name": name})
+        return entries
     for name in entries.keys() - visible.keys():
         descriptor = registered[name].to_mcp_tool()
         entries[name] = {**entries[name], "input_schema": descriptor.input_schema}

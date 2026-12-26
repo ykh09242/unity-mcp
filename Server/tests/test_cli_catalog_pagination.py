@@ -75,3 +75,74 @@ def test_catalog_limits_schema_construction_to_the_selected_scope(monkeypatch):
             assert [name for name, _ in built] == [request.tool]
         else:
             assert built and all(group == request.group for _, group in built)
+
+
+def test_cli_fast_discovery_paths_match_full_schemas(monkeypatch):
+    from cli.commands import tool as tool_command
+    import services.tools as tools
+
+    runner = CliRunner()
+    complete = tool_command._load_offline_catalog()
+
+    def invoke(arguments):
+        result = runner.invoke(cli, list(arguments))
+        assert result.exit_code == 0, (result.output, result.exception)
+        return result.stdout
+
+    prefix = ("--no-project-context", "tool")
+    search = (
+        *prefix,
+        "search",
+        "--selection",
+        "agent",
+        "--route-surfaces",
+        "resources",
+        "--limit",
+        "7",
+    )
+    compact = [
+        (*prefix, "families", "--route-surfaces", surface)
+        for surface in ("both", "tools", "resources")
+    ]
+    controls = [
+        (*prefix, "search", "--selection", "agent", "--route-surfaces", "tools"),
+        (*prefix, "search", "--selection", "agent"),
+        (*prefix, "search", "manage_editor", "--route-surfaces", "resources"),
+    ]
+    with monkeypatch.context() as baseline:
+        baseline.setattr(tool_command, "_load_offline_catalog", lambda **kwargs: complete)
+        requests = [*compact, (*search, "--family", "mcpforunity://editor/state")]
+        expected = [invoke(args) for args in requests]
+        args = search
+        offset = 0
+        while True:
+            output = invoke(args)
+            requests.append(args)
+            expected.append(output)
+            page = json.loads(output)
+            assert page["offset"] == offset and page["families"]
+            offset += len(page["families"])
+            continuation = page.get("next_command")
+            if continuation is None:
+                assert page["next_offset"] is None and offset == page["total"]
+                break
+            assert page["next_offset"] == offset
+            args = tuple(shlex.split(continuation)[1:])
+        control_outputs = [invoke(args) for args in controls]
+
+    original = tools._build_tool_definition
+    builds = []
+
+    def record(info, callback):
+        builds.append(info["name"])
+        return original(info, callback)
+
+    monkeypatch.setattr(tools, "_build_tool_definition", record)
+    for args, output in zip(requests, expected, strict=True):
+        assert invoke(args) == output
+        assert builds == [], args
+
+    for args, output in zip(controls, control_outputs, strict=True):
+        assert invoke(args) == output
+        assert builds == [entry["name"] for entry in complete[0]]
+        builds.clear()
