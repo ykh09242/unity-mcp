@@ -148,9 +148,19 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy,
             return unavailable("observation_unavailable")
         reply = normalize_capability_probe(reply)
         if reply.get("success") is not True:
-            return unavailable(
-                "operation_target_changed" if target_changed(reply) else "observation_unavailable"
-            )
+            if target_changed(reply):
+                return unavailable("operation_target_changed")
+            data = reply.get("data")
+            if (
+                isinstance(data, dict)
+                and data.get("command") == "get_compile_job"
+                and (
+                    data.get("reason") == "command_deadline_exceeded"
+                    or (data.get("reason") == "outcome_unknown" and data.get("cause") == "timeout")
+                )
+            ):
+                return unavailable("observation_deadline")
+            return unavailable("observation_unavailable")
         if "source_freshness" not in reply:
             if not legacy_test_capability(reply.get("data"), compile_id):
                 return unavailable("observation_unavailable")
@@ -172,6 +182,8 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy,
             return unavailable("editor_identity_changed")
         if all(pair):
             identity = pair
+        if evidence.status == "observed_current" and time.monotonic() >= deadline:
+            return unavailable("observation_deadline")
         if evidence.status in ("observed_current", "compile_failed", "unavailable"):
             return evidence
         # Compilation can invalidate a capture between the initial transition

@@ -357,6 +357,49 @@ async def test_pending_deadline_preserves_observed_id_without_claiming_a_request
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("dispatched", [False, True])
+async def test_structured_observer_timeout_keeps_pending_identity(dispatched):
+    from transport.command_budget import _CommandBudget
+
+    pending = {**current(), "status": "pending", "reason": "compilation_pending"}
+    timeout = _CommandBudget(0, dispatched=dispatched).timeout_response("get_compile_job")
+    send = AsyncMock(side_effect=[{"success": True, "source_freshness": pending}, timeout])
+    result = await service.observe_source_freshness(
+        send,
+        AsyncMock(return_value=True),
+        deadline=time.monotonic() + 10,
+        refresh_policy="if_needed",
+    )
+    assert result.status == "unavailable" and result.reason == "observation_deadline"
+    assert result.compile_id == pending["compile_id"] and result.requested_compile_id is None
+    assert result.last_observed_reason == pending["reason"] and result.source_token is None
+    assert [entry.args[0] for entry in send.await_args_list] == ["get_compile_job"] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("received", [9.99, 10.0, 11.0])
+async def test_only_timely_current_evidence_admits_a_start(monkeypatch, received):
+    from types import SimpleNamespace
+
+    now = [1.0]
+    monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    async def observe(command, _params):
+        assert command == "get_compile_job"
+        now[0] = received
+        return {"success": True, "source_freshness": current()}
+
+    result = await service.observe_source_freshness(
+        observe, AsyncMock(return_value=True), deadline=10.0, refresh_policy="if_needed"
+    )
+    if received < 10.0:
+        assert result.status == "observed_current"
+    else:
+        assert result.reason == "observation_deadline"
+        assert result.source_token is None
+
+
+@pytest.mark.asyncio
 async def test_child_registration_consumes_the_observation_budget(transport):
     async def blocked(*_args):
         await asyncio.sleep(60)
