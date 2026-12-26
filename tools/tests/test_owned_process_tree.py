@@ -1,5 +1,7 @@
 """Synthetic local process owners, no Editor or SDK required."""
 
+import ctypes
+import errno
 import json
 import os
 from pathlib import Path
@@ -18,8 +20,8 @@ from player_e2e_process import Invocation, execute
 from run_managed_stripping_fixture import outcome
 
 
-@pytest.mark.parametrize("observer", ["waitid", "kqueue", "exited_before_watch", "access_denied"])
-def test_posix_poll_signals_group_before_reaping(monkeypatch, observer):
+@pytest.fixture
+def posix_tree(monkeypatch):
     child = Mock(pid=123, args=["launcher"], returncode=None)
     popen = Mock(return_value=child)
     monkeypatch.setattr(
@@ -30,7 +32,15 @@ def test_posix_poll_signals_group_before_reaping(monkeypatch, observer):
     posix = SimpleNamespace(name="posix", killpg=Mock(), WEXITED=1, WNOHANG=2, WNOWAIT=4)
     monkeypatch.setattr(owner_module, "os", posix)
     monkeypatch.setattr(owner_module, "signal", SimpleNamespace(SIGKILL=9))
+    tree = owner_module.ProcessTree(child.args)
+    popen.assert_called_once_with(child.args, start_new_session=True)
+    return tree, posix
 
+
+@pytest.mark.parametrize("observer", ["waitid", "kqueue", "exited_before_watch", "access_denied"])
+def test_posix_poll_signals_group_before_reaping(monkeypatch, observer, posix_tree):
+    tree, posix = posix_tree
+    child = tree.process
     if observer == "waitid":
         posix.waitid = Mock(side_effect=[None, object()])
         posix.P_PID = 0
@@ -54,8 +64,6 @@ def test_posix_poll_signals_group_before_reaping(monkeypatch, observer):
         return child.returncode
 
     child.poll.side_effect = reap
-    tree = owner_module.ProcessTree(child.args)
-    popen.assert_called_once_with(child.args, start_new_session=True)
     with pytest.raises(subprocess.TimeoutExpired):
         tree.wait(timeout=0)
     posix.killpg.assert_not_called()
@@ -78,6 +86,82 @@ def test_posix_poll_signals_group_before_reaping(monkeypatch, observer):
         running_queue.control.assert_called_with(None, 1, 0)
         running_queue.close.assert_called_once()
         exited_queue.close.assert_called_once()
+
+
+@pytest.mark.parametrize("first", ["poll", "stop"])
+@pytest.mark.parametrize("exit_code", [0, 3])
+def test_darwin_eperm_keeps_lone_exited_leader_status(monkeypatch, posix_tree, first, exit_code):
+    tree, posix = posix_tree
+    monkeypatch.setattr(owner_module, "sys", SimpleNamespace(platform="darwin"))
+    observed_exit = Mock(return_value=True)
+    monkeypatch.setattr(owner_module, "_leader_exited", observed_exit)
+    posix.killpg.side_effect = PermissionError(errno.EPERM, "no live group member")
+
+    def list_members(pgid, pids, size):
+        assert tree.returncode is None
+        assert pgid == tree.pid and size == 2 * ctypes.sizeof(ctypes.c_int)
+        pids[0] = pgid
+        return 1
+
+    def reap(**_kwargs):
+        posix.killpg.assert_called_once_with(tree.pid, 9)
+        library.proc_listpgrppids.assert_called_once()
+        tree.process.returncode = exit_code
+        return exit_code
+
+    library = Mock()
+    library.proc_listpgrppids.side_effect = list_members
+    monkeypatch.setattr(ctypes, "CDLL", Mock(return_value=library))
+    tree.process.poll.side_effect = tree.process.wait.side_effect = reap
+    if first == "poll":
+        assert tree.poll() == exit_code
+    tree.stop()
+    assert tree.wait(timeout=0) == exit_code
+    observed_exit.assert_called_once_with(tree.pid)
+
+
+@pytest.mark.parametrize("first", ["poll", "stop"])
+@pytest.mark.parametrize(
+    "case", ["descendant", "wrong_pid", "unknown", "unavailable", "linux", "eacces", "live"]
+)
+def test_group_permission_error_requires_proof(monkeypatch, posix_tree, first, case):
+    tree, posix = posix_tree
+    platform = "linux" if case == "linux" else "darwin"
+    monkeypatch.setattr(owner_module, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(owner_module, "_leader_exited", Mock(return_value=case != "live"))
+    error = PermissionError(errno.EACCES if case == "eacces" else errno.EPERM, "denied")
+    posix.killpg.side_effect = error
+
+    def list_members(pgid, pids, size):
+        assert size == ctypes.sizeof(pids)
+        pids[0] = pgid + 1 if case == "wrong_pid" else pgid
+        pids[1] = pgid + 1
+        return {"descendant": 2, "unknown": 0}.get(case, 1)
+
+    library = Mock()
+    library.proc_listpgrppids.side_effect = list_members
+    loader = Mock(return_value=library, side_effect=OSError if case == "unavailable" else None)
+    monkeypatch.setattr(ctypes, "CDLL", loader)
+    if first == "poll" and case == "live":
+        assert tree.poll() is None
+        posix.killpg.assert_not_called()
+    else:
+        with pytest.raises(PermissionError) as caught:
+            getattr(tree, first)()
+        assert caught.value is error
+    tree.process.poll.assert_not_called()
+    tree.process.wait.assert_not_called()
+    if case in {"linux", "eacces", "live"}:
+        loader.assert_not_called()
+
+
+@pytest.mark.parametrize("exit_code", [0, 3])
+def test_lone_launcher_preserves_exit_status(tmp_path, exit_code):
+    command = [sys.executable, "-c", f"raise SystemExit({exit_code})"]
+    result = execute(Invocation(command, tmp_path, timeout=6))
+    assert result["actual_exit_code"] == exit_code
+    assert result["process_ended"] and not result["forced_termination"]
+    assert json.loads((tmp_path / "launch.json").read_bytes()) == result
 
 
 def running(pid):

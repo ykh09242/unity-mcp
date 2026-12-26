@@ -6,11 +6,13 @@ first instruction and recheck Job membership on each open process handle.
 """
 
 from contextlib import closing
+import errno
 import os
 from pathlib import Path
 import select
 import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -181,6 +183,26 @@ def _leader_exited(pid: int) -> bool:
         return bool(queue.control(None, 1, 0))
 
 
+def _darwin_only_exited_leader(pid: int, leader_exited: bool) -> bool:
+    """Prove the unreaped leader is the sole member before accepting Darwin EPERM."""
+    try:
+        if not leader_exited and not _leader_exited(pid):
+            return False
+        import ctypes
+
+        # XNU killpg1 excludes zombies. proc_listpgrppids includes them and
+        # returns a PID count. Two slots distinguish a lone leader from a
+        # truncated group without inspecting or signalling individual PIDs.
+        list_members = ctypes.CDLL("/usr/lib/libSystem.B.dylib").proc_listpgrppids
+        list_members.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+        list_members.restype = ctypes.c_int
+        members = (ctypes.c_int * 2)()
+        count = list_members(pid, members, ctypes.sizeof(members))
+        return count == 1 and members[0] == pid
+    except (AttributeError, ImportError, OSError):
+        return False
+
+
 class ProcessTree:
     """The only wait/poll owner for a tree. The watchdog may race normal cleanup."""
 
@@ -206,19 +228,26 @@ class ProcessTree:
     def __getattr__(self, name):
         return getattr(self.process, name)
 
-    def _kill_group(self):
+    def _kill_group(self, *, leader_exited=False):
         if self.process.returncode is None:
             try:
                 getattr(os, "killpg")(self.pid, getattr(signal, "SIGKILL"))
             except ProcessLookupError:
                 pass
+            except PermissionError as error:
+                if (
+                    sys.platform != "darwin"
+                    or error.errno != errno.EPERM
+                    or not _darwin_only_exited_leader(self.pid, leader_exited)
+                ):
+                    raise
 
     def poll(self):
         with self._lock:
             if self.job is None and self.process.returncode is None:
                 if not _leader_exited(self.pid):
                     return None
-                self._kill_group()
+                self._kill_group(leader_exited=True)
             return self.process.poll()
 
     def wait(self, timeout):
