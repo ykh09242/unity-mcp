@@ -16,6 +16,7 @@ import subprocess
 from urllib.parse import urlencode
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 if __package__:
     from tools import ci_job_performance, ci_worker_timing
@@ -393,6 +394,9 @@ def github_history(
             KeyError,
             TypeError,
             zipfile.BadZipFile,
+            zlib.error,
+            EOFError,
+            RuntimeError,
             subprocess.TimeoutExpired,
         ):
             notes.append(f"Skipped unavailable or invalid timing history from run {run['id']}.")
@@ -773,7 +777,17 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 history, history_notes = github_history(args.repository, args.run_id)
             notes.extend(history_notes)
-        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            subprocess.TimeoutExpired,
+            zipfile.BadZipFile,
+            zlib.error,
+            EOFError,
+            RuntimeError,
+        ):
             notes.append(
                 "GitHub timing history is unavailable; reporting current measurements only."
             )

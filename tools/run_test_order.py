@@ -272,7 +272,7 @@ def main():
                         editor, prepared, files, directory, [report["tests"][key] for key in order]
                     )
                 )
-            except (KeyError, TypeError, ValueError, OSError, RuntimeError) as error:
+            except Exception as error:
                 cell["unavailable"] = str(error)
             report["cells"].append(cell)
     report["state"] = classify(report["cells"], args.repeats)

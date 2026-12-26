@@ -49,6 +49,29 @@ def main() -> int:
     parser.add_argument("evidence", type=Path)
     parser.add_argument("cli", type=Path)
     args = parser.parse_args()
+    args.evidence.mkdir(parents=True, exist_ok=True)
+    try:
+        return collect(args)
+    except Exception as error:
+        record = {
+            "schema": "hosted_change_review_observations@1",
+            "event_sha": os.environ.get("GITHUB_SHA"),
+            "state": "failed",
+            "reason": f"{type(error).__name__}: {error}"[:2000],
+        }
+        (args.evidence / "observations.json").write_text(
+            json.dumps(record, indent=2) + "\n", encoding="utf-8"
+        )
+        if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with Path(summary_path).open("a", encoding="utf-8") as summary:
+                print(
+                    f"Change review collection failed ({type(error).__name__}). See observations.json.",
+                    file=summary,
+                )
+        return 1
+
+
+def collect(args: argparse.Namespace) -> int:
     evidence = args.evidence
     env = os.environ
     inventory = Path("docs/development/verification-pr-inventory.json")

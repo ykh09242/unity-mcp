@@ -22,6 +22,7 @@ from tempfile import TemporaryDirectory
 import tomllib
 from urllib.request import urlopen
 import zipfile
+import zlib
 
 from check_release_evidence import BASE, EvidenceError, committed, git, load_json, require
 from check_source_pin_drift import source_pin
@@ -534,6 +535,9 @@ def main():
         TypeError,
         tarfile.TarError,
         zipfile.BadZipFile,
+        zlib.error,
+        EOFError,
+        RuntimeError,
     ) as error:
         parser.exit(1, f"Staged release verification failed: {error}\n")
     print(

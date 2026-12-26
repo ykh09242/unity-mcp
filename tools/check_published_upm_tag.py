@@ -11,6 +11,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import NamedTuple
 from zipfile import BadZipFile, ZipFile
+import zlib
 
 from check_release_evidence import (
     BASE,
@@ -583,7 +584,7 @@ def main() -> int:
                 proof = json.loads(path.read_bytes())
                 try:
                     proof["publication_comparison"] = compare_publication_receipt(release, proof)
-                except EvidenceError as error:
+                except Exception as error:
                     proof["publication_comparison"] = {"status": "failed", "reason": str(error)}
                     path.write_text(json.dumps(proof, indent=2) + "\n", encoding="utf-8")
                     raise
@@ -663,6 +664,9 @@ def main() -> int:
     except (
         EvidenceError,
         BadZipFile,
+        zlib.error,
+        EOFError,
+        RuntimeError,
         OSError,
         ValueError,
         KeyError,

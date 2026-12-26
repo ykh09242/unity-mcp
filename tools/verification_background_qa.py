@@ -319,13 +319,13 @@ def run(output, editor, label):
                 }
                 asyncio.run(exercise(bridge, record, probe_id))
                 completed = True
-            except (OSError, ValueError, TimeoutError, KeyError) as error:
+            except Exception as error:
                 record["reason"] = str(error)[:2048]
                 completed = False
             finally:
                 try:
                     asyncio.run(quit_and_observe(bridge, process, record))
-                except (OSError, ValueError, KeyError, TimeoutError) as error:
+                except Exception as error:
                     record["reason"] = str(error)[:2048]
                     completed = False
                 finally:
@@ -338,7 +338,7 @@ def run(output, editor, label):
                         record["reason"] = "source_changed_by_another_writer"
                 try:
                     verify_inputs(output, prep, editor, prep["inputs"])
-                except (OSError, ValueError) as error:
+                except Exception as error:
                     record["reason"] = str(error)[:2048]
                 if completed:
                     record["failures"] = validate_profiles(record)

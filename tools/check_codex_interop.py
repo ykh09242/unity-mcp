@@ -27,6 +27,7 @@ from typing import Final
 from unittest.mock import patch
 
 import anyio
+import pytest
 from anyio.abc import Process
 from pydantic import JsonValue
 
@@ -932,7 +933,13 @@ async def run_case(
     return result
 
 
-async def run(codex: str, output: Path) -> dict[str, JsonValue]:
+def failure_detail(error: BaseException) -> str:
+    if isinstance(error, BaseExceptionGroup):
+        return " | ".join(failure_detail(member) for member in error.exceptions)[:2000]
+    return f"{type(error).__name__}: {error}"[:2000]
+
+
+async def run(codex: str, output: Path, progress: dict[str, str]) -> dict[str, JsonValue]:
     version = subprocess.run(
         [codex, "--version"], check=True, capture_output=True, text=True, timeout=15
     ).stdout.strip()
@@ -943,8 +950,10 @@ async def run(codex: str, output: Path) -> dict[str, JsonValue]:
         for modern in (False, True):
             for transport in ("stdio", "http"):
                 label = ("modern" if modern else "legacy") + "-" + transport
+                progress["case"] = label
                 print(f"Checking actual Codex case: {label}", flush=True)
                 cases.append(await run_case(codex, Path(temporary) / label, transport, modern))
+        progress["case"] = "pooled-stdio"
         print("Checking actual Codex case: pooled-stdio", flush=True)
         cases.append(
             await run_case(codex, Path(temporary) / "pooled-stdio", "stdio", True, sharing=True)
@@ -970,6 +979,7 @@ def main(argv: list[str] | None = None) -> int:
     path = args.output / "report.json"
     path.unlink(missing_ok=True)
     receiving_sha = None
+    progress: dict[str, str] = {}
     try:
         receiving_sha = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -986,20 +996,17 @@ def main(argv: list[str] | None = None) -> int:
                 and receiving_sha == args.expected_sha,
                 "Checkout does not match the immutable expected SHA",
             )
-        report = anyio.run(run, args.codex, args.output.resolve())
+        report = anyio.run(run, args.codex, args.output.resolve(), progress)
         report["receiving_sha"] = receiving_sha
-    except (
-        InteropFailure,
-        ExceptionGroup,
-        OSError,
-        TimeoutError,
-        anyio.EndOfStream,
-        subprocess.SubprocessError,
-        ValueError,
-    ) as error:
+    except (Exception, pytest.fail.Exception, BaseExceptionGroup) as error:
         path.write_text(
             json.dumps(
-                {"status": "failed", "receiving_sha": receiving_sha, "error": str(error)[:2000]}
+                {
+                    "status": "failed",
+                    "receiving_sha": receiving_sha,
+                    **progress,
+                    "error": failure_detail(error),
+                }
             )
             + "\n",
             encoding="utf-8",

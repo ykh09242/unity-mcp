@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import zipfile
+import zlib
 from datetime import datetime
 from itertools import groupby
 
@@ -370,7 +371,7 @@ def load_artifact(repository, run, catalog, artifact_id, name, filename):
             if len(entries) != 1 or entries[0].filename != filename or entries[0].file_size > LIMIT:
                 raise ValueError(f"Unexpected contents for {name}")
             return json.loads(archive.read(entries[0]))
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as exc:
         raise ValueError(f"Invalid archive for {name}") from exc
 
 

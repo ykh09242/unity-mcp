@@ -109,7 +109,8 @@ def test_execution_receipt_records_the_verified_checkout(tmp_path, monkeypatch, 
             raise InteropFailure("synthetic actual-client failure")
         if outcome == "grouped":
             raise ExceptionGroup(
-                "owned task failure", [InteropFailure("actual-client child failed")]
+                "owned task failure",
+                [ExceptionGroup("nested", [InteropFailure("actual-client child failed")])],
             )
         return {"status": "passed", "cases": []}
 
@@ -133,6 +134,8 @@ def test_execution_receipt_records_the_verified_checkout(tmp_path, monkeypatch, 
     assert receipt["receiving_sha"] == actual
     assert receipt["status"] == ("passed" if outcome == "passed" else "failed")
     assert bool(executed) is (outcome in {"passed", "failed", "grouped"})
+    if outcome == "grouped":
+        assert receipt["error"] == "InteropFailure: actual-client child failed"
 
 
 class RpcPipe:

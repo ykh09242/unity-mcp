@@ -298,13 +298,13 @@ def run_profile(
             break
         try:
             run_case(args, case, bundle, builds, deadline)
-        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        except Exception as exc:
             failures.append({"case": case, "error": str(exc)})
             print(f"Player case failed: {case}: {exc}", flush=True)
     if not failures:
         try:
             run_budget_checks(args.output, args.session_id, deadline=deadline)
-        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        except Exception as exc:
             failures.append({"case": "budget-checks", "error": str(exc)})
             print(f"Player budget checks failed: {exc}", flush=True)
     elapsed = time.monotonic() - execution_start
@@ -339,6 +339,7 @@ def main() -> int:
     parser.add_argument("--backend", choices=("mono", "il2cpp"), default="mono")
     args = parser.parse_args()
     args.output = args.output.resolve()
+    owns_session = False
     try:
         if args.initialize:
             print(initialize(args.output, args.profile))
@@ -356,6 +357,7 @@ def main() -> int:
             )
         if any(path.name != "session-start.json" for path in args.output.iterdir()):
             raise ValueError("Execution root must contain only its fresh initializer")
+        owns_session = True
         if bool(args.build) != bool(args.ordinary_build) or (
             not args.build and (not args.editor or not args.project)
         ):
@@ -396,7 +398,15 @@ def main() -> int:
         if not run_profile(args, profile, bundle, builds):
             return 1
         check(args.output, args.session_id, builds, args.profile, args.backend)
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+    except Exception as exc:
+        if owns_session:
+            write_json(
+                args.output / "assurance-failure.json",
+                {
+                    "session_id": args.session_id,
+                    "error": f"{type(exc).__name__}: {exc}",
+                },
+            )
         print(f"Player assurance failed: {exc}")
         return 1
     return 0
