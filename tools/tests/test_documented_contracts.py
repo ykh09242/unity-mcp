@@ -196,3 +196,6 @@ def test_log_toggle_and_refresh_mention_the_writer_path():
 def test_documented_script_preview_limit_matches_native_preparation():
     native = number_constant("MCPForUnity/Editor/Tools/ManageScript.cs", "MaxPreviewTextBytes")
     assert f"combined preview {native // MIB} MiB" in source("docs/development/resource-limits.md")
+    for prefix in ("", ".claude/skills/"):
+        guide = source(f"{prefix}unity-mcp-skill/references/scripts.md")
+        assert f"UTF-8 content is bounded to {native // MIB} MiB" in guide

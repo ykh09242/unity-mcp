@@ -32,7 +32,7 @@ Inspect the preview when available and the actual diff after applying: preserve 
 
 `options.preview=true` prepares content only. It does not write files, apply edits or schedule refresh. Require a successful, complete, nontruncated proposal with both original/candidate contents, target identity and hashes. A no-op needs no application.
 
-The preparation includes `project_root`, `absolute_path`, Assets-relative `path`, `original_sha256`, `candidate_sha256`, `candidate_bytes_sha256`, `encoding` and `bom`. Complete original plus candidate UTF-8 content is bounded to 1 MiB; a bounded/truncated diff is only a display aid, not the replacement source.
+The preparation includes `project_root`, `absolute_path`, Assets-relative `path`, `original_sha256`, `candidate_sha256`, `candidate_bytes_sha256`, `encoding` and `bom`. Combined original and candidate UTF-8 content is bounded to 8 MiB. Use the complete candidate as the replacement source and the bounded diff to inspect the changes.
 
 ## Native Application Is Independently Checked
 
