@@ -71,7 +71,12 @@ def render_control(
             )
         )
         raise click.exceptions.Exit(1)
-    click.echo(format_output(result, get_config().format, detailed_lists=True))
+    envelope = {
+        key: result[key]
+        for key in ("content", "structuredContent", "isError", "resultType")
+        if key in result
+    }
+    click.echo(format_output(envelope, get_config().format, detailed_lists=True))
 
 
 @receipt.command("describe")

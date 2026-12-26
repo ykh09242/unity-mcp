@@ -414,6 +414,11 @@ async def send_command(
 async def _send_command(command_type, params, cfg, timeout=None, *, execution=None, deadline=None):
     _validate_finite_numbers(params)
     native_command = command_type.lower()
+    from cli.utils.compile_projection import (
+        bind_compile_target,
+        is_compile_request,
+        project_compile_response,
+    )
     from services.batch_member_checks import prepare_raw_command
 
     try:
@@ -430,7 +435,7 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
             "suite_cancel",
         )
     )
-    starting_compile = native_command == "refresh_unity" and params.get("compile") == "request"
+    starting_compile = is_compile_request(native_command, params)
     starting_tests = native_command == "run_tests" and not is_test_cleanup(params)
     if starting_tests:
         require_valid_test_selectors(params)
@@ -529,17 +534,18 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
 
     def compile_transport_failure(refused=False):
         # Preserve classification without exposing a guarded response body.
-        return UnityCommandError(
-            {
-                "success": False,
-                "error": "Refresh was refused before dispatch."
-                if refused
-                else "Refresh acknowledgement unavailable. Inspect the original Editor before retrying.",
-                "data": {"reason": "command_not_dispatched", "dispatch": "not_dispatched"}
-                if refused
-                else {"reason": "outcome_unknown"},
-            }
-        )
+        failure = {
+            "success": False,
+            "error": "Refresh was refused before dispatch."
+            if refused
+            else "Refresh acknowledgement unavailable. Inspect the original Editor before retrying.",
+            "data": {"reason": "command_not_dispatched", "dispatch": "not_dispatched"}
+            if refused
+            else {"reason": "outcome_unknown"},
+        }
+        if starting_compile and execution is None and not observing_source and not refused:
+            failure = project_compile_response(failure, params, cfg.unity_instance, uncertain=True)
+        return UnityCommandError(failure)
 
     def uncertain_test_start(reason, http_status=None):
         from services.test_selectors import test_start_recovery
@@ -666,7 +672,9 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                 from models.response_limits import bound_response
 
                 return bound_response(raw_result, command=(native_command, params))
-            if execution is not None and _contradictory_receipt_envelope(raw_result):
+            if (execution is not None or starting_compile) and _contradictory_receipt_envelope(
+                raw_result
+            ):
                 if starting_tests:
                     raise uncertain_test_start("invalid_start_response")
                 if starting_compile:
@@ -694,6 +702,12 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
             from models.unity_response import checked_job_receipt
 
             result = checked_job_receipt(native_command, params, result)
+            if starting_compile and not observing_source:
+                if not isinstance(result, dict) or type(result.get("success")) is not bool:
+                    raise compile_transport_failure()
+                result = bind_compile_target(result, raw_result, cfg.unity_instance)
+                if execution is None:
+                    result = project_compile_response(result, params, cfg.unity_instance)
             if starting_tests and (execution is None or has_job_identity or result["success"]):
                 from services.test_selectors import project_test_start
 

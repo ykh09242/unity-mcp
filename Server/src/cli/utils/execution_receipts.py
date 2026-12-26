@@ -1,10 +1,12 @@
 """Explicit CLI receipt protection with no automatic mutation replay."""
 
+import json
 from functools import partial
 
 import anyio
 
 from cli.utils import source_freshness
+from cli.utils.compile_projection import is_compile_request, project_compile_response
 from cli.utils.config import CLIConfig
 from cli.utils.connection import (
     UnityCommandError,
@@ -91,6 +93,17 @@ def _matches_receipt(metadata: dict[str, JsonValue], expected: dict[str, JsonVal
     )
 
 
+def _control_content_matches(content, metadata, action):
+    if content == []:
+        return True
+    # FastMCP supplies a compact JSON mirror for structured-only describe and
+    # prepare results. Lookup explicitly sends empty content, even for replay.
+    if action not in ("describe", "prepare") or not isinstance(content, list) or len(content) != 1:
+        return False
+    text = json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))
+    return content[0] == {"type": "text", "text": text}
+
+
 def valid_control_response(result: object, params: dict[str, JsonValue]) -> bool:
     """Older lookup replies may omit scope and version, but never contradict them."""
     if (
@@ -98,8 +111,9 @@ def valid_control_response(result: object, params: dict[str, JsonValue]) -> bool
         or type(result.get("isError", False)) is not bool
         or result.get("success", True) is not True
         or result.get("status", "success") != "success"
+        or result.get("resultType", "complete") != "complete"
         or result.get("_mcp_status", "complete") != "complete"
-        or result.get("error")
+        or result.get("error") not in (None, "")
     ):
         return False
     metadata = result.get("structuredContent")
@@ -107,17 +121,23 @@ def valid_control_response(result: object, params: dict[str, JsonValue]) -> bool
         return False
     # This endpoint returns an MCP envelope. Only structuredContent owns the
     # record. A second result/identity outside it cannot be authenticated.
-    if result.keys() & {
-        "receipt_id",
-        "store_id",
-        "project_hash",
-        "idempotency_key",
-        "version",
-        "result",
-        "execution_receipt",
+    if result.keys() - {
+        "content",
+        "structuredContent",
+        "isError",
+        "resultType",
+        "_meta",
+        "success",
+        "status",
+        "_mcp_status",
+        "error",
     }:
         return False
     action = params.get("action", "describe")
+    if result.get("_meta") not in (None, {}) or not _control_content_matches(
+        result.get("content", []), metadata, action
+    ):
+        return False
     if action == "describe":
         return _version_one(metadata.get("version"))
     if action == "prepare":
@@ -201,33 +221,6 @@ def _recover_test(data, params, instance, options):
     return recovery
 
 
-def _recover_compile(data, params, instance):
-    compile_id = params.get("compile_id")
-    observed = data.get("compilation")
-    target = data.get("unity_instance", instance)
-    if not isinstance(target, str) or exact_hash(target) != exact_hash(instance):
-        observed = None
-    if compile_id is None and isinstance(observed, dict):
-        compile_id = observed.get("compile_id")
-    if not isinstance(compile_id, str) or not HEX_ID.fullmatch(compile_id):
-        return {}
-    from services.tools.get_compile_job import (
-        compile_follow_up,
-        parse_compile_job,
-        unknown_compile_job,
-    )
-
-    job = unknown_compile_job(compile_id, "observation_unavailable")
-    job_evidence = job
-    if isinstance(observed, dict) and observed.get("compile_id") == compile_id:
-        parsed = parse_compile_job(
-            {"schema_version": "unity-mcp/compile_job@1", **observed}, compile_id
-        )
-        if "evidence_diagnostics" not in parsed:
-            job, job_evidence = parsed, observed
-    return {"compilation": job_evidence, "follow_up": compile_follow_up(job, instance)}
-
-
 def _unknown(
     options: ReceiptOptions,
     command: str,
@@ -241,16 +234,14 @@ def _unknown(
         "code": "execution_receipt_outcome_unknown",
         "error": "The protected command outcome is unknown. Inspect its receipt before retrying; no command was resent.",
     }
+    if is_compile_request(command, params):
+        response = project_compile_response(response, params, instance, uncertain=True)
     detail = response.get("data")
     data = dict(detail) if isinstance(detail, dict) else {}
     if detail is not None and not isinstance(detail, dict):
         data["detail"] = detail
-    recovery = None
     if command.lower() == "run_tests" and not is_test_cleanup(params):
         recovery = _recover_test(data, params, instance, options)
-    elif command.lower() == "refresh_unity" and params.get("compile") == "request":
-        recovery = _recover_compile(data, params, instance)
-    if recovery is not None:
         # Rebuild actionable fields together. A failed reply cannot rebind
         # ownership, direct a different read or replace the original target.
         fields = {
@@ -360,15 +351,22 @@ async def _send_once(
             and metadata.get("project_hash") == options.project_hash
             and _matches_receipt(metadata, _lookup(options))
         ):
-            if result.get("success") is False:
-                if metadata.get("status") != "not_dispatched" and (
-                    metadata.get("status") != "completed"
+            status = metadata.get("status")
+            if (
+                result.get("success") is False
+                and status != "not_dispatched"
+                and (
+                    status != "completed"
                     or result.get("error") == "test_start_not_confirmed"
                     or result_delivery_uncertain(result.get("data"))
-                ):
-                    raise unknown(result)
+                )
+            ):
+                raise unknown(result)
+            if is_compile_request(command, params):
+                result = project_compile_response(result, params, config.unity_instance)
+            if result.get("success") is False:
                 raise UnityCommandError(result)
-            if result.get("success") is True and metadata.get("status") == "completed":
+            if result.get("success") is True and status == "completed":
                 return result
     raise unknown()
 
