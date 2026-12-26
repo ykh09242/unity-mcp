@@ -54,6 +54,7 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
         private Label deployStatusLabel;
         private VisualElement healthIndicator;
         private Label healthStatus;
+        private Label healthContext;
         private Button testConnectionButton;
         private int uvxValidationGeneration;
         private string uvxValidationIdentity;
@@ -108,6 +109,7 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
             deployStatusLabel = Root.Q<Label>("deploy-status-label");
             healthIndicator = Root.Q<VisualElement>("health-indicator");
             healthStatus = Root.Q<Label>("health-status");
+            healthContext = Root.Q<Label>("health-context");
             testConnectionButton = Root.Q<Button>("test-connection-button");
         }
 
@@ -742,6 +744,16 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
 
             deployStatusLabel.text = message;
             deployStatusLabel.EnableInClassList("status-error", isError);
+        }
+
+        internal void DisplayLastCheck((string status, long ageSeconds, bool current)? lastCheck)
+        {
+            if (!lastCheck.HasValue)
+                return;
+            var (status, ageSeconds, current) = lastCheck.Value;
+            UpdateHealthStatus(current && status == HealthStatus.Healthy, current ? status : HealthStatus.Unknown);
+            if (healthContext != null)
+                healthContext.text = current ? $"Current session · {ageSeconds}s ago" : $"Previous session · {status} · {ageSeconds}s ago";
         }
 
         public void UpdateHealthStatus(bool isHealthy, string statusText)

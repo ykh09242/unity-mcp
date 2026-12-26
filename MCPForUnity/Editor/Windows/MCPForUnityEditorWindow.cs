@@ -361,7 +361,7 @@ namespace MCPForUnity.Editor.Windows
                     QueueUpdateCheck();
                 };
                 // Wire up health status updates from Connection to Advanced
-                connectionSection?.SetHealthStatusUpdateCallback((isHealthy, statusText) => advancedSection?.UpdateHealthStatus(isHealthy, statusText));
+                connectionSection?.SetHealthStatusUpdateCallback((_, _) => RefreshLastCheck());
             }
 
             // Load Validation section into Advanced tab
@@ -650,7 +650,10 @@ namespace MCPForUnity.Editor.Windows
             updateCheckPending = false;
             OpenWindows.Remove(this);
             if (connectionSection != null)
+            {
                 connectionSection.OnSessionStatusChanged -= UpdateSessionOverview;
+                connectionSection.SetHealthStatusUpdateCallback(null);
+            }
             navigation?.Dispose();
             navigation = null;
             graphSection?.Dispose();
@@ -687,7 +690,10 @@ namespace MCPForUnity.Editor.Windows
                 return;
 
             connectionSection?.UpdateConnectionStatus();
+            RefreshLastCheck();
         }
+
+        private void RefreshLastCheck() => advancedSection?.DisplayLastCheck(connectionSection?.LastCheck());
 
         private void RefreshAllData()
         {

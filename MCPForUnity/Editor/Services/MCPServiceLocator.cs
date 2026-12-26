@@ -24,6 +24,7 @@ namespace MCPForUnity.Editor.Services
         private static IPackageDeploymentService _packageDeploymentService;
 
         public static IBridgeControlService Bridge => _bridgeService ??= new BridgeControlService();
+        internal static IBridgeControlService ExistingBridge => _bridgeService;
         public static IClientConfigurationService Client => _clientService ??= new ClientConfigurationService();
         public static IPathResolverService Paths => _pathService ??= new PathResolverService();
         public static ITestRunnerService Tests => _testRunnerService ??= new TestRunnerService();

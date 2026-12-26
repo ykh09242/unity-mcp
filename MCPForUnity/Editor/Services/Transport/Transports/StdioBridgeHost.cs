@@ -619,7 +619,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
 
         public static void Start() => RequestStart(null, null);
 
-        internal static string OwnedListenerGeneration => ownedEndpoint && isRunning ? authentication?.Generation : null;
+        internal static string ListenerGeneration => isRunning ? authentication?.Generation : null;
+        internal static string OwnedListenerGeneration => ownedEndpoint ? ListenerGeneration : null;
 
         /// <summary>Owned ephemeral QA endpoint; no discovery files or EditorPrefs access.</summary>
         internal static void StartOwned(int port, string token)

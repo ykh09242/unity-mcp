@@ -27,6 +27,8 @@ namespace MCPForUnity.Editor.Services.Transport
 
         internal bool IsDisposed => _disposed;
 
+        internal long GetConnectionGeneration(TransportMode mode) => mode == TransportMode.Http ? _httpGeneration : _stdioGeneration;
+
         static TransportManager()
         {
             // Observe configuration once per domain, without retaining replaced/test managers.

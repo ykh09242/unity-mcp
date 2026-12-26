@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Text.RegularExpressions;
+using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.AssetGen;
 using MCPForUnity.Editor.Tools.Build;
@@ -81,6 +82,7 @@ namespace MCPForUnity.Editor.Windows
             if ((categories & Connection) != 0)
             {
                 var source = snapshot["connection"] as JObject;
+                var check = source?["last_check"] as JObject;
                 result["connection"] = new JObject
                 {
                     ["available"] = source != null,
@@ -88,6 +90,15 @@ namespace MCPForUnity.Editor.Windows
                     ["selected_scope"] = Allowed(source?["selected_scope"], "local", "remote", "unspecified"),
                     ["existing_client_connected"] = Boolean(source?["existing_client_connected"]),
                     ["observation"] = "existing_client_only",
+                    ["last_check"] =
+                        check == null
+                            ? null
+                            : new JObject
+                            {
+                                ["status"] = Allowed(check["status"], HealthStatus.Healthy, HealthStatus.PingFailed, HealthStatus.Unhealthy),
+                                ["age_seconds"] = Count(check["age_seconds"]),
+                                ["current_session"] = Boolean(check["current_session"]),
+                            },
                 };
             }
             if ((categories & Capabilities) != 0)

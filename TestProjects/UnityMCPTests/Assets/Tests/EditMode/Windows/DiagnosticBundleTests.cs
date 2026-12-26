@@ -40,6 +40,22 @@ namespace MCPForUnityTests.EditMode.Windows
         private static JObject Build(JObject input, int categories) => McpDiagnosticBundle.Build(input, categories, DateTimeOffset.UtcNow);
 
         [Test]
+        public void ConnectionHealthAllowsOnlySafeSummaryFields()
+        {
+            var input = Sample();
+            input["connection"]["last_check"] = JObject.Parse(
+                "{'status':'sk-synthetic-secret','age_seconds':-1,'current_session':'sk-synthetic-secret','url':'sk-synthetic-secret','session_id':'sk-synthetic-secret'}"
+            );
+            var result = Build(input, McpDiagnosticBundle.Connection);
+            StringAssert.DoesNotContain("sk-synthetic-secret", result.ToString());
+            var check = result["connection"]["last_check"];
+            Assert.AreEqual("unknown", check.Value<string>("status"));
+            Assert.AreEqual(JTokenType.Null, check["age_seconds"].Type);
+            Assert.AreEqual(JTokenType.Null, check["current_session"].Type);
+            Assert.AreEqual("existing_client_only", result["connection"].Value<string>("observation"));
+        }
+
+        [Test]
         public void SelectedCategoriesExportAllowlistedSummariesWithoutRawSecrets()
         {
             var all = Build(Sample(), 31);

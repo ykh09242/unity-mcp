@@ -14,6 +14,7 @@
                         </ui:VisualElement>
                         <ui:Button name="test-connection-button" text="Test connection" class="action-button" />
                     </ui:VisualElement>
+                    <ui:Label name="health-context" class="help-text" text="No check recorded in this window." />
                     <ui:VisualElement class="form-actions">
                         <ui:Button name="diagnostics-open" text="Preview diagnostic bundle" class="action-button" />
                     </ui:VisualElement>

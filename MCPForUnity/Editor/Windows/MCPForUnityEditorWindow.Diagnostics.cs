@@ -71,12 +71,22 @@ namespace MCPForUnity.Editor.Windows
                 var configuration = EditorConfigurationCache.Instance;
                 var mode = configuration.UseHttpTransport ? TransportMode.Http : TransportMode.Stdio;
                 var client = MCPServiceLocator.ExistingTransportManager?.GetClient(mode);
+                var state = client?.State;
+                var check = connectionSection?.LastCheck(state);
                 string scope = mode == TransportMode.Http ? configuration.HttpTransportScope : "unspecified";
                 input["connection"] = new JObject
                 {
                     ["selected_transport"] = configuration.UseHttpTransport ? "http" : "stdio",
                     ["selected_scope"] = string.IsNullOrEmpty(scope) ? "unspecified" : scope,
-                    ["existing_client_connected"] = client?.State?.IsConnected,
+                    ["existing_client_connected"] = state?.IsConnected,
+                    ["last_check"] = check.HasValue
+                        ? new JObject
+                        {
+                            ["status"] = check.Value.status,
+                            ["age_seconds"] = check.Value.ageSeconds,
+                            ["current_session"] = check.Value.current,
+                        }
+                        : null,
                 };
             }
             if ((categories & McpDiagnosticBundle.Capabilities) != 0)

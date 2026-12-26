@@ -6,6 +6,7 @@ using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Transport;
+using MCPForUnity.Editor.Services.Transport.Transports;
 using UnityEditor;
 using UnityEditor.UIElements;
 using UnityEngine;
@@ -91,6 +92,10 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         private static int autoStartGeneration;
         private bool httpServerToggleInProgress;
         private Task verificationTask;
+        private HealthSession verificationSession;
+        private HealthSession checkedSession;
+        private double checkedAt;
+        private string checkedStatus;
         private string lastHealthStatus;
         private int consecutiveVerifyFailures;
         private double lastLocalServerRunningPollTime;
@@ -1661,30 +1666,73 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             McpLog.Info("API key cleared");
         }
 
-        public async Task VerifyBridgeConnectionAsync()
+        // A WebSocket can reconnect without changing manager intent. Conversely, stdio
+        // recreates TransportState on every verification, even for the same listener.
+        private sealed class HealthSession
         {
-            // Prevent concurrent verification calls
-            if (verificationTask != null && !verificationTask.IsCompleted)
+            private readonly int generation = autoStartGeneration;
+            private readonly IBridgeControlService bridge = MCPServiceLocator.ExistingBridge;
+            private readonly TransportManager manager = MCPServiceLocator.ExistingTransportManager;
+            private readonly TransportMode mode = EditorConfigurationCache.Instance.UseHttpTransport ? TransportMode.Http : TransportMode.Stdio;
+            private readonly long? intent;
+            private readonly string destination;
+            private readonly TransportState httpState;
+            private readonly int? port;
+
+            internal HealthSession()
             {
-                return;
+                intent = manager?.GetConnectionGeneration(mode);
+                var state = manager?.GetClient(mode)?.State;
+                if (mode == TransportMode.Http)
+                {
+                    destination = HttpEndpointUtility.ConnectionIdentity();
+                    httpState = state;
+                }
+                else
+                {
+                    destination = StdioBridgeHost.ListenerGeneration;
+                    port = state?.Port;
+                }
             }
 
-            verificationTask = VerifyBridgeConnectionInternalAsync();
-            await verificationTask;
+            internal bool Matches(TransportState state) =>
+                generation == autoStartGeneration
+                && ReferenceEquals(bridge, MCPServiceLocator.ExistingBridge)
+                && ReferenceEquals(manager, MCPServiceLocator.ExistingTransportManager)
+                && manager?.IsDisposed != true
+                && intent == manager?.GetConnectionGeneration(mode)
+                && (mode == TransportMode.Http) == EditorConfigurationCache.Instance.UseHttpTransport
+                && (
+                    mode == TransportMode.Http
+                        ? ReferenceEquals(httpState, state) && destination == HttpEndpointUtility.ConnectionIdentity()
+                        : port == state?.Port && destination == StdioBridgeHost.ListenerGeneration
+                );
+
+            internal bool MatchesCurrent() => Matches(MCPServiceLocator.ExistingTransportManager?.GetClient(mode)?.State);
         }
 
-        private async Task VerifyBridgeConnectionInternalAsync()
+        internal (string status, long ageSeconds, bool current)? LastCheck(TransportState state)
+        {
+            if (checkedStatus == null)
+                return null;
+            bool current = state?.IsConnected == true && checkedSession?.Matches(state) == true;
+            return (checkedStatus, Math.Max(0L, (long)(EditorApplication.timeSinceStartup - checkedAt)), current);
+        }
+
+        internal (string status, long ageSeconds, bool current)? LastCheck()
+        {
+            var mode = EditorConfigurationCache.Instance.UseHttpTransport ? TransportMode.Http : TransportMode.Stdio;
+            return LastCheck(MCPServiceLocator.ExistingTransportManager?.GetClient(mode)?.State);
+        }
+
+        public async Task VerifyBridgeConnectionAsync()
         {
             var bridgeService = MCPServiceLocator.Bridge;
-            int generation = autoStartGeneration;
-            bool useHttp = EditorConfigurationCache.Instance.UseHttpTransport;
-            bool remoteScope = HttpEndpointUtility.IsRemoteScope();
-            string baseUrl = HttpEndpointUtility.GetBaseUrl();
             if (!bridgeService.IsRunning)
             {
+                verificationSession = null;
+                consecutiveVerifyFailures = 0;
                 onHealthStatusUpdate?.Invoke(false, HealthStatus.Unknown);
-
-                // Only log if state changed
                 if (lastHealthStatus != HealthStatus.Unknown)
                 {
                     McpLog.Warn("Cannot verify connection: Bridge is not running");
@@ -1693,13 +1741,26 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 return;
             }
 
+            if (verificationSession?.MatchesCurrent() == true)
+            {
+                if (verificationTask != null && !verificationTask.IsCompleted)
+                    return;
+            }
+            else
+            {
+                consecutiveVerifyFailures = 0;
+                lastHealthStatus = null;
+            }
+
+            verificationSession = new HealthSession();
+            verificationTask = VerifyBridgeConnectionInternalAsync(bridgeService, verificationSession);
+            await verificationTask;
+        }
+
+        private async Task VerifyBridgeConnectionInternalAsync(IBridgeControlService bridgeService, HealthSession session)
+        {
             var result = await bridgeService.VerifyAsync();
-            if (
-                generation != autoStartGeneration
-                || useHttp != EditorConfigurationCache.Instance.UseHttpTransport
-                || remoteScope != HttpEndpointUtility.IsRemoteScope()
-                || !string.Equals(baseUrl, HttpEndpointUtility.GetBaseUrl(), StringComparison.Ordinal)
-            )
+            if (verificationSession != session || !session.MatchesCurrent() || !bridgeService.IsRunning)
                 return;
 
             string newStatus;
@@ -1759,6 +1820,9 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 }
             }
 
+            checkedSession = session;
+            checkedAt = EditorApplication.timeSinceStartup;
+            checkedStatus = newStatus;
             onHealthStatusUpdate?.Invoke(isHealthy, newStatus);
         }
 
