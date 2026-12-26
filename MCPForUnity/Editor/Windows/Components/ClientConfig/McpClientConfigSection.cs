@@ -930,7 +930,11 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             catch (Exception ex)
             {
                 clientStatusLabel.text = "Error";
-                clientStatusLabel.style.color = Color.red;
+                clientStatusLabel.tooltip = "Configuration failed. Check the Unity Console for details.";
+                clientStatusLabel.AddToClassList("status-error");
+                clientStatusIndicator.RemoveFromClassList("configured");
+                clientStatusIndicator.RemoveFromClassList("not-configured");
+                clientStatusIndicator.AddToClassList("warning");
                 McpLog.Error($"Configuration failed: {ex.Message}");
                 EditorUtility.DisplayDialog("Configuration Failed", ex.Message, "OK");
             }
@@ -1380,14 +1384,18 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             clientStatusIndicator.RemoveFromClassList("configured");
             clientStatusIndicator.RemoveFromClassList("not-configured");
             clientStatusIndicator.RemoveFromClassList("warning");
+            clientStatusLabel.RemoveFromClassList("status-error");
 
             if (showChecking)
             {
                 OnSelectedClientTransportDetected?.Invoke(client, ConfiguredTransport.Unknown);
+                OnClientConfigMismatch?.Invoke(client.DisplayName, null);
                 clientStatusLabel.text = customMessage ?? "Checking...";
-                clientStatusLabel.style.color = StyleKeyword.Null;
+                clientStatusLabel.tooltip = string.Empty;
                 clientStatusIndicator.AddToClassList("warning");
                 configureButton.text = "Configure";
+                configureButton.tooltip = clientStatusLabel.text;
+                configureButton.RemoveFromClassList("server-running");
                 return;
             }
 
@@ -1440,9 +1448,13 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 }
             }
 
-            clientStatusLabel.style.color = StyleKeyword.Null;
             clientStatusLabel.tooltip = client is McpClientConfiguratorBase configuredClient ? configuredClient.Client.configStatus : string.Empty;
             configureButton.text = client.GetConfigureActionLabel();
+            bool unregister = configureButton.text == "Unregister";
+            configureButton.EnableInClassList("server-running", unregister);
+            configureButton.tooltip = unregister
+                ? $"Remove the Unity MCP registration from {client.DisplayName}."
+                : $"Configure {client.DisplayName} with the current connection settings.";
 
             // Notify listeners about the client's configured transport
             OnClientTransportDetected?.Invoke(client.DisplayName, client.ConfiguredTransport);

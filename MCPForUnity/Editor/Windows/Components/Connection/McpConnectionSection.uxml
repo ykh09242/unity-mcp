@@ -1,22 +1,37 @@
 <ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" editor-extension-mode="True">
     <ui:Style src="../Common.uss" />
     <ui:VisualElement name="connection-section" class="section">
-        <ui:Label text="Editor connection" class="section-title" />
+        <ui:VisualElement class="setting-row">
+            <ui:Label text="Editor connection" class="section-title" />
+            <ui:Button name="connection-diagnostics" text="Diagnostic bundle" tooltip="Preview connection diagnostics before copying or saving a report." class="action-button" />
+        </ui:VisualElement>
         <ui:VisualElement class="section-content">
-            <ui:VisualElement class="setting-row connection-summary">
-                <ui:VisualElement class="status-container">
-                    <ui:Label text="Session" class="summary-caption" />
-                    <ui:VisualElement name="status-indicator" class="status-dot" />
-                    <ui:Label name="connection-status" text="Disconnected" class="status-text" />
+            <ui:VisualElement class="connection-summary">
+                <ui:VisualElement name="http-server-control-row">
+                    <ui:VisualElement class="setting-row">
+                        <ui:VisualElement class="status-container">
+                            <ui:Label text="Local server" class="summary-caption" />
+                            <ui:VisualElement name="local-server-indicator" class="status-dot" />
+                            <ui:Label name="local-server-state" text="Checking…" class="status-text" />
+                        </ui:VisualElement>
+                        <ui:Button name="show-launch-log" text="Show Launch Log" class="action-button hidden" />
+                        <ui:Button name="start-http-server-button" text="Start Server" class="action-button start-server-button" />
+                    </ui:VisualElement>
+                    <ui:Label name="local-server-status" class="help-text hidden" />
                 </ui:VisualElement>
-                <ui:Button name="connection-toggle" text="Connect" class="action-button primary-button" />
-                <ui:Button name="connection-diagnostics" text="Diagnostic bundle" class="action-button" />
+                <ui:VisualElement class="setting-row">
+                    <ui:VisualElement class="status-container">
+                        <ui:Label text="Editor" class="summary-caption" />
+                        <ui:VisualElement name="status-indicator" class="status-dot" />
+                        <ui:Label name="connection-status" text="Disconnected" class="status-text" />
+                    </ui:VisualElement>
+                    <ui:Button name="connection-toggle" text="Connect" class="action-button primary-button" />
+                    <ui:Button name="connection-fix" text="Review URL" class="action-button hidden" />
+                </ui:VisualElement>
+                <ui:Label name="connection-blocker" class="help-text status-warning hidden" />
             </ui:VisualElement>
-            <ui:Label name="connection-blocker" class="help-text status-warning hidden" />
-            <ui:Button name="connection-fix" text="Review URL" class="action-button hidden" />
-            <ui:Label text="Connection settings are shared across projects. Reconnect this Editor to apply changes." class="help-text section-intro" />
             <ui:VisualElement class="setting-row">
-                <ui:Label text="Transport:" class="setting-label" />
+                <ui:Label text="Transport" class="setting-label" />
                 <uie:EnumField name="transport-dropdown" class="setting-dropdown-inline" />
             </ui:VisualElement>
             <ui:VisualElement name="transport-mismatch-warning" class="warning-banner">
@@ -27,12 +42,12 @@
                 <ui:Label name="version-mismatch-text" class="warning-banner-text" />
             </ui:VisualElement>
             <ui:VisualElement class="setting-row" name="http-url-row">
-                <ui:Label text="HTTP URL:" class="setting-label" />
+                <ui:Label text="HTTP URL" class="setting-label" />
                 <ui:TextField name="http-url" class="url-field" />
             </ui:VisualElement>
             <ui:VisualElement name="api-key-row">
                 <ui:VisualElement class="setting-row">
-                    <ui:Label text="API Key:" class="setting-label" />
+                    <ui:Label text="API Key" class="setting-label" />
                     <ui:TextField name="api-key-field" password="true" class="url-field" />
                 </ui:VisualElement>
                 <ui:VisualElement class="trailing-actions">
@@ -40,23 +55,17 @@
                     <ui:Button name="clear-api-key-button" text="Clear" class="action-button" />
                 </ui:VisualElement>
             </ui:VisualElement>
-            <ui:VisualElement class="setting-row" name="http-server-control-row">
-                <ui:Label text="Local Server:" class="setting-label" />
-                <ui:Button name="start-http-server-button" text="Start Server" class="action-button start-server-button" />
-                <ui:Label name="local-server-status" class="help-text" />
-                <ui:Button name="show-launch-log" text="Show Launch Log" class="action-button hidden" />
-            </ui:VisualElement>
             <ui:Toggle name="keep-local-server-alive" tooltip="Keep the shared server running when this project closes. If disabled, exit stops only this project's managed server when no Unity sessions remain." text="Keep local server running when this Editor closes" class="field-toggle" />
             <ui:VisualElement class="setting-row" name="unity-socket-port-row">
-                <ui:Label text="Unity Socket Port:" class="setting-label" />
+                <ui:Label text="Unity Socket Port" class="setting-label" />
                 <ui:TextField name="unity-port" class="port-field" />
             </ui:VisualElement>
+            <ui:Label text="Shared across projects. Reconnect this Editor after changing the transport or endpoint." class="help-text" />
             <ui:Foldout name="manual-command-foldout" text="Launch the server manually" value="false" class="manual-config-foldout">
                 <ui:VisualElement name="http-server-command-section" class="manual-config-content">
-                    <ui:Label text="Server Command" class="config-label" />
                     <ui:VisualElement class="config-json-row">
                         <ui:TextField name="http-server-command" readonly="true" multiline="true" class="config-json-field" />
-                        <ui:Button name="copy-http-server-command-button" text="Copy" class="icon-button-vertical" />
+                        <ui:Button name="copy-http-server-command-button" text="Copy command" class="icon-button-vertical" />
                     </ui:VisualElement>
                     <ui:Label name="http-server-command-hint" class="help-text" />
                 </ui:VisualElement>

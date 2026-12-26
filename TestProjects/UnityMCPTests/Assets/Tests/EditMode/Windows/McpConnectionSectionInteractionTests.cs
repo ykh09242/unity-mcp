@@ -23,6 +23,64 @@ using UnityEngine.UIElements;
 
 namespace MCPForUnityTests.Editor.Windows
 {
+    public class McpConnectionDisplayTests
+    {
+        [Test]
+        public void LocalServerSummaryTracksAvailabilityWithoutStartingOrStoppingAServer()
+        {
+            // Render synthetic observations only. The normal constructor also reads connection preferences and schedules probes.
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = typeof(McpConnectionSection);
+            var section = (McpConnectionSection)FormatterServices.GetUninitializedObject(type);
+            var root = AssetDatabase
+                .LoadAssetAtPath<VisualTreeAsset>("Packages/com.ykh09242.unity-mcp/Editor/Windows/Components/Connection/McpConnectionSection.uxml")
+                .CloneTree();
+            type.GetField("<Root>k__BackingField", flags).SetValue(section, root);
+            type.GetMethod("CacheUIElements", flags).Invoke(section, null);
+            var state = root.Q<Label>("local-server-state");
+            var details = root.Q<Label>("local-server-status");
+            var indicator = root.Q("local-server-indicator");
+            var button = root.Q<Button>("start-http-server-button");
+            void Show(LocalHttpServerState? observed, bool allowed = true, string failure = null)
+            {
+                type.GetField("localProbeHasResult", flags).SetValue(section, observed.HasValue);
+                type.GetField("lastLocalServerState", flags).SetValue(section, observed ?? LocalHttpServerState.Unavailable);
+                type.GetMethod("ShowLocalServerAvailability", flags).Invoke(section, new object[] { allowed, allowed ? null : "Invalid URL", failure });
+            }
+
+            Show(null);
+            Assert.AreEqual("Checking…", state.text);
+            Assert.IsFalse(button.enabledSelf);
+            Show(LocalHttpServerState.Unavailable, allowed: false);
+            Assert.IsFalse(button.enabledSelf);
+            Assert.AreEqual("URL blocked", state.text);
+            Assert.IsTrue(indicator.ClassListContains("warning"));
+            Show(LocalHttpServerState.Unavailable, failure: "Launcher exited.");
+            Assert.AreEqual("Launch failed", state.text);
+            Assert.AreEqual("Launcher exited.", details.text);
+            Assert.IsFalse(details.ClassListContains("hidden"));
+            Assert.IsTrue(button.ClassListContains("primary-button"));
+            Show(LocalHttpServerState.OwnedServer);
+            Assert.AreEqual("Running", state.text);
+            Assert.AreEqual("Stop Server", button.text);
+            Assert.IsFalse(button.ClassListContains("primary-button"));
+            Assert.IsTrue(indicator.ClassListContains("connected"));
+            Assert.IsFalse(indicator.ClassListContains("warning"));
+            Assert.IsTrue(details.ClassListContains("hidden"));
+            Show(LocalHttpServerState.ExternalServer);
+            Assert.AreEqual(DisplayStyle.None, button.style.display.value);
+            StringAssert.Contains("managed elsewhere", details.text);
+            Show(LocalHttpServerState.Unavailable);
+            Assert.AreEqual("Not running", state.text);
+            Assert.IsTrue(details.ClassListContains("hidden"));
+            Assert.IsFalse(indicator.ClassListContains("connected"));
+            Assert.AreEqual("Start Server", button.text);
+            Assert.AreEqual(DisplayStyle.Flex, button.style.display.value);
+            Assert.IsTrue(button.enabledSelf);
+            Assert.IsTrue(button.ClassListContains("primary-button"));
+        }
+    }
+
     [TestFixture]
     [Parallelizable(ParallelScope.None)]
     public class McpConnectionSectionInteractionTests : MCPForUnityTests.Editor.TemporaryTransportTestBase
@@ -920,12 +978,20 @@ namespace MCPForUnityTests.Editor.Windows
                 Invoke(section, "RefreshApiKeyUi");
                 var field = Get<TextField>(section, "apiKeyField");
                 var toggle = Get<Button>(section, "connectionToggleButton");
+                var fix = new Button();
+                Set(section, "connectionFixButton", fix);
                 foreach (bool allowed in new[] { false, true, false, true })
                 {
                     EditorPrefs.SetBool(pref, allowed);
                     section.UpdateConnectionStatus();
                     Assert.AreEqual(allowed, field.enabledSelf);
                     Assert.AreEqual(allowed, toggle.enabledSelf);
+                    Assert.AreEqual(allowed, fix.ClassListContains("hidden"));
+                    if (!allowed)
+                    {
+                        Assert.AreEqual("Review URL", fix.text);
+                        Assert.AreSame(Get<TextField>(section, "httpUrlField"), Get<VisualElement>(section, "blockedField"));
+                    }
                     Assert.AreEqual(allowed ? "synthetic-policy" : string.Empty, field.value);
                     int reads = credentialScope.Secure.Reads;
                     section.UpdateConnectionStatus();
@@ -948,8 +1014,13 @@ namespace MCPForUnityTests.Editor.Windows
             UseHttp("remote");
             credentialScope.Secure.FailReads = fail;
             var section = CreateSection(new VisualElement());
+            var fix = new Button();
+            Set(section, "connectionFixButton", fix);
             Invoke(section, "RefreshApiKeyUi");
             section.UpdateConnectionStatus();
+            Assert.AreEqual(fail, fix.ClassListContains("hidden"), "A disabled credential field cannot be a recovery target.");
+            if (!fail)
+                Assert.AreEqual("Enter API key", fix.text);
             int reads = credentialScope.Secure.Reads;
             Assert.Greater(reads, 0);
             section.UpdateConnectionStatus();
@@ -1068,6 +1139,57 @@ namespace MCPForUnityTests.Editor.Windows
                     HandshakeValid = true,
                     Message = "memory-only",
                 };
+        }
+
+        [Test]
+        public void LocalSummaryHighlightsStartThenConnectAndPublishesOnlySessionChanges()
+        {
+            UseHttp("local");
+            var root = AssetDatabase
+                .LoadAssetAtPath<VisualTreeAsset>("Packages/com.ykh09242.unity-mcp/Editor/Windows/Components/Connection/McpConnectionSection.uxml")
+                .CloneTree();
+            var section = (McpConnectionSection)FormatterServices.GetUninitializedObject(typeof(McpConnectionSection));
+            Set(section, "<Root>k__BackingField", root);
+            Invoke(section, "CacheUIElements");
+            var protocol = typeof(McpConnectionSection).GetNestedType("TransportProtocol", BindingFlags.NonPublic);
+            root.Q<EnumField>("transport-dropdown").Init((Enum)Enum.Parse(protocol, "HTTPLocal"));
+            var start = root.Q<Button>("start-http-server-button");
+            var connect = root.Q<Button>("connection-toggle");
+            var serverState = root.Q<Label>("local-server-state");
+            var changes = new List<bool>();
+            section.OnSessionStatusChanged += (status, active) =>
+            {
+                Assert.AreEqual(section.SessionStatus, status);
+                Assert.AreEqual(section.SessionActive, active);
+                changes.Add(active);
+            };
+
+            section.UpdateConnectionStatus();
+            Assert.AreEqual("Not running", serverState.text);
+            Assert.IsTrue(start.ClassListContains("primary-button"));
+            Assert.AreEqual(DisplayStyle.None, connect.style.display.value);
+            Assert.IsFalse(connect.ClassListContains("primary-button"));
+            Assert.IsTrue(root.Q("local-server-status").ClassListContains("hidden"));
+
+            server.State = LocalHttpServerState.OwnedServer;
+            Set(section, "lastLocalServerRunningPollTime", double.NegativeInfinity);
+            section.UpdateConnectionStatus();
+            Assert.AreEqual("Running", serverState.text);
+            Assert.IsFalse(start.ClassListContains("primary-button"));
+            Assert.AreEqual("Stop Server", start.text);
+            Assert.IsTrue(connect.ClassListContains("primary-button"));
+            Assert.AreEqual(DisplayStyle.Flex, connect.style.display.value);
+
+            bridge.Running = true;
+            section.UpdateConnectionStatus();
+            section.UpdateConnectionStatus();
+            Assert.AreEqual("Disconnect", connect.text);
+            Assert.IsFalse(connect.ClassListContains("primary-button"));
+            Assert.AreEqual("Session active", section.SessionStatus);
+            CollectionAssert.AreEqual(new[] { false, true }, changes);
+            Assert.Zero(bridge.StartCalls);
+            Assert.Zero(bridge.StopCalls);
+            Assert.IsNull(server.StartedEndpoint);
         }
 
         [TestCase(LocalHttpServerState.PortOccupied, false, false)]

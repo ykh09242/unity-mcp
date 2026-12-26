@@ -741,7 +741,7 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
             }
 
             deployStatusLabel.text = message;
-            deployStatusLabel.style.color = isError ? new StyleColor(new Color(0.85f, 0.2f, 0.2f)) : StyleKeyword.Null;
+            deployStatusLabel.EnableInClassList("status-error", isError);
         }
 
         public void UpdateHealthStatus(bool isHealthy, string statusText)

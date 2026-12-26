@@ -47,6 +47,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         private string displayedHttpUrl;
         private bool changingTransport;
         private Button startHttpServerButton;
+        private Label localServerState;
+        private VisualElement localServerIndicator;
         private Label localServerStatus;
         private Button showLaunchLog;
         private Action<string> showLaunchLogDialog = text => EditorUtility.DisplayDialog("Local HTTP Server Launch Log", text, "OK");
@@ -122,8 +124,11 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         public event Action OnManualConfigUpdateRequested;
         public event Action OnTransportChanged;
         public event Action OnDiagnosticsRequested;
+        public event Action<string, bool> OnSessionStatusChanged;
 
         public VisualElement Root { get; private set; }
+        public string SessionStatus { get; private set; }
+        public bool SessionActive { get; private set; }
 
         public void SetHealthStatusUpdateCallback(Action<bool, string> callback)
         {
@@ -160,6 +165,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             httpServerCommandHint = Root.Q<Label>("http-server-command-hint");
             httpUrlField = Root.Q<TextField>("http-url");
             startHttpServerButton = Root.Q<Button>("start-http-server-button");
+            localServerState = Root.Q<Label>("local-server-state");
+            localServerIndicator = Root.Q("local-server-indicator");
             localServerStatus = Root.Q<Label>("local-server-status");
             showLaunchLog = Root.Q<Button>("show-launch-log");
             if (showLaunchLog != null)
@@ -498,16 +505,18 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             }
 
             // A local outage must leave the active session or its reconnect worker cancellable.
-            if (connectionToggleButton != null)
-            {
-                bool showSessionToggle = !showLocalServerControls || lastLocalServerState.IsCompatible() || isRunning || httpConnectionIntent;
-                connectionToggleButton.style.display = showSessionToggle ? DisplayStyle.Flex : DisplayStyle.None;
-            }
+            bool showSessionToggle = !showLocalServerControls || lastLocalServerState.IsCompatible() || isRunning || httpConnectionIntent;
+            connectionToggleButton.style.display = showSessionToggle ? DisplayStyle.Flex : DisplayStyle.None;
 
-            SetConnectionBlocker(null, null);
+            string sessionStatus;
+            bool canConnect = false;
+            string blocker = null;
+            VisualElement recoveryTarget = null;
             switchStdioBridgeButton?.SetEnabled(!connectionToggleInProgress);
             if (isRunning)
             {
+                sessionStatus = "Session active";
+                connectionStatusLabel.tooltip = string.Empty;
                 // Show instance name (project folder name) for better identification in multi-instance scenarios.
                 // Defensive: handle edge cases where path parsing might return null/empty.
                 string projectDir = System.IO.Path.GetDirectoryName(Application.dataPath);
@@ -537,6 +546,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
                 if (httpConnectionIntent)
                 {
+                    sessionStatus = "Reconnecting…";
                     connectionStatusLabel.text = "Reconnecting…";
                     connectionStatusLabel.tooltip = string.Empty;
                     statusIndicator.RemoveFromClassList("connected");
@@ -547,18 +557,20 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 }
                 else if (isStdioResuming || isHttpResuming)
                 {
+                    sessionStatus = "Resuming…";
                     connectionStatusLabel.text = isHttpResuming && !string.IsNullOrEmpty(resumeStatus) ? resumeStatus : "Resuming...";
                     // Keep the indicator in a neutral/transitional state
                     statusIndicator.RemoveFromClassList("connected");
                     statusIndicator.RemoveFromClassList("disconnected");
                     connectionToggleButton.text = isStdioResuming ? "Stop Reconnecting" : "Connect";
+                    connectionToggleButton.tooltip = isStdioResuming ? "Stop resuming this session." : "Connect this Editor to the server.";
                     connectionToggleButton.SetEnabled(!connectionToggleInProgress);
                 }
                 else
                 {
-                    connectionStatusLabel.text = resumeStatus.StartsWith("Resume failed", StringComparison.Ordinal)
-                        ? "Resume failed — reconnect"
-                        : "No Session";
+                    bool resumeFailed = resumeStatus.StartsWith("Resume failed", StringComparison.Ordinal);
+                    sessionStatus = resumeFailed ? "Resume failed" : "No Session";
+                    connectionStatusLabel.text = resumeFailed ? "Resume failed — reconnect" : sessionStatus;
                     statusIndicator.RemoveFromClassList("connected");
                     statusIndicator.AddToClassList("disconnected");
                     connectionToggleButton.text = stdioSelected ? "Start Session" : "Connect";
@@ -573,29 +585,26 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
                     bool blockedByRemoteUrlPolicy = httpRemoteSelected && !remoteUrlAllowed;
                     bool blockedByLocalUrlPolicy = httpLocalSelected && !localUrlAllowed;
-                    bool canStartSession = !httpRemoteNeedsKey && !blockedByRemoteUrlPolicy && !blockedByLocalUrlPolicy;
-                    connectionToggleButton.SetEnabled(canStartSession && !connectionToggleInProgress);
+                    canConnect = !httpRemoteNeedsKey && !blockedByRemoteUrlPolicy && !blockedByLocalUrlPolicy;
+                    connectionToggleButton.SetEnabled(canConnect && !connectionToggleInProgress);
 
-                    if (httpRemoteNeedsKey)
+                    // A blocked URL disables the credential field. Resolve that first.
+                    if (blockedByRemoteUrlPolicy || blockedByLocalUrlPolicy)
                     {
-                        connectionToggleButton.tooltip =
+                        blocker = blockedByRemoteUrlPolicy
+                            ? remoteUrlError ?? "HTTP Remote URL is blocked by current security settings."
+                            : localUrlError ?? "HTTP Local URL is blocked by current security settings.";
+                        recoveryTarget = httpUrlField;
+                    }
+                    else if (httpRemoteNeedsKey)
+                    {
+                        blocker =
                             keyReadFailed ? "API key storage unavailable. Check the secure store and reopen connection settings to retry."
                             : hasLegacyKey ? "The saved legacy API key has no approved server. Bind it to the displayed server, or enter a new key."
                             : "An API key is required for this HTTP Remote server. Enter a key in the connection settings.";
+                        recoveryTarget = keyReadFailed ? null : apiKeyField;
                     }
-                    else if (blockedByRemoteUrlPolicy)
-                    {
-                        connectionToggleButton.tooltip = remoteUrlError ?? "HTTP Remote URL is blocked by current security settings.";
-                    }
-                    else if (blockedByLocalUrlPolicy)
-                    {
-                        connectionToggleButton.tooltip = localUrlError ?? "HTTP Local URL is blocked by current security settings.";
-                    }
-                    else
-                    {
-                        connectionToggleButton.tooltip = string.Empty;
-                    }
-                    SetConnectionBlocker(connectionToggleButton.tooltip, httpRemoteNeedsKey ? apiKeyField : httpUrlField);
+                    connectionToggleButton.tooltip = blocker ?? string.Empty;
                 }
 
                 unityPortField.SetEnabled(!isStdioResuming);
@@ -607,9 +616,15 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 }
             }
 
-            // For stdio session toggling, make End Session visually "danger" (red).
-            // (HTTP Local uses the consolidated Start/Stop Server button instead.)
-            connectionToggleButton?.EnableInClassList("server-running", isRunning && stdioSelected);
+            SetConnectionBlocker(blocker, recoveryTarget);
+            connectionToggleButton.EnableInClassList("primary-button", showSessionToggle && canConnect && !connectionToggleInProgress);
+            connectionToggleButton.EnableInClassList("server-running", isRunning && stdioSelected);
+            if (SessionStatus != sessionStatus || SessionActive != isRunning)
+            {
+                SessionStatus = sessionStatus;
+                SessionActive = isRunning;
+                OnSessionStatusChanged?.Invoke(sessionStatus, isRunning);
+            }
         }
 
         public void UpdateHttpServerCommandDisplay()
@@ -672,7 +687,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 httpServerCommandField.tooltip = command;
                 if (httpServerCommandHint != null)
                 {
-                    httpServerCommandHint.text = "Run this command in your shell if you prefer to start the server manually.";
+                    httpServerCommandHint.text = "Run in a terminal, then connect this Editor.";
                 }
                 if (copyHttpServerCommandButton != null)
                 {
@@ -772,8 +787,11 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 startHttpServerButton.SetEnabled(!httpServerToggleInProgress && (otherLaunch.Ready || cancellable));
                 startHttpServerButton.EnableInClassList("server-running", otherLaunch.Ready);
                 startHttpServerButton.tooltip = otherLaunch.Endpoint;
-                if (localServerStatus != null)
-                    localServerStatus.text = "Managed launch: " + otherLaunch.Endpoint + ". Retire this launch before starting another.";
+                SetLocalServerSummary(
+                    "Other endpoint",
+                    "Managed launch: " + otherLaunch.Endpoint + ". Retire this launch before starting another.",
+                    warning: true
+                );
                 UpdateLaunchLogButton(GetCurrentLaunchLogPath(otherLaunch.Endpoint), false);
                 return;
             }
@@ -792,17 +810,22 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 startHttpServerButton.SetEnabled(cancellable && !httpServerToggleInProgress);
                 startHttpServerButton.EnableInClassList("server-running", false);
                 startHttpServerButton.tooltip = string.Empty;
-                if (localServerStatus != null)
-                {
-                    string message =
-                        pendingLaunch == PendingLaunchState.Cancelling ? "Cancellation requested. Waiting for launcher exit."
-                        : cancellable ? "Launcher is running. Waiting for the server to become ready."
-                        : "Waiting for the launch to finish. Check the launcher and its permissions if it stalls.";
-                    localServerStatus.text = string.IsNullOrEmpty(log) ? message : message + "\nLaunch log: " + log;
-                }
+                bool cancelling = pendingLaunch == PendingLaunchState.Cancelling;
+                string message =
+                    cancelling ? "Cancellation requested. Waiting for launcher exit."
+                    : cancellable ? "Launcher is running. Waiting for the server to become ready."
+                    : "Waiting for the launch to finish. Check the launcher and its permissions if it stalls.";
+                SetLocalServerSummary(cancelling ? "Cancelling…" : "Launching…", string.IsNullOrEmpty(log) ? message : message + "\nLaunch log: " + log);
                 return;
             }
             UpdateLaunchLogButton(failure.Reason == null ? null : GetCurrentLaunchLogPath(localUrl), !string.IsNullOrEmpty(failure.Log));
+            ShowLocalServerAvailability(canStartLocalServer, localUrlError, failure.Reason);
+        }
+
+        private void ShowLocalServerAvailability(bool canStartLocalServer, string localUrlError, string failureReason)
+        {
+            bool owned = lastLocalServerState == LocalHttpServerState.OwnedServer;
+            bool free = lastLocalServerState == LocalHttpServerState.Unavailable;
             startHttpServerButton.style.display = owned || free ? DisplayStyle.Flex : DisplayStyle.None;
             startHttpServerButton.text =
                 owned ? "Stop Server"
@@ -813,13 +836,32 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 !httpServerToggleInProgress && localProbeHasResult && (owned || (free && canStartLocalServer && otherLaunchProbe == null))
             );
             startHttpServerButton.tooltip = canStartLocalServer ? string.Empty : localUrlError;
+            if (owned)
+                SetLocalServerSummary("Running", ready: true);
+            else if (lastLocalServerState == LocalHttpServerState.ExternalServer)
+                SetLocalServerSummary("Running", "MCP server managed elsewhere.", ready: true);
+            else if (lastLocalServerState == LocalHttpServerState.PortOccupied)
+                SetLocalServerSummary("Unavailable", "Port in use. Choose another HTTP URL or stop the application using this port.", warning: true);
+            else if (!canStartLocalServer)
+                SetLocalServerSummary("URL blocked", warning: true);
+            else if (!localProbeHasResult || otherLaunchProbe != null)
+                SetLocalServerSummary("Checking…", failureReason);
+            else
+                SetLocalServerSummary(failureReason == null ? "Not running" : "Launch failed", failureReason, warning: failureReason != null, canStart: true);
+        }
+
+        private void SetLocalServerSummary(string state, string details = null, bool ready = false, bool warning = false, bool canStart = false)
+        {
+            startHttpServerButton.EnableInClassList("primary-button", canStart && startHttpServerButton.enabledSelf);
+            localServerIndicator?.EnableInClassList("connected", ready);
+            localServerIndicator?.EnableInClassList("warning", warning);
+            if (localServerState != null)
+                localServerState.text = state;
             if (localServerStatus != null)
-                localServerStatus.text = lastLocalServerState switch
-                {
-                    LocalHttpServerState.PortOccupied => "Port in use. Choose another HTTP URL or stop the application using this port.",
-                    LocalHttpServerState.ExternalServer => "MCP server managed elsewhere. Use the session controls to connect or disconnect.",
-                    _ => failure.Reason ?? string.Empty,
-                };
+            {
+                localServerStatus.text = details ?? string.Empty;
+                localServerStatus.EnableInClassList("hidden", string.IsNullOrEmpty(details));
+            }
         }
 
         private static (string Reason, string Log) GetLocalLaunchFailure(string url) =>
@@ -958,6 +1000,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             {
                 connectionFixButton.text = target == apiKeyField ? "Enter API key" : "Review URL";
                 connectionFixButton.EnableInClassList("hidden", blockedField == null);
+                connectionFixButton.EnableInClassList("primary-button", blockedField != null);
             }
         }
 
@@ -1766,8 +1809,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 switchStdioBridgeButton?.EnableInClassList("hidden", !switchToStdio);
                 transportMismatchText.text = switchToStdio
                     ? $"{clientName} requires the stdio bridge. Switching ends the current {serverTransportName} session."
-                    : $"⚠ {clientName} is configured for \"{clientTransportName}\" but server is set to \"{serverTransportName}\". "
-                        + "Click \"Configure\" in Client Configuration to update.";
+                    : $"{clientName} uses {clientTransportName}. This Editor uses {serverTransportName}. "
+                        + "Match the transport here or update the client under AI client setup.";
                 transportMismatchWarning.AddToClassList("visible");
             }
         }

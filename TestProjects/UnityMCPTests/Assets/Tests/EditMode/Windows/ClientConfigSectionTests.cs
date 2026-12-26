@@ -49,6 +49,23 @@ namespace MCPForUnityTests.Editor.Windows
 
         private sealed class FoldoutWindow : EditorWindow { }
 
+        [Test]
+        public void PendingClientCheckClearsPreviousRecoveryDetailsAndVersionWarning()
+        {
+            var client = new MemoryCodexClient(McpStatus.VersionMismatch);
+            client.Client.SetStatus(McpStatus.VersionMismatch, "Previous version warning");
+            var section = CreateSection(client);
+            string warning = null;
+            section.OnClientConfigMismatch += (name, message) => warning = message;
+            var apply = typeof(McpClientConfigSection).GetMethod("ApplyStatusToUi", BindingFlags.Instance | BindingFlags.NonPublic);
+            apply.Invoke(section, new object[] { client, false, null });
+            Assert.AreEqual("Previous version warning", warning);
+            apply.Invoke(section, new object[] { client, true, null });
+            Assert.IsNull(warning);
+            Assert.IsEmpty(Get<Label>(section, "clientStatusLabel").tooltip);
+            Assert.AreEqual("Checking...", Get<Label>(section, "clientStatusLabel").text);
+        }
+
         [UnityTest]
         public IEnumerator ConfigurationPreviewFitsShortContentAndScrollsLongContent()
         {
@@ -758,11 +775,13 @@ namespace MCPForUnityTests.Editor.Windows
                 Assert.AreEqual(2, service.StatusChecks, "Apply must refresh even within the status TTL.");
                 Assert.AreEqual("Configured", Get<Label>(section, "clientStatusLabel").text);
                 Assert.AreEqual("Unregister", Get<Button>(section, "configureButton").text);
+                Assert.IsTrue(Get<Button>(section, "configureButton").ClassListContains("server-running"));
                 Assert.IsTrue(Get<VisualElement>(section, "clientStatusIndicator").ClassListContains("configured"));
                 Invoke(section, "OnRestoreConfigurationClicked");
                 Assert.AreEqual(3, service.StatusChecks);
                 Assert.AreEqual("Not Configured", Get<Label>(section, "clientStatusLabel").text);
                 Assert.AreEqual("Configure", Get<Button>(section, "configureButton").text);
+                Assert.IsFalse(Get<Button>(section, "configureButton").ClassListContains("server-running"));
                 Assert.IsFalse(service.RequestedRewrite);
                 Assert.Zero(client.ConfigureCalls);
             }
