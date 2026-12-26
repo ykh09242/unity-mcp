@@ -455,7 +455,7 @@ def wrap_tool(
         return await admit(function, None, *args, **kwargs)
 
     async def admit(
-        callback: Callable[P, T],
+        callback: Callable,
         admission: asyncio.Timeout | None,
         /,
         *args: P.args,
