@@ -70,6 +70,16 @@ def _unsent(exc: BaseException) -> bool:
 def _detail(exc: BaseException) -> str:
     if isinstance(exc, KeyboardInterrupt):
         return "Interrupted"
+    if isinstance(exc, UnityCommandError):
+        if result_delivery_uncertain(exc.response.get("data")):
+            return "Suite request outcome unknown"
+        if _unsent(exc):
+            from models.connection_diagnosis import no_unity_instances_response
+
+            refusal = no_unity_instances_response()
+            if exc.response == refusal:
+                return refusal["error"]
+            return "Suite request not dispatched"
     if isinstance(exc, (SuiteTransportError, UnityCommandError, _UnconfirmedSuite)):
         return str(exc)
     if isinstance(exc, UnityConnectionError):
@@ -109,8 +119,13 @@ def wait_for_suite(
         if isinstance(exc, SuiteTransportError) and (exc.unsent or exc.answered):
             raise
         unanswered = _detail(exc)
-    except (ValueError, KeyboardInterrupt) as exc:
+    except KeyboardInterrupt:
+        client_error = "Interrupted"
+    except ValueError as exc:
         return {**unresolved, "client_error": _detail(exc)}
+    cleanup_deadline = monotonic() + cleanup_wait_seconds if client_error else None
+    if cleanup_deadline is not None:
+        deadline = cleanup_deadline
     if last is unresolved:
         click.echo(f"Suite start was not confirmed; observing suite {suite_id}.", err=True)
     while True:
@@ -129,8 +144,14 @@ def wait_for_suite(
                         + (f": {unanswered}" if unanswered else ""),
                     }
                 first_cancel = cancelling = True
-                remaining = cleanup_wait_seconds
-                deadline = monotonic() + remaining
+                if cleanup_deadline is None:
+                    remaining = cleanup_wait_seconds
+                    deadline = monotonic() + remaining
+                else:
+                    deadline = cleanup_deadline
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        continue
                 unanswered = None
             else:
                 message = (
@@ -191,6 +212,10 @@ def wait_for_suite(
                     "client_error": f"{client_error}; finalization receipt unavailable: {detail}",
                 }
             if last is unresolved:
+                if isinstance(exc, KeyboardInterrupt) and cleanup_deadline is None:
+                    client_error = detail
+                    cleanup_deadline = deadline = monotonic() + cleanup_wait_seconds
+                    continue
                 return {**unresolved, "client_error": f"Suite identity unconfirmed: {detail}"}
             client_error = client_error or detail
             deadline = monotonic()

@@ -353,12 +353,24 @@ def test_suite_recovery_requires_entire_request(wire, tmp_path, status, field, b
     assert int(ElementTree.parse(tmp_path / "junit.xml").getroot().attrib["errors"]) > 0
 
 
-@pytest.mark.parametrize("phase", ["start", "cancel", "resend"])
-def test_suite_reports_do_not_retain_transport_body(wire, tmp_path, suite_clock, phase):
+@pytest.mark.parametrize("phase", ["start", "cancel", "resend", "final"])
+@pytest.mark.parametrize("transport", ["http", "command"])
+def test_suite_reports_do_not_retain_transport_body(wire, tmp_path, suite_clock, phase, transport):
     calls, replies = wire
     bad = (502, {"error": "MOCK_MARKER"})
+    if transport == "command":
+        bad = command_outcome_unknown("manage_play_scenario", "MOCK_MARKER", cause="disconnected")
     if phase == "start":
         replies.extend([bad] * 4)
+    elif phase == "final":
+        replies.extend(
+            [
+                receipt("running", timeout_seconds=2),
+                KeyboardInterrupt(),
+                receipt("running", timeout_seconds=2),
+                bad,
+            ]
+        )
     else:
         replies.extend([receipt("running", timeout_seconds=2), KeyboardInterrupt()])
         if phase == "resend":
@@ -366,12 +378,41 @@ def test_suite_reports_do_not_retain_transport_body(wire, tmp_path, suite_clock,
         replies.extend([bad, receipt("cancelled", timeout_seconds=2)])
     result = timed_suite_run(tmp_path)
     assert result.exit_code == 1, result.output
-    assert actions(calls).count("suite_cancel") == {"start": 0, "cancel": 1, "resend": 2}[phase]
-    assert "502" in saved(tmp_path)["client_error"]
+    assert (
+        actions(calls).count("suite_cancel")
+        == {"start": 0, "cancel": 1, "resend": 2, "final": 1}[phase]
+    )
+    assert ("502" if transport == "http" else "outcome unknown") in saved(tmp_path)["client_error"]
     assert saved(tmp_path)["suite_id"] == SUITE_ID
     assert "MOCK_MARKER" not in result.output
     for name in ("suite.json", "junit.xml"):
         assert b"MOCK_MARKER" not in (tmp_path / name).read_bytes()
+
+
+@pytest.mark.parametrize("lost_start", [False, True])
+@pytest.mark.parametrize("follow_up", ["matches", "mismatch", "interrupt"])
+def test_first_interrupt_without_receipt_checks_identity_within_cleanup(
+    wire, tmp_path, suite_clock, lost_start, follow_up
+):
+    calls, replies = wire
+    if lost_start:
+        replies.append(httpx.ReadError("gap"))
+    replies.append(KeyboardInterrupt())
+    if follow_up == "matches":
+        replies.extend(
+            [receipt("running", timeout_seconds=2), receipt("cancelled", timeout_seconds=2)]
+        )
+    elif follow_up == "mismatch":
+        replies.append(receipt("running", timeout_seconds=1))
+    else:
+        replies.append(KeyboardInterrupt())
+    result = timed_suite_run(tmp_path)
+    assert result.exit_code == 1
+    expected = ["suite_run"] + ["suite_status"] * (1 + int(lost_start))
+    if follow_up == "matches":
+        expected.append("suite_cancel")
+    assert actions(calls) == expected
+    assert saved(tmp_path)["status"] == ("cancelled" if follow_up == "matches" else "unknown")
 
 
 def test_suite_run_cancels_once_at_its_deadline_when_no_read_was_answered(
