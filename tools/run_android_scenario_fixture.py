@@ -17,6 +17,7 @@ _RESULT = re.compile(r"I/Unity[ \t]*\([ \t]*(\d+)\): MCP_ANDROID_FIXTURE_RESULT 
 _APP = r"[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+"
 _HEX = r"[0-9a-f]"
 _SCHEMA = 1
+_ADB_READ_TIMEOUT = 20
 
 
 class PilotError(RuntimeError):
@@ -147,7 +148,7 @@ class Adb:
     executable: str
     target: AdbTarget
 
-    def call(self, *arguments: str, timeout: int = 20) -> str:
+    def call(self, *arguments: str, timeout: float = _ADB_READ_TIMEOUT) -> str:
         return adb_output(self.executable, ("-t", self.target.transport_id, *arguments), timeout)
 
     def property(self, key: str) -> str:
@@ -156,9 +157,9 @@ class Adb:
             raise PilotError(f"Device returned an invalid identity property: {key}")
         return value
 
-    def current_pid(self, app_id: str) -> str:
+    def current_pid(self, app_id: str, *, timeout: float = _ADB_READ_TIMEOUT) -> str:
         try:
-            return self.call("shell", "pidof", app_id).strip()
+            return self.call("shell", "pidof", app_id, timeout=timeout).strip()
         except subprocess.CalledProcessError as exc:
             if exc.returncode != 1 or exc.stderr:
                 raise
@@ -173,7 +174,9 @@ class Adb:
             raise PilotError("Installed APK does not match the verified build")
 
 
-def adb_output(executable: str, arguments: tuple[str, ...], timeout: int = 20) -> str:
+def adb_output(
+    executable: str, arguments: tuple[str, ...], timeout: float = _ADB_READ_TIMEOUT
+) -> str:
     return subprocess.run(
         [executable, *arguments],
         capture_output=True,
@@ -206,48 +209,64 @@ def observe(adb: Adb, build: FixtureBuild, launch_id: str, timeout: int) -> Laun
         re.escape(build.app_id) + r"/[.a-zA-Z0-9_]+", component[0]
     ):
         raise PilotError("Selected package has no verified launcher activity")
-    launched = adb.call(
-        "shell",
-        "am",
-        "start",
-        "-S",
-        "-W",
-        "-n",
-        component[0],
-        "--es",
-        "mcp_fixture_launch_id",
-        launch_id,
-    )
+    deadline = time.monotonic() + timeout
+    try:
+        launched = adb.call(
+            "shell",
+            "am",
+            "start",
+            "-S",
+            "-W",
+            "-n",
+            component[0],
+            "--es",
+            "mcp_fixture_launch_id",
+            launch_id,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise PilotError("ADB launch receipt timed out; the launch outcome is unknown") from error
     if not re.search(r"^Status:\s+ok\s*$", launched, flags=re.MULTILINE):
         raise PilotError("ADB could not confirm the app launch")
-    deadline = time.monotonic() + timeout
+
+    def read_timeout() -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise PilotError("No current-launch result was observed before the deadline")
+        return min(_ADB_READ_TIMEOUT, remaining)
+
     observed_pid = ""
-    while time.monotonic() < deadline:
-        pid = adb.current_pid(build.app_id)
-        if observed_pid and observed_pid != pid:
-            raise PilotError("The launched app process ended or restarted without settling")
-        if pid:
-            if not re.fullmatch(r"[1-9][0-9]*", pid):
-                raise PilotError("The selected app does not have one unambiguous process")
-            observed_pid = pid
-            log = adb.call(
-                "logcat",
-                "-d",
-                "-t",
-                "2000",
-                "-b",
-                "main",
-                "-v",
-                "brief",
-                "--pid",
-                pid,
-                "Unity:I",
-                "*:S",
-            )
-            if (result := read_fresh_result(log, build, launch_id, pid)) is not None:
-                return LaunchObservation(component[0], launched, pid, result)
-        time.sleep(0.5)
-    raise PilotError("No current-launch result was observed before the deadline")
+    try:
+        while True:
+            pid = adb.current_pid(build.app_id, timeout=read_timeout())
+            if observed_pid and observed_pid != pid:
+                raise PilotError("The launched app process ended or restarted without settling")
+            if pid:
+                if not re.fullmatch(r"[1-9][0-9]*", pid):
+                    raise PilotError("The selected app does not have one unambiguous process")
+                observed_pid = pid
+                log = adb.call(
+                    "logcat",
+                    "-d",
+                    "-t",
+                    "2000",
+                    "-b",
+                    "main",
+                    "-v",
+                    "brief",
+                    "--pid",
+                    pid,
+                    "Unity:I",
+                    "*:S",
+                    timeout=read_timeout(),
+                )
+                if (result := read_fresh_result(log, build, launch_id, pid)) is not None:
+                    read_timeout()
+                    return LaunchObservation(component[0], launched, pid, result)
+            time.sleep(min(0.5, read_timeout()))
+    except subprocess.TimeoutExpired:
+        read_timeout()  # Distinguish the observation deadline from a shorter ADB probe timeout.
+        raise
 
 
 def main() -> int:
@@ -260,7 +279,9 @@ def main() -> int:
     parser.add_argument(
         "--install", action="store_true", help="Install/update the fixture APK on this device"
     )
-    parser.add_argument("--timeout", type=int, default=45)
+    parser.add_argument(
+        "--timeout", type=int, default=45, help="Total seconds for launch and runtime observation"
+    )
     parser.add_argument("--output", type=Path, required=True)
     options = parser.parse_args()
     if not 1 <= options.timeout <= 180:

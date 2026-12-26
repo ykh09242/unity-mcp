@@ -4,16 +4,20 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 from pathlib import Path
+import subprocess
 import sys
+from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from run_android_scenario_fixture import (  # noqa: E402
+    Adb,
     AdbTarget,
     FixtureBuild,
     PilotError,
+    observe,
     read_fresh_result,
     select_device,
 )
@@ -44,6 +48,82 @@ def record(launch: str, *, build: FixtureBuild = BUILD, pid: str = PID, ready: b
         "ready": ready,
     }
     return f"I/Unity   ({pid:>5}): MCP_ANDROID_FIXTURE_RESULT {json.dumps(data)}"
+
+
+@pytest.fixture
+def timed_adb(monkeypatch):
+    clock = SimpleNamespace(now=0.0)
+    calls = []
+    steps = [
+        ("resolve-activity", 0.0, BUILD.app_id + "/.Main"),
+        ("start", 21.0, "Status: ok\n"),
+        ("pidof", 1.0, PID),
+        ("logcat", 1.0, record(LAUNCH)),
+    ]
+
+    def run(command, *, timeout, **kwargs):
+        name, elapsed, stdout = steps[len(calls)]
+        assert name in command
+        calls.append((name, timeout))
+        if elapsed > timeout:
+            clock.now += timeout
+            raise subprocess.TimeoutExpired(command, timeout)
+        clock.now += elapsed
+        return subprocess.CompletedProcess(command, 0, stdout)
+
+    def sleep(seconds):
+        clock.now += seconds
+
+    monkeypatch.setattr(
+        "run_android_scenario_fixture.time",
+        SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep),
+    )
+    monkeypatch.setattr("run_android_scenario_fixture.subprocess.run", run)
+    return Adb("adb", AdbTarget("B1", "9")), calls, steps, clock
+
+
+@pytest.mark.parametrize(("budget", "pid_timeout", "log_timeout"), ((25, 4, 3), (90, 20, 20)))
+def test_slow_launch_can_use_observation_budget_and_returns_on_fresh_result(
+    timed_adb, budget, pid_timeout, log_timeout
+):
+    adb, calls, _, clock = timed_adb
+    observation = observe(adb, BUILD, LAUNCH, budget)
+    assert observation.pid == PID and observation.observation.ready
+    assert calls == [
+        ("resolve-activity", 20),
+        ("start", budget),
+        ("pidof", pid_timeout),
+        ("logcat", log_timeout),
+    ]
+    assert clock.now == 23
+
+
+def test_expired_start_preserves_uncertain_launch_without_replay(timed_adb):
+    adb, calls, _, clock = timed_adb
+    with pytest.raises(PilotError, match="launch outcome is unknown"):
+        observe(adb, BUILD, LAUNCH, 5)
+    assert calls == [("resolve-activity", 20), ("start", 5)]
+    assert clock.now == 5
+
+
+def test_logcat_cannot_spend_a_fresh_timeout_after_pid_observation(timed_adb):
+    adb, calls, steps, clock = timed_adb
+    steps[1] = "start", 2.0, "Status: ok\n"
+    steps[3] = "logcat", 3.0, record(LAUNCH)
+    with pytest.raises(PilotError, match="before the deadline"):
+        observe(adb, BUILD, LAUNCH, 5)
+    assert calls == [("resolve-activity", 20), ("start", 5), ("pidof", 3), ("logcat", 2)]
+    assert clock.now == 5
+
+
+def test_stale_log_sleeps_at_most_the_remaining_budget(timed_adb):
+    adb, calls, steps, clock = timed_adb
+    steps[1] = "start", 2.75, "Status: ok\n"
+    steps[3] = "logcat", 1.0, record("d" * 32)
+    with pytest.raises(PilotError, match="before the deadline"):
+        observe(adb, BUILD, LAUNCH, 5)
+    assert calls == [("resolve-activity", 20), ("start", 5), ("pidof", 2.25), ("logcat", 1.25)]
+    assert clock.now == 5
 
 
 def test_result_matches_process_and_launch_among_stale_records():
