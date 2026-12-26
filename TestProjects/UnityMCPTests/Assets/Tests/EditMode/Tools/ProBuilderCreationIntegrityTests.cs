@@ -63,6 +63,7 @@ namespace MCPForUnityTests.Editor.Tools
             Set("_typesResolved", true);
             Set("_proBuilderAvailable", true);
             Set("_proBuilderMeshType", realMeshType);
+            Set("_faceType", PackageType("UnityEngine.ProBuilder.Face"));
             Set("_shapeGeneratorType", PackageType("UnityEngine.ProBuilder.ShapeGenerator"));
             Set("_shapeTypeEnum", PackageType("UnityEngine.ProBuilder.ShapeType"));
             Set("_pivotLocationType", PackageType("UnityEngine.ProBuilder.PivotLocation"));
@@ -134,6 +135,25 @@ namespace MCPForUnityTests.Editor.Tools
             StringAssert.Contains(key, rejected.ToString());
             Assert.AreEqual(before, EditorJsonUtility.ToJson(mesh));
             Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(mesh));
+        }
+
+        [Test]
+        public void ValidFaceColorUpdatesSelectedFace()
+        {
+            var go = ResultObject(Send("create_shape", new JObject { ["shapeType"] = "Cube", ["name"] = UniqueName() }));
+            var result = Send(
+                "set_face_color",
+                new JObject
+                {
+                    ["faceIndices"] = new JArray(0),
+                    ["color"] = new JArray(1, 0, 0, 1),
+                    ["skipMaterialSwap"] = true,
+                },
+                go
+            );
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            Assert.AreEqual(1, result["data"].Value<int>("facesModified"));
+            CollectionAssert.Contains(go.GetComponent<MeshFilter>().sharedMesh.colors, Color.red);
         }
 
         [Test]
