@@ -196,6 +196,7 @@ def test_pinned_client_and_launch_examples_match_package_source() -> None:
         assert connection["url"] == "http://localhost:8080/mcp"
         assert set(connection["headers"]) == {"X-Unity-MCP-Token"}
     launch = blocks[2]["mcpServers"]["unityMCP"]
+    assert launch["command"] == "uvx"
     assert launch["args"] == [
         "--python",
         ">=3.11",

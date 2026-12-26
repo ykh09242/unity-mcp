@@ -25,15 +25,19 @@ BATCH_TOOL = SERVER_SRC / "services/tools/batch_execute.py"
 TEXTURE_TOOL = SERVER_SRC / "services/tools/manage_texture.py"
 TEXTURE_CLI = SERVER_SRC / "cli/commands/texture.py"
 PAGES_WORKFLOW = "docs-deploy.yml"
+ONBOARDING_WORKFLOW = "onboarding-contracts.yml"
 PAGES_LAUNCH_GUIDES = (
     "website/docs/getting-started/clients.md",
     "website/docs/guides/cli.md",
 )
+INSTALL_GUIDE = "website/docs/getting-started/install.md"
 PAGES_CONTRACTS = (
     "tools/tests/test_fork_documentation.py::test_pinned_client_and_launch_examples_match_package_source",
+    "tools/tests/test_fork_documentation.py::test_upm_install_examples_select_the_fork_subdirectory_and_release",
     "tools/tests/test_cli_reference.py::test_cli_guide_matches_the_timeout_option_default",
     "tools/tests/test_setup_labels.py::test_current_setup_guides_use_editor_labels",
 )
+PAGES_EVENTS = [("push", "beta"), ("pull_request", "main"), ("pull_request", "beta")]
 
 
 def test_pages_publication_requires_authored_contracts_from_its_checkout():
@@ -62,16 +66,23 @@ def test_pages_publication_requires_authored_contracts_from_its_checkout():
     assert len(checkouts) == 1
     assert "ref" not in steps[checkouts[0]].get("with", {})
     assert checkouts[0] < gate_index
-    for name in ("Build", "Upload Pages artifact"):
-        assert gate_index < next(i for i, step in enumerate(steps) if step["name"] == name)
+    build_index = next(i for i, step in enumerate(steps) if step["name"] == "Build")
+    upload_index = next(
+        i for i, step in enumerate(steps) if step["name"] == "Upload Pages artifact"
+    )
+    assert gate_index < build_index < upload_index
+    assert "if" not in steps[build_index]
+    assert not steps[build_index].get("continue-on-error")
+    assert steps[upload_index]["if"] == deploy["if"]
+    assert not re.search(r"\b(?:always|failure|cancelled)\s*\(", deploy["if"])
 
 
-@pytest.mark.parametrize(
-    ("event", "branch"), [("push", "beta"), ("pull_request", "main"), ("pull_request", "beta")]
-)
+@pytest.mark.parametrize(("event", "branch"), PAGES_EVENTS)
 def test_pages_authored_contract_inputs_select_current_checkout_validation(event, branch):
     inputs = (
         *PAGES_LAUNCH_GUIDES,
+        INSTALL_GUIDE,
+        "website/current-stable-release.json",
         "MCPForUnity/package.json",
         "Server/pyproject.toml",
         "Server/uv.lock",
@@ -91,26 +102,52 @@ def test_pages_authored_contract_inputs_select_current_checkout_validation(event
         assert not selected(PAGES_WORKFLOW, event, branch, path, "synchronize"), path
 
 
-@pytest.mark.parametrize("relative", PAGES_LAUNCH_GUIDES)
-def test_pages_launch_pin_contract_rejects_a_stale_archive_in_either_guide(monkeypatch, relative):
-    target = ROOT / relative
-    check = onboarding.test_pinned_client_and_launch_examples_match_package_source
+@pytest.mark.parametrize("workflow", [PAGES_WORKFLOW, ONBOARDING_WORKFLOW])
+@pytest.mark.parametrize(
+    ("relative", "fault", "reader"),
+    [
+        (PAGES_LAUNCH_GUIDES[0], "archive", PAGES_CONTRACTS[0]),
+        (PAGES_LAUNCH_GUIDES[1], "archive", PAGES_CONTRACTS[0]),
+        (PAGES_LAUNCH_GUIDES[0], "executable", PAGES_CONTRACTS[0]),
+        (INSTALL_GUIDE, "subdirectory", PAGES_CONTRACTS[1]),
+    ],
+)
+def test_either_docs_workflow_rejects_a_single_authored_launch_fault(
+    monkeypatch, workflow, relative, fault, reader
+):
+    for event, branch in PAGES_EVENTS:
+        assert selected(workflow, event, branch, relative, "synchronize"), relative
+    config = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))
+    job = config["jobs"]["build" if workflow == PAGES_WORKFLOW else "contracts"]
+    selector = reader if workflow == PAGES_WORKFLOW else reader.partition("::")[0]
+    matching_steps = [step for step in job["steps"] if selector in shlex.split(step.get("run", ""))]
+    assert len(matching_steps) == 1, (workflow, selector)
+    (step,) = matching_steps
+    assert "if" not in step and not step.get("continue-on-error")
+    check = getattr(onboarding, reader.partition("::")[2])
     check()
+
     original = onboarding._read
-    pins = json.loads(original(ROOT / "MCPForUnity/package.json"))
-    active_sha = re.search(r"/archive/([0-9a-f]{40})\.zip", pins["mcpServerSource"])[1]
-    retired_sha = "cd17354e7baf138c0a20532c5e1c05cbee872762"
-    assert active_sha != retired_sha
+    target = ROOT / relative
+    if fault == "archive":
+        source = json.loads(original(ROOT / "MCPForUnity/package.json"))["mcpServerSource"]
+        before = re.search(r"/archive/([0-9a-f]{40})\.zip", source)[1]
+        after = "cd17354e7baf138c0a20532c5e1c05cbee872762"
+        message = after
+    elif fault == "executable":
+        before, after = '"command": "uvx"', '"command": "uv"'
+        message = "uvx"
+    else:
+        before, after = "path=/MCPForUnity", "path=/MCPForUnyti"
+        message = "install.md"
+    assert before != after and before in original(target)
 
     def read(path):
         content = original(path)
-        if path == target:
-            assert active_sha in content
-            return content.replace(active_sha, retired_sha, 1)
-        return content
+        return content.replace(before, after, 1) if path == target else content
 
     monkeypatch.setattr(onboarding, "_read", read)
-    with pytest.raises(AssertionError, match=retired_sha):
+    with pytest.raises(AssertionError, match=message):
         check()
 
 
