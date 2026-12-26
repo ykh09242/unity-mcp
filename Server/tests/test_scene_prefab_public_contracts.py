@@ -329,9 +329,11 @@ prefab_cases = [
       'createChild': [{'name': 'New', 'position': [0, 0, 0], 'set_active': False},
                       {'name': 'Other', 'rotation': None}]}),
     ({'action': 'modify_contents', 'prefab_path': 'Assets/Fixture.prefab', 'delete_child': '',
-      'create_child': {'name': 'New', 'scale': {'x': 0, 'y': 0, 'z': 0}}},
+      'create_child': {'name': 'New', 'scale': {'x': 0, 'y': 0, 'z': 0},
+                       'components_to_add': [{'type_name': 'Light', 'properties': {'intensity': 2}}]}},
      {'action': 'modify_contents', 'prefabPath': 'Assets/Fixture.prefab', 'deleteChild': '',
-      'createChild': {'name': 'New', 'scale': [0, 0, 0]}}),
+      'createChild': {'name': 'New', 'scale': [0, 0, 0],
+                      'components_to_add': [{'typeName': 'Light', 'properties': {'intensity': 2}}]}}),
 ]
 for action in ('open_prefab_stage', 'get_info', 'get_hierarchy'):
     expected = {'action': action, 'prefabPath': 'Assets/Fixture.prefab'}
@@ -412,6 +414,14 @@ async def main():
                 ('manage_prefabs', {'action': 'create_from_gameobject', 'prefab_path': 'Assets/Fixture.prefab'}),
                 ('manage_prefabs', {'action': 'get_info', 'prefab_path': ' '}),
                 ('manage_prefabs', {'action': 'modify_contents', 'prefab_path': 'Assets/Fixture.prefab',
+                                    'create_child': {'name': 'New', 'components_to_ad': ['Light']}}),
+                ('prefab_contents', {'action': 'modify_contents', 'prefab_path': 'Assets/Fixture.prefab',
+                                     'create_child': [{'name': 'New'}, {'name': 'Second', 'componentsToAdd': [
+                                         {'type_name': 'Light', 'typeName': 'Rigidbody'}]}]}),
+                ('manage_prefabs', {'action': 'modify_contents', 'prefab_path': 'Assets/Fixture.prefab',
+                                    'create_child': {'name': 'New', 'components_to_add': [
+                                        {'typeName': 'Light', 'intensity': 2}]}}),
+                ('manage_prefabs', {'action': 'modify_contents', 'prefab_path': 'Assets/Fixture.prefab',
                                     'position': '[1,2]'}),
                 ('manage_prefabs', {'action': 'modify_contents', 'prefab_path': 'Assets/Fixture.prefab',
                                     'create_child': {'name': 'New', 'position': 'bad'}}),
@@ -425,6 +435,8 @@ async def main():
                 ('manage_scene', {'action': 'validate', 'auto_repair': True, 'scene_path': 'Assets/B.unity', 'scenePath': 'Assets/A.unity'}),
                 ('manage_scene', {'action': 'validate', 'auto_repair': True, 'name': 'B', 'sceneName': 'A'}),
                 ('manage_prefabs', {'action': 'bad'}),
+                ('prefab_contents', {'action': 'modify_contents', 'prefab_path': 'Assets/Fixture.prefab',
+                                     'components_to_add': [{'typeName': 'Light'}]}),
                 ('manage_prefabs', {'action': 'create_from_gameobject', 'target': {'id': 321},
                                     'prefab_path': 'Assets/Fixture.prefab'}),
             ):

@@ -5,12 +5,14 @@ Each adapter therefore names the key and the names it forwards, and sends nothin
 """
 
 import importlib
+from pathlib import Path
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from services.batch_member_checks import prepare_raw_command
+from services.batch_member_checks import PREFAB_CHILD_KEYS, prepare_raw_command
 
 
 @pytest.fixture
@@ -167,6 +169,112 @@ def texture(monkeypatch):
     monkeypatch.setattr(module, "send_with_unity_instance", send)
     monkeypatch.setattr(module, "preflight", AsyncMock(return_value=None))
     return module, captured
+
+
+BAD_ADDITIONS = [
+    {"typeName": "Rigidbody", "type_name": "BoxCollider"},
+    {"type_name": "BoxCollider", "typeName": "Rigidbody"},
+    {"type_name": "Light", "typeName": ""},
+    {"typeName": "Light", "type_name": None},
+    {"type_name": " "},
+    {"typeName": "Light", "mass": 1},
+    {"typeName": "Light", "properties": []},
+    "  ",
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", BAD_ADDITIONS)
+async def test_malformed_addition_refused_before_any_member_or_preflight(batch, gameobject, entry):
+    module, captured = gameobject
+    additions = ["SphereCollider", entry]
+    for action, target in (("create", {"name": "Probe"}), ("modify", {"target": "Probe"})):
+        result = await module.manage_gameobject(
+            SimpleNamespace(), action=action, components_to_add=additions, **target
+        )
+        assert result["success"] is False and not captured
+    module.preflight.assert_not_awaited()
+    runner, context, sends = batch
+    for name, params in (
+        ("gameobject_create", {"name": "Probe", "components_to_add": additions}),
+        ("gameobject_edit", {"action": "modify", "target": 5, "componentsToAdd": additions}),
+        ("manage_gameobject", {"action": "create", "name": "P", "componentsToAdd": additions}),
+        ("manage_prefabs", {"action": "modify_contents", "componentsToAdd": additions}),
+        (
+            "prefab_contents",
+            {
+                "action": "modify_contents",
+                "create_child": [
+                    {"name": "First"},
+                    {"name": "Second", "components_to_add": additions},
+                ],
+            },
+        ),
+    ):
+        commands = [{"tool": "read_console"}, {"tool": name, "params": params}]
+        with pytest.raises(ValueError, match="components_to_add"):
+            prepare_raw_command(name, params)
+        for envelope in ("batch_execute", "batch_validate", "batch_apply_preview"):
+            with pytest.raises(ValueError, match="components_to_add"):
+                prepare_raw_command(envelope, {"commands": commands})
+        with pytest.raises(ValueError, match="index 1.*components_to_add"):
+            await runner.batch_execute(context, commands)
+        assert sends == []
+
+
+@pytest.mark.asyncio
+async def test_prefab_child_unknown_field_recognized_on_every_route(batch):
+    runner, context, sends = batch
+    child = {"name": "Second", "components_to_ad": ["Light"]}
+    params = {"action": "modify_contents", "createChild": [{"name": "First"}, child]}
+    member = {"tool": "prefab_contents", "params": params}
+    commands = [{"tool": "read_console", "params": {}}, member]
+    with pytest.raises(ValueError, match="components_to_ad'.*'components_to_add'"):
+        await runner.batch_execute(context, commands)
+    with pytest.raises(ValueError, match="components_to_ad'.*'components_to_add'"):
+        prepare_raw_command("manage_prefabs", params)
+    assert not sends
+    child["components_to_add"] = child.pop("components_to_ad")
+    await runner.batch_execute(context, commands)
+    assert sends[-1][1]["commands"] == commands
+
+
+def test_component_descriptor_and_prefab_child_readers_match_admission():
+    tools = Path(__file__).resolve().parents[2] / "MCPForUnity" / "Editor" / "Tools"
+    prefab = (tools / "Prefabs" / "ManagePrefabs.cs").read_text(encoding="utf-8")
+    fields = prefab.split("string[] ChildFields =", 1)[1].split("};", 1)[0]
+    assert set(re.findall(r'"(\w+)"', fields)) == set(PREFAB_CHILD_KEYS)
+    assert set(re.findall(r'childParams\["(\w+)"\]', prefab)) == set(PREFAB_CHILD_KEYS)
+    # A new direct type-name reader could silently bypass alias admission.
+    readers = {
+        path.name
+        for area in ("GameObjects", "Prefabs")
+        for path in (tools / area).rglob("*.cs")
+        if re.search(
+            r'(?:\[|Value<string>\()"type(?:Name|_name)"', path.read_text(encoding="utf-8")
+        )
+    }
+    assert readers == {"ManageGameObjectCommon.cs"}
+
+
+@pytest.mark.asyncio
+async def test_equal_aliases_normalize_only_entry_keys_and_preserve_preview_inputs(
+    batch, gameobject
+):
+    module, captured = gameobject
+    props = {"type_name": "a", "typeName": "b", "mass": 5}
+    entry = {"typeName": "Rigidbody", "type_name": "Rigidbody", "properties": props}
+    await module.manage_gameobject(
+        SimpleNamespace(), action="create", name="Probe", components_to_add=[entry]
+    )
+    assert captured["params"]["componentsToAdd"] == [{"typeName": "Rigidbody", "properties": props}]
+    runner, context, sends = batch
+    params = {"action": "modify", "target": 5, "components_to_add": [entry]}
+    commands = [{"tool": "gameobject_edit", "params": params}]
+    await runner.batch_execute(context, commands)
+    assert sends[-1][1]["commands"] == commands
+    assert prepare_raw_command("batch_validate", {"commands": commands})["commands"] == commands
+    assert entry["type_name"] == "Rigidbody"
 
 
 @pytest.mark.asyncio

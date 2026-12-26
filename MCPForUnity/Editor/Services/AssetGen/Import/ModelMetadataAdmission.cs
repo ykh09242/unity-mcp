@@ -12,6 +12,23 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
     {
         internal static Action InspectionForTests = null;
 
+        private static T ImageInteger<T>(JToken item, string field, T missing)
+        {
+            if (item is not JObject obj)
+                throw new InvalidDataException($"Expected an object containing '{field}'.");
+            if (!obj.TryGetValue(field, out JToken value))
+                return missing;
+            try
+            {
+                // Keep the importer's existing numeric forms (including 0.0 for index zero).
+                return value.Value<T>();
+            }
+            catch (Exception error) when (error is OverflowException or InvalidCastException or FormatException)
+            {
+                throw new InvalidDataException($"Model image '{value.Path}' is not a representable integer.", error);
+            }
+        }
+
         internal static void File(
             string path,
             ImageAdmission images = null,
@@ -154,16 +171,16 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                     }
                     continue;
                 }
-                int index = image["bufferView"]?.Value<int>() ?? -1;
+                int index = ImageInteger(image, "bufferView", -1);
                 if (!(document["bufferViews"] is JArray views) || index < 0 || index >= views.Count)
                     throw new InvalidDataException("Model image has an invalid bufferView.");
                 JToken view = views[index];
-                int bufferIndex = view["buffer"]?.Value<int>() ?? -1;
+                int bufferIndex = ImageInteger(view, "buffer", -1);
                 if (!(document["buffers"] is JArray buffers) || bufferIndex < 0 || bufferIndex >= buffers.Count)
                     throw new InvalidDataException("Model image has an invalid buffer index.");
-                long start = view["byteOffset"]?.Value<long>() ?? 0,
-                    bytesInView = view["byteLength"]?.Value<long>() ?? 0;
-                long declaredBuffer = buffers[bufferIndex]["byteLength"]?.Value<long>() ?? 0;
+                long start = ImageInteger(view, "byteOffset", 0L),
+                    bytesInView = ImageInteger(view, "byteLength", 0L);
+                long declaredBuffer = ImageInteger(buffers[bufferIndex], "byteLength", 0L);
                 if (start < 0 || bytesInView <= 0 || start > declaredBuffer || bytesInView > declaredBuffer - start)
                     throw new InvalidDataException("Embedded image buffer range is invalid.");
                 string bufferUri = buffers[bufferIndex]["uri"]?.Value<string>();

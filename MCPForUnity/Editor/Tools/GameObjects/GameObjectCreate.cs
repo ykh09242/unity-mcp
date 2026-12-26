@@ -26,6 +26,14 @@ namespace MCPForUnity.Editor.Tools.GameObjects
 
         internal static object Handle(JObject @params)
         {
+            try
+            {
+                ManageGameObjectCommon.ValidateComponentAdditions(@params);
+            }
+            catch (ArgumentException error)
+            {
+                return new ErrorResponse(error.Message);
+            }
             GameObject createdObject = null;
             string createdTag = null;
             object result = null;
@@ -338,31 +346,12 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             {
                 foreach (var compToken in componentsToAddArray)
                 {
-                    string typeName = null;
-                    JObject properties = null;
-
-                    if (compToken.Type == JTokenType.String)
+                    var (typeName, properties) = ManageGameObjectCommon.ReadComponentAddition(compToken);
+                    var addResult = GameObjectComponentHelpers.AddComponentInternal(newGo, typeName, properties, observations);
+                    if (addResult != null)
                     {
-                        typeName = compToken.ToString();
-                    }
-                    else if (compToken is JObject compObj)
-                    {
-                        typeName = compObj["typeName"]?.ToString();
-                        properties = compObj["properties"] as JObject;
-                    }
-
-                    if (!string.IsNullOrEmpty(typeName))
-                    {
-                        var addResult = GameObjectComponentHelpers.AddComponentInternal(newGo, typeName, properties, observations);
-                        if (addResult != null)
-                        {
-                            UnityEngine.Object.DestroyImmediate(newGo);
-                            return addResult;
-                        }
-                    }
-                    else
-                    {
-                        McpLog.Warn($"[ManageGameObject] Invalid component format in componentsToAdd: {compToken}");
+                        UnityEngine.Object.DestroyImmediate(newGo);
+                        return addResult;
                     }
                 }
             }

@@ -443,6 +443,43 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase("{components_to_ad:['Light']}", "components_to_ad")]
+        [TestCase("{components_to_add:[{typeName:'Rigidbody',mass:3}]}", "mass")]
+        [TestCase("{componentsToAdd:[{type_name:'Light',typeName:'Rigidbody'}]}", "type_name")]
+        public void InvalidSecondChildPreservesPrefabBeforeValidAliasReload(string invalidChild, string key)
+        {
+            string path = PathFor("ChildAliases");
+            Assert.IsNotNull(PrefabUtility.SaveAsPrefabAsset(Source(), path));
+            var before = File.ReadAllBytes(path);
+            string guid = AssetDatabase.AssetPathToGUID(path);
+            var child = JObject.Parse(invalidChild);
+            child["name"] = "Second";
+            var request = new JObject { ["prefabPath"] = path, ["create_child"] = new JArray(new JObject { ["name"] = "First" }, child) };
+            foreach (bool preview in new[] { true, false })
+            {
+                request["previewOnly"] = preview;
+                var response = Send("modify_contents", request);
+                Failure(response);
+                StringAssert.Contains(key, response.Value<string>("error"));
+                CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+                Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(path));
+            }
+            request["create_child"][1] = JObject.Parse("{name:'Second',components_to_add:[{type_name:'Light',typeName:'Light',properties:{intensity:3}}]}");
+            Success(Send("modify_contents", request));
+            var contents = PrefabUtility.LoadPrefabContents(path);
+            try
+            {
+                Assert.IsNotNull(contents.transform.Find("First"));
+                var lights = contents.transform.Find("Second").GetComponents<Light>();
+                Assert.AreEqual(1, lights.Length);
+                Assert.AreEqual(3f, lights[0].intensity);
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(contents);
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void AddedComponentProperties_PersistOnExactInstances(bool createChild)

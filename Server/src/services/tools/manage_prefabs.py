@@ -4,6 +4,8 @@ from fastmcp import Context
 from mcp.types import ToolAnnotations
 from typing_extensions import TypedDict
 
+from services.batch_member_checks import normalize_prefab_child
+
 from services.registry.capability_adapter import capability_command
 from services.registry.preview_continuation import (
     PreviewApply,
@@ -573,6 +575,10 @@ async def manage_prefabs(
         if parent is not None:
             params["parent"] = parent
         if components_to_add is not None:
+            if not isinstance(components_to_add, list) or any(
+                not isinstance(name, str) or not name.strip() for name in components_to_add
+            ):
+                return {"success": False, "message": "components_to_add requires nonblank strings."}
             params["componentsToAdd"] = components_to_add
         if components_to_remove is not None:
             params["componentsToRemove"] = components_to_remove
@@ -622,25 +628,9 @@ async def manage_prefabs(
                             coerce_bool(child_params[flag])
                         except ValueError as exc:
                             return None, f"Invalid {prefix}.{flag}: {exc}"
-                components = child_params.get(
-                    "componentsToAdd", child_params.get("components_to_add")
-                )
-                if components is not None:
-                    if not isinstance(components, list):
-                        return None, f"{prefix}.components_to_add must be an array."
-                    for item in components:
-                        if isinstance(item, str) and item:
-                            continue
-                        if (
-                            isinstance(item, dict)
-                            and isinstance(item.get("typeName"), str)
-                            and item["typeName"]
-                        ):
-                            continue
-                        return (
-                            None,
-                            f"{prefix}.components_to_add entries must be strings or objects with typeName.",
-                        )
+                child_params, error = normalize_prefab_child(child_params)
+                if error:
+                    return None, f"{prefix}.{error}"
                 for vec_field in ("position", "rotation", "scale"):
                     if vec_field in child_params and child_params[vec_field] is not None:
                         vec_val, vec_err = normalize_vector3(

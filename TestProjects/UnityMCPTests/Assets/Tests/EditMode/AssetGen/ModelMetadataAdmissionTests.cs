@@ -36,6 +36,25 @@ namespace MCPForUnityTests.Editor.AssetGen
             }
         }
 
+        [TestCase("images[0].bufferView", "99999999999")]
+        [TestCase("bufferViews[0].buffer", "18446744073709551616")]
+        [TestCase("bufferViews[0].byteOffset", "18446744073709551616")]
+        [TestCase("bufferViews[0].byteLength", "18446744073709551616")]
+        [TestCase("buffers[0].byteLength", "18446744073709551616")]
+        public void OutOfRangeImageIntegersAreRejectedBeforeDecoding(string field, string number)
+        {
+            var document = Model(1);
+            var admission = new ImageAdmission();
+            JToken original = document.SelectToken(field);
+            original.Replace(JToken.Parse(number));
+            var error = Assert.Throws<InvalidDataException>(() => Inspect(document, admission));
+            StringAssert.Contains(field, error.Message);
+            Assert.AreEqual(0, admission.WorkBytes);
+            document.SelectToken(field).Replace(original);
+            document["images"][0]["bufferView"] = 0.0;
+            Assert.DoesNotThrow(() => Inspect(document, admission));
+        }
+
         [Test]
         public void SharedEmbeddedBufferIsValidatedOnceForManyDistinctViews()
         {

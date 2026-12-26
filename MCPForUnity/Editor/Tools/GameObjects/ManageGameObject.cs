@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Helpers; // For Response class
+using MCPForUnity.Editor.Services.Transport;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -164,7 +165,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                     "prefabPath",
                     "prefabFolder"
                 ),
-                "modify" => inputs.RefuseIgnored("modify", "offset"),
+                "modify" => inputs.RefuseIgnored("modify", "offset", "save_as_prefab", "prefab_path"),
                 _ => null,
             };
             if (ignored != null)
@@ -181,7 +182,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             {
                 try
                 {
-                    var parsed = JObject.Parse(componentPropsToken.ToString());
+                    var parsed = TransportJson.ParseObject(componentPropsToken.ToString());
                     @params["componentProperties"] = parsed;
                 }
                 catch (Newtonsoft.Json.JsonException e)

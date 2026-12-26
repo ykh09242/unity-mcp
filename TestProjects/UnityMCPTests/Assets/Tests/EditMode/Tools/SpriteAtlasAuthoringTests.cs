@@ -211,6 +211,19 @@ namespace MCPForUnityTests.Editor.Tools
                 CollectionAssert.AreEqual(sourceBytes[i], File.ReadAllBytes(Full(AssetDatabase.GetAssetPath(sprites[i]))));
         }
 
+        [Test]
+        public void OversizedVariantScaleIsRejectedBeforeWritingTheAtlas()
+        {
+            var properties = new JObject { ["variant_scale"] = JToken.Parse("18446744073709551616") };
+            Assert.Throws<ArgumentException>(() => new AtlasSettings(properties));
+            var result = Send("create", atlasPath, new JObject { ["properties"] = properties });
+            Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+            Assert.IsFalse(result["data"].Value<bool>("mutation_may_have_occurred"));
+            Assert.IsFalse(File.Exists(Full(atlasPath)));
+            properties["variant_scale"] = 0.5;
+            Assert.AreEqual(0.5f, new AtlasSettings(properties).Scale);
+        }
+
         [UnityTest]
         public IEnumerator VariantAndPlatformSettings_PersistThroughNativeImport()
         {

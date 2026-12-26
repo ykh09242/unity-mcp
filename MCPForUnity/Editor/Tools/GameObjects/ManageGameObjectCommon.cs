@@ -23,6 +23,39 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             return value;
         }
 
+        internal static (string typeName, JObject properties) ReadComponentAddition(JToken component)
+        {
+            JToken name = component;
+            JObject properties = null;
+            if (component is JObject entry)
+            {
+                foreach (var field in entry.Properties())
+                    if (field.Name is not ("typeName" or "type_name" or "properties"))
+                        throw new ArgumentException($"Unsupported componentsToAdd key '{field.Name}'. Supported keys: 'typeName', 'type_name', 'properties'.");
+                name = entry["typeName"] ?? entry["type_name"];
+                if (entry["type_name"] is JToken alias && !JToken.DeepEquals(name, alias))
+                    throw new ArgumentException("Conflicting component aliases 'typeName' and 'type_name'.");
+                properties = entry["properties"] as JObject;
+                if (properties == null && entry["properties"] is JToken value && value.Type != JTokenType.Null)
+                    throw new ArgumentException("Component 'properties' must be an object.");
+            }
+            if (name?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)name))
+                throw new ArgumentException("Each 'componentsToAdd' entry must contain a nonempty component type name.");
+            return ((string)name, properties);
+        }
+
+        internal static void ValidateComponentAdditions(JObject parameters)
+        {
+            ManageGameObject.ResolveParameterAlias(parameters, "componentsToAdd", "components_to_add");
+            JToken additions = parameters["componentsToAdd"];
+            if (additions == null || additions.Type == JTokenType.Null)
+                return;
+            if (additions is not JArray entries)
+                throw new ArgumentException("'componentsToAdd' must be an array.");
+            foreach (JToken entry in entries)
+                ReadComponentAddition(entry);
+        }
+
         internal static List<Type> ValidateComponentParameters(
             JObject parameters,
             bool validateRemovals,
@@ -42,20 +75,11 @@ namespace MCPForUnity.Editor.Tools.GameObjects
                     throw new ArgumentException("'componentsToAdd' must be an array.");
                 foreach (JToken component in components)
                 {
-                    JToken typeName = component is JObject entry ? entry["typeName"] : component;
-                    if (typeName?.Type != JTokenType.String || string.IsNullOrWhiteSpace(typeName.ToString()))
-                        throw new ArgumentException("Each 'componentsToAdd' entry must contain a nonempty component type name.");
-                    string typeError = GameObjectComponentHelpers.ValidateComponentType(typeName.ToString(), false, out Type componentType);
+                    var (typeName, properties) = ReadComponentAddition(component);
+                    string typeError = GameObjectComponentHelpers.ValidateComponentType(typeName, false, out Type componentType);
                     if (typeError != null)
                         throw new ArgumentException(typeError);
-                    if (
-                        component is JObject definition
-                        && definition["properties"] is JToken properties
-                        && properties.Type != JTokenType.Null
-                        && !(properties is JObject)
-                    )
-                        throw new ArgumentException("Component 'properties' must be an object.");
-                    additionDefinitions.Add(new KeyValuePair<Type, JObject>(componentType, (component as JObject)?["properties"] as JObject));
+                    additionDefinitions.Add(new KeyValuePair<Type, JObject>(componentType, properties));
                 }
             }
 

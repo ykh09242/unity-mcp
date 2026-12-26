@@ -1522,7 +1522,26 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             return (modified, null);
         }
 
-        private static JObject NormalizeModificationAliases(JObject source)
+        private static readonly string[] ChildFields =
+        {
+            "name",
+            "parent",
+            "sourcePrefabPath",
+            "source_prefab_path",
+            "primitiveType",
+            "primitive_type",
+            "position",
+            "rotation",
+            "scale",
+            "componentsToAdd",
+            "components_to_add",
+            "tag",
+            "layer",
+            "setActive",
+            "set_active",
+        };
+
+        internal static JObject NormalizeModificationAliases(JObject source)
         {
             var result = (JObject)source.DeepClone();
             foreach (
@@ -1532,7 +1551,6 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     "previewOnly",
                     "previewScope",
                     "setActive",
-                    "componentsToAdd",
                     "componentsToRemove",
                     "componentProperties",
                     "createChild",
@@ -1540,11 +1558,20 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 }
             )
                 ManageGameObject.ResolveParameterAlias(result, canonical, StringCaseUtility.ToSnakeCase(canonical));
+            ManageGameObjectCommon.ValidateComponentAdditions(result);
             JToken children = result["createChild"];
             if (children != null)
-                foreach (JObject child in (children is JArray array ? (IEnumerable<JToken>)array : new[] { children }).OfType<JObject>())
-                foreach (string canonical in new[] { "sourcePrefabPath", "primitiveType", "componentsToAdd", "setActive" })
-                    ManageGameObject.ResolveParameterAlias(child, canonical, StringCaseUtility.ToSnakeCase(canonical));
+                foreach (JToken childToken in children is JArray array ? (IEnumerable<JToken>)array : new[] { children })
+                {
+                    if (childToken is not JObject child)
+                        throw new ArgumentException("'create_child' must be an object or array of objects with child properties.");
+                    foreach (var field in child.Properties())
+                        if (!ChildFields.Contains(field.Name))
+                            throw new ArgumentException($"Unsupported create_child key '{field.Name}'. Supported keys: {string.Join(", ", ChildFields)}.");
+                    foreach (string canonical in new[] { "sourcePrefabPath", "primitiveType", "setActive" })
+                        ManageGameObject.ResolveParameterAlias(child, canonical, StringCaseUtility.ToSnakeCase(canonical));
+                    ManageGameObjectCommon.ValidateComponentAdditions(child);
+                }
             return result;
         }
 
@@ -1598,7 +1625,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
 
         private static ErrorResponse AddPrefabComponent(GameObject target, JToken definition, bool checkCurrentTypes = false)
         {
-            string typeName = definition is JObject obj ? obj.Value<string>("typeName") : definition.Value<string>();
+            var (typeName, properties) = ManageGameObjectCommon.ReadComponentAddition(definition);
             if (!ComponentResolver.TryResolve(typeName, out Type type, out string error))
                 return new ErrorResponse($"Component type '{typeName}' not found: {error}");
             if (checkCurrentTypes)
@@ -1613,7 +1640,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
             if (added == null)
                 return new ErrorResponse($"Unity did not add component '{typeName}' to '{target.name}'. No changes saved.");
 
-            if ((definition as JObject)?["properties"] is JObject properties)
+            if (properties != null)
                 foreach (JProperty property in properties.Properties())
                     if (!ComponentOps.SetProperty(added, property.Name, property.Value, out error))
                         return new ErrorResponse($"Failed to set '{typeName}.{property.Name}' on '{target.name}': {error}. No changes saved.");
@@ -1769,24 +1796,17 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 }
             }
 
-            foreach (string field in child ? new[] { "componentsToAdd", "components_to_add" } : new[] { "componentsToAdd", "componentsToRemove" })
-            {
-                JToken token = parameters[field];
-                if (token == null || token.Type == JTokenType.Null)
-                    continue;
-                if (token is not JArray components)
-                    return $"{field} must be an array.";
-                foreach (JToken component in components)
-                {
-                    JToken typeName = component;
-                    if (field != "componentsToRemove" && component is JObject obj)
-                        typeName = obj["typeName"];
-                    if (typeName?.Type != JTokenType.String || string.IsNullOrEmpty(typeName.Value<string>()))
-                        return $"{field} entries must be nonempty component type strings{(field == "componentsToRemove" ? "." : " or objects with typeName.")}";
-                }
-            }
             if (child)
                 return null;
+            JToken removals = parameters["componentsToRemove"];
+            if (removals != null && removals.Type != JTokenType.Null)
+            {
+                if (removals is not JArray components)
+                    return "componentsToRemove must be an array.";
+                foreach (JToken component in components)
+                    if (component.Type != JTokenType.String || string.IsNullOrWhiteSpace(component.Value<string>()))
+                        return "componentsToRemove entries must be nonempty component type strings.";
+            }
 
             foreach (string field in new[] { "componentProperties", "component_properties" })
             {

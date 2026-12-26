@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.U2D;
@@ -218,7 +219,7 @@ namespace MCPForUnity.Editor.Tools.SpriteAtlasTools
                 JToken token = values["variant_scale"];
                 if (token.Type != JTokenType.Integer && token.Type != JTokenType.Float)
                     throw new ArgumentException("variant_scale requires a finite number greater than zero and at most one.");
-                double scale = token.Value<double>();
+                double scale = token.ReadScalar<double>();
                 if (double.IsNaN(scale) || double.IsInfinity(scale) || scale <= 0 || scale > 1 || (float)scale <= 0)
                     throw new ArgumentException("variant_scale requires a finite number greater than zero and at most one.");
                 Scale = (float)scale;

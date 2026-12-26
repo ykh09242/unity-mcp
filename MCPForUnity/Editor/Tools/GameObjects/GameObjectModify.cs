@@ -51,6 +51,7 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             GameObjectTransformOptions transformOptions;
             try
             {
+                ManageGameObject.ResolveParameterAlias(@params, "componentsToAdd", "components_to_add");
                 position = ManageGameObjectCommon.ReadOptionalVector3(@params, "position");
                 rotation = ManageGameObjectCommon.ReadOptionalVector3(@params, "rotation");
                 scale = ManageGameObjectCommon.ReadOptionalVector3(@params, "scale");
@@ -239,23 +240,11 @@ namespace MCPForUnity.Editor.Tools.GameObjects
             {
                 foreach (var compToken in componentsToAddArrayModify)
                 {
-                    string typeName = null;
-                    JObject properties = null;
-                    if (compToken.Type == JTokenType.String)
-                        typeName = compToken.ToString();
-                    else if (compToken is JObject compObj)
-                    {
-                        typeName = compObj["typeName"]?.ToString();
-                        properties = compObj["properties"] as JObject;
-                    }
-
-                    if (!string.IsNullOrEmpty(typeName))
-                    {
-                        var addResult = GameObjectComponentHelpers.AddComponentInternal(targetGo, typeName, properties, observations);
-                        if (addResult != null)
-                            return addResult;
-                        modified = true;
-                    }
+                    var (typeName, properties) = ManageGameObjectCommon.ReadComponentAddition(compToken);
+                    var addResult = GameObjectComponentHelpers.AddComponentInternal(targetGo, typeName, properties, observations);
+                    if (addResult != null)
+                        return addResult;
+                    modified = true;
                 }
             }
 

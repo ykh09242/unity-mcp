@@ -219,6 +219,41 @@ namespace MCPForUnityTests.Editor.Tools
 
         private static void Succeeded(JObject response) => Assert.IsTrue(response.Value<bool>("success"), response.ToString());
 
+        [TestCase("{typeName:'Rigidbody',type_name:'Light'}")]
+        [TestCase("{type_name:'Light',typeName:'Rigidbody'}")]
+        [TestCase("{type_name:'Light',typeName:''}")]
+        [TestCase("{type_name:'  '}")]
+        [TestCase("{typeName:'Light',intensity:3}")]
+        [TestCase("{typeName:'Light',properties:[]}")]
+        public void InvalidComponentEntriesAreRejectedBeforeUndo(string json)
+        {
+            var target = Owned("Existing");
+            int group = Undo.GetCurrentGroup();
+            foreach (var action in new[] { "create", "modify" })
+            {
+                var request = new JObject { ["action"] = action, ["components_to_add"] = new JArray("BoxCollider", JObject.Parse(json)) };
+                request[action == "create" ? "name" : "target"] = action == "create" ? prefix + "New" : target.name;
+                var result = Call(request);
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                Assert.AreEqual(group, Undo.GetCurrentGroup());
+                Assert.IsNull(target.GetComponent<BoxCollider>());
+                Assert.IsNull(GameObject.Find(prefix + "New"));
+            }
+        }
+
+        [TestCase("create", "{type_name:'Light',properties:{intensity:3}}")]
+        [TestCase("modify", "{type_name:'Light',typeName:'Light',properties:{intensity:3}}")]
+        public void ComponentAliasesAddOneConfiguredComponent(string action, string json)
+        {
+            var target = action == "modify" ? Owned("Edit") : null;
+            var request = new JObject { ["action"] = action, ["componentsToAdd"] = new JArray(JObject.Parse(json)) };
+            request[target == null ? "name" : "target"] = target == null ? prefix + "New" : target.name;
+            Succeeded(Call(request));
+            if (target == null)
+                target = GameObject.Find(prefix + "New");
+            Assert.AreEqual(3f, target.GetComponents<Light>().Single().intensity);
+        }
+
         [Test]
         public void DuplicateWithoutPlacementRetainsNativeRectTransformPlacement()
         {

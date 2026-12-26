@@ -199,6 +199,8 @@ namespace MCPForUnity.Editor.Tools
                         return InvalidBatch("Nested batch_execute commands are not allowed.", commandsToken, previewScope: previewScope);
                     else if (HasMemberRouting(entry))
                         error = "Set unity_instance on the outer batch only.";
+                    else if (UnsupportedEntryKey(entry) is string key)
+                        error = $"Unsupported command key '{key}'. Supported keys: 'tool', 'params'.";
                     else if (entry["params"] is JToken parameters && parameters.Type != JTokenType.Null && parameters is not JObject)
                         error = "Command 'params' must be a JSON object or null when provided.";
                     else if (entry["params"] is JObject inputs && UnsupportedMember(toolName, inputs) is string reason)
@@ -689,6 +691,14 @@ namespace MCPForUnity.Editor.Tools
             return false;
         }
 
+        private static string UnsupportedEntryKey(JObject entry)
+        {
+            foreach (var field in entry.Properties())
+                if (field.Name != "tool" && field.Name != "params")
+                    return field.Name;
+            return null;
+        }
+
         private static string UnsupportedMember(string tool, JObject parameters)
         {
             if (HasMemberRouting(parameters))
@@ -696,6 +706,22 @@ namespace MCPForUnity.Editor.Tools
             string name = tool.ToLowerInvariant();
             string source = Capabilities.ToolCapabilityCatalog.GetSource(name) ?? name;
             string action = parameters["action"]?.ToString().Trim().ToLowerInvariant();
+            if (source is "manage_gameobject" or "manage_prefabs")
+            {
+                try
+                {
+                    // Check the same keys dispatch will read, without changing the signed commands.
+                    JObject normalized = NormalizeParameterKeys(parameters, name);
+                    if (source == "manage_prefabs")
+                        Prefabs.ManagePrefabs.NormalizeModificationAliases(normalized);
+                    else
+                        GameObjects.ManageGameObjectCommon.ValidateComponentAdditions(normalized);
+                }
+                catch (ArgumentException error)
+                {
+                    return error.Message;
+                }
+            }
             if (source == "manage_audio" && ManageAudio.HasConflictingSearch(parameters))
                 return "Provide one unambiguous search_method.";
             if (source == "manage_vfx")

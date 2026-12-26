@@ -214,7 +214,7 @@ namespace MCPForUnity.Editor.Tools
         {
             if (
                 preview?["contractVersion"]?.Type != JTokenType.Integer
-                || preview.Value<int>("contractVersion") != 1
+                || preview["contractVersion"].ToString() != "1"
                 || preview["signature"]?.Type != JTokenType.String
                 || preview["revisions"] is not JArray revisions
                 || revisions.Count != commands.Count
@@ -542,7 +542,7 @@ namespace MCPForUnity.Editor.Tools
                 throw new Incomplete("concrete_instance_id_required");
             if (parameters["searchMethod"] != null && parameters["searchMethod"].Type != JTokenType.Null && parameters.Value<string>("searchMethod") != "by_id")
                 throw new Incomplete("concrete_instance_id_required");
-            GameObject target = GameObjectLookup.FindById(parameters.Value<int>("target"));
+            GameObject target = GameObjectLookup.FindById(parameters.ReadScalar<int>("target"));
             if (
                 target == null
                 || EditorUtility.IsPersistent(target)
@@ -609,12 +609,11 @@ namespace MCPForUnity.Editor.Tools
             if (token is not JArray array || array.Count != 3)
                 throw new ArgumentException("Exactly three finite numbers are required.");
             foreach (JToken number in array)
-                if (
-                    (number.Type != JTokenType.Float && number.Type != JTokenType.Integer)
-                    || float.IsNaN(number.Value<float>())
-                    || float.IsInfinity(number.Value<float>())
-                )
+            {
+                if (number.Type != JTokenType.Float && number.Type != JTokenType.Integer)
                     throw new ArgumentException("Finite float numbers are required.");
+                number.ReadScalar<float>();
+            }
         }
 
         private static string Text(JObject parameters, string key)

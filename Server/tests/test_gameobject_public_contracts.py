@@ -62,10 +62,6 @@ def test_gameobject_cli_lifecycle_transforms_and_single_json(tmp_path):
                 {'action': 'create', 'name': 'Fixture', 'componentsToAdd': ['BoxCollider', 'Rigidbody']},
             ),
             (
-                ['create', 'Fixture', '--components', ', BoxCollider,'],
-                {'action': 'create', 'name': 'Fixture', 'componentsToAdd': ['', 'BoxCollider', '']},
-            ),
-            (
                 ['create', 'Fixture', '--primitive', 'Cube', '--position', '0', '-1', '2',
                  '--rotation', '0', '0', '0', '--scale', '0', '0', '0', '--parent', 'Parent',
                  '--tag', 'Untagged', '--layer', 'Default'],
@@ -172,6 +168,8 @@ def test_gameobject_cli_lifecycle_transforms_and_single_json(tmp_path):
         for args in (
             ['create', 'Fixture', '--position', 'bad', '0', '0'],
             ['create', 'Fixture', '--components', ''],
+            ['create', 'Fixture', '--components', ', BoxCollider,'],
+            ['modify', 'Fixture', '--add-components', 'Light, ,Rigidbody'],
             ['modify', 'Fixture', '--search-method', 'bad'],
             ['move', 'Fixture', '--reference', 'Reference', '--direction', 'bad'],
         ):
@@ -347,6 +345,17 @@ def test_gameobject_registered_sdk_vectors_flags_and_preflight(tmp_path):
                 async with Client(server, mode=mode) as client:
                     tools = {tool.name: tool for tool in await client.list_tools()}
                     check('manage_gameobject' in tools, 'registry ' + mode)
+                    for tool, target in (
+                        ('gameobject_create', {'action': 'create', 'name': 'Probe'}),
+                        ('gameobject_edit', {'action': 'modify', 'target': 'Probe'}),
+                    ):
+                        before = len(requests)
+                        payload = {**target, 'components_to_add': [
+                            {'typeName': 'Rigidbody', 'type_name': 'BoxCollider'}]}
+                        result = await client.call_tool(tool, payload)
+                        check(result.structured_content.get('success') is False
+                              and 'type_name' in result.structured_content['message']
+                              and len(requests) == before, 'conflicting aliases ' + mode + tool)
                     print('FULL_SCHEMA', mode, json.dumps(tools['manage_gameobject'].inputSchema, sort_keys=True))
                     # Missing prefab destination is locally invalid before readiness.
                     raw = {

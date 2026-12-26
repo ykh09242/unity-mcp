@@ -95,6 +95,52 @@ namespace MCPForUnityTests.Editor.Tools
             JObject.FromObject(await BatchExecute.HandleCommand(new JObject { ["commands"] = commands, ["preview"] = preview.DeepClone() }));
 
         [Test]
+        public async Task OversizedNumbersRejectOnlyTheirOwnObservationAndInvalidateForgedVersions()
+        {
+            var large = Edit();
+            large["params"]["target"] = 99999999999L;
+            var huge = Edit();
+            huge["params"]["target"] = JToken.Parse("18446744073709551616");
+            var vector = Edit();
+            vector["params"]["position"][0] = JToken.Parse("18446744073709551616");
+            var result = Preview(new JArray(large, huge, vector, Edit()));
+            var items = result.SelectToken("data.validation.items");
+            for (int index = 0; index < 3; index++)
+                Assert.AreEqual("rejected", (string)items[index]["status"], result.ToString());
+            Assert.AreEqual("valid", (string)items[3]["status"], result.ToString());
+            var commands = new JArray(Edit());
+            var guard = Guard(Preview(commands));
+            foreach (string version in new[] { "99999999999", "18446744073709551616" })
+            {
+                guard["contractVersion"] = JToken.Parse(version);
+                var rejected = await Apply(commands, guard);
+                Assert.AreEqual(0, rejected["data"].Value<int>("attemptedCount"), rejected.ToString());
+                Assert.AreEqual(Vector3.zero, root.transform.localPosition);
+            }
+        }
+
+        [TestCase("{tool:'gameobject_edit',param:{action:'modify'}}", "param")]
+        [TestCase("{tool:'gameobject_edit',params:{action:'modify',componentsToAdd:[{typeName:'Light',mass:1}]}}", "mass")]
+        [TestCase("{tool:'gameobject_create',params:{action:'create',name:'Probe',components_to_add:[{typeName:'Light',type_name:'Camera'}]}}", "type_name")]
+        [TestCase(
+            "{tool:'prefab_contents',params:{action:'modify_contents',create_child:[{name:'A'},{name:'B',components_to_ad:['Light']}]}}",
+            "components_to_ad"
+        )]
+        [TestCase("{tool:'manage_prefabs',params:{action:'modify_contents',createChild:{name:'B',componentsToAdd:[{type_name:'Light',mass:1}]}}}", "mass")]
+        public async Task MalformedLaterCommandBlocksBothPreviewAndDispatch(string json, string key)
+        {
+            var commands = new JArray(Edit(), JObject.Parse(json));
+            var input = new JObject { ["commands"] = commands };
+            foreach (var response in new[] { Preview(commands), JObject.FromObject(await BatchExecute.HandleCommand(input)) })
+            {
+                Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+                Assert.AreEqual(0, response["data"].Value<int>("attemptedCount"));
+                StringAssert.Contains($"'{key}'", (string)response.SelectToken("data.results[0].error"));
+            }
+            Assert.AreEqual(Vector3.zero, root.transform.localPosition);
+        }
+
+        [Test]
         public async Task ForeignCompilationBlocksEachTargetObservationAndGuardedApply()
         {
             var commands = new JArray(Edit());
