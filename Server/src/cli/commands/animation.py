@@ -9,7 +9,7 @@ from cli.utils.config import get_config
 from cli.utils.output import format_output, print_error, print_success
 from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.parsers import parse_json_list_or_exit, parse_json_dict_or_exit, parse_value_safe
-from cli.utils.constants import SEARCH_METHOD_CHOICE_BASIC
+from cli.utils.constants import SEARCH_METHOD_CHOICE_TAGGED
 from services.animator_actions import (
     animation_property_key,
     conflicting_clip_file_ids,
@@ -105,7 +105,7 @@ def animator():
 
 @animator.command("info")
 @click.argument("target")
-@click.option("--search-method", type=SEARCH_METHOD_CHOICE_BASIC, default=None)
+@click.option("--search-method", type=SEARCH_METHOD_CHOICE_TAGGED, default=None)
 @handle_unity_errors
 def animator_info(target: str, search_method: Optional[str]):
     """Get Animator state, parameters, clips, and layers.
@@ -128,7 +128,7 @@ def animator_info(target: str, search_method: Optional[str]):
 @click.argument("target")
 @click.argument("state_name")
 @click.option("--layer", "-l", default=-1, type=int, help="Animator layer index (-1 for default).")
-@click.option("--search-method", type=SEARCH_METHOD_CHOICE_BASIC, default=None)
+@click.option("--search-method", type=SEARCH_METHOD_CHOICE_TAGGED, default=None)
 @handle_unity_errors
 def animator_play(target: str, state_name: str, layer: int, search_method: Optional[str]):
     """Play an animation state on a target's Animator.
@@ -162,7 +162,7 @@ def animator_play(target: str, state_name: str, layer: int, search_method: Optio
 @click.argument("state_name")
 @click.option("--duration", "-d", default=0.25, type=float, help="Crossfade duration in seconds.")
 @click.option("--layer", "-l", default=-1, type=int, help="Animator layer index (-1 for default).")
-@click.option("--search-method", type=SEARCH_METHOD_CHOICE_BASIC, default=None)
+@click.option("--search-method", type=SEARCH_METHOD_CHOICE_TAGGED, default=None)
 @handle_unity_errors
 def animator_crossfade(
     target: str, state_name: str, duration: float, layer: int, search_method: Optional[str]
@@ -200,7 +200,7 @@ def animator_crossfade(
     default=None,
     help="Parameter type (auto-detected if omitted).",
 )
-@click.option("--search-method", type=SEARCH_METHOD_CHOICE_BASIC, default=None)
+@click.option("--search-method", type=SEARCH_METHOD_CHOICE_TAGGED, default=None)
 @click.option(
     "--runtime-only",
     is_flag=True,
@@ -244,7 +244,7 @@ def animator_set_parameter(
 @animator.command("get-parameter")
 @click.argument("target")
 @click.argument("param_name")
-@click.option("--search-method", type=SEARCH_METHOD_CHOICE_BASIC, default=None)
+@click.option("--search-method", type=SEARCH_METHOD_CHOICE_TAGGED, default=None)
 @handle_unity_errors
 def animator_get_parameter(target: str, param_name: str, search_method: Optional[str]):
     """Get the current value of an Animator parameter.
@@ -269,7 +269,7 @@ def animator_get_parameter(target: str, param_name: str, search_method: Optional
 @animator.command("set-speed")
 @click.argument("target")
 @click.argument("speed", type=float)
-@click.option("--search-method", type=SEARCH_METHOD_CHOICE_BASIC, default=None)
+@click.option("--search-method", type=SEARCH_METHOD_CHOICE_TAGGED, default=None)
 @handle_unity_errors
 def animator_set_speed(target: str, speed: float, search_method: Optional[str]):
     """Set Animator playback speed.
@@ -295,7 +295,7 @@ def animator_set_speed(target: str, speed: float, search_method: Optional[str]):
 @animator.command("set-enabled")
 @click.argument("target")
 @click.argument("enabled", type=bool)
-@click.option("--search-method", type=SEARCH_METHOD_CHOICE_BASIC, default=None)
+@click.option("--search-method", type=SEARCH_METHOD_CHOICE_TAGGED, default=None)
 @click.option("--runtime-only", is_flag=True, help="Require Play mode (run-only authority).")
 @handle_unity_errors
 def animator_set_enabled(
@@ -552,6 +552,8 @@ def clip_set_vector_curve(
             "blink",
             "slide_in",
             "elastic",
+            "grow",
+            "shrink",
         ]
     ),
 )
@@ -561,9 +563,6 @@ def clip_set_vector_curve(
 @handle_unity_errors
 def clip_create_preset(clip_path: str, preset: str, duration: float, amplitude: float, loop: bool):
     """Create an AnimationClip from a named preset.
-
-    \b
-    Presets: bounce, rotate, pulse, fade, shake, hover, spin, sway, bob, wiggle, blink, slide_in, elastic
 
     \b
     Examples:
@@ -590,7 +589,7 @@ def clip_create_preset(clip_path: str, preset: str, duration: float, amplitude: 
 @click.argument("target")
 @click.argument("clip_path")
 @_clip_file_id_option
-@click.option("--search-method", type=SEARCH_METHOD_CHOICE_BASIC, default=None)
+@click.option("--search-method", type=SEARCH_METHOD_CHOICE_TAGGED, default=None)
 @handle_unity_errors
 def clip_assign(
     target: str, clip_path: str, search_method: Optional[str], clip_file_id: str | None
@@ -899,7 +898,7 @@ def controller_info(controller_path: str):
 @controller.command("assign")
 @click.argument("controller_path")
 @click.argument("target")
-@click.option("--search-method", type=SEARCH_METHOD_CHOICE_BASIC, default=None)
+@click.option("--search-method", type=SEARCH_METHOD_CHOICE_TAGGED, default=None)
 @handle_unity_errors
 def controller_assign(controller_path: str, target: str, search_method: Optional[str]):
     """Assign an AnimatorController to a GameObject.
@@ -1164,7 +1163,7 @@ def controller_add_blend_tree_child(
     default="{}",
     help="Additional parameters as JSON. Accepts @file or -/@- stdin.",
 )
-@click.option("--search-method", type=SEARCH_METHOD_CHOICE_BASIC, default=None)
+@click.option("--search-method", type=SEARCH_METHOD_CHOICE_TAGGED, default=None)
 @handle_unity_errors
 def animation_raw(
     action: str,

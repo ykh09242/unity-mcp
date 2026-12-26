@@ -67,10 +67,126 @@ async def test_composition_uses_the_actual_sdk_wire_once(monkeypatch):
         result = await anyio.to_thread.run_sync(invoke, target)
         offline = await anyio.to_thread.run_sync(invoke, "Offline@cccc111122223333")
     assert result.exit_code == 0, result.output
-    assert offline.exit_code != 0
+    assert offline.exit_code == 1
+    assert json.loads(offline.stdout)["code"] == "explicit_unity_target_unavailable"
+    assert other not in offline.stdout
     assert json.loads(result.stdout)["data"]["run_id"] == "a" * 32
     assert calls == [("run", {"preparation_id": "b" * 32, "wait_seconds": 0}, target)]
     assert trace.count("tools/call") == 2
+
+
+@pytest.mark.parametrize("format_type", ["json", "text"])
+@pytest.mark.parametrize(
+    "command", [("verification", "profiles"), ("script", "quality", "capabilities")]
+)
+@pytest.mark.parametrize(
+    "outcome,code,reason,attempts",
+    [
+        (
+            "target",
+            "explicit_unity_target_unavailable",
+            "selected Unity instance is unavailable",
+            1,
+        ),
+        ("missing", "mcp_tool_unavailable", "MCP tool is unavailable", 1),
+        ("validation", "mcp_invalid_arguments", "Invalid tool arguments", 1),
+        ("disabled", "mcp_tool_unavailable", "Tool is disabled or unavailable", 1),
+        ("tool_error", "mcp_tool_error", "Requested profile is retired", 1),
+        ("handler", "mcp_tool_error", "MCP tool failed while handling the request", 1),
+        ("structured", "known_tool_failure", "Run has no eligible tests", 1),
+        ("timeout", "mcp_outcome_unknown", "outcome is unknown", 1),
+        ("closed", "mcp_outcome_unknown", "outcome is unknown", 1),
+        ("internal", "mcp_outcome_unknown", "outcome is unknown", 1),
+        ("malformed", "mcp_outcome_unknown", "outcome is unknown", 1),
+        ("malformed_object", "mcp_outcome_unknown", "outcome is unknown", 1),
+        ("setup", "mcp_request_not_sent", "No tool request was sent", 0),
+    ],
+)
+def test_composed_cli_preserves_refusals_and_distinguishes_transport_phase(
+    monkeypatch, command, format_type, outcome, code, reason, attempts
+):
+    from mcp.shared.exceptions import MCPError
+    from mcp_types import INTERNAL_ERROR, INVALID_PARAMS
+
+    from cli.main import cli
+    import cli.utils.composed_tools as composed
+
+    calls = []
+    hidden = "OtherEditor@cccc111122223333"
+    errors = {
+        "target": f"Instance 'Fixture@aaaa1111' not found. Available: {hidden}.",
+        "missing": "Unknown tool: 'manage_verification'",
+        "validation": "Invalid tool arguments: arguments: missing",
+        "handler": f"Error calling tool 'manage_verification': {hidden}",
+        "tool_error": "Requested profile is retired",
+    }
+
+    class Client:
+        async def __aenter__(self):
+            if outcome == "setup":
+                raise OSError(hidden)
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def call_tool_mcp(self, name, arguments):
+            calls.append((name, arguments))
+            if outcome == "timeout":
+                raise TimeoutError(hidden)
+            if outcome == "closed":
+                raise ConnectionError(hidden)
+            if outcome == "internal":
+                raise MCPError(INTERNAL_ERROR, hidden)
+            if outcome == "disabled":
+                raise MCPError(
+                    INVALID_PARAMS, "Tool is disabled or unavailable for this Unity instance"
+                )
+            if outcome == "structured":
+                return SimpleNamespace(
+                    is_error=True,
+                    structured_content=None,
+                    content=[
+                        SimpleNamespace(
+                            type="text",
+                            text=json.dumps(
+                                {
+                                    "success": False,
+                                    "code": code,
+                                    "error": reason,
+                                    "data": {"id": "owned"},
+                                }
+                            ),
+                        )
+                    ],
+                )
+            return SimpleNamespace(
+                is_error=outcome not in ("malformed", "malformed_object"),
+                structured_content={} if outcome == "malformed_object" else None,
+                content=[SimpleNamespace(type="text", text=errors.get(outcome, hidden))],
+            )
+
+    monkeypatch.setattr(composed, "DiagnosticClient", lambda *_: Client())
+    monkeypatch.setattr(composed, "_auth_headers", lambda *_: {})
+    result = CliRunner().invoke(
+        cli,
+        [
+            "--no-project-context",
+            "--instance",
+            "Fixture@aaaa1111",
+            "--format",
+            format_type,
+            *command,
+        ],
+    )
+    assert result.exit_code == 1, result.output
+    assert reason in result.output and hidden not in result.output
+    assert len(calls) == attempts
+    if format_type == "json":
+        body = json.loads(result.stdout)
+        assert body["code"] == code
+        if outcome == "structured":
+            assert body["data"] == {"id": "owned"}
 
 
 @pytest.mark.parametrize(

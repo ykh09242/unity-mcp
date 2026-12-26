@@ -10,6 +10,7 @@ from cli.utils.config import get_config
 from cli.utils.output import format_output, print_error, print_success
 from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.parsers import parse_value_safe, refuse_blank
+from cli.utils.key_values import reject_repeated_key
 
 
 @click.group()
@@ -557,9 +558,10 @@ def modify(
         for text, properties in ((False, set_property), (True, set_text_property)):
             for prop in properties:
                 comp, name_p, val = _parse_property(prop, text)
-                if comp not in component_properties:
-                    component_properties[comp] = {}
-                component_properties[comp][name_p] = val
+                members = component_properties.setdefault(comp, {})
+                option = "--set-text-property" if text else "--set-property"
+                reject_repeated_key(name_p, members, option)
+                members[name_p] = val
         params["componentProperties"] = component_properties
     if delete_child:
         params["deleteChild"] = list(delete_child)
@@ -577,4 +579,10 @@ def modify(
     result = run_command("manage_prefabs", params, config)
     click.echo(format_output(result, config.format))
     if result.get("success") and config.format != "json":
-        print_success(f"Previewed prefab: {path}" if preview_only else f"Modified prefab: {path}")
+        data = result.get("data")
+        if preview_only:
+            print_success(f"Previewed prefab: {path}")
+        elif isinstance(data, dict) and data.get("modified") is False:
+            print_success(f"Prefab already up to date: {path}")
+        else:
+            print_success(f"Modified prefab: {path}")

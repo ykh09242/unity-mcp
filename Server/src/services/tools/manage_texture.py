@@ -14,7 +14,7 @@ from core.config import config
 from services.batch_member_checks import unsupported_key_error
 from services.registry.action_contracts import used_by_actions
 from services.registry import mcp_for_unity_tool
-from services.texture_actions import IMAGE_GENERATORS, checked_texture_parameters
+from services.texture_actions import IMAGE_GENERATORS, TexturePattern, checked_texture_parameters
 from services.texture_import_settings import (
     integer_pixel,
     IMPORT_FIELD_NAMES as _IMPORT_FIELD_NAMES,
@@ -616,16 +616,7 @@ async def manage_texture(
     | None = None,
     # Pattern-based generation
     pattern: Annotated[
-        Literal[
-            "checkerboard",
-            "stripes",
-            "stripes_h",
-            "stripes_v",
-            "stripes_diag",
-            "dots",
-            "grid",
-            "brick",
-        ],
+        TexturePattern,
         "Pattern type for apply_pattern action",
     ]
     | None = None,

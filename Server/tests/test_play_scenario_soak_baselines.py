@@ -38,12 +38,14 @@ def _invoke(command, registry, *arguments):
     )
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
 def test_real_cli_register_pin_list_compare_check_and_audited_history(
-    tmp_path, command, monkeypatch
+    tmp_path, command, monkeypatch, encoding
 ):
     left = _known_evidence(tmp_path / "left", [0, 100, 110, 120])
     right = _known_evidence(tmp_path / "right", [0, 200, 220, 240])
     policy = _policy(tmp_path / "policy.json")
+    policy.write_bytes(policy.read_text(encoding="utf-8").encode(encoding))
     registry = tmp_path / "baselines.json"
     originals = {
         str(path): path.read_bytes() for directory in (left, right) for path in directory.iterdir()

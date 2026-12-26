@@ -74,8 +74,8 @@ cases = [
      {'action': 'volume_set_properties', 'target': 'Fixture', 'is_global': False,
       'weight': 0.0, 'priority': 0.0}),
     (['volume-list-effects'], {'action': 'volume_list_effects'}),
-    (['volume-create-profile', '--path', 'Assets/Settings/Fixture.asset', '--name', 'Fixture'],
-     {'action': 'volume_create_profile', 'path': 'Assets/Settings/Fixture.asset', 'name': 'Fixture'}),
+    (['volume-create-profile', '--path', 'Assets/Settings/Fixture.asset'],
+     {'action': 'volume_create_profile', 'path': 'Assets/Settings/Fixture.asset'}),
     (['feature-list'], {'action': 'feature_list'}),
     (['feature-add', '--type', 'FixtureFeature', '--name', 'Fixture'],
      {'action': 'feature_add', 'type': 'FixtureFeature', 'name': 'Fixture'}),
@@ -89,6 +89,8 @@ cases = [
      {'action': 'feature_toggle', 'index': 0, 'name': 'Second', 'active': False}),
     (['feature-reorder', '--order', '1,0'], {'action': 'feature_reorder', 'order': [1, 0]}),
 ]
+refused = runner.invoke(cli, ['graphics','volume-create-profile','--path','Assets/Fog.asset','--name','Custom Fog'])
+check(refused.exit_code==2 and not requests, 'unused display name must not create an asset')
 for args, wire in cases:
     for failed, wrapped in ((False, False), (False, True), (True, True)):
         reply = {'success': not failed, 'message': 'Controlled native postprocessing diagnostic',

@@ -1,5 +1,6 @@
 import click
 from cli.utils.connection import handle_unity_errors, run_command, get_config
+from cli.utils.key_values import reject_repeated_key
 from cli.utils.output import format_output
 from cli.utils.parsers import refuse_blank
 
@@ -54,6 +55,7 @@ def set_areas(area):
     """Toggle specific ProfilerAreas on or off."""
     config = get_config()
     areas = {}
+    names = set()
     for a in area:
         name, separator, val = a.partition("=")
         name = name.strip()
@@ -62,6 +64,9 @@ def set_areas(area):
             raise click.BadParameter(
                 "Use Area=true or Area=false (also accepts 1/0 and yes/no).", param_hint="--area"
             )
+        normalized_name = name.lower()  # ProfilerArea is resolved case-insensitively by Unity.
+        reject_repeated_key(normalized_name, names, "--area")
+        names.add(normalized_name)
         areas[name] = val in ("true", "1", "yes")
     result = run_command(
         "manage_profiler", {"action": "profiler_set_areas", "areas": areas}, config

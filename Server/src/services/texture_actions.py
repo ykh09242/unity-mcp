@@ -1,8 +1,13 @@
 """Texture writes that require destination checks in the receiving Editor."""
 
-from typing import Final
+from typing import Final, Literal
 
 from pydantic import JsonValue
+
+
+TexturePattern = Literal[
+    "checkerboard", "stripes", "stripes_h", "stripes_v", "stripes_diag", "dots", "grid", "brick"
+]
 
 
 IMAGE_GENERATORS: Final = frozenset(

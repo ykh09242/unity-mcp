@@ -6,6 +6,7 @@ import click
 from cli.utils.parsers import admit_json_inputs, load_finite_json
 
 from cli.utils.connection import handle_unity_errors, run_command, get_config
+from cli.utils.key_values import reject_repeated_key
 from cli.utils.output import format_output
 
 
@@ -26,6 +27,7 @@ def _parse_properties(properties):
         key, separator, value = item.partition("=")
         if not separator or not key:
             raise click.BadParameter(f"Expected key=value, got {item!r}.", param_hint="properties")
+        reject_repeated_key(key, parsed, "properties")
         parsed[key] = _coerce_cli_value(value)
     return parsed
 
@@ -189,8 +191,8 @@ def set_collision_matrix(layer_a, layer_b, collide, dimension):
 @click.option("--path", "-p", default=None, help="Folder path.")
 @click.option("--dimension", "-d", default="3d", help="3d or 2d.")
 @click.option("--bounciness", "-b", type=float, default=None, help="Bounciness (0-1).")
-@click.option("--dynamic-friction", type=float, default=None, help="Dynamic friction.")
-@click.option("--static-friction", type=float, default=None, help="Static friction.")
+@click.option("--dynamic-friction", type=float, default=None, help="Dynamic friction (3D only).")
+@click.option("--static-friction", type=float, default=None, help="Static friction (3D only).")
 @click.option("--friction", type=float, default=None, help="Friction (2D only).")
 @handle_unity_errors
 def create_material(name, path, dimension, bounciness, dynamic_friction, static_friction, friction):
@@ -211,13 +213,23 @@ def create_material(name, path, dimension, bounciness, dynamic_friction, static_
         params["static_friction"] = static_friction
     if friction is not None:
         params["friction"] = friction
+    if dimension.lower() == "2d" and (dynamic_friction is not None or static_friction is not None):
+        raise click.UsageError("--dynamic-friction and --static-friction require 3D materials.")
+    if dimension.lower() != "2d" and friction is not None:
+        raise click.UsageError("--friction requires a 2D material.")
     result = run_command("manage_physics", params, config)
     click.echo(format_output(result, config.format))
 
 
 @physics.command("validate")
 @click.option("--target", "-t", default=None, help="Target GameObject (or whole scene).")
-@click.option("--dimension", "-d", default="both", help="3d, 2d, or both.")
+@click.option(
+    "--dimension",
+    "-d",
+    type=click.Choice(["3d", "2d", "both"], case_sensitive=False),
+    default="both",
+    help="3d, 2d, or both.",
+)
 @handle_unity_errors
 def validate(target, dimension):
     """Validate physics setup for common mistakes."""

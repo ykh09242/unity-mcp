@@ -3,6 +3,7 @@ import struct
 
 import click
 from cli.utils.connection import handle_unity_errors, run_command, get_config
+from cli.utils.key_values import reject_repeated_key
 from cli.utils.output import format_output
 from cli.utils.parsers import load_finite_json, NonFiniteJsonError, refuse_blank
 
@@ -33,6 +34,17 @@ def _volume_parameter_value(value: str):
         if value.lstrip().startswith(("[", "{", '"')):
             raise click.BadParameter("Malformed JSON value.", param_hint="--param") from None
         return value
+
+
+def _key_values(option, pairs, convert, *, text_option=None, text_pairs=()):
+    values = {}
+    for key, value in pairs:
+        reject_repeated_key(key, values, option)
+        values[key] = convert(value)
+    for key, value in text_pairs:
+        reject_repeated_key(key, values, text_option)
+        values[key] = value
+    return values
 
 
 def _skybox_value(value: str):
@@ -145,7 +157,7 @@ def volume_add_effect(target, effect):
 def volume_set_effect(target, effect, param):
     """Set parameters on a Volume effect."""
     config = get_config()
-    parameters = {k: _volume_parameter_value(v) for k, v in param}
+    parameters = _key_values("--param", param, _volume_parameter_value)
     params = {
         "action": "volume_set_effect",
         "target": target,
@@ -216,14 +228,11 @@ def volume_list_effects():
     required=True,
     help="Asset path for the VolumeProfile (e.g., Assets/Profiles/MyProfile.asset).",
 )
-@click.option("--name", "-n", default=None, help="Display name for the profile.")
 @handle_unity_errors
-def volume_create_profile(path, name):
+def volume_create_profile(path):
     """Create a standalone VolumeProfile asset."""
     config = get_config()
     params = {"action": "volume_create_profile", "path": path}
-    if name:
-        params["name"] = name
     result = run_command("manage_graphics", params, config)
     click.echo(format_output(result, config.format))
 
@@ -300,7 +309,13 @@ def pipeline_set_settings(setting, text_setting):
     if not setting and not text_setting:
         raise click.UsageError("Provide --setting or --text-setting.")
     config = get_config()
-    settings = {key: _coerce_cli_value(val) for key, val in setting} | dict(text_setting)
+    settings = _key_values(
+        "--setting",
+        setting,
+        _coerce_cli_value,
+        text_option="--text-setting",
+        text_pairs=text_setting,
+    )
     params = {"action": "pipeline_set_settings", "settings": settings}
     result = run_command("manage_graphics", params, config)
     click.echo(format_output(result, config.format))
@@ -382,7 +397,7 @@ def bake_reflection_probe(target):
 def bake_set_settings(setting):
     """Set lighting/bake settings."""
     config = get_config()
-    settings = {key: _coerce_cli_value(val) for key, val in setting}
+    settings = _key_values("--setting", setting, _coerce_cli_value)
     params = {"action": "bake_set_settings", "settings": settings}
     result = run_command("manage_graphics", params, config)
     click.echo(format_output(result, config.format))
@@ -586,7 +601,9 @@ def feature_configure(index, name, prop, text_prop, target, renderer_index):
     if not prop and not text_prop:
         raise click.UsageError("Provide --prop or --text-prop.")
     config = get_config()
-    properties = {key: _coerce_cli_value(val) for key, val in prop} | dict(text_prop)
+    properties = _key_values(
+        "--prop", prop, _coerce_cli_value, text_option="--text-prop", text_pairs=text_prop
+    )
     params = {"action": "feature_configure", "properties": properties}
     if index is not None:
         params["index"] = index
@@ -706,7 +723,7 @@ def skybox_set_material(material):
 def skybox_set_properties(prop):
     """Set properties on the current skybox material."""
     config = get_config()
-    properties = {key: _skybox_value(val) for key, val in prop}
+    properties = _key_values("--prop", prop, _skybox_value)
     params = {"action": "skybox_set_properties", "properties": properties}
     result = run_command("manage_graphics", params, config)
     click.echo(format_output(result, config.format))

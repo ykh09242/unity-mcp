@@ -5,13 +5,14 @@ import re
 import struct
 import click
 from cli.utils.parsers import admit_json_inputs, json_input_diagnostic
-from typing import Optional, Any
+from typing import Optional, Any, get_args
 
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_success
 from cli.utils.connection import run_command, handle_unity_errors
 from cli.utils.input_errors import CLIInputError
 from cli.utils.parsers import parse_json_or_exit as try_parse_json
+from services.texture_actions import TexturePattern
 from services.texture_import_settings import finalize_import_settings, integer_pixel
 
 
@@ -357,18 +358,7 @@ def texture():
 @click.option("--color", help="Fill color (e.g., '#FF0000' or '[1,0,0,1]')")
 @click.option(
     "--pattern",
-    type=click.Choice(
-        [
-            "checkerboard",
-            "stripes",
-            "stripes_h",
-            "stripes_v",
-            "stripes_diag",
-            "dots",
-            "grid",
-            "brick",
-        ]
-    ),
+    type=click.Choice(get_args(TexturePattern)),
     help="Pattern type",
 )
 @click.option(
@@ -477,7 +467,7 @@ def create(
 @click.option("--color", help="Fill color (e.g., '#FF0000' or '[1,0,0,1]')")
 @click.option(
     "--pattern",
-    type=click.Choice(["checkerboard", "stripes", "dots", "grid"]),
+    type=click.Choice(get_args(TexturePattern)),
     help="Pattern type (defaults to checkerboard if no color specified)",
 )
 @click.option("--ppu", default=100.0, help="Pixels Per Unit")

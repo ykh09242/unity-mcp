@@ -258,12 +258,14 @@ def test_pinned_reference_mutation_during_execution_makes_budget_unavailable(tmp
 
 
 @pytest.mark.parametrize("policy_net,swap_net", [(0, 10000), (10000, 0)])
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
 def test_transient_policy_replacement_cannot_change_profile_verdict(
-    tmp_path, monkeypatch, policy_net, swap_net
+    tmp_path, monkeypatch, policy_net, swap_net, encoding
 ):
     source, _, _ = _pinned_soak_profile(tmp_path)
     policy_path = _policy(tmp_path / "policy.json", net=policy_net, slope=policy_net)
-    admitted = policy_path.read_bytes()
+    admitted = policy_path.read_text(encoding="utf-8").encode(encoding)
+    policy_path.write_bytes(admitted)
     temporary = _policy(tmp_path / "other.json", net=swap_net, slope=swap_net).read_bytes()
 
     def launch(options):
@@ -295,3 +297,4 @@ def test_transient_policy_replacement_cannot_change_profile_verdict(
     budget = next(gate for gate in result.gates if gate.name == "soak-budget")
     assert budget.status == ("failed" if policy_net == 0 else "passed")
     assert result.execution_exit_code == 0
+    assert (tmp_path / "results/budget-policy.json").read_bytes() == admitted

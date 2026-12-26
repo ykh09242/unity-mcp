@@ -816,6 +816,8 @@ class TestVectorCurveAndPresetCLICommands:
             "blink",
             "slide_in",
             "elastic",
+            "grow",
+            "shrink",
         ]
         for preset in presets:
             with patch("cli.commands.animation.get_config", return_value=mock_config):

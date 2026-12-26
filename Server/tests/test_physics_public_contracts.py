@@ -55,7 +55,7 @@ def test_physics_cli_wire_validation_and_native_responses(tmp_path):
             (["set-settings","queriesHitTriggers","false"], {"action":"set_settings","dimension":"3d","settings":{"queriesHitTriggers":False}}),
             (["get-collision-matrix"], {"action":"get_collision_matrix","dimension":"3d"}),
             (["set-collision-matrix","0","1","--ignore"], {"action":"set_collision_matrix","dimension":"3d","layer_a":"0","layer_b":"1","collide":False}),
-            (["create-material","--name","Fixture","--bounciness","0","--dynamic-friction","0","--static-friction","0","--friction","0"], {"action":"create_physics_material","dimension":"3d","name":"Fixture","bounciness":0,"dynamic_friction":0,"static_friction":0,"friction":0}),
+            (["create-material","--name","Fixture","--bounciness","0","--dynamic-friction","0","--static-friction","0"], {"action":"create_physics_material","dimension":"3d","name":"Fixture","bounciness":0,"dynamic_friction":0,"static_friction":0}),
             (["configure-material","--path","Assets/Fixture.physicMaterial","bounciness=0"], {"action":"configure_physics_material","dimension":"3d","path":"Assets/Fixture.physicMaterial","properties":{"bounciness":0}}),
             (["assign-material","--target","0","--material-path","Assets/Fixture.physicMaterial","--component-index","0"], {"action":"assign_physics_material","target":"0","material_path":"Assets/Fixture.physicMaterial","componentIndex":0}),
             (["add-joint","--target","Root/Body","--joint-type","hinge","--connected-body","0","--dimension","2d"], {"action":"add_joint","target":"Root/Body","joint_type":"hinge","connected_body":"0","dimension":"2d"}),
@@ -87,6 +87,14 @@ def test_physics_cli_wire_validation_and_native_responses(tmp_path):
                         document = None
                     check(document == expected,"single JSON/native diagnostic "+label)
                     check(len(requests) == before+1 and requests[-1] == {"type":"manage_physics","unity_instance":"Project@fixture","params":wire},"wire "+label)
+        for args in (
+            ["create-material", "--name", "Fixture", "--friction", "0"],
+            ["create-material", "--name", "Fixture", "--dimension", "2d", "--static-friction", "0"],
+            ["validate", "--dimension", "all"],
+        ):
+            before = len(requests)
+            result = runner.invoke(cli, ["physics", *args])
+            check(result.exit_code != 0 and len(requests) == before, "invalid options " + repr(args))
         configure = [
             (["configure-material","--path","Assets/Fixture.physicMaterial"], {"action":"configure_physics_material","path":"Assets/Fixture.physicMaterial","dimension":"3d"}),
             (["configure-joint","--target","Body"], {"action":"configure_joint","target":"Body"}),
@@ -102,7 +110,10 @@ def test_physics_cli_wire_validation_and_native_responses(tmp_path):
                     check(result.exit_code == 2,"invalid pair exit "+label)
                     check("key=value" in result.output,"invalid pair diagnostic "+label)
                     check(len(requests) == before,"invalid pair no transport "+label)
-            for tokens, props in (([],{}),(["flag=false","zero=0","empty=","value=a=b","number=-1.5","number=2","scientific=1e3"],{"flag":False,"zero":0,"empty":"","value":"a=b","number":2,"scientific":"1e3"}),([" =value"],{" ":"value"})):
+            before = len(requests)
+            result = runner.invoke(cli,["--format","json","physics",*command,"number=-1.5","number=2"])
+            check(result.exit_code == 2 and "number" in result.output and len(requests) == before, "duplicate key refused " + command[0])
+            for tokens, props in (([],{}),(["flag=false","zero=0","empty=","value=a=b","number=-1.5","scientific=1e3"],{"flag":False,"zero":0,"empty":"","value":"a=b","number":-1.5,"scientific":"1e3"}),([" =value"],{" ":"value"})):
                 result = runner.invoke(cli,["--format","json","physics",*command,*tokens])
                 check(result.exit_code == 0 and json.loads(result.stdout) == raw,"valid pairs JSON "+command[0]+repr(tokens))
                 check(requests[-1]["params"] == {**base,"properties":props},"valid pair compatibility "+command[0]+repr(tokens))
@@ -183,6 +194,13 @@ def test_physics_registered_sdk_payloads_schema_and_diagnostics(tmp_path):
                                     rejected = await client.call_tool("manage_physics", {"action":action, "target":"Body", "dimension":"2d", "component_index":0})
                                     check(not rejected.structured_content["success"] and "dimension" in rejected.structured_content["message"], "unsupported dimension " + action)
                                     action_fields.pop("dimension")
+                                if action in {"create_physics_material", "configure_physics_material", "shapecast"}:
+                                    excluded = {
+                                        "create_physics_material": {"dynamic_friction", "static_friction", "friction_combine", "bounce_combine", "properties"},
+                                        "configure_physics_material": {"dynamic_friction", "static_friction", "friction_combine", "bounce_combine", "friction", "bounciness"},
+                                        "shapecast": {"point1", "point2", "height", "capsule_direction"},
+                                    }[action]
+                                    action_fields = {key: value for key, value in action_fields.items() if key not in excluded}
                                 if action == "apply_force":
                                     # A normal force refuses explosion fields and a component index it would ignore.
                                     action_fields = {key: value for key, value in action_fields.items() if key not in {"explosion_position","explosion_radius","explosion_force","upwards_modifier","component_index"}}

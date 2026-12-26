@@ -278,7 +278,7 @@ def create(
 )
 @click.option(
     "--search-method",
-    type=SEARCH_METHOD_CHOICE_TAGGED,
+    type=SEARCH_METHOD_CHOICE_FULL,
     default=None,
     help="How to find the target GameObject.",
 )
@@ -479,7 +479,7 @@ def delete(target: str, search_method: Optional[str], force: bool):
 )
 @click.option(
     "--search-method",
-    type=SEARCH_METHOD_CHOICE_TAGGED,
+    type=SEARCH_METHOD_CHOICE_FULL,
     default=None,
     help="How to find the target GameObject.",
 )
@@ -536,7 +536,7 @@ def duplicate(
 )
 @click.option(
     "--search-method",
-    type=SEARCH_METHOD_CHOICE_TAGGED,
+    type=SEARCH_METHOD_CHOICE_FULL,
     default=None,
     help="How to find the target GameObject.",
 )

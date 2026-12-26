@@ -8,13 +8,13 @@ import click
 # Full set of search methods (used by gameobject commands)
 SEARCH_METHODS_FULL = ["by_name", "by_path", "by_id", "by_tag", "by_layer", "by_component"]
 
-# Basic search methods (used by component, animation, audio commands)
+# Basic search methods (used by component, camera, and audio commands)
 SEARCH_METHODS_BASIC = ["by_id", "by_name", "by_path"]
 
 # Extended search methods for renderer-based commands (material commands)
 SEARCH_METHODS_RENDERER = ["by_id", "by_name", "by_path", "by_tag", "by_layer", "by_component"]
 
-# Tagged search methods (used by VFX commands)
+# Tagged search methods (used by animation and VFX commands)
 SEARCH_METHODS_TAGGED = ["by_name", "by_path", "by_id", "by_tag", "by_layer"]
 
 # Click choice options for each set
