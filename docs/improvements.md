@@ -1,5 +1,335 @@
 # Unity MCP improvement record
 
+## December 26 review of concurrent recovery and conflicting results on beta
+
+**Review only, December 26, 2026 in Seoul · `4ea3d4f87`.** Start with [graph recovery and dispatch](#december-26-concurrent-recovery-and-dispatch), then [job and receipt results](#december-26-job-and-receipt-results), [reports and input contracts](#december-26-report-and-input-checks), [native and optional work](#december-26-native-checks-and-contract-choices), [the starting ledger](#december-26-starting-inventory-at-4ea3d4f87) and [coverage](#december-26-source-and-change-coverage-at-4ea3d4f87).
+
+**Highest priority.** A second loss of graph settings allowed a previously excluded asset in a fresh process. A delayed HTTP refresh could still acquire permission to write after its caller's deadline. A contradictory test acknowledgement could lead to a passing test step. Fix these at the points where the original settings, deadline and complete reply are still available. The graph test used disposable files, the dispatch test stopped before the socket and the acknowledgement tests used injected replies. No customer incident is inferred.
+
+This review found **16 confirmed mechanisms** at the stated boundaries (10 P2 and 6 P3), **two likely native issues**, **two contract decisions** and **one optional improvement**. No new unconfirmed item or P1. Nine confirmed rows extend prior cases and seven use new IDs. The two investigations of contradictory starts count once under CLIENT-72. OPS-12 covers the separate failure recovery address. The [December 23 priority definitions](#december-23-repository-wide-review-of-unreviewed-source-and-same-cause-sites) apply. The dated rows below supersede only the named variants. No implementation change, closure, publication or qualification is claimed.
+
+| Comparison | Revision | Tree |
+| --- | --- | --- |
+| Last independent review target | `f42f78351` | `586d487c3ca2e61221d0b94dd5d06be0a62edec3` |
+| Its review record | `79307e401` | `16f5527ebb1a650d5eded288ee3c2e97ce2be823` |
+| Last product implementation selected by the launcher | `cd17354e7` | `7bdc7e61545df851160a502b7f0615acb5de9b80` |
+| Last tested integration, including launcher | `a83dd9a7b` | `f43bd84855302e027809e04e413833bb53cc5b94` |
+| Current review target, clean index and checkout at start | `4ea3d4f87873b38dd1e25b81f88aef4191f5f505` | `ae5b9cc6db22a92b9f326249087e9e2ca71a7279` |
+
+`git log a83dd9a7b..HEAD` contained only `4ea3d4f87`, which added the [implementation record](#december-26-implementation-of-the-fifteen-reliability-and-discovery-items). **No product code changed since that integration.** The 13 commits from `f42f78351` include both documentation records. `79307e401` added the [original cases](development/reliability-review-2026-12-26.md) and this ledger. Neither record contains a product repair. The intervening 11 commits map as follows.
+
+| Revision(s) | Producer, consumers and earlier evidence |
+| --- | --- |
+| `f910c0df4` | DOC-06 corrected the PlayMode timeout example and added the prose check. See CI-47 for selection. |
+| `0cfca51a8`, `773079563` | EDIT-138 restored Activity focus. OPT-120 changed connection sampling, stdio generation, Advanced and diagnostic consumers. See EDIT-139 and OPS-183. |
+| `a07e5a3ec`, `f5d5b905a`, `4a47ae636` | OPT-118/119 changed schema construction, CLI searches and published examples. The latter two commits corrected continuation and SDK example tests. INPUT-64/65 concern pre-existing action conditions. |
+| `f9ac403cd` | GRAPH-54/55 changed restart, reservations, maintenance, policy publication and the graph workflow. The content comparison remains a control. |
+| `5c5f05139`, `0e7ac7977` | OPS-175, CLIENT-70–72 and OPT-121 changed preparation, dispatch, protected commands, diagnostics and phase reports. Followed the older OPS-126/173/174 and CLIENT-67/68 callers as well. |
+| `cd17354e7` | OPS-12/180/181 changed start identity, batch settlement, verification, harness and native contract fixtures. Earlier OPS-157 and OPT-89 preserve outer execution and limit evidence. |
+| `a83dd9a7b` | All six pin edits select `cd17354e7` in the package, root manifest, release inputs, server README and two website guides. The intervening example test changes no shipped implementation. |
+
+### December 26 starting inventory at 4ea3d4f87
+
+**Carried evidence, excluded from new reproductions.** The starting record contains 910 IDs in 16 families. Ranges below are inclusive. Follow the [earlier checks](#december-26-earlier-cases-with-continuing-work), [family table](#december-26-carry-forward-by-family), [implementation ledger](#december-26-earlier-implementation-ledger), [late operations](#december-26-late-operations-and-test-admission), [package decisions](#december-26-package-dispositions-and-earlier-controls) and [latest rows](#december-26-dispositions-after-recovery-and-admission-changes). These links preserve each item's dated trigger and next check. The December 26 dispositions carry the December 23 cases where no newer observation is recorded. Only explicitly exercised variants below were rechecked.
+
+| Starting class | IDs still requiring work | Next observation |
+| --- | --- | --- |
+| Open (1) and partial (7) | OPS-14. EDIT-44, EDIT-101, GRAPH-27, OPS-121, OPS-140–141, OPT-47. | Compare mixed unsaved scenes with fresh Editors. Reload adopters and controller peers after rollback. Retire and reuse a 129th scope with a live reader. Inspect export folders after remote completion. Decide historical path and reason handling on reload. Time complete journal writes at 32, 64 and 127 entries. |
+| Likely (27) | CI-60–62, EDIT-120–123, EDIT-127–128, EDIT-133–134, INPUT-34, INPUT-43, OPS-145–147, OPS-159–161, REPORT-65–68, SCRIPT-55, SETUP-40–42 | Run the named platform, focus, interrupted write, input replay, provider and UI checks in the [integration scope](#december-26-scope-after-integration). Include a moved bake target and a single-axis sampling edit. |
+| Contract (44) | CI-63–69, CLIENT-55–61, DOC-07, EDIT-129, INPUT-44–59, OPS-162–166, REPORT-69–71, SCRIPT-56, SCRIPT-58, SETUP-43–44 | Decide the documented or test-pinned default, precedence, retention, focus, former serialized name and compatibility cases before changing them. OPS-140/141 count only as partial above. |
+| Unconfirmed (15) | CI-70, EDIT-19, EDIT-109, EDIT-130–132, EDIT-135–136, INPUT-60, MENU-03, OPS-49, OPS-167, REPORT-72, SCRIPT-14, SETUP-07 | Preserve the original failing Linux trace separately from later green jobs. Exercise capture color, sibling dirtiness, near-limit localization, a foreign controller, publication order, restart sidecars, menu and container cases with their original controls. |
+| Optional and unimplemented (23) | OPT-14, OPT-31, OPT-95–115 | Measure paged shader reads and eight live sessions. Use the decision and measurement in each [December 23 proposal](#optional-improvements-of-this-review) and [OPT-115](#december-26-optional-improvement). OPT-47 is partial. OPT-12 and OPT-116–121 have implementation evidence. |
+
+**Implemented with checks outstanding is a separate state.** The [December 26 snapshot](#december-26-ledger-snapshot) carries an older accounting of 190 closed or superseded, 362 fixed with evidence missing, 80 implemented options and five rejected. The [December 23 ledger](#ledger-at-the-review-target) explicitly left most of the older evidence pool outside individual retesting. Those historical counts overlap later changes. They are not current closure totals.
+
+- Of the subsequent 195 December 23 items, the 100 originally confirmed are DOC-05 (corrected), OPS-142 (Windows control, installed and other platforms pending), and 98 mapped to later implementation rows. Those 98 are CI-43–59, CLIENT-43–54, DOC-06, EDIT-119, EDIT-124–126, GRAPH-51–52, INPUT-22–33, INPUT-35–42, OPS-140–141, OPS-143–144, OPS-148–158, REPORT-51–64, SCRIPT-49–54 and SETUP-33–39. Keep the two partial historical readers separate. CI-47 below expands the file set. The other 95 are included in the table. This reconciles the 180-row family table with [14 change-related IDs and DOC-05](#december-26-disposition-of-the-13-changes).
+- The [next 15 corrections](#december-26-fixes-for-the-fifteen-new-defects) are CLIENT-62–66, GRAPH-53, INPUT-61–63, OPS-168–171, REPORT-73 and SCRIPT-57. Together with 85 of the preceding 98, they form the earlier 100 implemented with variant checks outstanding. Preserve saved/reloaded reports, merge evidence, native import and real interruption checks. Synthetic CLIENT-62–64 checks still recovered only matching requests, stopped on an unsent request or 400, polled on 502 and stopped on a second interrupt. REPORT-52 still distinguishes three passes, mixed results and a truncated 257-row report.
+- Retain the foreground camera check for INPUT-10, live pool and reload checks for OPS-15/101/109/112/126/132/136/144, POSIX coverage for OPS-172, live admission, response, long operation and fallback checks for OPS-173–178 and CLIENT-67–68, the setup checks for EDIT-137 and the fixture scope of CI-71–73. SCRIPT-59, CLIENT-69 and OPS-179 retain the Python, local doctor and ASGI boundaries in [the dependency findings](#december-26-findings-from-dependency-and-ci-checks). SDK-1 and OPT-12 passed their specified package checks. SDK-2, DEPS-1, CI-56 and CI-74–82 retain untested providers, installed variants, Darwin process ownership and real license return after interruption. CI-31 and RELEASE-1 are addressed under [hosted evidence](#december-26-hosted-and-local-evidence-at-4ea3d4f87).
+- At the latest integration, keep GRAPH-54's rollback controls and mixed-writer check, OPS-175's final CLI deadline, OPS-180's real pause or tag write, DOC-06's corrected 120 s example, EDIT-138's physical keyboard and accessibility gaps and OPT-118–121's discovery, connection and phase controls. For GRAPH-55, OPS-12/47/173/181, CLIENT-70–72 and CI-47, the following evidence narrows earlier passes. Each prior positive test is still useful.
+
+### December 26 concurrent recovery and dispatch
+
+All findings in this and the next two sections are **confirmed at the stated boundary**. Paths starting with `cli/`, `models/`, `services/` or `transport/` are under `Server/src/`. C# basenames refer to `MCPForUnity/Editor/` unless specified otherwise. A and B denote different fixture identities.
+
+#### GRAPH-55 · P2 · A concurrent reader can acknowledge the next loss
+
+**Executed with real temporary SQLite files, a controlled interleaving and fresh processes.** Use the row variant of `Server/tests/test_reference_graph_restart_restore.py:266–294`. Save an exclusion in A and remove only its policy row in the disposable fixture. Repair A with `Assets/Private/**` and expected version zero. Immediately after the real `advance_generation()` returns, open B on a second thread before letting A's graph transaction commit. B sees a pending decision. After A commits, A rejects `Assets/Private/file.asset`. Set B's policy to an explicit empty list at version zero, verify its saved `restart_policy_inputs`, simulate a second loss of A's policy row, then open a new scope C in a separate process. **Three of three runs admitted the asset at version zero without asking for recovery.** B opened before the generation change or after the graph commit left C pending. No asset content was collected.
+
+`services/reference_graph/workspace.py:1092–1110,1154–1171` commits the new generation through `storage_budget.py:583–591` before `store.py:588` commits the policy. The per-scope service guard at `service.py:539–545` cannot serialize different scopes. `restart.py:177–205,249–268,350–362` can pair the new generation with the old absence, persist that pair and later subtract the second loss from the unresolved set. The sequential repair, rollback on exception and concurrent same-scope opening controls at `f9ac403cd` did not interleave a different reader here. GRAPH-54 still distinguishes two present policies at the same revision.
+
+**Repair and completion.** Publish a recoverable transition or coordinate donor observation with publication so no reader can acknowledge a mixed state. Moving the generation write after the commit alone leaves a crash window. Test both interruption points and all three reader orderings, with A and B in separate processes, repeated row and file loss, explicit clearing, restored copies, default projects and older writers. Require C to keep the exclusion or request a decision until it observes a valid later choice. Verify the stored history and next collection after reopening. Rerun `test_reference_graph_policy_idempotence.py` and the restart matrix.
+
+**Same cause, static trace.** Direct `set_policy`, MCP policy changes and policy `import_config`, including the Editor panel's HTTP import, reach this writer. A healthy default (`:1152`) also advances before commit but cannot enter this lost-row case. Rebuild shares the effective writer and declines an already missing policy. A healthy identical write skips rotation. Normal open (`:92–108`) precedes publishing inherited state (`restart.py:339–383`). Test its interruption separately. Passive observation does not rotate. Offline inspection counts dependencies and offline archival removes generations with servers stopped. CLI raw, native batching and the C# collector have no server policy action. See [the graph contract](REFERENCE_GRAPH.md).
+
+#### OPS-173 · P2 · The HTTP import can start after admission expires
+
+**Executed with a simulated clock and HTTP peer.** Drive `run_tests` with ready, fresh Editor state and a complete, dirty scan. At the real `CommandDispatch.dispatch_write` decision advance the common monotonic clock from 100 to 399.875, 400, 400.125 and 406 seconds. The first three calls marked the import dispatched, the fourth refused. The same send under `wait_for_dispatch(deadline=400)` permitted only the first. A simulated outer HTTP request budget also admitted the two late writes. A direct two-second refresh reproduced at 2 and 2.125 seconds. The probe exercised dispatch permission, without a socket write. The unwanted action here is the refresh, with no evidence of a subsequent late test start.
+
+`services/tools/preflight.py:175,408–428` forwards the deadline. `refresh_unity.py:479–483,600–616` limits waiting, but `transport/unity_transport.py:220–245` loses the deadline on HTTP. `plugin_hub.py:1968–1990,4937–4947` supplied 305 seconds for the 300-second case. At `command_dispatch.py:182–204` the extra check in `native_arbitration.py:128–130` has no admission guard. The earlier `43a75a71f` control with two 35-second imports tests budget availability. OPS-175 still blocks CLI starts at and after expiry on both REST paths. `test_preflight_scan_admission.py:540–558` stops at the forwarded argument and the refresh case in `test_test_start_admission_deadline.py` uses the guarded source observer.
+
+**Repair and completion.** Bind the original deadline to the last write check for direct refresh, general preflight and dirty test preflight. Response grace may cover an existing send. Assert one write just before expiry, zero at or after it, no second write on reply loss and an uncertain result after an actual send. Include `compile=none` and `request`, a delayed real peer and stdio controls. A late observation-only retry remains unmeasured.
+
+### December 26 job and receipt results
+
+The following cases used **executed** Click, MCP functions or HTTP doubles with the existing fixture builders. Replacing a response tests the receiving contract. These observations do not establish that the current Editor emits a conflicting result.
+
+#### CLIENT-72 · P2 · An inner success can override a failed transport and vice versa
+
+At `models/unity_response.py:71–80` an unwrap can discard outer evidence. `cli/utils/connection.py:327–354,668–704` checks only protected requests and skips an implicit inner result when the outside explicitly succeeds. `transport/unity_transport.py:249–269`, `transport/http_routes.py:590–610`, `services/test_selectors.py:218–263` and `services/verification/runner.py:512–551` consume a reduced reply.
+
+- In `test_start_identity.py:77–103` replace the start acknowledgement with `{status:"error",result:{success:true,data:{job_id:A,status:"running"}}}`, then let a read of A succeed. `editor tests --wait 1` polled and exited 0. Outer `error` and `_mcp_status:"pending"` did the same. MCP waited and verification marked its **tests step** passed and settled. The whole report remained incomplete for another reason. A refusal inside the success still prevented polling. The harness rejected outer errors but accepted an outer `data.test_job_created=false` beside inner success.
+- With `ReceiptPeer(wrapped=True)` set outer `status:"success",success:true` and use an inner `result` without `success`. Each of `error:"rejected"`, `isError:true`, `_mcp_status:"pending"` and `status:"error"` gave exit 0 without recovery. Removing outer `success` or explicitly setting inner `success:false` gave exit 1. This extends the implicit-wrapper checks at `0e7ac7977` and the inner refusal checks at `cd17354e7`. The two independent start reports describe this one loss of evidence.
+
+**Repair and completion.** Validate both protocol layers before unwrapping. Preserve valid legacy replies and arbitrary application fields in `data`. Reject contradictory starts before waiting or settling, preserve the original lookup and bound job, and issue no automatic read, cancel or repeat. Test the marker matrix with explicit, missing and conflicting success flags, protected and plain requests, server-issued IDs, harness, batch, replay and both REST controllers. Treat a native producer of `isError` outside MCP as unverified.
+
+#### OPS-12 · P2 · An already projected failure can still direct recovery to B
+
+In the same Click fixture request A and return `success:false,error:"test_start_not_confirmed"` with B in `data.job_id`, `next_read.job_id` or a different `unity_instance`. Exit was 1 with no automatic poll, yet the displayed recovery pointed to B. Direct MCP and batch preserved the mismatch too. `services/test_selectors.py:224–263` rebuilds some errors but returns this one unchanged. `services/batch_member_checks.py:481–485` trusts that projection. Earlier successful B, contradictory successful A and protected `_recover_test` at `cli/utils/execution_receipts.py:177–201` remain controls.
+
+**Repair and completion.** Rebuild all actionable fields together from the original request and target, including already projected failures. Preserve authentic busy refusals and valid unbound server IDs. Vary each field independently and together through direct, nested, repeated, preview and retained reads. A second projection must be identical and no caller should offer, read or cancel B.
+
+#### OPS-181 · P3 · An attempted failed row without a body loses its job
+
+In `test_batch_settlement.py` build `batch([start("A")], {})` with a failed `handler_exception` outcome, counts 0/1 and a row containing only `tool:"run_tests",callSucceeded:false,error:"lost"`. No `next_read` survived. An explicit null body behaved the same. Removing the entire row or returning a normal nested `Failed to start test job: lost` restored A. `services/batch_member_checks.py:455–485,569–610` requires a dictionary for this failed-row path. `BatchExecute.cs:589–605` can construct this shape. `RunTests.cs:161–172` catches ordinary start exceptions, so an actual escape after admission remains unverified.
+
+**Repair and completion.** Use the aligned attempt and original slot to project uncertainty for an absent body, just as for an absent row. Protect validation errors, cleanup, real refusals, unattempted tails and verified OPS-180 omissions. Require identical recovery after execute, preview application, raw, replay and a second check, without turning a failure into another attempt. A valid omitted pause, tag edit or test still retained 2/0 and the stopped tail.
+
+#### OPS-182 · P3 · Correcting a failed batch member can leave a successful total
+
+A separate aggregation decision follows OPS-181. Use `[start("A"), read_console]` with nested successful B and a normal second result. Mark the first `callSucceeded=false` and indexed outcome failed, leaving stale 2/0 totals. The checker substituted recovery for A but still returned **2/0 twice** for one failure and one success. `_check_test_start` returns false on the already failed path, so `batch_member_checks.py:475–485,609–613,725–756` skips recounting. A second variant with a neighboring successful row and failed outcome produced 1/1 despite two failed outcomes. The earlier missing-row and malformed omission cases do request a recount.
+
+**Repair and completion.** Separate "evidence changed" from "new failure". Compare every attempted row with its indexed evidence before emitting totals. Require 1/1 for consistent rows, omit an unknowable split and never count a tail. Repeat with duplicate names, conflicting neighbors, legacy shapes, both preview routes and stored replay. Keep validation-only counts in `services/batch_preview_receipt.py:53–81` separate.
+
+#### CLIENT-70 · P2 · A valid compile spelling loses its follow-up
+
+`RefreshUnity.cs:32–44,60,88–93,219` accepts `request` without regard to case. `cli/utils/connection.py:432` and `cli/utils/execution_receipts.py:251` require the lowercase string. Use `test_cli_execution_receipts.py` and its `execute_args` for `refresh_unity` with compile ID A. On 504, a read timeout or malformed 200, `request` kept the lookup, A and follow-up. `REQUEST` and `Request` kept only the lookup. Each sent one describe and one command. A conflicting uncertain reply can also leave B visible. `none` and a padded invalid value are different cases. The prior lowercase checks remain valid.
+
+**Repair and completion.** Share the native classification without changing the signed or retained request bytes. Test plain raw and protected commands on both routes, all accepted case variants, conflicts and refusal before dispatch. Require the original two addresses after an uncertain send, no inferred job for a non-request, and no repeat. Verify against a real response loss and the original store.
+
+#### OPS-47 · P2 · Compile recovery preserves an unrelated positive goal
+
+Use the same command and `test_compile_job_contracts.native_job`. Give it a matching receipt and `compilation_goal_satisfied:true` for successful B or remove B's ID. For an unknown receipt the result carried A and `outcome:unknown` **with the positive goal**. With a completed receipt, B or the missing ID survived and the command exited 0. Raw output also retained the contradiction. Matching observed A remained positive. The prior `0c8fe2a89` and `b707a848b` checks cover typed refresh, observation and batch. Those paths still derive the flag.
+
+`cli/utils/execution_receipts.py:204–228,251–272` merges the old flag after repairing the job. `:359–372` and `cli/utils/connection.py:683–695` accept completed observations without that repair. **Repair and completion.** Compute the projected goal from the validated requested cycle with `parse_compile_job` and `observed_compile_cycle` across raw, protected, replay and typed results. Preserve original retained evidence separately. Require false for missing, mismatched or unsupported observations and true only for a matching observed cycle. Test readiness, loaded revision and compiler outcome separately. CLIENT-70 is about recognizing the request before this result exists.
+
+#### CLIENT-71 · P2 · Control rendering accepts another record outside the owner
+
+[The single-record contract](execution-receipts-ledger.md) gives `structuredContent` ownership. With `ReceiptPeer.control_envelope` put a second fixture B in `_meta["io.github.ykh09242.unity-mcp/execution"]`, `content[0].text` or `data` beside matching A. Both dedicated and raw lookup exited 0 after one request in JSON, text and table modes. JSON and text printed B. Table output could truncate it. The old `execution_receipt:B` case exited 1 without printing B. A conflicting metadata record on describe also allowed the protected command to proceed.
+
+`cli/utils/execution_receipts.py:94–129` checks selected keys. `cli/commands/receipt.py:50–74` prints the original envelope. Compare the protocol metadata and control producer in `transport/execution_receipts.py:209–216,1002–1037`. **Repair and completion.** Validate the control envelope before display and precheck, and render only accepted fields. Exercise describe, get, prepare, raw and protected discovery on both routes. Preserve genuine unknown reads, an unused null selector, supported omissions and legitimate empty content. Require zero protected sends on conflicting discovery and no second record in output. This is a client response check. No cross-store retrieval was observed.
+
+#### CLIENT-73 · P3 · Failure before dispatch is reported as uncertain delivery
+
+Return changed freshness to `editor tests --wait 1`. Fail local request preparation, connection, connect timeout or pool acquisition for the first `compile=none` import. The CLI reported `refresh_outcome_unknown`. On the later `compile=request` step the same four failures produced `refresh_not_dispatched`. For an unprotected test start, connect and pool timeouts gave `test_start_not_confirmed`, a lookup for an unsent job and an unknown timing result. A connection error was recognized as unsent. Read timeout correctly stayed uncertain.
+
+`cli/utils/connection.py:432,495–499,740–749,810–840` applies pre-send evidence to selected command types. `cli/utils/source_freshness.py:65–76` and `services/source_freshness.py:227–259` consume that distinction. **Repair and completion.** Centralize the evidence for local setup, acquisition and send phase. Verify both REST paths and plain, protected and suite callers with an actual request counter. Require no job lookup for provably unsent calls, consistent timing and import reasons, and one attempt with recovery after possible delivery. Preserve the existing suite controls under CLIENT-63.
+
+### December 26 report and input checks
+
+#### REPORT-74 · P2 · The suite exits successfully while JUnit reports failure
+
+**Executed with a synthetic command reply and actual serializers.** For `suite-run smoke` and `suite-status` return the requested suite ID, matching name, repeat 1, timeout 300, `status:"succeeded"` and a single failed child. Both Click paths exited 0. Rereading `suite.json` preserved the disagreement. JUnit reported one failure, or one error for a timed-out child. With matching embedded child evidence or a retained summary, ordinary and streamed HTML showed a passing parent over failed children. An all-success control exited 0 with neither count. Earlier REPORT-01 and REPORT-09 controls still rejected swapped child identities and duplicates.
+
+`cli/commands/play_scenario.py:48–54,466–493` uses the parent status. `cli/utils/play_scenario_suite.py:33–57` verifies the request. `play_scenario_reports.py:176–181,440–458` and `play_scenario_html.py:331–350` trust the admitted children independently. `PlayScenarioSuiteStore.cs:602–606` rejects this combination. `play_scenario_player_suite.py:347–359` computes the parent. **Repair and completion.** Enforce [the suite exit contract](play-scenarios.md) for all readers before accepting aggregate success. Require nonzero exit and consistent output for failed, skipped, timed-out, missing or unknown required children and persistence errors. Preserve an independently failed parent, supported status-less single-Player exports and valid suites. Save, reopen and compare the direct, streamed, retained and post-restart results. No faulty native write was observed.
+
+#### REPORT-75 · P2 · A different Unity asset can qualify as the candidate
+
+**Executed with in-memory archive bytes and parsed NUnit XML.** Use `verification_pr_replay@1` with distinct execution IDs for automatic, manual and full captures. Change only `Assets/Test.asset.meta` in the draft. All three XML inputs report the same asset bytes and GUID B. Candidate `assets` records C and the corresponding metadata digest. Inline v1 and packed v2 both returned `measured` with one paired PR. Matching B passed. Changing the asset digest alone made the PR incomparable. The prospective path also returned paired with no gaps when the fixture covered the metadata bytes.
+
+`services/verification/git_draft.py:250–267,407–425` supplies the GUID and `git_draft_artifacts.py:63–88` validates the inventory. `cli/utils/verification_pr_replay.py:132–154,180–186` returns only path digests and compares the second tuple member. `tools/prospective_nunit.py:31–33,59–86,134–142` shares that loss. **Repair and completion.** Carry the GUID map beside the input bytes through both planners. Compare each mutually observed asset identity, retaining the different coverage requirements for prospective versus archived runs. Test metadata-only replacement, unchanged bytes, older drafts without GUID evidence, packed chunks and mismatched selected versus full runs. A known conflict must contribute no paired metric even if all XML files agree. Check native fixture emissions in `MutationVerificationChecks.cs:149–162` and `NavigationMaterialChecks.cs:38–50`.
+
+#### REPORT-76 · P3 · An over-limit history hides another row's conflict
+
+**Executed against the same reader.** Follow one complete PR by a row without its draft. In that row's history claim the first full XML digest for another commit and earlier time. At 1 and 16 entries both rows were incomparable. Add one distinct execution to reach 17 and the first row again counted as paired. The cohort still said `incomplete`. `verification_pr_replay.py:76–96,225,247–265` replaces the entire over-limit list with an empty one before missing-data handling. The later limit at `:169` cannot protect the earlier PR. This violates [the partial evidence rule](development/verification-test-budgets.md). Prospective single-row preparation checks its own limit and has no cross-row count.
+
+**Repair and completion.** Validate bounded history structure before indexing or producing any metrics. Require no usable conflicting pair with the conflict first or last, at 16 and 17, with a complete or partial row, and after a re-export of the same execution. Preserve a valid distinct history at the bound. Keep this independent of REPORT-75's asset comparison.
+
+#### INPUT-64 · P3 · Discovery prepares combinations that its own action rejects
+
+**Executed through in-memory FastMCP in both modes.** Submit `{"action":"describe","tool":"manage_tools","operation":"search","offset":1}` to the advertised schema and to `manage_tools(action="prepare", tool="manage_tools", arguments=...)`. The schema accepted the input, preparation returned `ready:true` unchanged and the exact prepared call refused the offset. Offset zero worked, as did offset one without an operation. `list_groups` also accepted preparation with each of `offset`, `selection`, `family`, `catalog_query`, `route_surfaces`, `host_tool_names` and `intent` in isolation, then refused execution. An unscoped `catalog` with agent selection but no query behaved similarly.
+
+`services/tools/manage_tools.py:625–763,951–1012,1387–1417` and `services/registry/call_preparation.py:250–274` express different action conditions. [Preparation checks shape](task-tool-discovery.md). These are deterministic field conflicts on one unchanged connection. **Repair and completion.** Generate public and per-operation field conditions from the same rules as runtime validation. Compare both protocol snapshots, direct, prepared, flat and nested calls, `catalog` search aliases, omitted, null and explicit defaults. Reject the conflicting field before advertising readiness. Keep genuine availability changes separate. INPUT-65 concerns the choice to cap large requests.
+
+#### INPUT-66 · P2 · A batch loses an explicit synchronous bake request
+
+**Executed adapter comparison and static trace through the native branch.** `manage_light_baking`, legacy `manage_graphics` and `graphics bake-start --sync` translate `async_bake:false` to `async:false` in `services/tools/manage_graphics.py:162,225` and `cli/commands/graphics.py:328–335`. With either tool name, `batch_execute` and raw preparation preserve `async_bake:false` or `asyncBake:false`. Both orders with conflicting `async:true` passed. `services/tools/batch_execute.py:258–273,319–346` and `services/batch_member_checks.py:322–346` hand off native arguments. `BatchExecute.cs:499–516,765–912` converts case only. `ToolCapabilityDispatch.cs:29–40` passes the values on. `ToolParams.cs:277–300` cannot translate `asyncBake` to `async`. `LightBakingOps.cs:26–51` therefore selects the asynchronous branch, as for omission. Native `async:false` selects the blocking branch. No real bake was started.
+
+**Repair and completion.** The [batch description](../website/docs/reference/tools/core/batch_execute.md) calls members native but does not explain this semantic rename. Normalize or explicitly refuse the public alias before effect and before signing a preview. Reject conflicting spellings in either order. Exercise both names, plain, raw, validate, apply and replay. On a disposable scene compare the first result's `mode`, pending versus completion and a following `bake_status`. Check no start on conflict. The adjacent `feature_type` → `type` mapping in `RendererFeatureOps.cs:125` fails visibly when the required type is absent. Include it in the alias test without claiming a second silent bake.
+
+#### CI-47 · P3 · A documentation-only change can miss the assertion that owns it
+
+**Executed with in-memory edits, static trace of job commands.** The old six paths and both license comparisons now reach their intended checks. Two additional inputs expose the same selection gap.
+
+- Change only `Editor default of 120000 ms` to `15000 ms` in `website/docs/reference/tools/testing/run_tests.md`. The check at `tools/tests/test_tool_reference_examples.py:78–114` fails. The generator preserves authored examples, so drift comparison preserves the mistake. `.github/workflows/python-tests.yml:6–24` excludes that PR. `docs-generate.yml:106–117` checks regeneration and URIs. The beta push does select tools via `fork-beta-tools.yml:16`. DOC-06's corrected text still passes.
+- Insert the obsolete bold Dev Mode label into the Last check paragraph of `website/docs/guides/troubleshooting.md`. `tools/tests/test_setup_labels.py:41–59` fails. Neither event runs that test for this edit alone. `onboarding-contracts.yml:83` runs other assertions. Of eight direct inputs the same omission covers `docs/development/README-DEV-zh.md`, `website/docs/contributing/dev-setup.md`, `website/docs/getting-started/install.md`, `docs/play-scenarios.md` and `docs/verification-report-navigation.md` as well. `MCPForUnity/README.md` and `tools/fixtures/play_scenario_lifecycle/README.md` reach full tools on both events.
+
+**Repair and completion.** Run the authored block checks in the documentation workflow and the setup label check in onboarding, or select their existing owners. Enumerate the actual files read by each assertion, including both sides of comparisons. Verify the two negative edits and their valid originals as isolated PRs and pushes. Require evidence from the step that runs the failing assertion. A combined change activating the full suite cannot cover this case.
+
+### December 26 native checks and contract choices
+
+**Likely defects awaiting native evidence.** Executed outside Unity on Windows with Roslyn in memory. Used the current manager, bridge, interfaces, state, health constants and selected connection-section methods. Preferences, UI, sockets and server management were doubles. The server toggle used only the other-launch branch. An independent reader checked the actual decision points. Neither observation establishes a live Unity failure.
+
+- **EDIT-139 · P3 · The selected HTTP endpoint and tested session can diverge.** In `McpConnectionSection.cs:1046,1053–1062,1673–1719` the health comparison includes the UI auto-start counter and the selected setting. After connecting to B, retiring only a previous launch A changed current to false while B stayed connected at generation 1. Conversely, select C without a settings notification and probe again. The test pinged live B and displayed healthy/current for selection C. `HttpEndpointUtility.cs:250–254,280–284` reads the preference, `TransportManager.cs:355` holds the intent and `WebSocketTransportClient.cs:584–611` checks the existing client. `McpAdvancedSection.cs:749–756` and `MCPForUnityEditorWindow.Diagnostics.cs:74–88` consume that judgment. OPT-120's prior same-port replacement and late response checks stand. OPS-61 protects reload. Bind freshness to the tested endpoint and session and separate unrelated launch cancellation. Extend `McpConnectionSectionInteractionTests.cs:1338–1359` and `BridgeConnectionIntentTests.cs:400–412`. In a real Editor require B to stay current after retiring A and no current success for C until C answers. Verify reconnect and both displays.
+- **OPS-183 · P3 · A direct verifier combines a past ping with a later state.** Pause the synchronization context after B's ping succeeds. Disconnect or replace the client state with D before draining continuations. `TransportManager.cs:275–281,385–386` checks manager generation only. `BridgeControlService.cs:34–45,161–167` rereads state. The C# result combined `Success=true` with `Connection closed` or D's message. Unchanged B gave B's message. The window filtered the stale result at `McpConnectionSection.cs:1763`. Explicit manager replacement remains guarded. Return a coherent observation or report expiration. Exercise `VerifyAsync` and the completed and pending `Verify(int)` branches in `BridgeConnectionIntentTests.cs:110–135`. Force a real pong followed by close and same-client reconnection before continuation. Require matching owner, message and verdict for direct callers as well as the window. No MCP or CLI verification command was identified.
+
+**Contract decisions.** These observed differences have plausible narrower contracts. They are excluded from the 16 defects.
+
+- **INPUT-65 · Describe page caps.** Executed in both protocol modes. The schema at `manage_tools.py:722–724` rejects tool-only `describe` with `limit:21`. Runtime at `:908–915` caps it like 20 (13 choices for `manage_tools`), while operation-specific describe refuses 21. `call_preparation.py:185–207` can adjust both to 20 as documented. Decide whether direct tool-only clients may request the larger size. Align the maximum and adjustment text, snapshots and runtime for tool-only versus operation-specific describe, search and catalog. Verify 20/21 and the exact returned call. Do not remove documented preparation adjustments to solve INPUT-64.
+- **CLIENT-74 · Structured CLI joint properties.** Executed Click and MCP, static C# trace. `physics configure-joint --target Door --joint-type hinge 'anchor=[0,1,0]'` emits a string via `cli/commands/physics.py:14–35,353–376`. MCP sends an array. `JointOps.cs:547–604`, `PropertyConversion.cs:281–300` and `MCPForUnity/Runtime/Serialization/UnityTypeConverters.cs:28–35` require structured vector input. `breakForce=100` remains numeric. The [CLI reference](../website/docs/reference/cli-commands.md) promises text pairs only. Decide whether to expose explicit JSON properties or document the scalar limit and point to the typed call. Preserve CLIENT-45 text handling. Test a vector, nested drive, malformed input and conflicting keys, then check the selected joint after save and reload. Torque-only, layer and trigger filters, probe shape options and counter listing also lack equivalent CLI switches. The first two differences were exercised. These unadvertised capabilities do not establish broken commands.
+
+**Optional improvement · OPT-122 · Skip unused resource enumeration in CLI tool-only search.** Executed `tool search --selection agent --route-surfaces tools --limit 20` through five pages, then `--family manage_tools --limit 2` through seven. `cli/commands/tool.py:22–35,203–206` returned 40 resource entries per request. Passing `include_resources=False` in memory returned zero and identical complete JSON, continuations and fingerprints on all 12 pages. OPT-118 already avoids the inverse schema work and CLI families and MCP use this branch at `tool.py:263–264` and `manage_tools.py:481–482`. Restrict the change to agent tool-only browsing. Compare zero, mixed, ranked and resource-only catalogs, cursor invalidation and terminal pages before acceptance. This measures enumeration, without a latency claim.
+
+**Candidates narrowed or ruled out.** EDIT-138's current filter reset, expiry and focus checks agree with its implementation. `TestJobManager.cs:785–790,1141–1149` limits the proposed expired-ID reuse case. `plugin_hub.py:3269–3275` rejects duplicate registration on the same socket. Neither hypothesis is a new failure. Earlier SCRIPT-14 and CI-70 remain unconfirmed. No actual producer of the conflicting envelopes, real handler escape or unsignaled preference switch was established.
+
+### December 26 caller searches at 4ea3d4f87
+
+**Static trace unless an execution above is named.** Counts are matching lines/files with `git grep -nE` at the reviewed revision. They overlap. Each list below identifies the inspected sites or the smaller subset reviewed in context. Search hits, workflow parsing and test execution alone do not receive file-read credit. Add a failing inventory check for each enumerable family when fixing it and compare the fixing tree with the receiving tree.
+
+- **GRAPH-55.** In `Server/src/services/reference_graph`, `workspace_generations|advance_generation|restart_workspace_lost|_pending_identity` gave 19/4. Adding `previous_files\(|_prior_snapshot\(|_record_policy\(|restart_policy_inputs|policy_expected` gave 43/4. Including the MCP tool, `(^|[^[:alnum:]_])_?set_policy\b|open_workspace\b|workspace\.rebuild\b|GraphWorkspace\(` gave 21/6. Traced the three rotations, donor reads, history write, service selection and offline removal. Older simultaneous writers and loss of both stores still lack independent evidence.
+- **OPS-173 and CLIENT-73.** In tracked Python excluding `*/tests/*` and `*/test_*.py`, `(^|[^a-zA-Z_])_deadline[ ]*=|wait_for_dispatch\(|refresh_unity\(` gave 21/10, all inspected. Of five service forwards only refresh lacks the final guard. Source freshness, tests, verification and script quality have one. Five legacy sites have a separate body check, two receipt sites have CLI caps and the remaining transport retry observes jobs. Both preflight callers reach refresh. In `cli/utils/connection.py`, `ConnectTimeout|PoolTimeout|ConnectError|compile_transport_failure\(|starting_compile =|observing_source =` gave 16/1. Suite, protected and requested compile distinguish unsent calls. The inventory read has a separate contract.
+- **CLIENT-72, OPS-12/180–182.** In tracked Python excluding `*/tests/*`, `project_test_start\(|normalize_capability_probe\(|_response_adapter.*normalize_capability_probe|normalize_requested_job\(|_start_utf\(` gave 24/10, including seven start calls, four capability and seven job observations, two harness calls and four definitions. The probes and job readers reject the three outer status markers. The stdio guard at `transport/legacy/unity_connection.py:1504–1527` needs its own mixed-wrapper test. In `Server/src`, `MCPForUnity/Editor` and `tools/local_harness.py`, `has_test_start_refusal\(|test_start_recovery\(|project_test_start\(|_recover_test\(|_check_test_start\(|_start_requires_result\(` gave 27/8. `_recount_attempts\(|_check_test_start\(|_fail_member\(|callSuccessCount|callFailureCount` gave 22/3. Inspected the native producers, executed reader, validation-only reader and recovery branches. Both REST controllers share projection. `transport/execution_receipts.py:1180–1228` replays saved evidence. The new combinations were not replayed from disk.
+- **CLIENT-70–72 and OPS-47.** Under `Server/src`, `valid_control_response\(|_matches_receipt\(|_contradictory_receipt_envelope\(|denies_success\(` gave 12/3 and `parse_compile_job\(|compilation_goal_satisfied|observed_compile_cycle\(` gave 16/5. All inspected. Dedicated controls, raw and discovery precheck share validation. Historical team evidence reads structured records independently. Including `MCPForUnity/Editor`, `compile == "request"|compile != "request"|params.get\("compile"\)|"compile": "request"|ReadOption\(@params, "compile"|Equals\(compile, "request"` gave 13/7. Two CLI checks differ, three callers emit canonical lowercase, four typed checks constrain values and four C# sites accept case variants. `io.github.ykh09242.unity-mcp/execution|receipt get|receipt execute|get_execution_receipt` in Markdown outside this ledger gave 29/9. Check CLI help and generated material with any contract change.
+- **REPORT-74–76.** For Python under `Server/src` and `tools` excluding tools tests, plus Editor and Runtime C#, `SuiteReport\.|SuiteIdentities\(|SuiteCase\.|read_suite\(|write_suite_artifacts\(|junit_xml\(|wait_for_suite\(` gave 15/6 and `suite(_|-)(run|status|cancel)` gave 49/17. Reviewed the serializers, CLI, native service, UI, permissions and dispatch context. Five of 12 `checked_job_receipt\(` sites govern this family. Seven handle other tools. MCP, REST and batch verify operation identity without deciding the CLI suite exit. Single-run waiting and compact history do not validate the whole suite. `prepare_plans\(|draft_inputs\(|\.fixture\.inputs|fixture\.inputs|index_executions\(|verification_pr_replay|budget-replay` gave 29/10. Replay and prospective share the byte-only comparison. Selection, mutation, team evidence and benchmark readers keep tuples or consume an already computed result. Guide and skill mentions were checked separately.
+- **INPUT-64/65 and OPT-122.** `_load_offline_catalog\(|_catalog_inventory\(|_catalog_entries\(|\bbrowse_families\(|\bsearch_catalog\(` gave 17/5 in `Server/src`. `_MAX_DISCOVERY_PAGE|_page_maximum\(|offset requires|supported only for search|only for search or catalog|selection and family are supported|limit >` gave 15/2 in `manage_tools.py` and `call_preparation.py`. Compared declarations, validation, adjustment and direct use. CLI schema inspection reads SDK listings. Native batch does not implement discovery. Ranked and tool-inclusive search still need schemas. Both protocol modes preserved scoped pagination at 2, 5 and 20, revoked readers and changed tool cursors in the earlier controls.
+- **INPUT-66 and CLIENT-74.** `async_bake|asyncBake|GetBool\("async"|bake-start|bake_start` in `Server/src` and `MCPForUnity/Editor` gave 22/10. Traced adapter, CLI, partition, generated policies and native selection. Descriptions and permission declarations do not remap arguments. Direct SDK and active-bake refusal tests do not compare aliases in a batch. `_parse_properties\(|_coerce_cli_value\(|PrepareProperties\(|case "anchor":` gave 12/3. Joint add/configure accept structured data natively. Material and rigidbody configuration use scalar or enum fields, gravity has a separate vector option and the graphics helper has its own value contract.
+- **EDIT-139, OPS-183 and EDIT-138.** Tracked `*.cs`, `*.uxml`, `*.uss` and `*.md`. `autoStartGeneration|GetConnectionGeneration\(|ListenerGeneration|LastCheck\(|"last_check"|health-context|connection\.last_check` gave 39/13. `HttpIntentIdentity|ConnectionIdentity\(` gave 27/10 including unrelated graph settings. `\.VerifyAsync\(|(bridge|Bridge|Service\(\))\.Verify\(|VerifyBridgeConnectionAsync\(|RequestHealthVerification\(|ScheduleHealthCheck\(` gave 48/17, including 11 window or section calls, five startup/reload calls, three service/manager uses, one unrelated preview, 27 tests or doubles and an older guide. `ReturnToRow\(|activity-return|activity-select"|activity-selected-summary|Back to job|Clear (state filter|owner filter|filters) and show job` gave 52/7. Inspected all matches. Diagnostic export observes the same state without a new ping.
+
+### December 26 hosted and local evidence at 4ea3d4f87
+
+**Executed evidence lookup.** The [earlier beta](#december-26-integration-evidence-and-scope-limits) established tool and compile success at `f42f78351`. The current push had 22 workflows, 19 successful, two failed and one skipped. Read the job results at the exact SHA, without dispatching a run.
+
+- **CI-31 stays open.** [Native heartbeat](https://github.com/ykh09242/unity-mcp/actions/runs/51933014784) cancelled both `macos-26` and `macos-15` with no recorded steps. The admission observer passed. [Publication](https://github.com/ykh09242/unity-mcp/actions/runs/51933014910/job/160588845276) failed at the requirement for ARM64 CoreCLR and Mono at the selected SHA. Windows 2025 and Ubuntu 26.04 passed. The earlier native success at `ccb697ed4` still applies only there. No runner-cancellation cause is assigned. Require both runtimes and publication at the receiving SHA.
+- **RELEASE-1 stays open.** [Exact qualification](https://github.com/ykh09242/unity-mcp/actions/runs/51933015203) identified the package and reported unavailable native qualification. Its [required verdict](https://github.com/ykh09242/unity-mcp/actions/runs/51933015203/job/160566382585), Editor, Player and package jobs were skipped. The [beta pre-release](https://github.com/ykh09242/unity-mcp/actions/runs/51933015179) was skipped. Require a real licensed run including seat return, interruption and final verdict before using it as release evidence.
+- **CI-56, CI-70, CI-74–80 and OPS-136.** [Beta tools](https://github.com/ykh09242/unity-mcp/actions/runs/51933015151) passed 30 jobs including server and tools Python 3.11–3.15, all six graph jobs, Windows process tests and the macOS Intel candidate. [Compilation](https://github.com/ykh09242/unity-mcp/actions/runs/51933015078) passed nine jobs including matrix and timing. This updates the tested revision without proving the original shutdown hypothesis or exercising every exceptional platform path.
+
+**Executed locally.** Windows AMD64, CPython 3.14.11, SQLite 3.50.4. The coordinator used the existing `.work/dec26-deps/candidate` environment with FastMCP and Slim 4.2.11, MCP and MCP Types 2.4.1. Some investigators used `Server/.venv` with 4.2.6 and 2.3.0. The coordinator repeated the graph, time, Click, suite, replay, count, receipt, discovery offset, adapter and catalog probes on the pinned environment. The SDK offset check ran through an in-memory client in `legacy` and `2026-07-28` modes. The extra standalone schema probe emitted a deprecated attribute warning for its own `inputSchema` access. Neither runtime was installed or changed here.
+
+| Selection at the review target | Result |
+| --- | --- |
+| From `Server`, `python -B -m pytest -p no:cacheprovider -W error -q --tb=short` with a fresh temporary base and the 19 test files from `git diff --name-only f42f78351 HEAD -- Server/tests`, relative to `Server` | **1,018 passed** in 192.51 s |
+| Same options on `tests/test_{batch_execute_limits,batch_execute_shared_limits,manage_graphics,manage_physics,manage_sprite,manage_tools_sync_routing,play_scenario_html,play_scenario_reports,reference_graph_policy_idempotence,reference_graph_restart_metadata,refresh_compile_observation,verification_pr_replay}.py` (brace notation lists the 12 files) | **548 passed** in 29.19 s |
+| From root with `PYTHONPATH=tools;Server/src;Server` on Windows, the four changed `tools/tests` files plus `tools/tests/test_setup_labels.py::test_current_setup_guides_use_editor_labels`, same base isolation, `-o asyncio_default_fixture_loop_scope=function` without `-W error` | **195 passed** in 11.66 s |
+
+The 1,761 passing cases do not include the new counterexamples. The first graph fixture kept a process lifetime lock during temporary cleanup. The completed run let the process exit before cleanup. The first missing-ID probe tried to construct an invalid typed job and stopped at validation. The successful probe removed the field from an otherwise valid wire reply. No live user store, production database, running Editor, remote peer or customer settings were involved.
+
+**CI selection and prior controls.** Parsed 48 workflows, including 642 patterns on 44 events in 28 path-filtered workflows. Evaluating the 80 changed files individually selected the Python PR workflow for 62, beta tools for 69 and Unity PR for 17. The whole change selected broad suites. These are path results, separate from the hosted jobs above. CI-47's authored examples cover 105 marked pages among 151 two-level tool pages plus individually selected examples. Three reference pages changed. The two generated discovery descriptions still have drift checks.
+
+- `python-tests.yml:173–174,588–608` selects server and tools suites and explicitly includes graph restart restoration. `test_http_security.py:179–229` runs the HTTP child containing `test_rest_start_identity.py`. `change-review-evidence.yml:53–58` also selects PR replay. The four EditMode files fall under `unity-tests.yml:93–99,645–656,794–810` when licensed. The new failure combinations need explicit cases there and in the corresponding Python files. A pin-only `release-source-inputs.json` change selects source and distribution checks, with qualification on beta.
+- CI-43's staged consent and registration sources are present by static trace. Executed selector checks for CI-44 found two retired names before `4f352c678` and zero now in 209 entries, 204 names and 33 groups. CI-45 went from one dead owner among 43 pairs to zero among 42. CI-46 had no misses across 40 inputs in seven project fixtures on both events. CI-48's Player modules select Unity PR checks. CI-49's batch, texture and response limits reach both docs checks. None of these passes supersedes the CI-47 counterexamples.
+
+### December 26 source and change coverage at 4ea3d4f87
+
+Ten read-only assignments covered the ledger, batch, receipts, graph, timing, discovery, Editor, physics and graphics, scenarios and offline evidence, and CI. The first graph assignment ended after a preliminary lead. A replacement reader traced the graph inventory. The coordinator reproduced the disk case independently and reviewed every accepted cause by source or reproduction. Results were reconciled after all assignments ended. No agent file edits or other rule breaches were reported. Some working-copy reads and `rg` invocations failed. Investigators used tracked `git show HEAD:...` and `git grep ... HEAD` for those paths. Only this record and the root `AGENTS.md` changed. No additional worktree or commit.
+
+**Change set.** The 80 distinct paths from `git diff --name-only f42f78351 4ea3d4f87` were inspected at least at the changed hunks, selected assertions, pin or caller. In the next two tables parentheses count basenames absent as exact case-sensitive substrings in the pre-insertion record. An earlier mention does not imply an earlier full read.
+
+| Changed group | Total | Full | Partial | Unopened |
+| --- | ---: | ---: | ---: | ---: |
+| Server source | 22 (1) | 7 (1) | 15 (0) | 0 |
+| Server tests | 19 (15) | 8 (7) | 11 (8) | 0 |
+| Editor including UI assets | 11 (3) | 2 (0) | 9 (3) | 0 |
+| EditMode tests | 4 (3) | 1 (1) | 3 (2) | 0 |
+| Tools including tests | 6 (4) | 0 | 6 (4) | 0 |
+| Workflow | 1 (0) | 0 | 1 (0) | 0 |
+| Documentation and pin files | 17 (3) | 1 (0) | 16 (3) | 0 |
+| **Total** | **80 (29)** | **19 (9)** | **61 (20)** | **0** |
+
+**Source inventory.** Reused [the December 23 file rule](#coverage) at this SHA. Count tracked `.cs .py .yml .yaml .sh .ps1` under the roots below, excluding `tools/{tests,experiments,fixtures,native_api_shapes,public-api}/`. Assign each file to its longest matching directory. Counts overlap the preceding change table. The server provides CLI commands, registry, resources, tool adapters, transports, graph storage, verification and script analysis. The package implements native tools, services, UI, helpers, configuration and runtime types. Tools and workflows select, build and check deliverables.
+
+| Source area | Inventory | Full | Partial | Outside credited reads |
+| --- | ---: | ---: | ---: | ---: |
+| `.github` | 57 (18) | 0 (0) | 8 (0) | 49 (18) |
+| `MCPForUnity/Editor` | 182 (81) | 1 (1) | 6 (1) | 175 (79) |
+| `MCPForUnity/Editor/Services` | 181 (83) | 7 (4) | 15 (3) | 159 (76) |
+| `MCPForUnity/Editor/Tools` | 276 (90) | 7 (1) | 9 (1) | 260 (88) |
+| `MCPForUnity/Editor/Windows` | 36 (15) | 2 (1) | 6 (2) | 28 (12) |
+| `MCPForUnity/Runtime` | 70 (41) | 0 (0) | 1 (0) | 69 (41) |
+| `Server/src` | 88 (50) | 5 (4) | 9 (2) | 74 (44) |
+| `Server/src/cli` | 149 (39) | 16 (8) | 15 (2) | 118 (29) |
+| `Server/src/services` | 104 (54) | 8 (3) | 14 (7) | 82 (44) |
+| `Server/src/services/reference_graph` | 39 (9) | 1 (0) | 8 (0) | 30 (9) |
+| `Server/src/services/tools` | 96 (37) | 1 (0) | 12 (1) | 83 (36) |
+| `Server/src/services/verification` | 34 (6) | 0 (0) | 7 (1) | 27 (5) |
+| `Server/src/transport` | 54 (26) | 0 (0) | 12 (2) | 42 (24) |
+| `tools` | 152 (63) | 1 (1) | 6 (2) | 145 (60) |
+| **Total** | 1518 (612) | 49 (23) | 128 (24) | 1341 (565) |
+
+<details>
+<summary>Recompute the credited paths</summary>
+
+Within each root, F lists full files and P lists additional partial files. Add every changed source path from the change set to P unless already in F. Use an exact basename or the shown disambiguating path relative to `Server/src`. The complement has no credited read. For the change table add full credit outside this inventory for `editor-activity.md`, `McpConnectionSectionHealthDebounceTests.cs` and `test_{batch_settlement,start_identity,rest_start_identity,cli_raw_receipts,cli_test_handoff,resource_discovery_cost,search_intent_contract,cli_catalog_pagination}.py`. All other changed paths are partial.
+
+```text
+.github
+P beta-release.yml change-review-evidence.yml docs-deploy.yml docs-generate.yml fork-beta-tools.yml
+  onboarding-contracts.yml unity-tests.yml
+MCPForUnity/Editor
+F HealthStatus.cs
+P HttpEndpointUtility.cs ParamCoercion.cs PropertyConversion.cs StringCaseUtility.cs ToolParams.cs
+  UnityJsonSerializer.cs
+MCPForUnity/Editor/Services
+F BridgeControlService.cs IBridgeControlService.cs IMcpTransportClient.cs OperationActivity.cs
+  StdioTransportClient.cs TransportManager.cs TransportState.cs
+P EditorConfigurationCache.cs HttpAutoStartHandler.cs HttpBridgeReloadHandler.cs PlayScenarioReportSummary.cs
+  PlayScenarioSuiteRunner.cs PlayScenarioSuiteService.cs PlayScenarioSuiteStore.cs ServerManagementService.cs
+  StdioBridgeAuthentication.cs StdioBridgeReloadHandler.cs TestJobManager.cs ToolOperationPolicy.generated.cs
+  WebSocketTransportClient.cs
+MCPForUnity/Editor/Tools
+F JointOps.cs LightBakingOps.cs ManagePhysics.cs PhysicsForceOps.cs RenderingStatsOps.cs RunTests.cs
+  ToolCapabilityDispatch.cs
+P BatchExecute.cs CommandRegistry.cs ManageGraphics.cs ManageReferenceGraph.cs PhysicsQueryOps.cs
+  PhysicsRigidbodyOps.cs RefreshUnity.cs RendererFeatureOps.cs ToolCapabilities.generated.cs
+MCPForUnity/Editor/Windows
+F McpActivitySection.cs McpReferenceGraphClient.cs
+P McpReferenceGraphSection.cs
+MCPForUnity/Runtime
+P UnityTypeConverters.cs
+Server/src
+F models/host_tool_inventory.py unity_mcp_evidence/verification_history.py
+  unity_mcp_evidence/verification_nunit_xml.py unity_mcp_evidence/verification_selection.py
+  verification_nunit_shards.py
+P core/config.py models/models.py models/source_freshness.py play_scenarios.py team_impact.py
+  team_projection.py team_recovery.py unity_response.py
+Server/src/cli
+F cli/commands/verification_test_ranking.py cli/utils/execution_receipts.py cli/utils/source_freshness.py
+  cli/utils/verification_history.py cli/utils/verification_nunit_xml.py cli/utils/verification_selection.py
+  cli/utils/verification_test_ranking.py followup.py physics.py play_scenario_suite.py
+  play_scenario_suite_json.py receipt.py verification_mutation.py verification_pr_replay.py
+  verification_test_budget.py verification_test_budgets.py
+P cli/commands/batch.py cli/utils/tool_description.py graphics.py parsers.py play_scenario.py
+  play_scenario_html.py play_scenario_player_suite.py play_scenario_reports.py profiler.py sprite.py
+  verification_candidate.py
+Server/src/services
+F batch_member_checks.py job_completion.py physics_graphics_inputs.py search_arguments.py
+  services/source_freshness.py test_selectors.py test_start_timing.py workflow_summaries.py
+P action_catalog.py action_contracts.py batch_preview_receipt.py call_preparation.py capability_adapter.py
+  capability_catalog.py family_catalog.py operation_invocation.py operation_permissions.py operation_policy.py
+  services/execution_receipts.py services/script_quality/service.py task_search.py tool_discovery.py
+Server/src/services/reference_graph
+F http.py
+P action_options.py operations.py services/reference_graph/service.py
+Server/src/services/tools
+F manage_play_scenario.py
+P batch_execute.py cancel_test_job.py get_compile_job.py manage_graphics.py manage_physics.py
+  manage_reference_graph.py refresh_unity.py wait_for_operation.py
+Server/src/services/verification
+P evidence_reuse.py git_draft.py git_draft_artifacts.py profiles.py services/verification/batch.py
+  services/verification/service.py
+Server/src/transport
+P command_budget.py command_dispatch.py command_resume.py http_routes.py native_arbitration.py plugin_hub.py
+  response_catalog_limits.py rest_command_input.py transport/execution_receipts.py unity_connection.py
+  unity_instance_middleware.py unity_transport.py
+tools
+F prospective_nunit.py
+P benchmark_nunit_reader.py ci_scope.py collect_change_review_evidence.py prospective_pr.py
+```
+
+</details>
+
+**Limits.** This pass covered 47 previously unnamed source basenames. It reached the earlier gap at `transport/execution_receipts.py:620–1194` and inspected physics force, joint, query and light baking paths. The focused offline scenario and verification inventory (`cli/utils/{verification*,play_scenario*}.py`, `cli/commands/verification*.py`, `services/verification/*.py`, `unity_mcp_evidence/verification*.py`) had 15 full, seven partial and 89 uncredited files. Tests, example pages and fixtures outside the change set are supporting evidence only. No exhaustive review of the remaining 1,341 source files, all legacy readers, `TestJobResultStore.cs`, the rest of `ExecuteCode.cs`, Blender, asset-generation providers, Timeline, localization, navigation, Netcode, all sprite and UGUI callers or the full website. No local native Unity, Player, licensed release, live reload, physical input, accessibility, non-Windows OS, package installation, production data, CI rerun or deployment. Any open native or cross-version condition stays attached to its item.
+
+**Record checks.** Compared all 23 search counts with the reviewed Git tree, checked the file lists against the inventory and verified the split between nine previous and seven new confirmed IDs. The five other new IDs cover the two native checks, two decisions and one option. All 658 previous headings keep their targets. All 208 same-document links resolve. The prior body is preserved byte for byte.
+
 ## December 26 implementation of the fifteen reliability and discovery items
 
 **Local integration · December 26, 2026 in Seoul.** The [independent review](#december-26-review-of-start-deadlines-retained-outcomes-and-discovery-cost) tested `f42f78351` (tree `586d487c3ca2e61221d0b94dd5d06be0a62edec3`). Its record `79307e401` (tree `16f5527ebb1a650d5eded288ee3c2e97ce2be823`) was the only intervening commit and changed documentation only. Work began on a clean checkout. The product through `cd17354e7` (tree `7bdc7e61545df851160a502b7f0615acb5de9b80`), test-only follow-up `4a47ae636` and launcher update `a83dd9a7b` (tree `f43bd84855302e027809e04e413833bb53cc5b94`) are local. This entry changes the dispositions in [Additional counterexamples](#december-26-additional-counterexamples-and-dispositions) for the cases below. The [original reproductions, controls, affected paths and acceptance checks](development/reliability-review-2026-12-26.md) remain the baseline. The record itself changes no executable.

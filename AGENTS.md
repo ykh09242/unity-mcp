@@ -49,6 +49,8 @@ Use the existing Python environment and relevant checks. `tools/lint_python.py` 
 - Record one item per mechanism that a single change with its tests can close at every listed site. Split a finding whose parts need separate changes, and say in each part where the others are.
 - Compare the commit that added the latest entry with its stated review target. Account for fixes made inside that documentation commit and for later product commits with no ledger edit. Map each intervening change to its affected IDs, including tests and consumers outside the normal source inventory.
 - Mark a disposition carried from an earlier entry with its evidence date and next check. Keep it out of the current reproduction count. When a local pass and a hosted failure coexist, record the exact revisions, jobs, environments and failing cases before attributing a cause. A skipped gate supplies no passing evidence.
+- Reconcile each review against its starting list. For each changed ID, name the earlier passing input, the first new input or ordering that changes the result, and the boundary where the two diverge. Count a shared cause once even when several reviewers or historical IDs describe it. Keep each ID searchable and link it to the owning decision. State which counts overlap.
+- Preserve a reproducible case when the regression is outside the committed tests. Name the fixture, the smallest input change or synchronization point, the control, and the observable result. Distinguish a reply injected by a test from one emitted by the current producer. Check the final entry against the reviewed tree and verify that earlier text and link targets survived insertion.
 
 ### Same-type completion criteria
 
@@ -61,6 +63,8 @@ These criteria extend the same-type completion check above.
 - Close the item in its own dated row and in the ledger snapshot, with the fixing revision, the rerun scan and the evidence label of each check.
 - Exercise combinations of changes that meet at the same consumer. Include a new alias alongside the old spelling in both orders, an interrupted operation followed by reuse of the same ID, or a replacement with the same revision when relevant. Compare the accepted request with the final object, saved bytes or report. Check that a refusal leaves unrelated work untouched.
 - Reconcile the scan with the test selectors that run those cases. Include callers outside the usual directory roots and both sides of file comparisons. Record which cases a changed path actually selects and name any remaining gap between a local regression test and the receiving branch's checks.
+- For a handoff that loses information, compare each route immediately before and after normalization, dispatch or publication. Vary which copy of an identity, status or option is present and which copy conflicts. Include a second validation or replay when the same value can return through another reader. Record what a caller can act on, including follow-up addresses, counts, exit status and saved output.
+- When independent stores or callbacks publish one decision, put a reader before, between and after the publications. Check both completion and interruption, then repeat with a fresh reader. Keep the issue open if an older observation can still authorize a later decision. For path-filtered checks, test each input changed alone and trace the selected job to the assertion it actually runs.
 
 ## Tool guidance
 
