@@ -78,18 +78,21 @@ def pending_scan(entries, size, started=1000):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fresh", [False, True])
 @pytest.mark.parametrize("refresh", [False, True])
+@pytest.mark.parametrize("pass_seconds", [21, 31.65, 35, 38.49])
 async def test_large_project_test_start_keeps_progress_and_checks_sources(
-    admission, monkeypatch, fresh, refresh
+    admission, monkeypatch, fresh, refresh, pass_seconds
 ):
     from services import source_freshness
     from services.tools import run_tests as starts
     from tests.test_source_freshness_contracts import current
 
-    # An older pass finishes first. The requested pass then spends 35s reading one file.
+    # An older pass finishes first. Even a fractional scan past 30 s can make progress.
+    finished = 10 + pass_seconds
+
     def observe():
         if admission.now < 10:
             return pending_scan(int(admission.now * 100), 0)
-        if admission.now < 45:
+        if admission.now < finished:
             return pending_scan(0, int((admission.now - 10) * 1024), 11000)
         return {"external_changes_scan_complete": True}
 
@@ -109,7 +112,7 @@ async def test_large_project_test_start_keeps_progress_and_checks_sources(
 
     reply = await starts.run_tests(object(), refresh_if_dirty=refresh)
 
-    assert 45.75 <= admission.now < 48
+    assert finished + 0.75 <= admission.now < finished + 3
     assert admission.observations < 60
     assert check.await_args.kwargs["deadline"] == 300
     assert check.await_args.kwargs["refresh_policy"] == ("if_needed" if refresh else "never")
