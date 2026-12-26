@@ -25,7 +25,7 @@ Controls Unity editor state and settings. The read-only tool get_game_view_size 
 | `tag_name` | `str \| None` | — | Tag name when adding and removing tags |
 | `layer_name` | `str \| None` | — | Layer name when adding and removing layers |
 | `wait_until` | `Literal['scene_loaded', 'first_frame'] \| None` | — | Optional bounded readiness wait for play |
-| `timeout_seconds` | `int` | — | Play readiness observation budget in seconds; expiry does not stop Play Mode |
+| `timeout_seconds` | `int \| None` | — | Play readiness observation budget in seconds; expiry does not stop Play Mode |
 | `job_id` | `str \| None` | — | Readiness job ID to poll or cancel. play with wait_until accepts a 32-character UUID to start or reuse a retained job. |
 | `width` | `int \| None` | — | Fixed Game View width; combined limit 67,108,864 pixels |
 | `height` | `int \| None` | — | Fixed Game View height |

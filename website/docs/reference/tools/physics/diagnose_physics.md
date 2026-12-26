@@ -21,7 +21,7 @@ Validate physics setup or inspect a pair of colliders and passive contacts. May 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `action` | `Literal['validate', 'diagnose_pair']` | yes | Feature action to perform. |
-| `dimension` | `str \| None` | — | Physics dimension: '3d' (default) or '2d'. |
+| `dimension` | `str \| None` | — | Physics dimension '3d' or '2d'. validate also supports 'both' (default). |
 | `target` | `str \| None` | — | Target GameObject name or instance ID. |
 | `collider_type` | `str \| None` | — | Specific collider type to target. |
 | `search_method` | `str \| None` | — | Search method for target resolution. |

@@ -2837,7 +2837,6 @@
                 "default": null
               },
               "compiler": {
-                "default": "auto",
                 "enum": [
                   "auto",
                   "roslyn",
@@ -2869,7 +2868,6 @@
                 "default": null
               },
               "limit": {
-                "default": 10,
                 "type": "integer"
               },
               "response_mode": {
@@ -2881,7 +2879,6 @@
                 "type": "string"
               },
               "safety_checks": {
-                "default": true,
                 "type": "boolean"
               },
               "unity_instance": {
@@ -10956,10 +10953,17 @@
                 "default": null
               },
               "timeout_seconds": {
-                "default": 300,
-                "maximum": 86400,
-                "minimum": 1,
-                "type": "integer"
+                "anyOf": [
+                  {
+                    "maximum": 86400,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               },
               "tool_name": {
                 "anyOf": [
@@ -12190,13 +12194,20 @@
                 "type": "string"
               },
               "button": {
-                "default": "left",
-                "enum": [
-                  "left",
-                  "right",
-                  "middle"
+                "anyOf": [
+                  {
+                    "enum": [
+                      "left",
+                      "right",
+                      "middle"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
                 ],
-                "type": "string"
+                "default": null
               },
               "control": {
                 "anyOf": [
@@ -12267,10 +12278,17 @@
                 "default": null
               },
               "frames": {
-                "default": 1,
-                "maximum": 36000,
-                "minimum": 1,
-                "type": "integer"
+                "anyOf": [
+                  {
+                    "maximum": 36000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               },
               "key": {
                 "anyOf": [
@@ -12309,13 +12327,20 @@
                 "default": null
               },
               "state": {
-                "default": "press",
-                "enum": [
-                  "press",
-                  "release",
-                  "move"
+                "anyOf": [
+                  {
+                    "enum": [
+                      "press",
+                      "release",
+                      "move"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
                 ],
-                "type": "string"
+                "default": null
               },
               "target": {
                 "anyOf": [
@@ -12336,10 +12361,17 @@
                 "default": null
               },
               "touch_id": {
-                "default": 1,
-                "maximum": 10,
-                "minimum": 1,
-                "type": "integer"
+                "anyOf": [
+                  {
+                    "maximum": 10,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               },
               "unity_instance": {
                 "anyOf": [
@@ -35800,7 +35832,6 @@
                 "default": null
               },
               "compiler": {
-                "default": "auto",
                 "enum": [
                   "auto",
                   "roslyn",
@@ -35832,7 +35863,6 @@
                 "default": null
               },
               "limit": {
-                "default": 10,
                 "type": "integer"
               },
               "response_mode": {
@@ -35844,7 +35874,6 @@
                 "type": "string"
               },
               "safety_checks": {
-                "default": true,
                 "type": "boolean"
               },
               "unity_instance": {
@@ -43919,10 +43948,17 @@
                 "default": null
               },
               "timeout_seconds": {
-                "default": 300,
-                "maximum": 86400,
-                "minimum": 1,
-                "type": "integer"
+                "anyOf": [
+                  {
+                    "maximum": 86400,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               },
               "tool_name": {
                 "anyOf": [
@@ -45153,13 +45189,20 @@
                 "type": "string"
               },
               "button": {
-                "default": "left",
-                "enum": [
-                  "left",
-                  "right",
-                  "middle"
+                "anyOf": [
+                  {
+                    "enum": [
+                      "left",
+                      "right",
+                      "middle"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
                 ],
-                "type": "string"
+                "default": null
               },
               "control": {
                 "anyOf": [
@@ -45230,10 +45273,17 @@
                 "default": null
               },
               "frames": {
-                "default": 1,
-                "maximum": 36000,
-                "minimum": 1,
-                "type": "integer"
+                "anyOf": [
+                  {
+                    "maximum": 36000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               },
               "key": {
                 "anyOf": [
@@ -45272,13 +45322,20 @@
                 "default": null
               },
               "state": {
-                "default": "press",
-                "enum": [
-                  "press",
-                  "release",
-                  "move"
+                "anyOf": [
+                  {
+                    "enum": [
+                      "press",
+                      "release",
+                      "move"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
                 ],
-                "type": "string"
+                "default": null
               },
               "target": {
                 "anyOf": [
@@ -45299,10 +45356,17 @@
                 "default": null
               },
               "touch_id": {
-                "default": 1,
-                "maximum": 10,
-                "minimum": 1,
-                "type": "integer"
+                "anyOf": [
+                  {
+                    "maximum": 10,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               },
               "unity_instance": {
                 "anyOf": [

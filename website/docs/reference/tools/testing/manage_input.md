@@ -23,11 +23,11 @@ Simulate bounded input in Unity Play Mode. status reports capabilities and held 
 | `action` | `Literal['status', 'player_status', 'pair_player', 'release_player', 'ui_click', 'key', 'mouse', 'touch', 'gamepad', 'wheel', 'release_all']` | yes | Read status/player_status; explicitly pair/release a player or simulate bounded input |
 | `target` | `int \| str \| None` | — | ui_click scene instance ID or exact root hierarchy path |
 | `key` | `str \| None` | — | Input System Key enum name, for example A, Space or LeftShift |
-| `state` | `Literal['press', 'release', 'move']` | — | press or release; mouse/touch also support move |
-| `frames` | `int` | — | Hold for this many game Input System updates (dynamic or fixed) |
+| `state` | `Literal['press', 'release', 'move'] \| None` | — | press (default) or release; mouse/touch also support move |
+| `frames` | `int \| None` | — | Hold for this many game Input System updates (default 1) |
 | `position` | `tuple[float, float] \| None` | — | Screen pixel x,y; required for mouse move and touch press/move |
-| `button` | `Literal['left', 'right', 'middle']` | — | Mouse button |
-| `touch_id` | `int` | — | Independent touch contact ID (1..10) |
+| `button` | `Literal['left', 'right', 'middle'] \| None` | — | Mouse button (default left) |
+| `touch_id` | `int \| None` | — | Independent touch contact ID (1..10, default 1) |
 | `control` | `Literal['leftStick', 'rightStick', 'leftTrigger', 'rightTrigger', 'buttonSouth', 'buttonNorth', 'buttonEast', 'buttonWest', 'leftShoulder', 'rightShoulder', 'leftStickPress', 'rightStickPress', 'start', 'select', 'dpadUp', 'dpadDown', 'dpadLeft', 'dpadRight'] \| None` | — | Named gamepad stick, trigger or button |
 | `value` | `float \| tuple[float, float] \| None` | — | Stick [x,y] or trigger scalar; omit for buttons and release |
 | `delta` | `tuple[float, float] \| None` | — | One-shot wheel delta [x,y] |

@@ -21,7 +21,7 @@ Inspect or configure a Rigidbody or Rigidbody2D.
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `action` | `Literal['get_rigidbody', 'configure_rigidbody']` | yes | Feature action to perform. |
-| `dimension` | `str \| None` | — | Physics dimension: '3d' (default) or '2d'. |
+| `dimension` | `str \| None` | — | Physics dimension '3d' or '2d'. validate also supports 'both' (default). |
 | `target` | `str \| None` | — | Target GameObject name or instance ID. |
 | `search_method` | `str \| None` | — | Search method for target resolution. |
 | `properties` | `dict[str, Any] \| None` | — | Direct property dict for joints or materials. |

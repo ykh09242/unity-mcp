@@ -28,7 +28,7 @@ Capture Game or Scene views, including surround and orbit batches.
 | `max_resolution` | `int \| str \| None` | — | Max resolution (longest edge px) for inline image, 1 to 8192. Default 640. The Editor also enforces frame and aggregate pixel budgets. |
 | `capture_source` | `Literal['game_view', 'scene_view'] \| None` | — | Screenshot source. 'game_view' (default) captures the game/camera path; 'scene_view' captures the active Unity Scene View viewport. |
 | `batch` | `str \| None` | — | Batch capture mode: 'surround' (6 angles) or 'orbit' (configurable grid). |
-| `view_target` | `str \| int \| list[float] \| None` | — | Target to focus on. GameObject name/path/ID or [x,y,z]. For game_view: aims camera at target. For scene_view: frames the Scene View on the target. |
+| `view_target` | `str \| int \| list[float] \| None` | — | Target to focus on. GameObject name/path/ID or three finite world coordinates [x,y,z]. For game_view: aims camera at target. For scene_view: frames the Scene View on the target. |
 | `view_position` | `list[float] \| str \| None` | — | World position [x,y,z] to place camera for positioned capture. |
 | `view_rotation` | `list[float] \| str \| None` | — | Euler rotation [x,y,z] for camera. Overrides view_target if both provided. |
 | `orbit_angles` | `int \| str \| None` | — | Number of azimuth samples for batch='orbit' (default 8, max 36). |

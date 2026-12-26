@@ -56,7 +56,7 @@ SKYBOX / ENVIRONMENT:
 | `parameters` | `dict[str, Any] \| None` | — | Dict of parameter values. |
 | `properties` | `dict[str, Any] \| None` | — | Dict of properties to set. |
 | `settings` | `dict[str, Any] \| None` | — | Dict of settings (bake/pipeline). |
-| `name` | `str \| None` | — | Name for created objects. |
+| `name` | `str \| None` | — | Object name. For volume_create_profile use path only. |
 | `is_global` | `bool \| None` | — | Whether Volume is global (default true). |
 | `weight` | `float \| None` | — | Volume weight (0-1). |
 | `priority` | `float \| None` | — | Volume priority. |
@@ -64,10 +64,10 @@ SKYBOX / ENVIRONMENT:
 | `effects` | `list[dict[str, Any]] \| None` | — | Effect definitions for volume_create. |
 | `path` | `str \| None` | — | Asset path for volume_create_profile. |
 | `level` | `str \| None` | — | Quality level name or index. |
-| `position` | `list[float] \| None` | — | Position [x,y,z]. |
+| `position` | `list[float] \| None` | — | Light or reflection probe position [x,y,z]. |
 | `grid_size` | `list[int] \| None` | — | Probe grid size [x,y,z]. |
 | `spacing` | `float \| None` | — | Probe grid spacing. |
-| `size` | `list[float] \| None` | — | Probe/volume size [x,y,z]. |
+| `size` | `list[float] \| None` | — | Reflection probe size [x,y,z]. |
 | `resolution` | `int \| None` | — | Probe resolution. |
 | `mode` | `str \| None` | — | Probe mode or debug mode. |
 | `hdr` | `bool \| None` | — | HDR for reflection probes. |

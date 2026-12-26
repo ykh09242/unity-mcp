@@ -52,7 +52,7 @@ For render_ui, Play Mode queues end-of-frame capture and returns pending=true. R
 | `capture_id` | `str \| None` | — | Deferred capture ID returned by render_ui. Supply this ID alone to poll the original request; optional target/output settings must match the start request. Omit to start a separate capture even with identical settings. Results expire after 30 seconds. |
 | `cancel_capture` | `bool \| None` | — | Cancel the deferred capture owned by capture_id (default false). For render_ui. |
 | `warmup_updates` | `int \| None` | — | Edit-mode panel readback delay in Editor updates, 0 to 4 (default 0). Positive values return capture_id for polling/cancellation; no repaint guarantee or automatic retries. Play mode requires 0 and already captures at end of frame. For render_ui. |
-| `width` | `int \| None` | — | Render width in pixels, 1 to 8192 (default 1920). The frame may contain at most 33,554,432 pixels. For render_ui. |
+| `width` | `int \| None` | — | Render width in pixels, 1 to 8192 (default 1920). The frame may contain at most 67,108,864 pixels. For render_ui. |
 | `height` | `int \| None` | — | Render height in pixels, 1 to 8192 (default 1080). For render_ui. |
 | `include_image` | `bool \| None` | — | Return inline base64 PNG in the response (default false). For render_ui. |
 | `max_resolution` | `int \| None` | — | Max resolution for inline base64 image, 1 to 8192 (default 640; 0 selects the default). For render_ui. |

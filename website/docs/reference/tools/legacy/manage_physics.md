@@ -35,15 +35,15 @@ SIMULATION: simulate_step
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `action` | `Literal['ping', 'get_settings', 'set_settings', 'get_collision_matrix', 'set_collision_matrix', 'create_physics_material', 'configure_physics_material', 'assign_physics_material', 'add_joint', 'configure_joint', 'remove_joint', 'raycast', 'raycast_all', 'linecast', 'shapecast', 'overlap', 'validate', 'simulate_step', 'apply_force', 'get_rigidbody', 'configure_rigidbody', 'diagnose_pair']` | yes | The physics action to perform. |
-| `dimension` | `str \| None` | — | Physics dimension: '3d' (default) or '2d'. |
+| `dimension` | `str \| None` | — | Physics dimension '3d' or '2d'. validate also supports 'both' (default). |
 | `settings` | `dict[str, Any] \| None` | — | Key-value settings for set_settings. |
 | `layer_a` | `str \| None` | — | Layer name or index for collision matrix. |
 | `layer_b` | `str \| None` | — | Layer name or index for collision matrix. |
 | `collide` | `bool \| None` | — | Whether layers should collide (set_collision_matrix). |
 | `name` | `str \| None` | — | Name for new physics material. |
 | `path` | `str \| None` | — | Asset path for materials. |
-| `dynamic_friction` | `float \| None` | — | Dynamic friction (0-1). |
-| `static_friction` | `float \| None` | — | Static friction (0-1). |
+| `dynamic_friction` | `float \| None` | — | Dynamic friction for 3D materials (0-1). |
+| `static_friction` | `float \| None` | — | Static friction for 3D materials (0-1). |
 | `bounciness` | `float \| None` | — | Bounciness (0-1). |
 | `friction` | `float \| None` | — | Friction for 2D materials. |
 | `friction_combine` | `str \| None` | — | Friction combine mode: Average, Minimum, Multiply, Maximum. |

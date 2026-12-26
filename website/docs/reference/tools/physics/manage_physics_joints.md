@@ -21,7 +21,7 @@ Add, configure or remove 2D/3D joints. Use motor, limits, spring and drive only 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `action` | `Literal['add_joint', 'configure_joint', 'remove_joint']` | yes | Feature action to perform. |
-| `dimension` | `str \| None` | — | Physics dimension: '3d' (default) or '2d'. |
+| `dimension` | `str \| None` | — | Physics dimension '3d' or '2d'. validate also supports 'both' (default). |
 | `target` | `str \| None` | — | Target GameObject name or instance ID. |
 | `search_method` | `str \| None` | — | Search method for target resolution. |
 | `joint_type` | `str \| None` | — | Joint type: fixed, hinge, spring, character, configurable (3D); distance, fixed, friction, hinge, relative, slider, spring, target, wheel (2D). |

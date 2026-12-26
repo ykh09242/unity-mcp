@@ -23,11 +23,11 @@ Control light baking and configure light or reflection probes.
 | `action` | `Literal['bake_start', 'bake_cancel', 'bake_status', 'bake_clear', 'bake_reflection_probe', 'bake_get_settings', 'bake_set_settings', 'bake_create_light_probe_group', 'bake_create_reflection_probe', 'bake_set_probe_positions']` | yes | Feature action to perform. |
 | `target` | `str \| None` | — | Target object name or instance ID. |
 | `settings` | `dict[str, Any] \| None` | — | Dict of settings (bake/pipeline). |
-| `name` | `str \| None` | — | Name for created objects. |
-| `position` | `list[float] \| None` | — | Position [x,y,z]. |
+| `name` | `str \| None` | — | Object name. For volume_create_profile use path only. |
+| `position` | `list[float] \| None` | — | Light or reflection probe position [x,y,z]. |
 | `grid_size` | `list[int] \| None` | — | Probe grid size [x,y,z]. |
 | `spacing` | `float \| None` | — | Probe grid spacing. |
-| `size` | `list[float] \| None` | — | Probe/volume size [x,y,z]. |
+| `size` | `list[float] \| None` | — | Reflection probe size [x,y,z]. |
 | `resolution` | `int \| None` | — | Probe resolution. |
 | `mode` | `str \| None` | — | Probe mode or debug mode. |
 | `hdr` | `bool \| None` | — | HDR for reflection probes. |

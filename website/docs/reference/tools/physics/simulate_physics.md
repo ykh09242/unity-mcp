@@ -21,7 +21,7 @@ Advance physics by a bounded number of explicit simulation steps.
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `action` | `Literal['simulate_step']` | yes | Feature action to perform. |
-| `dimension` | `str \| None` | — | Physics dimension: '3d' (default) or '2d'. |
+| `dimension` | `str \| None` | — | Physics dimension '3d' or '2d'. validate also supports 'both' (default). |
 | `target` | `str \| None` | — | Target GameObject name or instance ID. |
 | `search_method` | `str \| None` | — | Search method for target resolution. |
 | `steps` | `int \| None` | — | Number of simulation steps (max 100). |

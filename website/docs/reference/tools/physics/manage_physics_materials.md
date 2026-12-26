@@ -21,11 +21,11 @@ Create, configure and assign physics materials.
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `action` | `Literal['create_physics_material', 'configure_physics_material', 'assign_physics_material']` | yes | Feature action to perform. |
-| `dimension` | `str \| None` | — | Physics dimension: '3d' (default) or '2d'. |
+| `dimension` | `str \| None` | — | Physics dimension '3d' or '2d'. validate also supports 'both' (default). |
 | `name` | `str \| None` | — | Name for new physics material. |
 | `path` | `str \| None` | — | Asset path for materials. |
-| `dynamic_friction` | `float \| None` | — | Dynamic friction (0-1). |
-| `static_friction` | `float \| None` | — | Static friction (0-1). |
+| `dynamic_friction` | `float \| None` | — | Dynamic friction for 3D materials (0-1). |
+| `static_friction` | `float \| None` | — | Static friction for 3D materials (0-1). |
 | `bounciness` | `float \| None` | — | Bounciness (0-1). |
 | `friction` | `float \| None` | — | Friction for 2D materials. |
 | `friction_combine` | `str \| None` | — | Friction combine mode: Average, Minimum, Multiply, Maximum. |

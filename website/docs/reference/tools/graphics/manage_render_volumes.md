@@ -25,7 +25,7 @@ Create volumes and profiles, then inspect or configure post-processing effects.
 | `effect` | `str \| None` | — | Effect type name (e.g., 'Bloom', 'Vignette'). |
 | `parameters` | `dict[str, Any] \| None` | — | Dict of parameter values. |
 | `properties` | `dict[str, Any] \| None` | — | Dict of properties to set. |
-| `name` | `str \| None` | — | Name for created objects. |
+| `name` | `str \| None` | — | Object name. For volume_create_profile use path only. |
 | `is_global` | `bool \| None` | — | Whether Volume is global (default true). |
 | `weight` | `float \| None` | — | Volume weight (0-1). |
 | `priority` | `float \| None` | — | Volume priority. |

@@ -24,7 +24,7 @@ Add, configure, reorder or remove URP renderer features.
 | `target` | `str \| None` | — | Target object name or instance ID. |
 | `properties` | `dict[str, Any] \| None` | — | Dict of properties to set. |
 | `settings` | `dict[str, Any] \| None` | — | Dict of settings (bake/pipeline). |
-| `name` | `str \| None` | — | Name for created objects. |
+| `name` | `str \| None` | — | Object name. For volume_create_profile use path only. |
 | `index` | `int \| None` | — | Feature index. |
 | `renderer_index` | `int \| None` | — | Pipeline renderer index; -1 or omitted uses its default. Distinct from feature index. Mutually exclusive with target. Alias: rendererIndex. |
 | `active` | `bool \| None` | — | Feature active state. |

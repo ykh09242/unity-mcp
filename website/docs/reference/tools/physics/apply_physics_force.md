@@ -21,7 +21,7 @@ Apply forces, torque or explosions to rigidbodies.
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `action` | `Literal['apply_force']` | yes | Feature action to perform. |
-| `dimension` | `str \| None` | — | Physics dimension: '3d' (default) or '2d'. |
+| `dimension` | `str \| None` | — | Physics dimension '3d' or '2d'. validate also supports 'both' (default). |
 | `target` | `str \| None` | — | Target GameObject name or instance ID. |
 | `search_method` | `str \| None` | — | Search method for target resolution. |
 | `position` | `list[float] \| None` | — | Overlap position [x,y,z] or [x,y]. |

@@ -15,7 +15,7 @@ Resources are read-only state surfaces exposed to MCP clients. Tools mutate; res
 
 **URI:** `mcpforunity://scene/cameras`
 
-Read the current scene camera inventory. Count the unityCameras and cinemachineCameras entries and read their names. Includes brain state, Cinemachine priorities, pipeline components, follow/lookAt targets and Unity Camera info.
+Read the inventory of cameras on active GameObjects across loaded scenes. Count the unityCameras and cinemachineCameras entries and read their names. Includes brain state, Cinemachine priorities, pipeline components, follow/lookAt targets and Unity Camera info.
 
 
 ## `connection_doctor`
@@ -224,7 +224,7 @@ URI: mcpforunity://menu-items
 
 **URI:** `mcpforunity://tool-diagnostics/{tool_name}`
 
-Read bounded diagnostics for one tool. A native_disabled result identifies an Editor Tools toggle. The operator can review it in the MCP for Unity window. Refresh tools/list after a settings change.
+Read bounded diagnostics for one tool. A native_disabled result identifies an Editor Tools toggle. The operator can review it in the Unity MCP (ykh09242) window. Refresh tools/list after a settings change.
 
 **Parameters:**
 
@@ -384,6 +384,6 @@ URI: mcpforunity://instances
 
 **URI:** `mcpforunity://scene/volumes`
 
-Lists all Volume components in the active scene with their profiles, effects, and settings.
+Lists Volume components on active GameObjects across loaded scenes, with their profiles, effects and settings.
 
 

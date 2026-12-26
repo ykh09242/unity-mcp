@@ -56,7 +56,7 @@ Crossfade to an animation state. Examples: unity-mcp animation animator crossfad
 | state_name | text | required | nargs=1 | — | — |  |
 | --duration / -d | float | optional | nargs=1 | 0.25 | — | Crossfade duration in seconds. |
 | --layer / -l | integer | optional | nargs=1 | -1 | — | Animator layer index (-1 for default). |
-| --search-method | choice: by_id, by_name, by_path | optional | nargs=1 | — | — |  |
+| --search-method | choice: by_name, by_path, by_id, by_tag, by_layer | optional | nargs=1 | — | — |  |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp animation animator get-parameter`
@@ -67,7 +67,7 @@ Get the current value of an Animator parameter. Examples: unity-mcp animation an
 | --- | --- | --- | --- | --- | --- | --- |
 | target | text | required | nargs=1 | — | — |  |
 | param_name | text | required | nargs=1 | — | — |  |
-| --search-method | choice: by_id, by_name, by_path | optional | nargs=1 | — | — |  |
+| --search-method | choice: by_name, by_path, by_id, by_tag, by_layer | optional | nargs=1 | — | — |  |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp animation animator info`
@@ -77,7 +77,7 @@ Get Animator state, parameters, clips, and layers. Examples: unity-mcp animation
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | target | text | required | nargs=1 | — | — |  |
-| --search-method | choice: by_id, by_name, by_path | optional | nargs=1 | — | — |  |
+| --search-method | choice: by_name, by_path, by_id, by_tag, by_layer | optional | nargs=1 | — | — |  |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp animation animator play`
@@ -89,7 +89,7 @@ Play an animation state on a target's Animator. Examples: unity-mcp animation an
 | target | text | required | nargs=1 | — | — |  |
 | state_name | text | required | nargs=1 | — | — |  |
 | --layer / -l | integer | optional | nargs=1 | -1 | — | Animator layer index (-1 for default). |
-| --search-method | choice: by_id, by_name, by_path | optional | nargs=1 | — | — |  |
+| --search-method | choice: by_name, by_path, by_id, by_tag, by_layer | optional | nargs=1 | — | — |  |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp animation animator set-enabled`
@@ -100,7 +100,7 @@ Enable or disable an Animator component. Examples: unity-mcp animation animator 
 | --- | --- | --- | --- | --- | --- | --- |
 | target | text | required | nargs=1 | — | — |  |
 | enabled | boolean | required | nargs=1 | — | — |  |
-| --search-method | choice: by_id, by_name, by_path | optional | nargs=1 | — | — |  |
+| --search-method | choice: by_name, by_path, by_id, by_tag, by_layer | optional | nargs=1 | — | — |  |
 | --runtime-only | boolean | optional | nargs=1, flag | — | — | Require Play mode (run-only authority). |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
@@ -114,7 +114,7 @@ Set an Animator parameter. Examples: unity-mcp animation animator set-parameter 
 | param_name | text | required | nargs=1 | — | — |  |
 | value | text | required | nargs=1 | — | — |  |
 | --type / -t | choice: float, int, bool, trigger | optional | nargs=1 | — | — | Parameter type (auto-detected if omitted). |
-| --search-method | choice: by_id, by_name, by_path | optional | nargs=1 | — | — |  |
+| --search-method | choice: by_name, by_path, by_id, by_tag, by_layer | optional | nargs=1 | — | — |  |
 | --runtime-only | boolean | optional | nargs=1, flag | — | — | Require Play mode; refuse persistent controller defaults (run-only authority). |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
@@ -126,7 +126,7 @@ Set Animator playback speed. Examples: unity-mcp animation animator set-speed "P
 | --- | --- | --- | --- | --- | --- | --- |
 | target | text | required | nargs=1 | — | — |  |
 | speed | float | required | nargs=1 | — | — |  |
-| --search-method | choice: by_id, by_name, by_path | optional | nargs=1 | — | — |  |
+| --search-method | choice: by_name, by_path, by_id, by_tag, by_layer | optional | nargs=1 | — | — |  |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp animation clip`
@@ -174,7 +174,7 @@ Assign an AnimationClip to a GameObject. Adds an Animation component if the Game
 | target | text | required | nargs=1 | — | — |  |
 | clip_path | text | required | nargs=1 | — | — |  |
 | --clip-file-id | text | optional | nargs=1 | — | — | Exact local file ID of the AnimationClip subasset. |
-| --search-method | choice: by_id, by_name, by_path | optional | nargs=1 | — | — |  |
+| --search-method | choice: by_name, by_path, by_id, by_tag, by_layer | optional | nargs=1 | — | — |  |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp animation clip create`
@@ -192,12 +192,12 @@ Create a new AnimationClip asset. Examples: unity-mcp animation clip create "Ass
 
 ## `unity-mcp animation clip create-preset`
 
-Create an AnimationClip from a named preset. Presets: bounce, rotate, pulse, fade, shake, hover, spin, sway, bob, wiggle, blink, slide_in, elastic Examples: unity-mcp animation clip create-preset "Assets/Anim/Bounce.anim" bounce --duration 2.0 unity-mcp animation clip create-preset "Assets/Anim/Spin.anim" spin --amplitude 2 --no-loop
+Create an AnimationClip from a named preset. Examples: unity-mcp animation clip create-preset "Assets/Anim/Bounce.anim" bounce --duration 2.0 unity-mcp animation clip create-preset "Assets/Anim/Spin.anim" spin --amplitude 2 --no-loop
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | clip_path | text | required | nargs=1 | — | — |  |
-| preset | choice: bounce, rotate, pulse, fade, shake, hover, spin, sway, bob, wiggle, blink, slide_in, elastic | required | nargs=1 | — | — |  |
+| preset | choice: bounce, rotate, pulse, fade, shake, hover, spin, sway, bob, wiggle, blink, slide_in, elastic, grow, shrink | required | nargs=1 | — | — |  |
 | --duration / -d | float | optional | nargs=1 | 1.0 | — | Duration in seconds. |
 | --amplitude / -a | float | optional | nargs=1 | 1.0 | — | Amplitude/intensity multiplier. |
 | --loop / --no-loop | boolean | optional | nargs=1, flag | true | — | Whether clip loops. |
@@ -337,7 +337,7 @@ Assign an AnimatorController to a GameObject. Adds an Animator component if need
 | --- | --- | --- | --- | --- | --- | --- |
 | controller_path | text | required | nargs=1 | — | — |  |
 | target | text | required | nargs=1 | — | — |  |
-| --search-method | choice: by_id, by_name, by_path | optional | nargs=1 | — | — |  |
+| --search-method | choice: by_name, by_path, by_id, by_tag, by_layer | optional | nargs=1 | — | — |  |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp animation controller create`
@@ -417,7 +417,7 @@ Execute any animation action directly. Actions include: animator_*: animator_get
 | target | text | optional | nargs=1 | — | — |  |
 | --clip-path | text | optional | nargs=1 | — | — | AnimationClip asset path. |
 | --params / -p | text | optional | nargs=1 | "&#123;&#125;" | — | Additional parameters as JSON. Accepts @file or -/@- stdin. |
-| --search-method | choice: by_id, by_name, by_path | optional | nargs=1 | — | — |  |
+| --search-method | choice: by_name, by_path, by_id, by_tag, by_layer | optional | nargs=1 | — | — |  |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp asset`
@@ -493,8 +493,8 @@ Add exact labels while preserving unrelated labels.
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | path | text | optional | nargs=1 | — | — |  |
-| --targets-json | text | optional | nargs=1 | — | — | 1-32 rows with path and observed revision. |
-| --labels-json | text | required | nargs=1 | — | — | Exact label array; [] clears with set. |
+| --targets-json | text | optional | nargs=1 | — | — | 1-1024 rows with path and observed revision. At most 128 KiB of inline JSON. |
+| --labels-json | text | required | nargs=1 | — | — | Exact label array. Use [] to clear with set. At most 128 KiB of inline JSON. |
 | --revision | text | optional | nargs=1 | — | — | Observed single-target label revision. |
 | --force / -f | boolean | optional | nargs=1, flag | — | — | Skip confirmation, not revision validation. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
@@ -506,7 +506,7 @@ Read labels and revisions; package targets are read-only.
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | path | text | optional | nargs=1 | — | — |  |
-| --targets-json | text | optional | nargs=1 | — | — | 1-32 rows: [&#123;"path":"Assets/a.txt"&#125;]. |
+| --targets-json | text | optional | nargs=1 | — | — | 1-1024 rows like [&#123;"path":"Assets/a.txt"&#125;]. At most 128 KiB of inline JSON. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp asset labels remove`
@@ -516,8 +516,8 @@ Remove exact labels while preserving unrelated labels.
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | path | text | optional | nargs=1 | — | — |  |
-| --targets-json | text | optional | nargs=1 | — | — | 1-32 rows with path and observed revision. |
-| --labels-json | text | required | nargs=1 | — | — | Exact label array; [] clears with set. |
+| --targets-json | text | optional | nargs=1 | — | — | 1-1024 rows with path and observed revision. At most 128 KiB of inline JSON. |
+| --labels-json | text | required | nargs=1 | — | — | Exact label array. Use [] to clear with set. At most 128 KiB of inline JSON. |
 | --revision | text | optional | nargs=1 | — | — | Observed single-target label revision. |
 | --force / -f | boolean | optional | nargs=1, flag | — | — | Skip confirmation, not revision validation. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
@@ -529,8 +529,8 @@ Replace the complete label set; an empty array clears labels.
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | path | text | optional | nargs=1 | — | — |  |
-| --targets-json | text | optional | nargs=1 | — | — | 1-32 rows with path and observed revision. |
-| --labels-json | text | required | nargs=1 | — | — | Exact label array; [] clears with set. |
+| --targets-json | text | optional | nargs=1 | — | — | 1-1024 rows with path and observed revision. At most 128 KiB of inline JSON. |
+| --labels-json | text | required | nargs=1 | — | — | Exact label array. Use [] to clear with set. At most 128 KiB of inline JSON. |
 | --revision | text | optional | nargs=1 | — | — | Observed single-target label revision. |
 | --force / -f | boolean | optional | nargs=1, flag | — | — | Skip confirmation, not revision validation. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
@@ -1504,7 +1504,7 @@ Execute a custom Unity tool. Custom tools are registered by Unity projects via t
 
 ## `unity-mcp editor deploy`
 
-Deploy MCPForUnity package from configured source. Copies the configured MCPForUnity source folder into the project's installed package location. The source path must be set in the MCP for Unity Advanced Settings first. Triggers recompilation. Examples: unity-mcp editor deploy
+Deploy MCPForUnity package from configured source. Copies the configured MCPForUnity source folder into the project's installed package location. The source path must be set in the Unity MCP (ykh09242) window under Advanced &gt; Development and package deployment &gt; Package Source first. Triggers recompilation. Examples: unity-mcp editor deploy
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -1558,7 +1558,7 @@ Request play mode; default success may be pending. Observe mcpforunity://editor/
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | --wait-until | choice: scene_loaded, first_frame | optional | nargs=1 | — | — | Wait for loaded active scene or subsequent simulation frame (not app async initialization). |
-| --timeout-seconds | integer range: [1..86400] | optional | nargs=1 | 300 | — |  |
+| --timeout-seconds | integer range: [1..86400] | optional | nargs=1 | 300 | — | Readiness deadline. Requires --wait-until. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp editor play-status`
@@ -1723,7 +1723,7 @@ Duplicate a GameObject. Examples: unity-mcp gameobject duplicate "Player" unity-
 | target | text | required | nargs=1 | — | — |  |
 | --name / -n | text | optional | nargs=1 | — | — | Name for the duplicate (default: OriginalName_Copy). |
 | --offset | float | optional | nargs=3 | — | — | Position offset from original as X Y Z. |
-| --search-method | choice: by_name, by_path, by_id, by_tag, by_layer | optional | nargs=1 | — | — | How to find the target GameObject. |
+| --search-method | choice: by_name, by_path, by_id, by_tag, by_layer, by_component | optional | nargs=1 | — | — | How to find the target GameObject. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp gameobject find`
@@ -1764,7 +1764,7 @@ Modify an existing GameObject. TARGET can be a name, path, instance ID, or tag d
 | --static / --no-static | boolean | optional | nargs=1, flag | — | — | Set static flag (all StaticEditorFlags on/off). |
 | --add-components | text | optional | nargs=1 | — | — | Comma-separated list of components to add. |
 | --remove-components | text | optional | nargs=1 | — | — | Comma-separated list of components to remove. |
-| --search-method | choice: by_name, by_path, by_id, by_tag, by_layer | optional | nargs=1 | — | — | How to find the target GameObject. |
+| --search-method | choice: by_name, by_path, by_id, by_tag, by_layer, by_component | optional | nargs=1 | — | — | How to find the target GameObject. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp gameobject move`
@@ -1778,7 +1778,7 @@ Move a GameObject relative to another object. Examples: unity-mcp gameobject mov
 | --direction / -d | choice: left, right, up, down, forward, back, front, backward, behind | required | nargs=1 | — | — | Direction to move. |
 | --distance | float | optional | nargs=1 | 1.0 | — | Distance to move (default: 1.0). |
 | --local | boolean | optional | nargs=1, flag | — | — | Use reference object's local space instead of world space. |
-| --search-method | choice: by_name, by_path, by_id, by_tag, by_layer | optional | nargs=1 | — | — | How to find the target GameObject. |
+| --search-method | choice: by_name, by_path, by_id, by_tag, by_layer, by_component | optional | nargs=1 | — | — | How to find the target GameObject. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp gameobject placement`
@@ -2137,7 +2137,6 @@ Create a standalone VolumeProfile asset.
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | --path / -p | text | required | nargs=1 | — | — | Asset path for the VolumeProfile (e.g., Assets/Profiles/MyProfile.asset). |
-| --name / -n | text | optional | nargs=1 | — | — | Display name for the profile. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp graphics volume-info`
@@ -2541,8 +2540,8 @@ Create a physics material asset.
 | --path / -p | text | optional | nargs=1 | — | — | Folder path. |
 | --dimension / -d | text | optional | nargs=1 | "3d" | — | 3d or 2d. |
 | --bounciness / -b | float | optional | nargs=1 | — | — | Bounciness (0-1). |
-| --dynamic-friction | float | optional | nargs=1 | — | — | Dynamic friction. |
-| --static-friction | float | optional | nargs=1 | — | — | Static friction. |
+| --dynamic-friction | float | optional | nargs=1 | — | — | Dynamic friction (3D only). |
+| --static-friction | float | optional | nargs=1 | — | — | Static friction (3D only). |
 | --friction | float | optional | nargs=1 | — | — | Friction (2D only). |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
@@ -2703,7 +2702,7 @@ Validate physics setup for common mistakes.
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | --target / -t | text | optional | nargs=1 | — | — | Target GameObject (or whole scene). |
-| --dimension / -d | text | optional | nargs=1 | "both" | — | 3d, 2d, or both. |
+| --dimension / -d | choice: 3d, 2d, both | optional | nargs=1 | "both" | — | 3d, 2d, or both. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp play-scenario`
@@ -3874,7 +3873,7 @@ Get member summary for a Unity type. Examples: unity-mcp reflect type NavMeshAge
 
 ## `unity-mcp scenario-recording`
 
-Record Play Mode Button interactions and observed scene changes into a draft.
+Record Play Mode clicks, raw input and scene changes into a draft.
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -3901,12 +3900,12 @@ Add an explicitly named future screenshot, with no image assertion.
 
 ## `unity-mcp scenario-recording start`
 
-Observe supported Buttons in current Play Mode; return immediately.
+Observe supported Buttons, raw input and scene changes in current Play Mode.
 
 | Argument / option | Type | Required | Arity / flags | Default | Environment | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | name | text | required | nargs=1 | — | — |  |
-| --max-events | integer range: [1..127] | optional | nargs=1 | 31 | — |  |
+| --max-events | integer range: [1..127] | optional | nargs=1 | 31 | — | Count clicks, raw input steps, scene changes and checkpoints. Consecutive mouse hover samples count once. Each drag move counts separately. |
 | --duration-seconds | integer range: [1..3600] | optional | nargs=1 | 300 | — |  |
 | --scene-scope | choice: active, all_loaded | optional | nargs=1 | "active" | — |  |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
@@ -4184,7 +4183,7 @@ Create a new shader. Examples: unity-mcp shader create "MyShader" --path "Assets
 | name | text | required | nargs=1 | — | — |  |
 | --path / -p | text | optional | nargs=1 | "Assets/Shaders" | — | Directory to create shader in. |
 | --contents / -c | text | optional | nargs=1 | — | — | Shader code (reads from stdin if not provided). |
-| --file / -f | text | optional | nargs=1 | — | — | Read shader code from file. |
+| --file / -f | text | optional | nargs=1 | — | — | Read shader code from file. Mutually exclusive with --contents. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
 ## `unity-mcp shader delete`
@@ -4217,7 +4216,7 @@ Update an existing shader. Examples: unity-mcp shader update "Assets/Shaders/MyS
 | --- | --- | --- | --- | --- | --- | --- |
 | path | text | required | nargs=1 | — | — |  |
 | --contents / -c | text | optional | nargs=1 | — | — | New shader code. |
-| --file / -f | text | optional | nargs=1 | — | — | Read shader code from file. |
+| --file / -f | text | optional | nargs=1 | — | — | Read shader code from file. Mutually exclusive with --contents. |
 | --expected-sha256 | text | optional | nargs=1 | — | — | SHA-256 of the file bytes you read; the update is refused if the file changed since. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |
 
@@ -4430,7 +4429,7 @@ Quickly create a sprite texture. Examples: unity-mcp texture sprite Assets/Sprit
 | --height | integer | optional | nargs=1 | — | — | Texture height (default: 64) |
 | --image-path | text | optional | nargs=1 | — | — | Source image path (PNG/JPG) to import. |
 | --color | text | optional | nargs=1 | — | — | Fill color (e.g., '#FF0000' or '[1,0,0,1]') |
-| --pattern | choice: checkerboard, stripes, dots, grid | optional | nargs=1 | — | — | Pattern type (defaults to checkerboard if no color specified) |
+| --pattern | choice: checkerboard, stripes, stripes_h, stripes_v, stripes_diag, dots, grid, brick | optional | nargs=1 | — | — | Pattern type (defaults to checkerboard if no color specified) |
 | --ppu | float | optional | nargs=1 | 100.0 | — | Pixels Per Unit |
 | --pivot | text | optional | nargs=1 | — | — | Pivot as [x,y] (default: [0.5, 0.5]) Accepts @file or -/@- stdin. |
 | --help | boolean | optional | nargs=1, flag | — | — | Show this message and exit. |

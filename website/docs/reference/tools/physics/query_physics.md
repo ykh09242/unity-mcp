@@ -21,7 +21,7 @@ Run ray, shape and overlap queries in 2D or 3D. overlap/raycast_all use bounded 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `action` | `Literal['raycast', 'raycast_all', 'linecast', 'shapecast', 'overlap']` | yes | Feature action to perform. |
-| `dimension` | `str \| None` | — | Physics dimension: '3d' (default) or '2d'. |
+| `dimension` | `str \| None` | — | Physics dimension '3d' or '2d'. validate also supports 'both' (default). |
 | `origin` | `list[float] \| None` | — | Ray origin [x,y,z] or [x,y]. |
 | `direction` | `list[float] \| None` | — | Ray direction [x,y,z] or [x,y]. |
 | `max_distance` | `float \| None` | — | Max raycast distance. |

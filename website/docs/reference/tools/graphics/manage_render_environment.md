@@ -24,7 +24,7 @@ Inspect the environment or configure skybox, ambient light and sun.
 | `target` | `str \| None` | — | Target object name or instance ID. |
 | `parameters` | `dict[str, Any] \| None` | — | Dict of parameter values. |
 | `properties` | `dict[str, Any] \| None` | — | Dict of properties to set. |
-| `name` | `str \| None` | — | Name for created objects. |
+| `name` | `str \| None` | — | Object name. For volume_create_profile use path only. |
 | `path` | `str \| None` | — | Asset path for volume_create_profile. |
 | `mode` | `str \| None` | — | Probe mode or debug mode. |
 | `material` | `str \| None` | — | Material asset path for feature. |

@@ -1,7 +1,7 @@
 ---
 title: blender_bridge
 sidebar_label: blender_bridge
-description: "Bridge to a running Blender that has the BlenderMCP addon connected (socket, default 127.0.0.1:9876; configured in Window > Unity MCP (ykh09242) > Generative > Blender Bridge)."
+description: "Bridge to a running Blender that has the BlenderMCP addon connected (socket, default 127.0.0.1:9876; configured in Window > Unity MCP (ykh09242) > Toggle MCP Window, then Generation > Blender Bridge)."
 ---
 
 # `blender_bridge`
@@ -14,7 +14,7 @@ description: "Bridge to a running Blender that has the BlenderMCP addon connecte
 
 ## Description
 
-Bridge to a running Blender that has the BlenderMCP addon connected (socket, default 127.0.0.1:9876; configured in Window > Unity MCP (ykh09242) > Generative > Blender Bridge). Unity talks to the addon directly, so no BlenderMCP client is needed.
+Bridge to a running Blender that has the BlenderMCP addon connected (socket, default 127.0.0.1:9876; configured in Window > Unity MCP (ykh09242) > Toggle MCP Window, then Generation > Blender Bridge). Unity talks to the addon directly, so no BlenderMCP client is needed.
 
 Actions:
 - status: is Blender reachable, is the checkout configured, does the installed addon match it.
@@ -53,7 +53,7 @@ Cancellation closes local socket work and prevents later local stages once obser
 | `verify_import` | `bool \| None` | — | import_model: inspect imported metadata and bounded material/rig findings without another import. |
 | `game_object` | `str \| None` | — | compare_screenshot: name of the placed GameObject to frame in Unity. |
 | `code` | `str \| None` | — | run_python: Python source to execute inside Blender. |
-| `max_size` | `int \| None` | — | screenshot / compare_screenshot: max pixels on the longest side, 0..8192 (default 1000). |
+| `max_size` | `int \| None` | — | screenshot / compare_screenshot: max pixels on the longest side, 0..8192. When omitted, screenshot uses 1000 and compare_screenshot uses 800. |
 | `force` | `bool \| None` | — | sync_addon: overwrite even when the installed addon already matches. |
 | `timeout_seconds` | `int \| None` | — | Seconds to wait for Blender (default 180; big exports can be slow). |
 | `unity_instance` | `str \| int \| None` | — | Target Unity instance for this call: Name@hash or hash prefix; an integer selects only that exact port over stdio and is rejected over HTTP. Read mcpforunity://instances for available targets. Omit to use the legacy active selection or the sole available instance. |

@@ -21,7 +21,7 @@ Inspect or change 2D/3D physics settings and layer collision rules.
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `action` | `Literal['ping', 'get_settings', 'set_settings', 'get_collision_matrix', 'set_collision_matrix']` | yes | Feature action to perform. |
-| `dimension` | `str \| None` | — | Physics dimension: '3d' (default) or '2d'. |
+| `dimension` | `str \| None` | — | Physics dimension '3d' or '2d'. validate also supports 'both' (default). |
 | `settings` | `dict[str, Any] \| None` | — | Key-value settings for set_settings. |
 | `layer_a` | `str \| None` | — | Layer name or index for collision matrix. |
 | `layer_b` | `str \| None` | — | Layer name or index for collision matrix. |
