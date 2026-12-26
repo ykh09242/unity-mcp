@@ -371,7 +371,8 @@ class TestBlenderTimeouts:
         ):
             result = CliRunner().invoke(blender, args)
         assert result.exit_code == 0, result.output
-        (request,) = requests
+        assert len(requests) == 1
+        request = requests[0]
         assert request.extensions["timeout"] == httpx.Timeout(expected).as_dict()
         assert json.loads(request.content)["params"]["action"] == "import_model"
 
