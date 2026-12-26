@@ -1,0 +1,88 @@
+.catalog-feedback {
+    padding: 8px 10px;
+    margin-bottom: 12px;
+    border-radius: 4px;
+    background-color: var(--mcp-surface);
+    min-width: 0;
+}
+
+.catalog-feedback .catalog-summary {
+    margin-bottom: 4px;
+}
+
+.catalog-feedback .catalog-status-row {
+    margin-bottom: 0;
+}
+
+.catalog-feedback .catalog-status {
+    flex-basis: 180px;
+    margin-bottom: 0;
+}
+
+.catalog-filters {
+    margin-bottom: 4px;
+}
+
+.catalog-filters .catalog-search {
+    flex-basis: 156px;
+}
+
+.catalog-filters .catalog-state-filter {
+    flex-basis: 118px;
+    min-width: 100px;
+}
+
+.catalog-results-bar .catalog-count {
+    flex-grow: 1;
+    margin: 0 8px 0 0;
+}
+
+.catalog-results-bar .tool-action-button {
+    margin-right: 0;
+    margin-left: 4px;
+}
+
+.catalog-matching-actions > .catalog-toolbar {
+    margin-bottom: 4px;
+}
+
+.catalog-bulk {
+    padding: 2px 8px;
+    margin-bottom: 6px;
+    border-width: 1px;
+    border-color: var(--mcp-border);
+    border-radius: 4px;
+}
+
+.catalog-bulk > .unity-foldout__toggle {
+    min-height: 26px;
+}
+
+.catalog-bulk > .unity-foldout__content {
+    margin: 2px 0 0 12px;
+    min-width: 0;
+}
+
+.catalog-bulk .catalog-toolbar {
+    margin-bottom: 4px;
+}
+
+#resources-section .tool-item-toggle {
+    flex-grow: 1;
+    margin-left: 0;
+    -unity-font-style: bold;
+}
+
+#resources-section .tool-item-toggle .unity-toggle__text {
+    margin-left: 6px;
+}
+
+#resources-section .tool-item-toggle > .unity-toggle__input {
+    flex-grow: 1;
+    flex-shrink: 1;
+}
+
+#resources-section .tool-wire-name,
+#resources-section .tool-item-description {
+    margin-left: 20px;
+}

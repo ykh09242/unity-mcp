@@ -54,6 +54,9 @@ namespace MCPForUnityTests.EditMode.Windows
                 var content = tree.CloneTree();
                 root.Q<VisualElement>("tools-container").Add(content);
                 new McpToolsSection(content, null, false).Refresh();
+                var catalogActions = content.Q<Foldout>("tools-catalog-actions");
+                Assert.IsFalse(catalogActions.value, "Whole-catalog changes require opening their own controls.");
+                catalogActions.value = true;
                 foreach (var foldout in content.Query<Foldout>(className: "catalog-category").ToList())
                     foldout.SetValueWithoutNotify(foldout.text.StartsWith("User Interface", StringComparison.Ordinal));
                 string directory = Path.GetFullPath(Path.Combine(Application.dataPath, "../Library/McpTestEvidence/" + Guid.NewGuid().ToString("N")));

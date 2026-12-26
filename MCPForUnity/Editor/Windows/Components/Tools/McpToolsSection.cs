@@ -57,6 +57,7 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
         private Button rescanButton;
         private Button enableMatchingButton;
         private Button disableMatchingButton;
+        private VisualElement matchingActions;
         private Button reconfigureButton;
         private VisualElement categoryContainer;
         private List<ToolMetadata> allTools = new();
@@ -126,6 +127,7 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
             rescanButton = Root.Q<Button>("rescan-button");
             enableMatchingButton = Root.Q<Button>("enable-matching-tools");
             disableMatchingButton = Root.Q<Button>("disable-matching-tools");
+            matchingActions = Root.Q("tools-actions");
             reconfigureButton = Root.Q<Button>("reconfigure-button");
             categoryContainer = Root.Q<VisualElement>("tool-category-container");
         }
@@ -1004,6 +1006,8 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
                     status == null
                         ? string.Empty
                         : $"Desired revision: {status.DesiredRevision}; last confirmed: {status.ConfirmedRevision?.ToString() ?? "none"}. {status.Reason} {status.Message}";
+                applyStatusLabel.EnableInClassList("status-success", status?.Stage == "applied");
+                applyStatusLabel.EnableInClassList("status-error", status?.Stage is "rejected" or "preparation_failed" or "send_failed");
             }
             bool canRetry = http && status?.CanRetry == true;
             retryToolsButton?.SetEnabled(canRetry);
@@ -1111,6 +1115,9 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
 
             if (!searching)
                 foldoutStatesBeforeSearch.Clear();
+            foreach (var toggle in groupToggleMap.Values)
+                toggle.EnableInClassList("catalog-hidden", searching);
+            matchingActions?.EnableInClassList("catalog-hidden", !searching || visibleCount == 0);
             if (enableAllButton != null)
                 enableAllButton.text = $"Enable all ({allTools.Count})";
             if (disableAllButton != null)
@@ -1129,7 +1136,7 @@ namespace MCPForUnity.Editor.Windows.Components.Tools
                 visibleCountLabel.text = $"{visibleCount} / {allTools.Count} shown";
             if (emptyStateLabel != null)
             {
-                emptyStateLabel.text = allTools.Count == 0 ? "No tools discovered." : "No tools match your search and filter.";
+                emptyStateLabel.text = allTools.Count == 0 ? "No tools discovered." : "No tools match your filters.";
                 emptyStateLabel.EnableInClassList("catalog-hidden", visibleCount > 0);
             }
         }

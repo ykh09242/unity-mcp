@@ -27,6 +27,7 @@ namespace MCPForUnity.Editor.Windows.Components.Resources
         private Button rescanButton;
         private Button enableMatchingButton;
         private Button disableMatchingButton;
+        private VisualElement matchingActions;
         private Label applyStatusLabel;
         public event Action OnConnectionRequested;
 
@@ -61,6 +62,7 @@ namespace MCPForUnity.Editor.Windows.Components.Resources
             rescanButton = Root.Q<Button>("rescan-resources-button");
             enableMatchingButton = Root.Q<Button>("enable-matching-resources");
             disableMatchingButton = Root.Q<Button>("disable-matching-resources");
+            matchingActions = Root.Q("resources-actions");
             applyStatusLabel = Root.Q<Label>("resources-apply-status");
             categoryContainer = Root.Q<VisualElement>("resource-category-container");
         }
@@ -316,6 +318,7 @@ namespace MCPForUnity.Editor.Windows.Components.Resources
 
             if (!searching)
                 foldoutStatesBeforeSearch.Clear();
+            matchingActions?.EnableInClassList("catalog-hidden", !searching || visibleCount == 0);
             if (enableAllButton != null)
                 enableAllButton.text = $"Enable all ({allResources.Count})";
             if (disableAllButton != null)

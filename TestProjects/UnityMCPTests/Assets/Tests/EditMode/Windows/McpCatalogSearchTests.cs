@@ -623,6 +623,36 @@ namespace MCPForUnityTests.EditMode.Windows
 
         [TestCase(true)]
         [TestCase(false)]
+        public void CatalogSeparatesMatchingAndWholeCatalogControls(bool toolCatalog)
+        {
+            var (_, root) = CreateCatalog(toolCatalog, actualTemplate: true);
+            string prefix = toolCatalog ? "tools" : "resources";
+            var wholeCatalog = root.Q<Foldout>(prefix + "-catalog-actions");
+            var matching = root.Q(prefix + "-actions");
+            var group = root.Q<Toggle>(className: "group-header-checkbox");
+            Assert.IsFalse(wholeCatalog.value);
+            Assert.IsTrue(matching.ClassListContains("catalog-hidden"));
+            if (toolCatalog)
+                Assert.IsFalse(group.ClassListContains("catalog-hidden"));
+
+            Search(root, prefix, "alpha");
+            Assert.IsFalse(matching.ClassListContains("catalog-hidden"));
+            Assert.IsFalse(wholeCatalog.value);
+            if (toolCatalog)
+                Assert.IsTrue(group.ClassListContains("catalog-hidden"));
+            StringAssert.Contains("1", matching.Q<Button>("enable-matching-" + prefix).text);
+
+            Search(root, prefix, "does-not-match");
+            Assert.IsTrue(matching.ClassListContains("catalog-hidden"));
+            Assert.IsFalse(root.Q(prefix + "-empty-state").ClassListContains("catalog-hidden"));
+            Click(root.Q<Button>(prefix + (toolCatalog ? "-clear-filters" : "-clear-search")));
+            Assert.AreEqual("2 / 2 shown", root.Q<Label>(prefix + "-visible-count").text);
+            if (toolCatalog)
+                Assert.IsFalse(group.ClassListContains("catalog-hidden"));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
         public void MatchingBulkActionsKeepHiddenItemsAndShowTheirScope(bool toolCatalog)
         {
             tools.Items.Add(

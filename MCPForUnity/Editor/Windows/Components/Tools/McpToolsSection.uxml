@@ -1,27 +1,38 @@
 <ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" editor-extension-mode="True">
+    <ui:Style src="../McpCatalog.uss" />
     <ui:VisualElement name="tools-section" class="section">
-        <ui:Label text="Tools available to your AI" class="section-title" />
         <ui:VisualElement class="section-content">
-            <ui:Label name="tools-summary" class="catalog-summary" text="Discovering tools..." />
-            <ui:VisualElement class="catalog-toolbar">
+            <ui:VisualElement class="catalog-feedback">
+                <ui:Label name="tools-summary" class="catalog-summary" text="Discovering tools..." />
+                <ui:VisualElement class="catalog-toolbar catalog-status-row">
+                    <ui:Label name="tools-apply-status" class="help-text catalog-status" text="Not confirmed. Server catalog status is unavailable." />
+                    <ui:Button name="retry-tools-button" text="Retry sending" class="tool-action-button catalog-retry catalog-hidden" enabled="false" />
+                </ui:VisualElement>
+                <ui:Label name="tools-note" class="help-text catalog-hidden" />
+            </ui:VisualElement>
+            <ui:VisualElement class="catalog-toolbar catalog-filters">
                 <ui:TextField name="tools-search" label="Search" class="catalog-search" tooltip="Search display names, tool IDs, descriptions and groups." />
                 <ui:DropdownField name="tools-state-filter" label="Show" class="catalog-state-filter" tooltip="Filter the list without changing tool selection." />
+            </ui:VisualElement>
+            <ui:VisualElement class="catalog-toolbar catalog-results-bar">
                 <ui:Label name="tools-visible-count" class="catalog-count" />
                 <ui:Button name="tools-clear-filters" text="Clear filters" class="tool-action-button catalog-hidden" tooltip="Show all tools without changing their enabled state." />
+                <ui:Button name="rescan-button" text="Rescan Tools" class="tool-action-button" tooltip="Refresh the cached tool declarations after adding or changing a tool." />
             </ui:VisualElement>
-            <ui:VisualElement name="tools-actions" class="catalog-toolbar">
-                <ui:Button name="enable-matching-tools" text="Enable matching (0)" class="tool-action-button" enabled="false" />
-                <ui:Button name="disable-matching-tools" text="Disable matching (0)" class="tool-action-button" enabled="false" />
-                <ui:Button name="recommended-tools-button" text="Use Recommended" class="tool-action-button primary-button" tooltip="Select essential built-in tools and turn off optional groups, including hidden tools. Custom tools and explicit consent settings are kept." />
-                <ui:Button name="enable-all-button" text="Enable All" class="tool-action-button" tooltip="Enable every discovered tool, including hidden tools. Does not grant explicit consent." />
-                <ui:Button name="disable-all-button" text="Disable All" class="tool-action-button" tooltip="Disable every discovered tool, including hidden tools." />
+            <ui:VisualElement name="tools-actions" class="catalog-matching-actions catalog-hidden">
+                <ui:VisualElement class="catalog-toolbar">
+                    <ui:Button name="enable-matching-tools" text="Enable matching (0)" class="tool-action-button" enabled="false" />
+                    <ui:Button name="disable-matching-tools" text="Disable matching (0)" class="tool-action-button" enabled="false" />
+                </ui:VisualElement>
             </ui:VisualElement>
-            <ui:Label name="tools-bulk-scope" class="help-text" text="Matching uses filters. All, Recommended and group toggles include hidden tools." />
-            <ui:VisualElement class="catalog-toolbar catalog-status-row">
-                <ui:Label name="tools-apply-status" class="help-text catalog-status" text="Not confirmed. Server catalog status is unavailable." />
-                <ui:Button name="retry-tools-button" text="Retry sending" class="tool-action-button catalog-retry catalog-hidden" enabled="false" />
-            </ui:VisualElement>
-            <ui:Label name="tools-note" class="help-text catalog-hidden" />
+            <ui:Foldout name="tools-catalog-actions" text="All tools and presets" value="false" class="catalog-bulk">
+                <ui:Label name="tools-bulk-scope" class="help-text" text="These actions apply across the catalog, including tools hidden by filters." />
+                <ui:VisualElement class="catalog-toolbar">
+                    <ui:Button name="recommended-tools-button" text="Use Recommended" class="tool-action-button" tooltip="Select essential built-in tools and turn off optional groups. Custom tools and explicit consent settings are kept." />
+                    <ui:Button name="enable-all-button" text="Enable All" class="tool-action-button" tooltip="Enable every discovered tool. Explicit consent is granted per tool." />
+                    <ui:Button name="disable-all-button" text="Disable All" class="tool-action-button" tooltip="Disable every discovered tool." />
+                </ui:VisualElement>
+            </ui:Foldout>
             <ui:Label name="tools-empty-state" class="catalog-empty help-text catalog-hidden" />
             <ui:VisualElement name="tool-category-container" class="tool-category-container" />
             <ui:Foldout text="Selection and connection help" value="false" class="catalog-help">
@@ -34,7 +45,6 @@
                 <ui:Toggle name="project-scoped-tools-toggle" text="Register project-defined tools" />
                 <ui:Label text="For custom tools declared by this Unity project. Reconfigure your client after changing this option." class="help-text" />
                 <ui:VisualElement class="catalog-toolbar">
-                    <ui:Button name="rescan-button" text="Rescan Tools" class="tool-action-button" tooltip="Refresh the cached tool declarations after adding or changing a tool." />
                     <ui:Button name="reconfigure-button" text="Reconfigure Clients" class="tool-action-button" tooltip="Update all configured client registrations. CLI clients are unregistered and registered again." />
                 </ui:VisualElement>
             </ui:Foldout>
