@@ -26,8 +26,20 @@ def wire(monkeypatch, tmp_path):
     real_client = httpx.AsyncClient
 
     def respond(request):
-        if request.method == "GET":
-            return httpx.Response(200, json={"instances": [{"project": "Owned", "hash": "a" * 16}]})
+        if request.url.path == "/api/instances":
+            assert request.method == "POST" and json.loads(request.content) == {}
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "target_ready": True,
+                    "selected_hash": "a" * 16,
+                    "instances": [
+                        {"project": "Other", "hash": "b" * 16},
+                        {"project": "Owned", "hash": "a" * 16},
+                    ],
+                },
+            )
         requests.append((str(request.url), json.loads(request.content)))
         if requests[-1][1]["type"] == "get_compile_job":
             from tests.test_source_freshness_contracts import current

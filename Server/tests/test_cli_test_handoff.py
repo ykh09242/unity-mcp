@@ -14,6 +14,32 @@ from cli.utils.config import CLIConfig
 from tests.test_source_freshness_contracts import current
 
 
+@pytest.fixture
+def inventory(monkeypatch):
+    # Keep discovery on the real client path. Inject command setup failures
+    # and encoding costs only at the intended native POST, never at its GET.
+    state = SimpleNamespace(active=False, reads=0)
+    discover = connection.list_unity_instances
+
+    async def track(*args, **kwargs):
+        state.active = True
+        try:
+            return await discover(*args, **kwargs)
+        finally:
+            state.active = False
+
+    def respond(request):
+        assert request.method == "GET" and request.url.path == "/api/instances"
+        state.reads += 1
+        return httpx.Response(
+            200, json={"success": True, "instances": [{"project": "Owned", "hash": "a" * 16}]}
+        )
+
+    state.respond = respond
+    monkeypatch.setattr(connection, "list_unity_instances", track)
+    return state
+
+
 @pytest.mark.parametrize("protected", [True, False])
 @pytest.mark.parametrize("command", ["run_tests", "refresh_unity"])
 def test_httpx_encoding_failure_precedes_dispatch(monkeypatch, protected, command):
@@ -73,7 +99,9 @@ def test_httpx_encoding_failure_precedes_dispatch(monkeypatch, protected, comman
         (httpx.ReadTimeout, False),
     ],
 )
-def test_cli_reports_only_possible_dispatches(monkeypatch, guarded, stage, failure, unsent):
+def test_cli_reports_only_possible_dispatches(
+    monkeypatch, inventory, guarded, stage, failure, unsent
+):
     preceding = ["get_compile_job"]
     if stage == "compile":
         preceding.extend(["refresh_unity", "get_compile_job"])
@@ -81,6 +109,8 @@ def test_cli_reports_only_possible_dispatches(monkeypatch, guarded, stage, failu
     delivered = []
 
     def respond(request):
+        if inventory.active:
+            return inventory.respond(request)
         body = json.loads(request.content)
         attempts.append((request.url.path, body))
         command = body["type"]
@@ -98,7 +128,7 @@ def test_cli_reports_only_possible_dispatches(monkeypatch, guarded, stage, failu
         return httpx.Response(200, json=reply)
 
     def authenticate(_):
-        if failure is None and delivered == preceding:
+        if not inventory.active and failure is None and delivered == preceding:
             raise connection.UnityConnectionError("synthetic setup failure")
         return {}
 
@@ -122,6 +152,7 @@ def test_cli_reports_only_possible_dispatches(monkeypatch, guarded, stage, failu
     response = json.loads(result.stdout)
     timing = json.loads(result.stderr.split("test_start_timing ")[1])
     assert "synthetic" not in result.output
+    assert inventory.reads == int(not guarded and stage != "start")
     assert len(attempts) == len(preceding) + (failure is not None)
     endpoint = "/api/context-command" if guarded else "/api/command"
     assert all(path == endpoint for path, _ in attempts)
@@ -195,7 +226,7 @@ def test_protected_legacy_reply_must_not_erase_handler_errors(monkeypatch, failu
 
 
 @pytest.fixture
-def peer(monkeypatch):
+def peer(monkeypatch, inventory):
     state = SimpleNamespace(
         elapsed=0, requests=[], step="auth", delay=0, after=1, legacy=False, fail=False, dirty=0
     )
@@ -203,10 +234,15 @@ def peer(monkeypatch):
     monkeypatch.setattr(source_freshness, "monotonic", lambda: offset + state.elapsed)
 
     def advance(step):
-        if len(state.requests) == state.after and step == state.step:
+        if not inventory.active and len(state.requests) == state.after and step == state.step:
             state.elapsed += state.delay
 
     def handle(request):
+        if inventory.active:
+            assert len(state.requests) == 1 and state.requests[0][1]["type"] == "get_compile_job"
+            if state.step == "inventory":
+                state.elapsed += state.delay
+            return inventory.respond(request)
         body = json.loads(request.content)
         assert int(request.headers["Content-Length"]) == len(request.content)
         state.admission.append(request.headers.get("X-Unity-MCP-Admission-Timeout"))
@@ -251,6 +287,8 @@ def peer(monkeypatch):
 
     def build_request(self, *args, **kwargs):
         request = build(self, *args, **kwargs)
+        if inventory.active:
+            return request
         if len(state.requests) == state.after:
             state.builds = getattr(state, "builds", 0) + 1
         if not state.elapsed:
@@ -407,10 +445,14 @@ async def test_request_encoding_spends_the_same_budget(peer, guarded, after, del
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("after", [0, 1, 3])
+@pytest.mark.parametrize(
+    "after,step",
+    [(0, "auth"), (1, "auth"), (3, "auth"), (1, "inventory")],
+    ids=["0", "1", "3", "inventory"],
+)
 @pytest.mark.parametrize("delay", [4.875, 5, 6])
-async def test_budget_at_source_post(peer, after, delay):
-    peer.dirty, peer.after, peer.delay = 2, after, delay
+async def test_budget_at_source_post(peer, after, step, delay):
+    peer.dirty, peer.after, peer.step, peer.delay = 2, after, step, delay
     cfg = CLIConfig(timeout=5, unity_instance="a" * 16)
     if delay >= 5:
         with pytest.raises(connection.UnityCommandError) as exc:
