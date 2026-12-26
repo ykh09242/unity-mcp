@@ -5,8 +5,10 @@ reaping the group leader. On Windows, attach the suspended child before its
 first instruction and recheck Job membership on each open process handle.
 """
 
+from contextlib import closing
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import threading
@@ -159,6 +161,26 @@ class _WindowsJob:
                 return
 
 
+def _leader_exited(pid: int) -> bool:
+    """Observe the direct child without releasing its process group ID."""
+    waitid = getattr(os, "waitid", None)
+    if waitid is not None:
+        flags = getattr(os, "WEXITED") | getattr(os, "WNOHANG") | getattr(os, "WNOWAIT")
+        return waitid(getattr(os, "P_PID"), pid, flags) is not None
+
+    # macOS lacks os.waitid. Register separately with no event slots so a child
+    # that already exited reports ESRCH as an exception instead of an EV_ERROR.
+    event = getattr(select, "kevent")(
+        pid, filter=getattr(select, "KQ_FILTER_PROC"), fflags=getattr(select, "KQ_NOTE_EXIT")
+    )
+    with closing(getattr(select, "kqueue")()) as queue:
+        try:
+            queue.control([event], 0, 0)
+        except ProcessLookupError:
+            return True
+        return bool(queue.control(None, 1, 0))
+
+
 class ProcessTree:
     """The only wait/poll owner for a tree. The watchdog may race normal cleanup."""
 
@@ -194,8 +216,7 @@ class ProcessTree:
     def poll(self):
         with self._lock:
             if self.job is None and self.process.returncode is None:
-                flags = getattr(os, "WEXITED") | getattr(os, "WNOHANG") | getattr(os, "WNOWAIT")
-                if getattr(os, "waitid")(getattr(os, "P_PID"), self.pid, flags) is None:
+                if not _leader_exited(self.pid):
                     return None
                 self._kill_group()
             return self.process.poll()

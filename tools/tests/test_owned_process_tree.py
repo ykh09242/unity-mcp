@@ -6,13 +6,78 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import local_harness as harness
+import owned_process_tree as owner_module
 from player_e2e_process import Invocation, execute
 from run_managed_stripping_fixture import outcome
+
+
+@pytest.mark.parametrize("observer", ["waitid", "kqueue", "exited_before_watch", "access_denied"])
+def test_posix_poll_signals_group_before_reaping(monkeypatch, observer):
+    child = Mock(pid=123, args=["launcher"], returncode=None)
+    popen = Mock(return_value=child)
+    monkeypatch.setattr(
+        owner_module,
+        "subprocess",
+        SimpleNamespace(Popen=popen, TimeoutExpired=subprocess.TimeoutExpired),
+    )
+    posix = SimpleNamespace(name="posix", killpg=Mock(), WEXITED=1, WNOHANG=2, WNOWAIT=4)
+    monkeypatch.setattr(owner_module, "os", posix)
+    monkeypatch.setattr(owner_module, "signal", SimpleNamespace(SIGKILL=9))
+
+    if observer == "waitid":
+        posix.waitid = Mock(side_effect=[None, object()])
+        posix.P_PID = 0
+    else:
+        # macOS has no os.waitid. A child can exit before the event is registered.
+        running_queue, exited_queue = Mock(), Mock()
+        running_queue.control.side_effect = [[], []]
+        if observer == "exited_before_watch":
+            exited_queue.control.side_effect = ProcessLookupError
+        elif observer == "access_denied":
+            exited_queue.control.side_effect = PermissionError
+        else:
+            exited_queue.control.side_effect = [[], [object()]]
+        selector = Mock(KQ_FILTER_PROC=-5, KQ_NOTE_EXIT=0x80000000)
+        selector.kqueue.side_effect = [running_queue, exited_queue]
+        monkeypatch.setattr(owner_module, "select", selector, raising=False)
+
+    def reap():
+        posix.killpg.assert_called_once_with(child.pid, 9)
+        child.returncode = 3
+        return child.returncode
+
+    child.poll.side_effect = reap
+    tree = owner_module.ProcessTree(child.args)
+    popen.assert_called_once_with(child.args, start_new_session=True)
+    with pytest.raises(subprocess.TimeoutExpired):
+        tree.wait(timeout=0)
+    posix.killpg.assert_not_called()
+    child.poll.assert_not_called()
+
+    if observer == "access_denied":
+        with pytest.raises(PermissionError):
+            tree.poll()
+        child.poll.assert_not_called()
+        posix.killpg.assert_not_called()
+    else:
+        assert tree.poll() == 3
+    tree.stop()
+    posix.killpg.assert_called_once_with(child.pid, 9)
+    if observer == "waitid":
+        posix.waitid.assert_called_with(posix.P_PID, child.pid, 7)
+    else:
+        selector.kevent.assert_called_with(child.pid, filter=-5, fflags=0x80000000)
+        running_queue.control.assert_any_call([selector.kevent.return_value], 0, 0)
+        running_queue.control.assert_called_with(None, 1, 0)
+        running_queue.close.assert_called_once()
+        exited_queue.close.assert_called_once()
 
 
 def running(pid):
