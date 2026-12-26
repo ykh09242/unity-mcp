@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -432,20 +433,28 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
             return result;
         }
 
-        internal static JObject ExtractProperties(JObject @params)
+        internal static JObject ExtractProperties(JObject @params, params string[] allowed)
         {
-            var propsToken = @params["properties"];
-            if (propsToken is JObject jObj)
-                return jObj;
-            if (propsToken is JValue jVal && jVal.Type == JTokenType.String)
+            JToken token = @params["properties"];
+            JObject props = token switch
             {
-                var parsed = JObject.Parse(jVal.ToString());
-                if (parsed != null)
-                    return parsed;
-            }
+                null => @params,
+                JObject values => values,
+                { Type: JTokenType.Null } => @params,
+                { Type: JTokenType.String } => TransportJson.ParseObject(token.Value<string>()),
+                _ => throw new ArgumentException("'properties' must be a JSON object."),
+            };
+            if (allowed.Length > 0)
+                CheckProperties(@params, props, allowed);
+            return props;
+        }
 
-            // Fallback: properties might be at the top level
-            return @params;
+        private static void CheckProperties(JObject request, JObject props, params string[] allowed)
+        {
+            var keys = allowed.Concat(new[] { "mesh_revision", "meshRevision" });
+            if (ReferenceEquals(request, props))
+                keys = keys.Concat(new[] { "action", "target", "searchMethod", "search_method", "properties" });
+            ToolParams.CheckKeys(props, request["action"]?.ToString() ?? "ProBuilder", keys.ToArray());
         }
 
         private static Vector3 ParseVector3(JToken token)
@@ -700,6 +709,72 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
             if (string.IsNullOrEmpty(shapeTypeStr))
                 return new ErrorResponse("shapeType parameter is required.");
 
+            string[] options = shapeTypeStr.ToUpperInvariant() switch
+            {
+                "CUBE" or "PRISM" => new[] { "size", "width", "height", "depth" },
+                "CYLINDER" => new[] { "radius", "size", "height", "axisDivisions", "axis_divisions", "segments", "heightCuts", "height_cuts", "smoothing" },
+                "CONE" => new[] { "radius", "size", "height", "subdivAxis", "subdiv_axis", "segments" },
+                "SPHERE" => new[] { "radius", "size", "subdivisions" },
+                "TORUS" => new[]
+                {
+                    "size",
+                    "radius",
+                    "rows",
+                    "columns",
+                    "innerRadius",
+                    "inner_radius",
+                    "tubeRadius",
+                    "tube_radius",
+                    "outerRadius",
+                    "outer_radius",
+                    "ringRadius",
+                    "ring_radius",
+                    "smooth",
+                    "horizontalCircumference",
+                    "horizontal_circumference",
+                    "verticalCircumference",
+                    "vertical_circumference",
+                },
+                "PIPE" => new[] { "radius", "size", "height", "thickness", "subdivAxis", "subdiv_axis", "segments", "subdivHeight", "subdiv_height" },
+                "PLANE" => new[] { "size", "width", "height", "depth", "widthCuts", "width_cuts", "heightCuts", "height_cuts", "axis" },
+                "STAIR" => new[] { "size", "width", "height", "depth", "steps", "buildSides", "build_sides" },
+                "CURVEDSTAIR" => new[]
+                {
+                    "size",
+                    "width",
+                    "height",
+                    "radius",
+                    "innerRadius",
+                    "inner_radius",
+                    "circumference",
+                    "steps",
+                    "buildSides",
+                    "build_sides",
+                },
+                "ARCH" => new[]
+                {
+                    "size",
+                    "angle",
+                    "radius",
+                    "width",
+                    "depth",
+                    "radialCuts",
+                    "radial_cuts",
+                    "insideFaces",
+                    "inside_faces",
+                    "outsideFaces",
+                    "outside_faces",
+                    "frontFaces",
+                    "front_faces",
+                    "backFaces",
+                    "back_faces",
+                    "endCaps",
+                    "end_caps",
+                },
+                "DOOR" => new[] { "size", "width", "height", "depth", "ledgeHeight", "ledge_height", "legWidth", "leg_width" },
+                _ => Array.Empty<string>(),
+            };
+            CheckProperties(@params, props, options.Concat(new[] { "shapeType", "shape_type", "name", "position", "rotation" }).ToArray());
             if (_shapeGeneratorType == null || _shapeTypeEnum == null)
                 return new ErrorResponse("ShapeGenerator or ShapeType not found in ProBuilder assembly.");
 
@@ -1043,7 +1118,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
 
         private static object CreatePolyShape(JObject @params)
         {
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "points", "extrudeHeight", "extrude_height", "flipNormals", "flip_normals", "name");
             var pointsToken = props["points"];
             if (pointsToken == null)
                 return new ErrorResponse("points parameter is required.");
@@ -1131,7 +1206,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object ExtrudeFaces(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "faceIndices", "face_indices", "distance", "method");
             var faces = GetFacesByIndices(pbMesh, props["faceIndices"] ?? props["face_indices"]);
             float distance = props["distance"]?.ReadScalar<float?>() ?? 0.5f;
 
@@ -1177,7 +1252,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object ExtrudeEdges(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "edgeIndices", "edge_indices", "edges", "distance", "asGroup", "as_group");
 
             int edgeCount;
             Array edgeArray;
@@ -1230,7 +1305,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object BevelEdges(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "edgeIndices", "edge_indices", "edges", "amount");
 
             int edgeCount;
             Array edgeArray;
@@ -1284,7 +1359,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object Subdivide(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "faceIndices", "face_indices");
 
             if (_connectElementsType == null)
                 return new ErrorResponse("ConnectElements type not found.");
@@ -1303,7 +1378,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object DeleteFaces(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "faceIndices", "face_indices");
             var faceIndicesToken = props["faceIndices"] ?? props["face_indices"];
             if (faceIndicesToken == null)
                 return new ErrorResponse("faceIndices parameter is required.");
@@ -1378,7 +1453,17 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object BridgeEdges(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(
+                @params,
+                "edgeA",
+                "edge_a",
+                "edgeB",
+                "edge_b",
+                "allowNonManifold",
+                "allow_non_manifold",
+                "allowNonManifoldGeometry",
+                "allow_non_manifold_geometry"
+            );
 
             if (_appendElementsType == null)
                 return new ErrorResponse("AppendElements type not found.");
@@ -1441,7 +1526,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object ConnectElements(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "faceIndices", "face_indices", "edgeIndices", "edge_indices", "edges");
 
             if (_connectElementsType == null)
                 return new ErrorResponse("ConnectElements type not found.");
@@ -1505,7 +1590,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object DetachFaces(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "faceIndices", "face_indices", "deleteSourceFaces", "delete_source_faces", "deleteSource", "delete_source");
             var faces = GetFacesByIndices(pbMesh, props["faceIndices"] ?? props["face_indices"]);
 
             if (_extrudeElementsType == null)
@@ -1569,7 +1654,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object FlipNormals(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "faceIndices", "face_indices");
             var faces = GetFacesByIndices(pbMesh, props["faceIndices"] ?? props["face_indices"]);
 
             Undo.RegisterCompleteObjectUndo(pbMesh, "Flip Normals");
@@ -1589,7 +1674,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object MergeFaces(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "faceIndices", "face_indices");
             var faces = GetFacesByIndices(pbMesh, props["faceIndices"] ?? props["face_indices"]);
 
             if (_mergeElementsType == null)
@@ -1634,7 +1719,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
 
         private static object CombineMeshes(JObject @params)
         {
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "targets");
             var targetsToken = props["targets"];
             if (targetsToken == null)
                 return new ErrorResponse("targets parameter is required (list of GameObject names/paths/ids).");
@@ -1846,7 +1931,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
 
         private static object MergeObjects(JObject @params)
         {
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "targets", "name");
             var targetsToken = props["targets"];
             if (targetsToken == null)
                 return new ErrorResponse("targets parameter is required (list of GameObject names/paths/ids).");
@@ -1952,7 +2037,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object DuplicateAndFlip(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "faceIndices", "face_indices");
             var faces = GetFacesByIndices(pbMesh, props["faceIndices"] ?? props["face_indices"]);
 
             if (_appendElementsType == null)
@@ -1985,7 +2070,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object CreatePolygon(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "vertexIndices", "vertex_indices", "unordered");
 
             var vertexIndicesToken = props["vertexIndices"] ?? props["vertex_indices"];
             if (vertexIndicesToken == null)
@@ -2040,7 +2125,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object MergeVertices(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "vertexIndices", "vertex_indices", "collapseToFirst", "collapse_to_first");
             var vertexIndicesToken = props["vertexIndices"] ?? props["vertex_indices"];
             if (vertexIndicesToken == null)
                 return new ErrorResponse("vertexIndices parameter is required.");
@@ -2090,7 +2175,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object WeldVertices(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "vertexIndices", "vertex_indices", "radius", "neighborRadius", "neighbor_radius");
             var vertexIndicesToken = props["vertexIndices"] ?? props["vertex_indices"];
             if (vertexIndicesToken == null)
                 return new ErrorResponse("vertexIndices parameter is required.");
@@ -2145,7 +2230,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object SplitVertices(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "vertexIndices", "vertex_indices");
             var vertexIndicesToken = props["vertexIndices"] ?? props["vertex_indices"];
             if (vertexIndicesToken == null)
                 return new ErrorResponse("vertexIndices parameter is required.");
@@ -2185,7 +2270,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object MoveVertices(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "vertexIndices", "vertex_indices", "offset");
             var vertexIndicesToken = props["vertexIndices"] ?? props["vertex_indices"];
             if (vertexIndicesToken == null)
                 return new ErrorResponse("vertexIndices parameter is required.");
@@ -2260,7 +2345,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object InsertVertex(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "point", "position", "edge", "faceIndex", "face_index");
 
             if (_appendElementsType == null)
                 return new ErrorResponse("AppendElements type not found.");
@@ -2349,7 +2434,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object AppendVerticesToEdge(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "edgeIndices", "edge_indices", "edges", "count");
 
             if (_appendElementsType == null)
                 return new ErrorResponse("AppendElements type not found.");
@@ -2408,7 +2493,22 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object SelectFaces(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(
+                @params,
+                "direction",
+                "tolerance",
+                "growFrom",
+                "grow_from",
+                "growAngle",
+                "grow_angle",
+                "floodFrom",
+                "flood_from",
+                "floodAngle",
+                "flood_angle",
+                "loopFrom",
+                "loop_from",
+                "ring"
+            );
 
             var allFaces = GetFacesArray(pbMesh);
             var facesList = (System.Collections.IList)allFaces;
@@ -2585,7 +2685,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object SetFaceMaterial(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "faceIndices", "face_indices", "materialPath", "material_path");
             var faces = GetFacesByIndices(pbMesh, props["faceIndices"] ?? props["face_indices"]);
 
             string materialPath = props["materialPath"]?.ToString() ?? props["material_path"]?.ToString();
@@ -2652,14 +2752,11 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object SetFaceColor(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "faceIndices", "face_indices", "color", "skipMaterialSwap", "skip_material_swap");
             var faces = GetFacesByIndices(pbMesh, props["faceIndices"] ?? props["face_indices"]);
 
-            var colorToken = props["color"];
-            if (colorToken == null)
-                return new ErrorResponse("color parameter is required ([r,g,b,a]).");
-
-            var color = VectorParsing.ParseColorOrDefault(colorToken);
+            var colorToken = ToolParams.RequireValue(props, "color");
+            var color = VectorParsing.ParseColor(colorToken) ?? throw new ArgumentException("'color' must be a valid color.");
             bool skipSwap = props["skipMaterialSwap"]?.ReadScalar<bool?>() ?? props["skip_material_swap"]?.ReadScalar<bool?>() ?? false;
 
             var setColorMethod = _proBuilderMeshType.GetMethod("SetFaceColor", BindingFlags.Instance | BindingFlags.Public);
@@ -2734,7 +2831,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object SetFaceUVs(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
+            var props = ExtractProperties(@params, "faceIndices", "face_indices", "scale", "offset", "rotation", "flipU", "flip_u", "flipV", "flip_v");
             var faces = GetFacesByIndices(pbMesh, props["faceIndices"] ?? props["face_indices"]);
 
             var uvProperty = _faceType.GetProperty("uv");
@@ -2832,8 +2929,8 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         private static object GetMeshInfo(JObject @params)
         {
             var pbMesh = RequireProBuilderMesh(@params);
-            var props = ExtractProperties(@params);
-            var include = (props["include"]?.ToString() ?? "summary").ToLowerInvariant();
+            var props = ExtractProperties(@params, "include");
+            var include = ToolParams.Choice(props["include"], "include", "summary", "summary", "faces", "edges", "all");
 
             var allFaces = GetFacesArray(pbMesh);
             var facesList = (System.Collections.IList)allFaces;

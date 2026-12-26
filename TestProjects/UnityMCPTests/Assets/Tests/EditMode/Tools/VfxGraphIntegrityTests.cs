@@ -586,6 +586,9 @@ namespace MCPForUnityTests.EditMode.Tools
             StringAssert.Contains("Event name required", response["message"]?.ToString());
         }
 
+        [TestCase("position", "null", "position")]
+        [TestCase("velocity", "null", "velocity")]
+        [TestCase("color", "null", "color")]
         [TestCase("position", "[true,0,0]", "position[0]")]
         [TestCase("velocity", "[0,'Infinity',0]", "velocity[1]")]
         [TestCase("color", "{r:1,g:1,b:true}", "color.b")]

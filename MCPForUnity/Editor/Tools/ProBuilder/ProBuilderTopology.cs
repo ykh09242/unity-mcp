@@ -7,6 +7,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -90,7 +91,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
                 string text = request["properties"].Value<string>();
                 try
                 {
-                    props = JObject.Parse(text);
+                    props = TransportJson.ParseObject(text);
                 }
                 catch (JsonException)
                 {
@@ -224,7 +225,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
                 string text = request["properties"].Value<string>();
                 if (text.Length > MaxResponseBytes)
                     Refuse("invalid_topology_request", "Topology properties exceed the request budget.");
-                return JObject.Parse(text);
+                return TransportJson.ParseObject(text);
             }
             Refuse("invalid_topology_request", "Topology properties must be an object.");
             return null;

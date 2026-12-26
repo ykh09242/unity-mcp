@@ -13,7 +13,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         internal static object SetSmoothing(JObject @params)
         {
             var pbMesh = ManageProBuilder.RequireProBuilderMesh(@params);
-            var props = ManageProBuilder.ExtractProperties(@params);
+            var props = ManageProBuilder.ExtractProperties(@params, "faceIndices", "face_indices", "smoothingGroup", "smoothing_group");
 
             var faceIndicesToken = props["faceIndices"] ?? props["face_indices"];
             if (faceIndicesToken == null)
@@ -39,7 +39,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         internal static object AutoSmooth(JObject @params)
         {
             var pbMesh = ManageProBuilder.RequireProBuilderMesh(@params);
-            var props = ManageProBuilder.ExtractProperties(@params);
+            var props = ManageProBuilder.ExtractProperties(@params, "angleThreshold", "angle_threshold", "faceIndices", "face_indices");
 
             var angleThreshold = props["angleThreshold"]?.ReadScalar<float?>() ?? props["angle_threshold"]?.ReadScalar<float?>() ?? 30f;
 

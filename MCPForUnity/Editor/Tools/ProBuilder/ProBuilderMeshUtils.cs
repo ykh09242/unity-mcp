@@ -291,7 +291,7 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
         internal static object SetPivot(JObject @params)
         {
             var pbMesh = ManageProBuilder.RequireProBuilderMesh(@params);
-            var props = ManageProBuilder.ExtractProperties(@params);
+            var props = ManageProBuilder.ExtractProperties(@params, "position", "worldPosition", "world_position");
 
             var posToken = props["position"] ?? props["worldPosition"] ?? props["world_position"];
             if (posToken == null)

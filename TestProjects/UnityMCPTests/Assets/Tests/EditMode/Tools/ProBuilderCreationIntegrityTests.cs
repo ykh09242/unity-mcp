@@ -118,6 +118,24 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase("set_face_material", "{faces:[0],materialPath:'Assets/Missing.mat'}", "faces")]
+        [TestCase("set_face_color", "{faceIndices:[0],color:null}", "color")]
+        [TestCase("set_smoothing", "{face_indices:[0],smoothingGroupp:2}", "smoothingGroupp")]
+        [TestCase("get_mesh_info", "{include:'bogus'}", "include")]
+        public void InvalidPropertiesPreserveMesh(string action, string json, string key)
+        {
+            var created = Send("create_shape", new JObject { ["shapeType"] = "Cube", ["name"] = UniqueName() });
+            var go = ResultObject(created);
+            var mesh = go.GetComponent(realMeshType);
+            string before = EditorJsonUtility.ToJson(mesh);
+            int dirty = EditorUtility.GetDirtyCount(mesh);
+            var rejected = Send(action, JObject.Parse(json), go);
+            Assert.IsFalse(rejected.Value<bool>("success"), rejected.ToString());
+            StringAssert.Contains(key, rejected.ToString());
+            Assert.AreEqual(before, EditorJsonUtility.ToJson(mesh));
+            Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(mesh));
+        }
+
         [Test]
         public void RealCubeReturnsOwnedSceneObjectAndDimensions()
         {

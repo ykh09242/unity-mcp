@@ -71,11 +71,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
                 return new { success = false, message = "Parameter name required" };
             }
 
-            JToken valueToken = @params["value"];
-            if (valueToken == null)
-            {
-                return new { success = false, message = "Value required" };
-            }
+            JToken valueToken = ToolParams.RequireValue(@params, "value");
 
             // Safely deserialize the value
             T value;
@@ -99,6 +95,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
             if (!hasParameter)
                 return new { success = false, message = $"Parameter '{param}' not found or is not of type {typeof(T).Name}" };
 
+            ToolParams.CheckKeys(@params, "VFX parameter", "action", "target", "searchMethod", "componentIndex", "parameter", "value");
             Undo.RecordObject(vfx, $"Set VFX {param}");
             setter(vfx, param, value);
             EditorUtility.SetDirty(vfx);
@@ -137,7 +134,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
             if (!hasParameter)
                 return new { success = false, message = $"Parameter '{param}' not found or is not a Vector{dims}" };
 
-            JToken token = @params["value"];
+            JToken token = ToolParams.RequireValue(@params, "value");
             Vector4 vec;
             if (dims == 2)
             {
@@ -151,6 +148,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
             }
             else
                 vec = ManageVfxCommon.ParseVector4(token);
+            ToolParams.CheckKeys(@params, "VFX parameter", "action", "target", "searchMethod", "componentIndex", "parameter", "value");
             Undo.RecordObject(vfx, $"Set VFX {param}");
 
             switch (dims)
@@ -201,7 +199,10 @@ namespace MCPForUnity.Editor.Tools.Vfx
             if (!vfx.HasVector4(param))
                 return new { success = false, message = $"Parameter '{param}' not found or is not a Vector4 color" };
 
-            Color color = ManageVfxCommon.ParseColor(@params["value"]);
+            if (@params["color"] != null && @params["value"] != null && !JToken.DeepEquals(@params["color"], @params["value"]))
+                throw new ArgumentException("Conflicting 'value' and 'color' inputs.");
+            Color color = ManageVfxCommon.ParseColor(ToolParams.RequireValue(@params, @params["color"] == null ? "value" : "color"));
+            ToolParams.CheckKeys(@params, "VFX parameter", "action", "target", "searchMethod", "componentIndex", "parameter", "value", "color");
             Undo.RecordObject(vfx, $"Set VFX Color {param}");
             vfx.SetVector4(param, new Vector4(color.r, color.g, color.b, color.a));
             EditorUtility.SetDirty(vfx);
@@ -231,7 +232,8 @@ namespace MCPForUnity.Editor.Tools.Vfx
             if (!vfx.HasGradient(param))
                 return new { success = false, message = $"Parameter '{param}' not found or is not a Gradient" };
 
-            Gradient gradient = ManageVfxCommon.ParseGradient(@params["gradient"]);
+            Gradient gradient = ManageVfxCommon.ParseGradient(ToolParams.RequireValue(@params, "gradient"));
+            ToolParams.CheckKeys(@params, "VFX parameter", "action", "target", "searchMethod", "componentIndex", "parameter", "gradient");
             Undo.RecordObject(vfx, $"Set VFX Gradient {param}");
             vfx.SetGradient(param, gradient);
             EditorUtility.SetDirty(vfx);
@@ -266,6 +268,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
             if (tex == null)
                 return new { success = false, message = lookupError };
 
+            ToolParams.CheckKeys(@params, "VFX parameter", "action", "target", "searchMethod", "componentIndex", "parameter", "texturePath");
             Undo.RecordObject(vfx, $"Set VFX Texture {param}");
             vfx.SetTexture(param, tex);
             EditorUtility.SetDirty(vfx);
@@ -303,6 +306,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
                 return new { success = false, message = $"Mesh not found: {path}" };
             }
 
+            ToolParams.CheckKeys(@params, "VFX parameter", "action", "target", "searchMethod", "componentIndex", "parameter", "meshPath");
             Undo.RecordObject(vfx, $"Set VFX Mesh {param}");
             vfx.SetMesh(param, mesh);
             EditorUtility.SetDirty(vfx);
@@ -332,7 +336,8 @@ namespace MCPForUnity.Editor.Tools.Vfx
             if (!vfx.HasAnimationCurve(param))
                 return new { success = false, message = $"Parameter '{param}' not found or is not an AnimationCurve" };
 
-            AnimationCurve curve = ManageVfxCommon.ParseAnimationCurve(@params["curve"], 1f);
+            AnimationCurve curve = ManageVfxCommon.ParseAnimationCurve(ToolParams.RequireValue(@params, "curve"), 1f);
+            ToolParams.CheckKeys(@params, "VFX parameter", "action", "target", "searchMethod", "componentIndex", "parameter", "curve");
             Undo.RecordObject(vfx, $"Set VFX Curve {param}");
             vfx.SetAnimationCurve(param, curve);
             EditorUtility.SetDirty(vfx);

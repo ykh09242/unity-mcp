@@ -328,6 +328,8 @@ namespace MCPForUnity.Editor.Helpers
                         }
                     }
 
+                    if (colorKeys.Count == 0 && alphaKeys.Count == 0)
+                        return null;
                     // Ensure at least 2 keys
                     if (colorKeys.Count == 0)
                     {

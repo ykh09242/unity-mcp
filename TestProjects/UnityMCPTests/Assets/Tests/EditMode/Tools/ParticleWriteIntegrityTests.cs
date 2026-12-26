@@ -539,6 +539,11 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreSame(material, renderer.sharedMaterial);
         }
 
+        [TestCase("particle_create", "{scale:null}")]
+        [TestCase("particle_create", "{position:[1,2,3],playOnAwake:null}")]
+        [TestCase("particle_stop", "{withChidren:false}")]
+        [TestCase("particle_set_main", "{duration:3,startSpeeed:4}")]
+        [TestCase("particle_set_main", "{duration:3,looping:null}")]
         [TestCase("particle_set_main", "{duration:'bad'}")]
         [TestCase("particle_set_main", "{duration:3,looping:'bad'}")]
         [TestCase("particle_set_renderer", "{minParticleSize:0.1,shadowCastingMode:'999'}")]

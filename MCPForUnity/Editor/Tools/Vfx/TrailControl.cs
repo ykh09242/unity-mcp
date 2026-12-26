@@ -24,7 +24,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
             if (tr == null)
                 return new { success = false, message = componentError };
 
-            Vector3 pos = ManageVfxCommon.ParseVector3(@params["position"]);
+            Vector3 pos = @params["position"] == null ? tr.transform.position : ManageVfxCommon.ParseVector3(ToolParams.RequireValue(@params, "position"));
             RendererHelpers.EnsureMaterial(tr);
             tr.AddPosition(pos);
             return new { success = true, message = $"Emitted at ({pos.x}, {pos.y}, {pos.z})" };

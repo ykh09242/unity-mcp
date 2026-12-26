@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Services.Transport;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -214,7 +216,10 @@ namespace MCPForUnity.Editor.Tools.Vfx
             {
                 try
                 {
-                    return JObject.Parse(token.ToString(), new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+                    return TransportJson.ParseObject(
+                        token.ToString(),
+                        new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error }
+                    );
                 }
                 catch (JsonException ex)
                 {
@@ -282,6 +287,184 @@ namespace MCPForUnity.Editor.Tools.Vfx
 
         private static string ToCamelCase(string key) => StringCaseUtility.ToCamelCase(key);
 
+        private static void CheckActionProperties(string action, JObject values)
+        {
+            string[] allowed = action switch
+            {
+                "particle_create" => new[] { "position", "rotation", "scale", "playOnAwake", "looping" },
+                "particle_set_main" => new[]
+                {
+                    "duration",
+                    "looping",
+                    "prewarm",
+                    "startDelay",
+                    "startLifetime",
+                    "startSpeed",
+                    "startSize",
+                    "startRotation",
+                    "startColor",
+                    "gravityModifier",
+                    "simulationSpace",
+                    "scalingMode",
+                    "playOnAwake",
+                    "maxParticles",
+                },
+                "particle_set_emission" => new[] { "enabled", "rateOverTime", "rateOverDistance" },
+                "particle_set_shape" => new[] { "enabled", "shapeType", "radius", "radiusThickness", "angle", "arc", "position", "rotation", "scale" },
+                "particle_set_color_over_lifetime" => new[] { "enabled", "color" },
+                "particle_set_size_over_lifetime" => new[] { "size", "sizeX", "sizeY", "sizeZ", "enabled", "separateAxes" },
+                "particle_set_velocity_over_lifetime" => new[] { "enabled", "space", "x", "y", "z", "speedModifier" },
+                "particle_set_noise" => new[] { "enabled", "strength", "frequency", "scrollSpeed", "damping", "octaveCount", "quality" },
+                "particle_set_renderer" => new[]
+                {
+                    "renderMode",
+                    "sortMode",
+                    "minParticleSize",
+                    "maxParticleSize",
+                    "lengthScale",
+                    "velocityScale",
+                    "cameraVelocityScale",
+                    "normalDirection",
+                    "alignment",
+                    "pivot",
+                    "flip",
+                    "allowRoll",
+                    "shadowBias",
+                    "materialPath",
+                    "trailMaterialPath",
+                    "shadowCastingMode",
+                    "receiveShadows",
+                    "lightProbeUsage",
+                    "reflectionProbeUsage",
+                    "motionVectorGenerationMode",
+                    "sortingOrder",
+                    "sortingLayerName",
+                    "sortingLayerID",
+                    "renderingLayerMask",
+                },
+                "particle_enable_module" => new[] { "module", "enabled" },
+                "particle_add_burst" => new[] { "time", "minCount", "count", "maxCount", "cycles", "interval", "probability" },
+                "particle_play" or "particle_stop" or "particle_pause" or "particle_restart" or "particle_clear" => new[] { "withChildren" },
+                "line_create_line" => new[] { "start", "end", "width", "startWidth", "endWidth", "color", "startColor", "endColor" },
+                "line_create_circle" => new[]
+                {
+                    "center",
+                    "radius",
+                    "segments",
+                    "normal",
+                    "width",
+                    "startWidth",
+                    "endWidth",
+                    "color",
+                    "startColor",
+                    "endColor",
+                },
+                "line_create_arc" => new[]
+                {
+                    "center",
+                    "radius",
+                    "startAngle",
+                    "endAngle",
+                    "segments",
+                    "normal",
+                    "width",
+                    "startWidth",
+                    "endWidth",
+                    "color",
+                    "startColor",
+                    "endColor",
+                },
+                "line_create_bezier" => new[]
+                {
+                    "start",
+                    "end",
+                    "controlPoint1",
+                    "control1",
+                    "controlPoint2",
+                    "control2",
+                    "segments",
+                    "width",
+                    "startWidth",
+                    "endWidth",
+                    "color",
+                    "startColor",
+                    "endColor",
+                },
+                "line_add_position" => new[] { "position" },
+                "line_set_position" => new[] { "index", "position" },
+                "line_set_width" or "trail_set_width" => new[] { "width", "startWidth", "endWidth", "widthCurve", "widthMultiplier" },
+                "line_set_color" or "trail_set_color" => new[] { "color", "startColor", "endColor", "gradient" },
+                "line_set_material" or "trail_set_material" => new[] { "materialPath" },
+                "line_set_properties" => new[]
+                {
+                    "positions",
+                    "positionCount",
+                    "loop",
+                    "useWorldSpace",
+                    "numCornerVertices",
+                    "numCapVertices",
+                    "alignment",
+                    "textureMode",
+                    "generateLightingData",
+                    "materialPath",
+                    "shadowCastingMode",
+                    "receiveShadows",
+                    "lightProbeUsage",
+                    "reflectionProbeUsage",
+                    "motionVectorGenerationMode",
+                    "sortingOrder",
+                    "sortingLayerName",
+                    "sortingLayerID",
+                    "renderingLayerMask",
+                },
+                "trail_set_time" => new[] { "time" },
+                "trail_set_properties" => new[]
+                {
+                    "time",
+                    "width",
+                    "startWidth",
+                    "endWidth",
+                    "minVertexDistance",
+                    "autodestruct",
+                    "emitting",
+                    "numCornerVertices",
+                    "numCapVertices",
+                    "alignment",
+                    "textureMode",
+                    "generateLightingData",
+                    "materialPath",
+                    "shadowCastingMode",
+                    "receiveShadows",
+                    "lightProbeUsage",
+                    "reflectionProbeUsage",
+                    "motionVectorGenerationMode",
+                    "sortingOrder",
+                    "sortingLayerName",
+                    "sortingLayerID",
+                    "renderingLayerMask",
+                },
+                "trail_emit" => new[] { "position" },
+                "vfx_set_playback_speed" => new[] { "playRate" },
+                "vfx_set_seed" => new[] { "seed", "resetSeedOnPlay" },
+                "vfx_send_event" => new[] { "eventName", "position", "velocity", "color", "size", "lifetime" },
+                _ => null,
+            };
+            if (allowed == null)
+                return;
+            ToolParams.CheckKeys(values, action, allowed.Concat(new[] { "action", "target", "searchMethod", "componentIndex" }).ToArray());
+            if (action is "particle_create" or "vfx_send_event" or "trail_set_properties" || action.StartsWith("particle_set_", StringComparison.Ordinal))
+            {
+                foreach (string key in allowed)
+                {
+                    // A null duration on the main module has a pinned zero/clamp contract.
+                    if (action == "particle_set_main" && key == "duration")
+                        continue;
+                    if (values[key] != null)
+                        ToolParams.RequireValue(values, key);
+                }
+            }
+        }
+
         public static object HandleCommand(JObject @params)
         {
             try
@@ -291,6 +474,7 @@ namespace MCPForUnity.Editor.Tools.Vfx
                 if (string.IsNullOrEmpty(action))
                     return new { success = false, message = "Action is required" };
                 string actionLower = action.ToLowerInvariant();
+                CheckActionProperties(actionLower, normalizedParams);
 
                 // Route to appropriate handler based on action prefix
                 if (actionLower == "ping")
