@@ -10,7 +10,7 @@ name: Docs — Build & Deploy
 on:
   push:
     branches: [beta]
-    paths:
+    paths: &pages_inputs
       - website/**
       - docs/**
       - MCPForUnity/package.json
@@ -22,24 +22,22 @@ on:
       - Server/src/services/texture_actions.py
       - Server/src/core/batch_limits.py
       - Server/src/models/response_limits.py
-      - Server/src/models/response_limits.py
+      - Server/pyproject.toml
+      - Server/uv.lock
+      - tools/cli_reference.py
+      - tools/cli_example_validation.py
+      - tools/check_stable_install.py
+      - tools/check_release_evidence.py
+      - tools/fork_release_tag.py
+      - tools/release_association.py
+      - tools/tests/conftest.py
+      - tools/tests/test_fork_documentation.py
+      - tools/tests/test_cli_reference.py
+      - tools/tests/test_setup_labels.py
       - .github/workflows/docs-deploy.yml
   pull_request:
     branches: [beta, main]
-    paths:
-      - website/**
-      - docs/**
-      - MCPForUnity/package.json
-      - MCPForUnity/Editor/Clients/Configurators/**
-      - Server/src/cli/**
-      - Server/src/services/tools/**
-      - Server/src/services/resources/**
-      - Server/src/services/registry/**
-      - Server/src/services/texture_actions.py
-      - Server/src/core/batch_limits.py
-      - Server/src/models/response_limits.py
-      - Server/src/models/response_limits.py
-      - .github/workflows/docs-deploy.yml
+    paths: *pages_inputs
   workflow_dispatch: {}
 
 permissions:
@@ -86,6 +84,16 @@ jobs:
       - name: Check reference freshness
         working-directory: Server
         run: uv run --locked --python 3.14 python ../tools/generate_docs_reference.py --check
+
+      - name: Check authored site contracts
+        env:
+          UNITY_MCP_DISABLE_TELEMETRY: "1"
+        run: >-
+          uv run --project Server --locked --extra dev --python 3.14 python -m pytest
+          tools/tests/test_fork_documentation.py::test_pinned_client_and_launch_examples_match_package_source
+          tools/tests/test_cli_reference.py::test_cli_guide_matches_the_timeout_option_default
+          tools/tests/test_setup_labels.py::test_current_setup_guides_use_editor_labels
+          -q -W error -p no:cacheprovider -o asyncio_default_fixture_loop_scope=function
 
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
