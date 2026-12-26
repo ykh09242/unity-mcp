@@ -214,6 +214,61 @@ def test_prediction_and_matched_player_measurement_are_independent(tmp_path):
         compare(old, new, first, second)
 
 
+@pytest.mark.parametrize(
+    "document,field,value",
+    [
+        ("run", "exit_code", 2),
+        ("run", "exit_code", False),
+        ("run", "runner_resources_released", False),
+        ("run", "runner_resources_released", 1),
+        ("process", "actual_exit_code", False),
+        ("process", "process_id", 12.0),
+        ("diagnostics", "process_id", 13),
+        ("diagnostics", "process_id", None),
+        ("diagnostics", "process_exit_code", 2),
+        ("diagnostics", "process_exit_code", 0.0),
+        ("diagnostics", "interrupted", True),
+        ("diagnostics", "deadline_reached", True),
+        ("diagnostics", "heartbeat_observed", False),
+        ("diagnostics", "progress_error", "progress unavailable"),
+    ],
+)
+def test_configuration_diff_reconciles_saved_player_receipts(tmp_path, document, field, value):
+    snapshot = seal(texture())
+    source = tmp_path / "observation.json"
+    source.write_text(json.dumps(snapshot), encoding="utf-8")
+    before, after = run(tmp_path, snapshot, "c" * 32, 55), run(tmp_path, snapshot, "d" * 32, 78)
+    for directory in (before, after):
+        for name, fields in (
+            ("run", dict(exit_code=0, runner_resources_released=True)),
+            ("process", dict(process_id=12)),
+            ("diagnostics", dict(process_id=12, process_exit_code=0, deadline_reached=False)),
+        ):
+            path = directory / f"{name}.json"
+            path.write_text(json.dumps({**json.loads(path.read_bytes()), **fields}))
+    args = [str(source), str(source), "--baseline-run", str(before), "--candidate-run", str(after)]
+    runner = CliRunner()
+    clean = runner.invoke(configuration_diff, args)
+    assert clean.exit_code == 0, clean.output
+    assert json.loads(clean.output)["player_observation"]["state"] == "changed"
+    path = after / f"{document}.json"
+    path.write_text(json.dumps({**json.loads(path.read_bytes()), field: value}))
+    (after / "player.log").unlink()  # Reject the receipts before trying to read the pixel.
+    rejected = runner.invoke(configuration_diff, args)
+    assert rejected.exit_code == 1 and "does_not_match" in rejected.output
+    assert "player_observation" not in rejected.output
+
+
+def test_versioned_pixel_receipts_require_complete_lifecycle_evidence(tmp_path):
+    snapshot = seal(texture())
+    observation = load_observation(snapshot)
+    before, after = run(tmp_path, snapshot, "c" * 32, 55), run(tmp_path, snapshot, "d" * 32, 78)
+    path = after / "run.json"
+    path.write_text(json.dumps({**json.loads(path.read_bytes()), "player_schema_version": 2}))
+    with pytest.raises(ValueError, match="does_not_match"):
+        compare(observation, observation, before, after)
+
+
 def test_closed_selection_and_cli_rejects_changed_native_evidence(tmp_path):
     assert parse_verification_options(
         "observe_assembly", {"path": "Assets/A.asmdef", "source": "Assets/A.cs"}

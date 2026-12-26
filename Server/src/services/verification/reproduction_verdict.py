@@ -5,7 +5,7 @@ from hashlib import sha256
 from cli.utils.play_scenario_player import PROCESS_LOG_LIMIT, REPORT_LIMIT
 from cli.utils.play_scenario_iterations import validate_single_run_steps
 from services.verification.input_chunks import SourceSample
-from unity_mcp_evidence.play_scenario_report_json import native_publication_errors, parse_report
+from unity_mcp_evidence.play_scenario_report_json import native_finalized, parse_report
 from services.verification.player_runner import _state_result
 
 
@@ -39,34 +39,6 @@ def checkpoint_result(raw, rows, *, checkpoint, action, status):
         )
     )
     return checkpoint_reached, checkpoint_status, checkpoint_matched
-
-
-def native_finalized(raw, process, diagnostics):
-    """Verify the same retained lifecycle evidence during admission and offline replay."""
-    return (
-        raw.get("execution_environment") == "player"
-        and raw.get("finalization_state") == "completed"
-        and raw.get("runner_resources_released") is True
-        and not native_publication_errors(raw)
-        and diagnostics.get("cleanup_state") == "native_finalized"
-        and diagnostics.get("payload_verification") == "launcher_admission"
-        and diagnostics.get("deadline_reached") is False
-        and diagnostics.get("interrupted", False) is False
-        and not diagnostics.get("progress_error")
-        and (
-            raw.get("status") != "succeeded" or diagnostics.get("heartbeat_observed", True) is True
-        )
-        and type(process.get("process_id")) is int
-        and process["process_id"] > 0
-        and type(diagnostics.get("process_id")) is int
-        and diagnostics["process_id"] == process["process_id"]
-        and process.get("process_ended") is True
-        and process.get("forced_termination") is False
-        and type(raw.get("exit_code")) is int
-        and type(process.get("actual_exit_code")) is int
-        and type(diagnostics.get("process_exit_code")) is int
-        and process["actual_exit_code"] == diagnostics["process_exit_code"] == raw["exit_code"]
-    )
 
 
 def evaluate_native(outcome, output, pair, side, job, *, expectation, save_upgrade):

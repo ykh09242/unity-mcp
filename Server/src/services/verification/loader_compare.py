@@ -19,7 +19,7 @@ from services.verification.player_candidate import (
     parse_manifest,
 )
 from services.verification.player_runner import _reference_evidence, _resource_key
-from unity_mcp_evidence.play_scenario_report_json import native_publication_errors
+from unity_mcp_evidence.play_scenario_report_json import native_finalized
 
 
 def _capture(directory, candidate):
@@ -42,21 +42,14 @@ def _capture(directory, candidate):
         or any(request.get(k) != value for k, value in identity.items())
         or process.job_id != directory.name
         or diagnostics.get("job_id") != directory.name
-        or diagnostics.get("process_id") != process.process_id
-        or diagnostics.get("process_exit_code") != process.actual_exit_code
-        or not process.process_ended
-        or process.forced_termination
-        or process.actual_exit_code != report.exit_code
+        or not native_finalized(raw, process.model_dump(), diagnostics)
         or report.status != "succeeded"
         or report.exit_code != 0
         or request.get("repeat_count") != report.repeat_count
         or request.get("timeout_seconds") != report.timeout_seconds
-        or diagnostics.get("cleanup_state") != "native_finalized"
-        or diagnostics.get("payload_verification") != "launcher_admission"
         or report.reproduction.get("payload_verification") != "launcher_admission"
         or report.player_schema_version != 2
         or request.get("schema_version") != 2
-        or native_publication_errors(raw)
         or request.get("scenario_name") != candidate.scenario
         or report.scenario.name != candidate.scenario
         or scenario != report.scenario

@@ -10,7 +10,7 @@ import click
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from cli.utils.play_scenario_analysis_io import read_bytes, read_json
-from unity_mcp_evidence.play_scenario_report_json import native_publication_errors
+from unity_mcp_evidence.play_scenario_report_json import native_finalized, parse_report
 
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Name = Annotated[str, Field(min_length=1, max_length=512)]
@@ -206,9 +206,15 @@ class Pixel(BaseModel):
 
 def read_pixel(directory, snapshot):
     report = read_json(directory / "run.json")
-    request = read_json(directory / "request.json")
+    request_bytes = read_bytes(directory / "request.json", 64 * 1024)
+    request = parse_report(request_bytes)
     process = read_json(directory / "process.json")
     diagnostics = read_json(directory / "diagnostics.json")
+    compact = (
+        "player_schema_version" not in report
+        and "schema_version" not in process
+        and "schema_version" not in diagnostics
+    )
     reproduction = report.get("reproduction") or {}
     target = {
         "StandaloneWindows64": "WindowsPlayer",
@@ -224,16 +230,9 @@ def read_pixel(directory, snapshot):
         or snapshot.platform != "Standalone"
         or not isinstance(reproduction.get("environment"), dict)
         or reproduction["environment"].get("platform") != target
-        or diagnostics.get("payload_verification") != "launcher_admission"
-        or diagnostics.get("cleanup_state") != "native_finalized"
-        or process.get("request_sha256")
-        != hashlib.sha256(read_bytes(directory / "request.json", 64 * 1024)).hexdigest()
-        or report.get("execution_environment") != "player"
-        or report.get("finalization_state") != "completed"
+        or process.get("request_sha256") != hashlib.sha256(request_bytes).hexdigest()
+        or not native_finalized(report, process, diagnostics, compact=compact)
         or report.get("status") != "succeeded"
-        or native_publication_errors(report)
-        or process.get("process_ended") is not True
-        or process.get("forced_termination") is not False
         or process.get("actual_exit_code") != 0
         or reproduction.get("build_source_revision") != snapshot.observation_revision
         or not all(

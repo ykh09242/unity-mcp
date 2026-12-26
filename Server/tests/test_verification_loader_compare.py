@@ -105,6 +105,16 @@ def test_unreleased_player_is_a_cli_input_error(load_runs):
     assert isinstance(result.exception, SystemExit)
 
 
+@pytest.mark.parametrize(
+    "field,value", [("process_exit_code", False), ("heartbeat_observed", False)]
+)
+def test_loader_rejects_conflicting_diagnostics(load_runs, field, value):
+    path = load_runs[3] / "diagnostics.json"
+    path.write_text(json.dumps({**json.loads(path.read_bytes()), field: value}))
+    result = invoke(*load_runs)
+    assert result.exit_code == 1 and "registered candidate disagree" in result.output
+
+
 def test_observed_branch_and_unvisited_prediction(load_runs):
     result = invoke(*load_runs)
     assert result.exit_code == 0, result.output

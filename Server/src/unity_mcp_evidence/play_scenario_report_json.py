@@ -42,6 +42,45 @@ def native_publication_errors(report: dict[str, JsonValue]) -> tuple[str, ...]:
     return publication_errors(export, persistence, progress)
 
 
+def native_finalized(raw, process, diagnostics, *, compact=False):
+    """Match an owned process to its native result, allowing old pixel receipts by opt-in."""
+    # Compact observations may lack both PIDs and some redundant terminal fields.
+    # A present field, even null, must agree with the other receipts.
+    if not compact or "process_id" in process or "process_id" in diagnostics:
+        pid = process.get("process_id")
+        if (
+            type(pid) is not int
+            or pid <= 0
+            or type(diagnostics.get("process_id")) is not int
+            or diagnostics["process_id"] != pid
+        ):
+            return False
+    actual = process.get("actual_exit_code")
+    native = raw.get("exit_code", actual if compact else None)
+    observed = diagnostics.get("process_exit_code", actual if compact else None)
+    return (
+        raw.get("execution_environment") == "player"
+        and raw.get("finalization_state") == "completed"
+        and raw.get("runner_resources_released", compact) is True
+        and not native_publication_errors(raw)
+        and diagnostics.get("cleanup_state") == "native_finalized"
+        and diagnostics.get("payload_verification") == "launcher_admission"
+        and diagnostics.get("deadline_reached", False if compact else None) is False
+        and diagnostics.get("caller_deadline_reached", False) is False
+        and diagnostics.get("interrupted", False) is False
+        and diagnostics.get("progress_error") in (None, "")
+        and (
+            raw.get("status") != "succeeded" or diagnostics.get("heartbeat_observed", True) is True
+        )
+        and process.get("process_ended") is True
+        and process.get("forced_termination") is False
+        and type(actual) is int
+        and type(native) is int
+        and type(observed) is int
+        and actual == observed == native
+    )
+
+
 def _object(pairs: list[tuple[str, JsonValue]]) -> dict[str, JsonValue]:
     result = {}
     for key, value in pairs:
