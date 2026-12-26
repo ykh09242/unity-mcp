@@ -50,8 +50,9 @@ function countReferenceResources() {
 }
 
 const upstreamBaselineVersion = JSON.parse(readFileSync(resolve(__dirname, 'release-metadata.json'), 'utf8')).tag_name;
-const forkVersion = JSON.parse(readFileSync(resolve(__dirname, '..', 'MCPForUnity', 'package.json'), 'utf8')).version;
-const releaseUpmUrl = `https://github.com/ykh09242/unity-mcp.git?path=/MCPForUnity#ykh09242-v${forkVersion}`;
+const { tag: stableReleaseTag } = JSON.parse(readFileSync(resolve(__dirname, 'current-stable-release.json'), 'utf8'));
+const stableReleaseVersion = stableReleaseTag.replace(/^ykh09242-/, '');
+const releaseUpmUrl = `https://github.com/ykh09242/unity-mcp.git?path=/MCPForUnity#${stableReleaseTag}`;
 const toolCount = countReferenceTools();
 const toolGroupCount = countToolGroups();
 const resourceCount = countReferenceResources();
@@ -77,7 +78,7 @@ const config = {
   // Build-time data the homepage components read via siteConfig.customFields.
   // Keeps stats accurate without a hand-maintained constant.
   customFields: {
-    forkVersion,
+    stableReleaseVersion,
     releaseUpmUrl,
     upstreamBaselineVersion,
     toolCount,

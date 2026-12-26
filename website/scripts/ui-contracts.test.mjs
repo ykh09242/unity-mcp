@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import postcss from 'postcss';
 import { copyText } from '../src/components/CopyButton/copyText.mjs';
@@ -98,11 +99,40 @@ test('site typography remains readable without viewport-scaled type or tracking'
   visit(resolve(site, 'src'));
 });
 
-test('native clipboard receives the exact immutable release URL', async () => {
-  const url = 'https://github.com/ykh09242/unity-mcp.git?path=/MCPForUnity#ykh09242-v1.2.3';
-  const writes = [];
-  await copyText(url, { navigator: { clipboard: { writeText: async (text) => writes.push(text) } } });
-  assert.deepEqual(writes, [url]);
+test('release display and copy data follow the selected stable tag across package changes', async (t) => {
+  const stable = JSON.parse(readFileSync(resolve(site, 'current-stable-release.json'), 'utf8'));
+  const cases = [
+    ['installed release', stable.tag.slice('ykh09242-v'.length), stable.tag],
+    ['only the package version changes', '999.0.1-beta.1', stable.tag],
+    ['only the verified selection advances', '999.0.1-beta.1', 'ykh09242-v999.1.0'],
+  ];
+  const config = readFileSync(resolve(site, 'docusaurus.config.js'), 'utf8')
+    .replace("'prism-react-renderer'", JSON.stringify(import.meta.resolve('prism-react-renderer')));
+  for (const [name, version, tag] of cases) {
+    await t.test(name, async (scenario) => {
+      const root = mkdtempSync(resolve(tmpdir(), 'unity-mcp-release-'));
+      scenario.after(() => rmSync(root, { recursive: true, force: true }));
+      const fixtureSite = resolve(root, 'website');
+      const configPath = resolve(fixtureSite, 'docusaurus.config.mjs');
+      const packageDir = resolve(root, 'MCPForUnity');
+      mkdirSync(fixtureSite);
+      mkdirSync(packageDir);
+      writeFileSync(configPath, config);
+      writeFileSync(resolve(fixtureSite, 'release-metadata.json'), '{"tag_name":"v1.0.0"}');
+      writeFileSync(resolve(fixtureSite, 'current-stable-release.json'), JSON.stringify({ ...stable, tag }));
+      writeFileSync(resolve(packageDir, 'package.json'), JSON.stringify({ version }));
+
+      const { default: { customFields } } = await import(pathToFileURL(configPath).href);
+      const expected = `https://github.com/ykh09242/unity-mcp.git?path=/MCPForUnity#${tag}`;
+      assert.equal(customFields.releaseUpmUrl, expected);
+      assert.equal(customFields.stableReleaseVersion, tag.slice('ykh09242-'.length));
+      const writes = [];
+      await copyText(customFields.releaseUpmUrl, {
+        navigator: { clipboard: { writeText: async (text) => writes.push(text) } },
+      });
+      assert.deepEqual(writes, [expected]);
+    });
+  }
 });
 
 test('clipboard denial is reported, not silently treated as success', async () => {

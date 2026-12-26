@@ -7,7 +7,7 @@ import styles from './styles.module.css';
 
 export default function HomeHero() {
   const { siteConfig } = useDocusaurusContext();
-  const { forkVersion, releaseUpmUrl, upstreamBaselineVersion } = siteConfig.customFields;
+  const { stableReleaseVersion, releaseUpmUrl, upstreamBaselineVersion } = siteConfig.customFields;
   const imageBaseUrl = useBaseUrl('/img/');
 
   return (
@@ -18,7 +18,7 @@ export default function HomeHero() {
         <div className={styles.statusBar}>
           <span className={styles.statusDot} aria-hidden="true" />
           <span className={styles.statusKey}>RELEASE</span>
-          <span className={styles.statusValue}>v{forkVersion}</span>
+          <span className={styles.statusValue}>{stableReleaseVersion}</span>
         </div>
 
         <h1 className={styles.headline}>{siteConfig.title}</h1>

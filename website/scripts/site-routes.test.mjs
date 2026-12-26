@@ -13,6 +13,19 @@ const homepage = load(readFileSync(resolve(buildDir, 'index.html'), 'utf8'));
 const siteUrl = homepage('link[rel="canonical"]').attr('href');
 assert.ok(siteUrl, 'the generated homepage must declare the site URL');
 
+test('the published home page shows the selected release from the install guide', () => {
+  const { tag } = JSON.parse(readFileSync(resolve(siteDir, 'current-stable-release.json'), 'utf8'));
+  const install = load(readFileSync(resolve(buildDir, 'getting-started/install/index.html'), 'utf8'));
+  const releaseUrl = `https://github.com/ykh09242/unity-mcp.git?path=/MCPForUnity#${tag}`;
+  assert.equal(homepage('[class*="statusKey_"]').text(), 'RELEASE');
+  assert.equal(homepage('[class*="statusValue_"]').text(), tag.slice('ykh09242-'.length));
+  assert.equal(homepage('[class*="installChannel_"]').text(), 'RELEASE');
+  assert.equal(homepage('code[class*="installUrl_"]').text(), releaseUrl);
+  const guideExamples = install('main code').toArray().map((element) => install(element).text().trim());
+  assert.ok(guideExamples.includes(releaseUrl));
+  assert.ok(guideExamples.includes('#beta'), 'the install guide must retain the development channel');
+});
+
 const guideAnchors = [
   ['guides/cli', 'run-the-matching-cli'],
   ['getting-started/clients', 'manual-client-configuration'],
