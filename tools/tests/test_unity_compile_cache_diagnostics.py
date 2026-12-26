@@ -61,6 +61,64 @@ def environment(tmp_path, monkeypatch):
     return repo, directory, manifest, manifest_path, receipt
 
 
+@pytest.mark.parametrize(
+    "version",
+    [row.id for row in cache.unity_ci.load_manifest(TOOLS / "unity-versions.json").versions],
+)
+def test_diagnostics_accept_compiler_validated_inputs_for_every_version(
+    tmp_path, monkeypatch, version
+):
+    manifest = cache.unity_ci.load_manifest(TOOLS / "unity-versions.json")
+    monkeypatch.setattr(cache, "ROOT", tmp_path)
+    directory = tmp_path / ".unity-ci-sdk" / version
+    data = directory / "Data"
+    roots = [
+        "Managed",
+        "NetStandard",
+        "UnityReferenceAssemblies",
+        "DotNetSdk",
+        cache.BUILTINS + "/com.unity.modules.ui",
+        cache.BUILTINS + "/com.unity.ugui",
+        cache.STANDARD_BCL_EXTENSIONS,
+        *cache.ROSLYN_REFERENCES,
+        *(cache.LIBCACHE + "/template/ScriptAssemblies/" + name for name in cache.UI_REFERENCES),
+    ]
+    for root in roots:
+        if root.endswith(".dll"):
+            file = data / root
+        else:
+            file = data / root / "file.dll"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"compiler input")
+    for file in (
+        "DotNetSdk/dotnet",
+        "DotNetSdk/sdk/9/Roslyn/bincore/csc.dll",
+        *(
+            name.removeprefix("DATA/")
+            for name in cache.A20_TEST_RUNNER_REFS.read_text(encoding="utf-8").splitlines()
+        ),
+    ):
+        (data / file).parent.mkdir(parents=True, exist_ok=True)
+        (data / file).write_bytes(b"input")
+    for kind, name in (("Editor", "UnityEditor.UI"), ("Runtime", "UnityEngine.UI")):
+        folder = data / cache.BUILTINS / "com.unity.ugui" / kind / "UGUI"
+        folder.mkdir(parents=True)
+        (folder / (name + ".asmdef")).write_text(json.dumps({"name": name}), encoding="utf-8")
+        (folder / "sample.cs").write_bytes(b"// sample")
+    details = cache.identity(manifest, version)
+    receipt = {**details, "directories": roots, "files": cache._records(data)}
+    (directory / cache.RECEIPT).write_text(json.dumps(receipt), encoding="utf-8")
+    cache._validate(directory, details)
+    assert diagnostics.diagnose(manifest, version, directory)["total_mismatches"] == 0
+    changed = {"Managed/file.dll", cache.ROSLYN_REFERENCES[0]}
+    for path in changed:
+        (data / path).write_bytes(b"changed")
+    assert {
+        row["path"] for row in diagnostics.diagnose(manifest, version, directory)["mismatches"]
+    } == changed
+    assert not diagnostics._relative_file(cache.ROSLYN_REFERENCES[0] + "/foreign", roots)
+
+
 def test_matching_cache_is_read_only_and_has_no_mismatches(environment):
     _, directory, manifest, _, _ = environment
     before = {

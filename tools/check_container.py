@@ -118,21 +118,28 @@ def probe(root: Path, image: str, arguments: list[str], *, registration: bool = 
             print(f"Container probe cleanup failed: {error}", file=sys.stderr)
 
 
+def require_rejection(result: subprocess.CompletedProcess, label: str, injected: str) -> None:
+    stderr = (result.stderr or b"").decode("utf-8", errors="replace")
+    if result.returncode == 0 or injected not in stderr:
+        raise RuntimeError(
+            f"Invalid {label} rejection not confirmed (exit {result.returncode}): {stderr[-PROBE_OUTPUT_LIMIT:]}"
+        )
+
+
 def negative_controls(root: Path, image: str):
     """Real CI controls: invalid COPY and image entrypoint must be rejected."""
     with tempfile.TemporaryDirectory(prefix="unity-mcp-invalid-copy-") as temporary:
         dockerfile = Path(temporary) / "Dockerfile"
-        dockerfile.write_text(
-            f"FROM {image}\nCOPY absent-input-{uuid.uuid4().hex} /invalid\n", encoding="utf-8"
-        )
+        absent = f"absent-input-{uuid.uuid4().hex}"
+        dockerfile.write_text(f"FROM {image}\nCOPY {absent} /invalid\n", encoding="utf-8")
         result = subprocess.run(
             ["docker", "build", "--file", str(dockerfile), str(root)],
             check=False,
             timeout=60,
             capture_output=True,
         )
-        if result.returncode == 0:
-            raise RuntimeError("Invalid COPY unexpectedly built successfully")
+        require_rejection(result, "COPY", absent)
+    entrypoint = f"/absent-entrypoint-{uuid.uuid4().hex}"
     name = f"unity-mcp-invalid-entrypoint-{uuid.uuid4().hex}"
     try:
         result = subprocess.run(
@@ -145,15 +152,14 @@ def negative_controls(root: Path, image: str):
                 "--network",
                 "none",
                 "--entrypoint",
-                f"/absent-entrypoint-{uuid.uuid4().hex}",
+                entrypoint,
                 image,
             ],
             check=False,
             timeout=60,
             capture_output=True,
         )
-        if result.returncode == 0:
-            raise RuntimeError("Invalid entrypoint unexpectedly ran successfully")
+        require_rejection(result, "entrypoint", entrypoint)
     finally:
         subprocess.run(
             ["docker", "rm", "--force", name], check=False, timeout=15, capture_output=True

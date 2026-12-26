@@ -173,15 +173,28 @@ def test_scope_inspects_complete_git_event_range(tmp_path, path, expected):
     assert helper.selected(event, tmp_path)
 
 
-def test_negative_controls_require_actual_rejection(tmp_path, monkeypatch):
+@pytest.mark.parametrize("outage", [None, "build", "run"])
+def test_negative_controls_require_actual_rejection(tmp_path, monkeypatch, outage):
     helper = load_helper()
     calls = []
 
     def run(command, **kwargs):
         calls.append(command)
-        return subprocess.CompletedProcess(command, 0 if command[1] == "rm" else 1)
+        if command[1] == "rm":
+            return subprocess.CompletedProcess(command, 0)
+        if command[1] == outage:
+            return subprocess.CompletedProcess(command, 125, stderr=b"daemon unavailable")
+        if command[1] == "build":
+            missing = Path(command[3]).read_text(encoding="utf-8").split("COPY ")[1].split()[0]
+        else:
+            missing = command[command.index("--entrypoint") + 1]
+        return subprocess.CompletedProcess(command, 1, stderr=f"not found: {missing}".encode())
 
     monkeypatch.setattr(helper.subprocess, "run", run)
+    if outage:
+        with pytest.raises(RuntimeError, match="daemon unavailable"):
+            helper.negative_controls(tmp_path, "candidate:fixture")
+        return
     helper.negative_controls(tmp_path, "candidate:fixture")
     assert calls[0][1] == "build"
     assert "--entrypoint" in calls[1]

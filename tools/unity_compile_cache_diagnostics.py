@@ -14,6 +14,10 @@ import unity_compile_cache as cache
 MAX_DETAILS = 20
 
 
+def _single_file(root: str) -> bool:
+    return cache._ui_reference(root) or root in cache.ROSLYN_REFERENCES
+
+
 def _relative_file(value: str, directories: list[str]) -> bool:
     path = PurePosixPath(value)
     return (
@@ -23,7 +27,7 @@ def _relative_file(value: str, directories: list[str]) -> bool:
         and "\\" not in value
         and ":" not in value
         and any(
-            value == root if cache._ui_reference(root) else value.startswith(root + "/")
+            value == root if _single_file(root) else value.startswith(root + "/")
             for root in directories
         )
     )
@@ -74,9 +78,7 @@ def diagnose(manifest: cache.unity_ci.Manifest, version: str, directory: Path) -
             _relative_file(relative, directories)
             or path.is_dir()
             and any(
-                root.startswith(relative + "/")
-                or root == relative
-                and not cache._ui_reference(root)
+                root.startswith(relative + "/") or root == relative and not _single_file(root)
                 for root in directories
             )
         ):
