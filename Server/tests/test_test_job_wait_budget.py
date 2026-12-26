@@ -358,6 +358,7 @@ async def test_nonpositive_wait_preserves_single_status_fetch(job_transport, wai
         "command_deadline_exceeded",
         "read_invalidated",
         "reloading",
+        "command_capacity",
     ],
 )
 async def test_large_project_wait_survives_transient_reload(job_transport, monkeypatch, reason):
@@ -379,6 +380,10 @@ async def test_large_project_wait_survives_transient_reload(job_transport, monke
         nonlocal count
         count += 1
         if count <= 90:  # A three-minute reload is longer than ordinary status budgets.
+            if reason == "command_capacity":
+                from transport.plugin_hub import PluginHub
+
+                return PluginHub._command_capacity_response()
             return {"success": False, "data": {"reason": reason}}
         return {
             "success": True,
@@ -397,6 +402,19 @@ async def test_large_project_wait_survives_transient_reload(job_transport, monke
         and c.args[3] == {"job_id": "job", "includeDetails": True, "page_size": 10}
         for c in job_transport.await_args_list
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait_timeout,hint", [(0, "retry"), (300, None)])
+async def test_capacity_retry_requires_a_positive_wait_and_explicit_hint(
+    job_transport, wait_timeout, hint
+):
+    from transport.plugin_hub import PluginHub
+
+    job_transport.return_value = {**PluginHub._command_capacity_response(), "hint": hint}
+    result = await jobs.get_test_job(AsyncMock(), "job", wait_timeout=wait_timeout)
+    assert not result.success and result.data["reason"] == "command_capacity"
+    assert job_transport.await_count == 1
 
 
 @pytest.mark.asyncio

@@ -743,10 +743,11 @@ def _poll_test_job(
         deadline = time.monotonic() + wait
         last_data = {"job_id": job_id}
         unanswered = None
-        while (remaining := deadline - time.monotonic()) > 0:
+        while (read_started := time.monotonic()) < deadline:
+            read_deadline = min(deadline, read_started + config.timeout)
             try:
                 result = _run_test_job_command(
-                    "get_test_job", params, config, timeout=min(config.timeout, remaining)
+                    "get_test_job", params, config, timeout=read_deadline - read_started
                 )
             except UnityCommandError as error:
                 if not_dispatched(error.response) or lost_test_job_read(error.response.get("data")):
@@ -756,9 +757,11 @@ def _poll_test_job(
                     if remaining > 0:
                         time.sleep(min(2.0, remaining))
                     continue
+                # A full per-request timeout can leave time for another status read.
+                # Earlier transport failures still surface immediately.
                 if (
                     not isinstance(error.__cause__, UnityCommandTimeoutError)
-                    or time.monotonic() < deadline
+                    or time.monotonic() < read_deadline
                 ):
                     raise
                 continue

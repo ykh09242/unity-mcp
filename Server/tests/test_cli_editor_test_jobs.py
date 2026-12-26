@@ -158,6 +158,63 @@ def test_http_read_timeout_uses_cli_deadline(
     assert [request["type"] for request in requests] == ["get_test_job"] * (1 + prior_observation)
 
 
+@pytest.mark.parametrize("command", [["tests"], ["poll-test", "job-1"]])
+@pytest.mark.parametrize("finished", [False, True])
+def test_cli_wait_outlives_a_shorter_http_read_timeout(
+    editor_module, monkeypatch, command, finished
+):
+    from cli.utils import connection
+
+    now = [0.0]
+    reads = []
+    running = {"success": True, "data": {"job_id": "job-1", "status": "running"}}
+    send = editor_module.run_command
+    starts = []
+
+    def run(name, params, config, **kwargs):
+        if name == "run_tests":
+            starts.append(params)
+            return running
+        return send(name, params, config, **kwargs)
+
+    def respond(request):
+        payload = json.loads(request.content)
+        assert payload["type"] == "get_test_job" and payload["params"]["job_id"] == "job-1"
+        reads.append(request.extensions["timeout"]["read"])
+        if len(reads) == 1:
+            return httpx.Response(200, json=running)
+        if len(reads) == 3 and finished:
+            return httpx.Response(
+                200, json={"success": True, "data": {"job_id": "job-1", "status": "succeeded"}}
+            )
+        now[0] += reads[-1]
+        raise httpx.ReadTimeout("Synthetic timeout", request=request)
+
+    monkeypatch.setattr(editor_module, "run_command", run)
+    monkeypatch.setattr(
+        editor_module,
+        "time",
+        Mock(monotonic=lambda: now[0], sleep=lambda delay: now.__setitem__(0, now[0] + delay)),
+    )
+    monkeypatch.setattr(connection, "_auth_headers", lambda config: {})
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda config: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+    result = CliRunner().invoke(editor_module.editor, command + ["--wait", "303"])
+
+    assert result.exit_code == (0 if finished else 124), result.output
+    assert len(starts) == int(command == ["tests"])
+    assert reads == [300, 300, 1]
+    assert now[0] == (302 if finished else 303)
+    payload = json.loads(result.stdout)
+    assert payload["data"]["job_id"] == "job-1"
+    assert payload["data"]["status"] == ("succeeded" if finished else "running")
+    if not finished:
+        assert payload["code"] == "test_wait_timeout"
+
+
 @pytest.mark.parametrize("initial_selector", [None, "Fixture"])
 def test_cli_wait_keeps_the_editor_that_started_the_job(
     editor_module, monkeypatch, initial_selector

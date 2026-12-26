@@ -183,7 +183,10 @@ async def wait_for_test_job(
                         if isinstance(detail, dict)
                         else None
                     )
-                    if isinstance(reason, str) and reason in _TRANSIENT_REASONS:
+                    if isinstance(reason, str) and (
+                        reason in _TRANSIENT_REASONS
+                        or (reason == "command_capacity" and value.get("hint") == "retry")
+                    ):
                         # A failed incoming reservation must not replace the last valid one.
                         raise _TemporaryObservationFailure(reason)
                     if lost_test_job_read(detail):
