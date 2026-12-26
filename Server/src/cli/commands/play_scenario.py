@@ -18,7 +18,11 @@ from cli.utils.connection import handle_unity_errors, run_command
 from cli.utils.output import format_output
 from core.authored_json import authored_json_bytes
 from models.play_scenarios import PlayScenario, PlayScenarioCommand, PlayScenarioSuite
-from cli.utils.play_scenario_reports import write_suite_artifacts, write_player_artifacts
+from cli.utils.play_scenario_reports import (
+    normalize_suite_report,
+    write_suite_artifacts,
+    write_player_artifacts,
+)
 from cli.utils.play_scenario_artifact_io import preflight_report_output
 from cli.utils.play_scenario_player import PlayerLaunchError, PlayerRunOptions, run_player
 from cli.utils.play_scenario_player_payload import PlayerPayloadError
@@ -46,10 +50,32 @@ def _dispatch(**arguments) -> None:
         raise click.UsageError(str(exc)) from exc
     config = get_config()
     result = run_command("manage_play_scenario", command.wire_parameters(), config)
+    data = result.get("data")
+    if command.action == "suite_status" and command.job_id is None:
+        try:
+            if not isinstance(data, dict):
+                raise ValueError("Suite response has no report")
+            data = normalize_suite_report(data)
+        except ValueError as exc:
+            click.echo(
+                format_output(
+                    {"success": False, "error": "invalid_suite_report", "message": str(exc)[:1000]},
+                    config.format,
+                )
+            )
+            raise click.exceptions.Exit(1) from exc
+        click.echo(format_output({**result, "data": data}, config.format))
+        if (
+            data.get("status") not in ("running", "succeeded")
+            or data.get("report_error")
+            or data.get("client_error")
+            or data.get("artifact_error")
+        ):
+            raise click.exceptions.Exit(1)
+        return
     click.echo(format_output(result, config.format))
     # Native queries and idempotent run retries succeed even when the reported job failed.
-    data = result.get("data")
-    if command.action in {"run", "status", "suite_run", "suite_status"} and isinstance(data, dict):
+    if command.action in {"run", "status", "suite_status"} and isinstance(data, dict):
         if data.get("status") in ("failed", "timed_out", "cancelled") or data.get("report_error"):
             raise click.exceptions.Exit(1)
 
@@ -471,25 +497,21 @@ def suite_run(
         poll_interval_seconds=poll_interval_seconds,
         request_timeout=config.timeout,
     )
-    result = {"success": True, "data": report}
     try:
+        report = normalize_suite_report(report)
         write_suite_artifacts(report, output_dir)
     except (OSError, ValueError) as exc:
         report = {**report, "artifact_error": str(exc)}
-        result = {"success": False, "error": "report_persist_failed", "data": report}
-    click.echo(format_output(result, config.format))
-    if (
-        report.get("status") != "succeeded"
-        or report.get("report_error")
-        or report.get("client_error")
-        or report.get("artifact_error")
-        or any(
-            isinstance(entry, dict)
-            and isinstance(entry.get("report"), dict)
-            and entry["report"].get("report_error")
-            for entry in report.get("scenarios", [])
+        if report.get("status") == "succeeded":
+            report["status"] = "failed"
+        click.echo(
+            format_output(
+                {"success": False, "error": "report_persist_failed", "data": report}, config.format
+            )
         )
-    ):
+        raise click.exceptions.Exit(1) from exc
+    click.echo(format_output({"success": True, "data": report}, config.format))
+    if report.get("status") != "succeeded":
         raise click.exceptions.Exit(1)
 
 

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Annotated, Final, Self
 from xml.etree import ElementTree
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, model_validator
 from cli.utils.play_scenario_suite_json import encode_suite
 from cli.utils.play_scenario_player import PlayerFinalReport
 from cli.utils.play_scenario_soak import parse_soak_json, read_soak_bytes
@@ -82,7 +82,7 @@ class SuiteCase(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="ignore")
     name: str
-    status: str
+    status: str = "unknown"
     definition_hash: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     job_id: str | None = None
     report: ReportEvidence | None = None
@@ -90,6 +90,14 @@ class SuiteCase(BaseModel):
     report_summary: RetainedSummary | None = None
     skip_reason: str | None = None
     client_error: str | None = None
+
+    @property
+    def evidence(self) -> ReportEvidence | None:
+        return self.report or self.report_summary
+
+    @property
+    def persistence_error(self) -> str | None:
+        return (self.evidence.report_error if self.evidence else None) or self.client_error
 
     def skip_detail(self) -> str:
         reason = (self.skip_reason or "Skipped")[:2048]
@@ -109,7 +117,11 @@ class SuiteCase(BaseModel):
                         child.job_id,
                         self.job_id is not None and "job_id" in child.model_fields_set,
                     ),
-                    (self.status, child.status, "status" in child.model_fields_set),
+                    (
+                        self.status,
+                        child.status,
+                        "status" in self.model_fields_set and "status" in child.model_fields_set,
+                    ),
                     (self.name, child.scenario.get("name"), "name" in child.scenario),
                     (
                         self.definition_hash,
@@ -137,14 +149,15 @@ class SuiteCase(BaseModel):
             raise ValueError("Suite retained child evidence does not match its entry")
 
 
-class SuiteIdentities:
-    """One bounded identity set per suite, including cases read from separate chunks."""
+class SuiteChildren:
+    """Check identity and remember the first obstacle to success, even across chunks."""
 
-    def __init__(self):
-        self.names = set()
-        self.jobs = set()
+    def __init__(self) -> None:
+        self.names: set[str] = set()
+        self.jobs: set[str] = set()
+        self.success_error: str | None = None
 
-    def check(self, entry: SuiteCase, suite_id: str):
+    def check(self, entry: SuiteCase, suite_id: str) -> None:
         entry.verify_retained_identity(suite_id)
         job = entry.job_id or (entry.report.job_id if entry.report else None)
         if entry.name in self.names or (job and job in self.jobs):
@@ -152,6 +165,13 @@ class SuiteIdentities:
         self.names.add(entry.name)
         if job:
             self.jobs.add(job)
+        if self.success_error is None:
+            if entry.status != "succeeded":
+                self.success_error = f"Child {entry.name[:128]!r} reported {entry.status[:64]!r}."
+            elif entry.persistence_error:
+                self.success_error = f"Child {entry.name[:128]!r} has a persistence error."
+            elif entry.evidence is None:
+                self.success_error = f"Child {entry.name[:128]!r} has no report evidence."
 
 
 class SuiteReport(BaseModel):
@@ -166,19 +186,66 @@ class SuiteReport(BaseModel):
     finished_unix_ms: int | None = None
     report_error: str | None = None
     metadata: dict[str, JsonValue] = Field(default_factory=dict)
-    scenarios: list[SuiteCase] = Field(max_length=MAX_SUITE_SCENARIOS)
+    scenarios: list[SuiteCase] = Field(default_factory=list, max_length=MAX_SUITE_SCENARIOS)
     source_revision: str | None = None
     client_error: str | None = None
+    artifact_error: str | None = None
     report_path: str | None = None
     repeat_count: int | None = None
     timeout_seconds: int | None = None
+    _children: SuiteChildren = PrivateAttr()
 
     @model_validator(mode="after")
-    def validate_retained_children(self) -> Self:
-        seen = SuiteIdentities()
+    def validate_children(self) -> Self:
+        if "scenarios" not in self.model_fields_set and not (self.suite_id or self.suite):
+            raise ValueError("Suite report has no child result list")
+        self._children = SuiteChildren()
         for entry in self.scenarios:
-            seen.check(entry, self.suite_id)
+            self._children.check(entry, self.suite_id)
         return self
+
+    def success_conflict(self, children: SuiteChildren | None = None) -> str | None:
+        """A native success claim needs finalized evidence for each known required child."""
+        if self.status != "succeeded":
+            return None
+        children = self._children if children is None else children
+        if self.infrastructure_error:
+            return "The suite has a persistence or observation error."
+        if not children.names:
+            return "The suite has no child results."
+        required = self.suite.get("scenarios", [])
+        if not isinstance(required, list) or len(required) > MAX_SUITE_SCENARIOS:
+            return "The suite has invalid required child selectors."
+        for name in required:
+            if not isinstance(name, str):
+                return "The suite has invalid required child selectors."
+            if name not in children.names:
+                return f"The suite is missing the result for required child {name[:128]!r}."
+        return children.success_error
+
+    @property
+    def infrastructure_error(self) -> str | None:
+        return self.report_error or self.client_error or self.artifact_error
+
+    def outcome(self, children: SuiteChildren | None = None) -> tuple[str | None, str | None]:
+        conflict = self.success_conflict(children)
+        if not conflict:
+            return self.status, self.error
+        error = f"Suite success claim failed validation. {conflict}"
+        if self.error:
+            error += "\n" + self.error[:4096]
+        return "failed", error
+
+    def admitted_json(self, raw: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        status, error = self.outcome()
+        if status == self.status:
+            return raw
+        return {**raw, "status": status, "error": error, "scenarios": raw.get("scenarios", [])}
+
+
+def normalize_suite_report(raw: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Keep valid reports intact and publish an unsuccessful outcome for contradictory claims."""
+    return SuiteReport.model_validate(raw).admitted_json(raw)
 
 
 def _xml_text(value: str) -> str:
@@ -381,7 +448,10 @@ def replay_context(steps, failure):
 
 def junit_xml(raw: dict[str, JsonValue]) -> bytes:
     """Represent each scenario as one testcase with truthful outcomes and bounded logs."""
-    report = SuiteReport.model_validate(raw)
+    return _junit_xml(SuiteReport.model_validate(raw))
+
+
+def _junit_xml(report: SuiteReport) -> bytes:
     suite_name = str(report.suite.get("name", "play-scenario-suite"))
     suite = ElementTree.Element(
         "testsuite",
@@ -402,7 +472,12 @@ def junit_xml(raw: dict[str, JsonValue]) -> bytes:
     )
     counts = {"failures": 0, "errors": 0, "skipped": 0}
     for entry in report.scenarios:
-        evidence = entry.report or entry.report_summary or ReportEvidence()
+        evidence = entry.evidence or ReportEvidence()
+        # Player suites already report child observation and publication failures once
+        # in the suite finalization testcase. Keep the local diagnostic on its child.
+        persistence_error = evidence.report_error or (
+            entry.client_error if not report.client_error else None
+        )
         case = ElementTree.SubElement(
             suite,
             "testcase",
@@ -450,14 +525,14 @@ def junit_xml(raw: dict[str, JsonValue]) -> bytes:
             ElementTree.SubElement(case, "error", type=_xml_text(entry.status)).text = _xml_text(
                 (evidence.error or entry.skip_reason or entry.status)[:4096]
             )
-        elif evidence.report_error:
+        elif persistence_error:
             counts["errors"] += 1
             ElementTree.SubElement(case, "error", type="report_persist_failed").text = _xml_text(
-                evidence.report_error[:4096]
+                persistence_error[:4096]
             )
-        if evidence.report_error and entry.status != "succeeded":
+        if entry.persistence_error and (entry.status != "succeeded" or not persistence_error):
             ElementTree.SubElement(case, "system-err").text = _xml_text(
-                evidence.report_error[:4096]
+                entry.persistence_error[:4096]
             )
         if evidence.logs:
             bounded_logs = [
@@ -479,8 +554,9 @@ def junit_xml(raw: dict[str, JsonValue]) -> bytes:
             output.text = _xml_text(((output.text + "\n") if output.text else "") + context)[
                 :LOG_LIMIT
             ]
-    infrastructure_error = report.report_error or report.client_error
-    missing_parent_outcome = report.status in {"failed", "timed_out", "cancelled"} and not (
+    infrastructure_error = report.infrastructure_error
+    status, outcome_error = report.outcome()
+    missing_parent_outcome = status in {"failed", "timed_out", "cancelled", "unknown"} and not (
         counts["failures"] or counts["errors"]
     )
     if infrastructure_error or missing_parent_outcome:
@@ -491,12 +567,10 @@ def junit_xml(raw: dict[str, JsonValue]) -> bytes:
             classname=_xml_text(suite_name) + ".summary",
             time="0.000",
         )
-        detail = infrastructure_error or report.error or f"Suite {report.status}"
-        if infrastructure_error and report.error and report.error != infrastructure_error:
-            detail = report.error + "\n" + infrastructure_error
-        error_type = (
-            "suite_infrastructure_error" if infrastructure_error else f"suite_{report.status}"
-        )
+        detail = infrastructure_error or outcome_error or f"Suite {status}"
+        if infrastructure_error and outcome_error and outcome_error != infrastructure_error:
+            detail = outcome_error + "\n" + infrastructure_error
+        error_type = "suite_infrastructure_error" if infrastructure_error else f"suite_{status}"
         ElementTree.SubElement(case, "error", type=error_type).text = _xml_text(detail[:4096])
         counts["errors"] += 1
         suite.set("tests", str(len(report.scenarios) + 1))
@@ -507,12 +581,13 @@ def junit_xml(raw: dict[str, JsonValue]) -> bytes:
 
 def write_suite_artifacts(raw: dict[str, JsonValue], directory: Path) -> tuple[Path, Path]:
     """Persist both reports in an explicit caller-selected directory; propagate write errors."""
-    xml = junit_xml(raw)
+    report = SuiteReport.model_validate(raw)
+    admitted = report.admitted_json(raw)
     publish_reports(
         directory,
         {
-            "suite.json": encode_suite(raw),
-            "junit.xml": xml,
+            "suite.json": encode_suite({**admitted, "scenarios": admitted.get("scenarios", [])}),
+            "junit.xml": _junit_xml(report),
         },
     )
     return directory / "suite.json", directory / "junit.xml"

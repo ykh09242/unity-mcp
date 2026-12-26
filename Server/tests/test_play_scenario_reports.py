@@ -166,7 +166,13 @@ def test_artifact_export_preserves_json_when_output_directory_is_explicit(tmp_pa
         "suite_id": "b" * 32,
         "suite": {"name": "smoke"},
         "status": "succeeded",
-        "scenarios": [],
+        "scenarios": [
+            {
+                "name": "menu",
+                "status": "succeeded",
+                "report": {"scenario": {"name": "menu"}, "status": "succeeded"},
+            }
+        ],
     }
     # When: both CI artifact formats are persisted.
     paths = write_suite_artifacts(report, tmp_path)
@@ -174,7 +180,7 @@ def test_artifact_export_preserves_json_when_output_directory_is_explicit(tmp_pa
     import json
 
     assert json.loads(paths[0].read_text(encoding="utf-8")) == report
-    assert ElementTree.parse(paths[1]).getroot().attrib["tests"] == "0"
+    assert ElementTree.parse(paths[1]).getroot().attrib["tests"] == "1"
 
 
 def test_junit_contains_error_when_suite_failed_before_any_child_started():

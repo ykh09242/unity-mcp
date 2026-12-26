@@ -17,7 +17,7 @@ from cli.utils.play_scenario_reports import (
     ReportEvidence,
     RetainedSummary,
     SuiteCase,
-    SuiteIdentities,
+    SuiteChildren,
     SuiteReport,
     replay_context,
 )
@@ -327,29 +327,33 @@ def render_html(
     """Render bounded saved values without scripts, network requests or arbitrary file links."""
     attachments = _Attachments(artifact_root)
     try:
-        if isinstance(raw.get("scenarios"), list):
+        if isinstance(raw.get("scenarios"), list) or (
+            "scenario" not in raw and ("suite" in raw or "suite_id" in raw)
+        ):
             suite = SuiteReport.model_validate(raw)
             title = str(suite.suite.get("name", "Scenario suite"))[:256]
-            content = f"<section><h2>Suite outcome</h2>{_status(suite.status)}"
-            for error in (suite.error, suite.report_error, suite.client_error):
-                if error:
-                    content += f'<p class="error">{_text(error)}</p>'
-            content += "</section>"
+            content = ""
             # Leave space for all remaining case names, outcomes and the document shell.
             remaining_detail = OUTPUT_LIMIT - 2 * 1024 * 1024
-            seen = SuiteIdentities()
-            for source in streamed_cases if streamed_cases is not None else raw["scenarios"]:
-                case = SuiteCase.model_validate(source)
-                if streamed_cases is not None:
+            streamed_children = SuiteChildren() if streamed_cases is not None else None
+            cases = (
+                ((SuiteCase.model_validate(source), source) for source in streamed_cases)
+                if streamed_cases is not None
+                else zip(suite.scenarios, raw.get("scenarios", []), strict=True)
+            )
+            for case, source in cases:
+                if streamed_children is not None:
                     _require_finite(source)
                     try:
-                        seen.check(case, suite.suite_id)
+                        streamed_children.check(case, suite.suite_id)
                     except ValueError as exc:
                         raise HtmlReportError(str(exc)) from exc
                 detail = source.get("report") if isinstance(source, dict) else None
                 body = f"<h2>{_text(case.name)}</h2>{_status(case.status)}"
                 if case.status == "skipped":
                     body += f"<p>{_text(case.skip_detail())}</p>"
+                elif case.client_error:
+                    body += f'<p class="error">{_text(case.client_error)}</p>'
                 if isinstance(source.get("report_ref"), str) and detail is None:
                     body += f"<p>Retained Editor child report: {_text(source['report_ref'])}</p>"
                     detail = source.get("report_summary")
@@ -368,11 +372,20 @@ def render_html(
                     else:
                         body += "<p>Execution details exceed the HTML budget. Consult the source JSON.</p>"
                 elif case.status != "skipped":
-                    reason = (
-                        case.skip_reason or source.get("client_error") or "Child report unavailable"
-                    )
+                    reason = case.skip_reason or "Child report unavailable"
                     body += f"<p>{_text(reason)}</p>"
                 content += f"<article>{body}</article>"
+            status, outcome_error = suite.outcome(streamed_children)
+            heading = f"<section><h2>Suite outcome</h2>{_status(status)}"
+            for error in (
+                outcome_error,
+                suite.report_error,
+                suite.client_error,
+                suite.artifact_error,
+            ):
+                if error:
+                    heading += f'<p class="error">{_text(error)}</p>'
+            content = heading + "</section>" + content
         elif isinstance(raw.get("scenario"), dict) and isinstance(raw.get("status"), str):
             title = str(raw["scenario"].get("name", "Scenario run"))[:256]
             content = "<section>" + _run(raw, title, attachments) + "</section>"
