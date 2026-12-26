@@ -326,6 +326,7 @@ class StorageBudget:
         self.policy = StoragePolicy.environment()
         self.capacity = 0
         self.reserved = 0
+        self.creating_workspace = False
         self.capacity, self.reserved = self._reserve(
             self.policy.initial_bytes, admitting=True, existing_bytes=existing_bytes
         )
@@ -406,6 +407,14 @@ class StorageBudget:
                         db.execute("PRAGMA user_version=3")
                 elif version not in (3, 4):
                     raise ValueError("Unsupported reference graph budget ledger; preserve it")
+                # An additive table keeps the v3/v4 reservation and archive rows
+                # compatible with older maintenance tools. NULL means the first
+                # creation has not completed. An owned legacy reservation without
+                # a generation cannot prove a missing database had no policy.
+                if ("workspace_generations",) not in tables:
+                    db.execute(
+                        "CREATE TABLE workspace_generations(name TEXT PRIMARY KEY,generation TEXT)"
+                    )
                 yield db
 
     def usage(self):
@@ -498,6 +507,20 @@ class StorageBudget:
             sizes = file_sizes(self.path) if existing else {}
             db.execute("BEGIN IMMEDIATE")
             recovered = False
+            if admitting:
+                # Only a new reservation or an unclaimed empty file can start
+                # a first creation. A bare SQLite header is not a workspace.
+                if not existing_bytes and (row is None or not row[0]):
+                    db.execute(
+                        "INSERT OR IGNORE INTO workspace_generations VALUES (?,NULL)",
+                        (self.path.name,),
+                    )
+                self.creating_workspace = bool(
+                    db.execute(
+                        "SELECT 1 FROM workspace_generations WHERE name=? AND generation IS NULL",
+                        (self.path.name,),
+                    ).fetchone()
+                )
             if row is not None:
                 if row[0] not in ("", self.owner):
                     raise ValueError("Reference graph budget identity does not match")
@@ -557,6 +580,16 @@ class StorageBudget:
             )
             return requested, reserved
 
+    def advance_generation(self) -> None:
+        """End any previously acknowledged absence on open or policy publication."""
+        with self._ledger() as db, db:
+            db.execute(
+                "INSERT INTO workspace_generations VALUES (?,?) "
+                "ON CONFLICT(name) DO UPDATE SET generation=excluded.generation",
+                (self.path.name, uuid.uuid4().hex),
+            )
+        self.creating_workspace = False
+
     def grow(self) -> None:
         requested = min(self.policy.scope_bytes, self.capacity * 2)
         if requested <= self.capacity:
@@ -575,7 +608,7 @@ class StorageBudget:
                 (_hash((project,)), self.path.name, self.owner),
             )
 
-    def previous_files(self, project: str = "default") -> tuple[list[str], list[str]]:
+    def previous_files(self, project: str = "default") -> tuple[dict[str, str | None], list[str]]:
         """Separate authenticated candidates from unclaimed names, which must never be opened."""
         with self._ledger() as db:
             # A freshly initialized scope can predate its peers in an inventoried
@@ -588,14 +621,14 @@ class StorageBudget:
                     (self.path.name,),
                 )
             ]
-            current = [
-                row[0]
-                for row in db.execute(
-                    "SELECT name FROM scopes WHERE owner=? AND (?='default' OR project IS NULL OR project=?) "
-                    "AND name<>? ORDER BY rowid DESC",
+            current = dict(
+                db.execute(
+                    "SELECT name,generation FROM scopes LEFT JOIN workspace_generations USING(name) "
+                    "WHERE owner=? AND (?='default' OR project IS NULL OR project=?) "
+                    "AND name<>? ORDER BY scopes.rowid DESC",
                     (self.owner, project, _hash((project,)), self.path.name),
                 )
-            ]
+            )
             # A missing archived candidate deliberately enters existing explicit
             # policy recovery. A newer scope can acknowledge that absence; never
             # silently forget exclusions merely because their database moved.
@@ -607,7 +640,8 @@ class StorageBudget:
                     (self.owner, project, _hash((project,))),
                 )
             ]
-        return current + archived, unclaimed
+        current.update(dict.fromkeys(archived))
+        return current, unclaimed
 
     @contextmanager
     def writer(

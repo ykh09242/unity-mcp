@@ -10,6 +10,7 @@ import json
 import stat
 import time
 import threading
+import uuid
 import weakref
 
 from services.reference_graph.analysis import Analysis, Catalog, CatalogLookups
@@ -102,6 +103,9 @@ class GraphWorkspace:
             ready = self._schema_ready(reader)
         if not ready:
             self._initialize_workspace(store)
+        # The schema and any loss gate have committed. A valid restored store
+        # also ends the previous absence, even when its policy did not change.
+        store._budget.advance_generation()
         lookups = {
             f"{table}_provider": f"{table}(provider) WHERE provider GLOB 'external:*'"
             for table in ("graph_analysis", "graph_issues")
@@ -138,6 +142,12 @@ class GraphWorkspace:
                 ):
                     connection.execute(statement)
                 connection.execute("INSERT INTO graph_workspace VALUES (1)")
+                if not store._budget.creating_workspace:
+                    # Publish recovery with graph_state itself. Neither another
+                    # opener nor a donor scan can see a permissive blank workspace.
+                    self._record_policy(connection, None)
+                    self._set(connection, "restart_workspace_lost", uuid.uuid4().hex)
+                    connection.execute("UPDATE graph_admission SET ready=0 WHERE id=1")
             if version is None or version[0] == 1:
                 connection.execute(
                     "CREATE TABLE graph_asset_failures(guid TEXT PRIMARY KEY,attempts INTEGER NOT NULL,retry_at REAL NOT NULL)"
@@ -1125,7 +1135,9 @@ class GraphWorkspace:
                 (_json(patterns), "true" if replacement["respect_gitignore"] else "false"),
             ).fetchone()[0]
             if not _rebuild:
-                connection.execute("DELETE FROM graph_state WHERE key='restart_policy_pending'")
+                connection.execute(
+                    "DELETE FROM graph_state WHERE key IN ('restart_policy_pending','restart_workspace_lost')"
+                )
                 if identical and not recovering:
                     if self._state(connection, "policy_expected", bounded=True) is None:
                         self._set(connection, "policy_expected", current)
@@ -1137,6 +1149,7 @@ class GraphWorkspace:
                     and not recovering
                 ):
                     self._record_policy(connection, replacement)
+                    self.store._budget.advance_generation()
                     return expected_version + 1, False
             guard.enter_context(self.requested_page_guard())
             self._record_policy(connection, replacement)
@@ -1151,6 +1164,10 @@ class GraphWorkspace:
             connection.execute(
                 "UPDATE graph_admission SET revision=(SELECT revision FROM graph_meta),ready=0 WHERE id=1"
             )
+            # Invalidate an earlier missing-policy acknowledgement before
+            # commit. An interrupted commit can require an extra choice but
+            # must never make a future loss look like the acknowledged one.
+            self.store._budget.advance_generation()
             return replacement["version"], True
 
     def rebuild(self) -> None:

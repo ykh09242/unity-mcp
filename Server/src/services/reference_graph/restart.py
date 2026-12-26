@@ -12,7 +12,7 @@ from services.reference_graph import serialized_documents
 from services.reference_graph.collection_protocol import CollectionBudget
 from services.reference_graph.response_budget import GraphResponseTooLarge, PageBudget, bounded_rows
 from services.reference_graph.storage_budget import SIDECARS, _regular
-from services.reference_graph.store import GraphScope, GraphStore, _json
+from services.reference_graph.store import GraphScope, GraphStore, _hash, _json
 from services.reference_graph.workspace import GraphWorkspace
 
 
@@ -53,28 +53,36 @@ class _Policy(NamedTuple):
     raw: str | None
     version: int
     patterns: list[str]
+    identity: str | int
 
 
 def _prior_policy(db, key: str, cached: _Policy | None = None) -> _Policy:
     row = bounded_rows(db, "SELECT value AS payload FROM graph_state WHERE key='policy'").fetchone()
     if row is None:
-        return _Policy(key, None, 0, [])
+        return _Policy(key, None, 0, [], 0)
     PageBudget().require(row)
     raw = row[0]
     # Consecutive Editors often carry the same large inherited policy.
     # Reuse validation only for byte-for-byte identical stored JSON.
     if cached is not None and raw == cached.raw:
-        return _Policy(key, raw, cached.version, cached.patterns)
+        return cached._replace(key=key)
     policy = json.loads(raw)
     if not isinstance(policy, dict) or "exclude" not in policy:
         raise ValueError("Invalid prior reference graph policy")
-    version = policy.pop("version", None)
+    version = policy.get("version")
     if type(version) is not int or version < 0:
         raise ValueError("Invalid prior reference graph policy version")
-    return _Policy(key, raw, version, GraphWorkspace._policy_patterns(policy))
+    # A whole-file restore can rewind both the policy and its local marker.
+    # Bind the acknowledgement to the complete decision, including its revision.
+    identity = _hash(policy)
+    del policy["version"]
+    return _Policy(key, raw, version, GraphWorkspace._policy_patterns(policy), identity)
 
 
-def _prior_history(db, key: str) -> tuple[bool, dict[str, int], str | None]:
+_History = dict[str, str | int]
+
+
+def _prior_history(db, key: str) -> tuple[bool, _History, str | None]:
     history = {}
     for row in bounded_rows(
         db,
@@ -92,8 +100,10 @@ def _prior_history(db, key: str) -> tuple[bool, dict[str, int], str | None]:
         or any(
             not re.fullmatch("[a-f0-9]{64}", ancestor)
             or ancestor == key
-            or type(seen) is not int
-            or seen < -1
+            or not (
+                (type(seen) is int and seen >= -1)
+                or (isinstance(seen, str) and re.fullmatch("[a-f0-9]{64}", seen))
+            )
             for ancestor, seen in inputs.items()
         )
         or (earlier is not None and (not isinstance(earlier, str) or not earlier.strip()))
@@ -119,7 +129,7 @@ def _prior_snapshot(path, scope, key):
         yield db, _prior_identity(db, scope, key)
 
 
-def _merge_exclusions(store, active, versions, cached):
+def _merge_exclusions(store, active, decisions, cached):
     # Retain only one candidate list during discovery. Usually it is the
     # latest and only active policy. Recheck other independent contributors
     # under a fresh snapshot instead of retaining one owner set per pattern.
@@ -138,8 +148,8 @@ def _merge_exclusions(store, active, versions, cached):
                     if (
                         not previous
                         or previous.project_id != store.scope.project_id
-                        or GraphWorkspace._policy_missing(db)
-                        or policy.version != versions[key]
+                        or GraphWorkspace._policy_pending(db)
+                        or policy.identity != decisions[key]
                     ):
                         return None
             except (OSError, ValueError, RecursionError, sqlite3.DatabaseError):
@@ -153,25 +163,25 @@ def _merge_exclusions(store, active, versions, cached):
     return sorted(unique)
 
 
-def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, dict[str, int]]:
+def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, _History]:
     scope = store.scope
     donor = None
     restricted: set[str] = set()
     unresolved: set[str] = set()
     cached = None
-    versions: dict[str, int] = {}
+    decisions: _History = {}
     # Keep the newest independent policy decisions, not the newest ledger
     # row. Acknowledgements describe what each Editor actually observed.
-    histories: dict[str, dict[str, int]] = {}
-    observed: set[tuple[str, int]] = set()
+    histories: dict[str, _History] = {}
+    observed: set[tuple[str, str | int]] = set()
     candidates, unclaimed = store._budget.previous_files(scope.project_id)
-    possible = {name[:-7] for name in candidates + unclaimed}
+    possible = {name[:-7] for name in (*candidates, *unclaimed)}
     # An unclaimed pre-ledger DB may hold restrictions. Treat its opaque identity
     # like a missing candidate until an explicit policy acknowledges it.
     for name in unclaimed:
         if re.fullmatch(r"[a-f0-9]{64}\.sqlite", name):
-            versions[name[:-7]] = -1
-    for name in candidates:
+            decisions[name[:-7]] = -1
+    for name, generation in candidates.items():
         if not re.fullmatch(r"[a-f0-9]{64}\.sqlite", name):
             continue
         path = store.path.with_name(name)
@@ -194,8 +204,11 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, dict[str
                     # nor a version-zero choice another Editor can supersede.
                     raise ValueError("Prior reference graph policy is missing")
                 if not identified:
-                    if patterns:
-                        versions[key] = version
+                    # A provisional Editor may itself have lost a restriction.
+                    # A pending choice inherited from another project carries
+                    # no independent restriction for a known distinct project.
+                    if patterns or (lost and (previous is None or _workspace_lost(db))):
+                        decisions[key] = _pending_identity(db, policy) if lost else policy.identity
                         unresolved.add(key)
                     continue
                 # Read the entire candidate before letting it acknowledge any
@@ -212,17 +225,18 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, dict[str
                     ).fetchone()
                 ):
                     candidate = earlier
-                versions[key] = version
+                # Pending is distinct even from an unconfigured scope with no row.
+                decisions[key] = _pending_identity(db, policy) if pending else policy.identity
                 # A scope with no policy row (version zero) has no independent
                 # authority to drop exclusions or resolve a missing candidate.
                 if not pending and version > 0:
                     for ancestor, seen in inputs.items():
-                        if ancestor not in possible or seen < 0:
+                        if ancestor not in possible or seen == -1:
                             continue
                         observed.add((ancestor, seen))
-                        if versions.get(ancestor) == seen:
+                        if decisions.get(ancestor) == seen:
                             histories.pop(ancestor, None)
-                    if (key, version) not in observed:
+                    if (key, policy.identity) not in observed:
                         histories[key] = {k: v for k, v in inputs.items() if k in possible}
                 if pending:
                     unresolved.add(key)
@@ -235,24 +249,45 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, dict[str
         except (OSError, ValueError, RecursionError, sqlite3.DatabaseError):
             # Unknown prior policy must remain repairable without treating the
             # damaged candidate as permission to collect. Preserve its bytes.
-            versions[key] = -1
+            # If this scope was repaired and disappeared again, an earlier
+            # acknowledgement of absence must not cover the second loss.
+            decisions[key] = _hash(("missing", generation)) if generation else -1
+            unresolved.add(key)
     # Independent current decisions must agree on the exact revision. An
     # acknowledgement of absence (-1) cannot mask a restored or later edit.
-    covered: dict[str, int | None] = {}
+    # Legacy positive numbers can never match a content-bound decision.
+    covered: dict[str, str | int | None] = {}
     for history in histories.values():
         for ancestor, seen in history.items():
             covered[ancestor] = seen if covered.get(ancestor, seen) == seen else None
-    active = {key for key, version in versions.items() if covered.get(key) != version}
+    active = {key for key, decision in decisions.items() if covered.get(key) != decision}
     return (
         donor,
         None
-        if unresolved & active or any(versions[key] == -1 for key in active)
-        else _merge_exclusions(store, active & restricted, versions, cached),
-        versions,
+        if unresolved & active or any(decisions[key] == -1 for key in active)
+        else _merge_exclusions(store, active & restricted, decisions, cached),
+        decisions,
     )
 
 
-def _pristine(db):
+def _workspace_lost(db):
+    return bool(
+        db.execute("SELECT 1 FROM graph_state WHERE key='restart_workspace_lost'").fetchone()
+    )
+
+
+def _pending_identity(db, policy):
+    generation = GraphWorkspace._state(db, "restart_workspace_lost", bounded=True)
+    return _hash(("pending", generation, policy.identity))
+
+
+def _needs_history(db):
+    # A recreated workspace still needs to remember the donors an explicit
+    # choice can supersede. It may never adopt their policy automatically.
+    if _workspace_lost(db):
+        return not db.execute(
+            "SELECT 1 FROM graph_state WHERE key IN ('policy','editor_identity')"
+        ).fetchone()
     # A migration marker is independent of Editor ownership and policy history.
     return not db.execute(
         "SELECT 1 FROM graph_state WHERE key NOT IN ('asset_history_fenced','removed_external_evidence_pruned') LIMIT 1"
@@ -306,15 +341,25 @@ def open_workspace(root: Path, scope: GraphScope) -> GraphWorkspace:
     with workspace.store._connect() as db:
         if _resume(workspace, db):
             return workspace
-        fresh = _pristine(db)
+        fresh = _needs_history(db)
     previous = _previous(workspace.store) if fresh else None
     with workspace.store._connect(write=True) as db:
         if _resume(workspace, db, writable=True):
             return workspace
         # An existing Editor retains its own policy and its collection history.
-        if previous and previous[2] and _pristine(db):
-            instance, exclusions, versions = previous
-            workspace._set(db, "restart_policy_inputs", versions)
+        if previous and previous[2] and _needs_history(db):
+            instance, exclusions, decisions = previous
+            if workspace.restart_policy_pending:
+                exclusions = None
+            # Match the exact charge in _prior_history. Never persist a partial
+            # acknowledgement or a row the next Editor cannot read.
+            history = bounded_rows(
+                db, "SELECT 'restart_policy_inputs' AS key, ? AS payload", (_json(decisions),)
+            ).fetchone()
+            if history["payload"] is None:
+                exclusions = None
+            else:
+                workspace._set(db, "restart_policy_inputs", decisions)
             workspace._set(db, "restart_from", instance)
             if exclusions:
                 policy = {"version": 1, "exclude": exclusions, "respect_gitignore": True}

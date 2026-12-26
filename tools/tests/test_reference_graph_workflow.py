@@ -47,6 +47,7 @@ def test_reference_graph_matrix_preserves_the_full_test_inventory_in_separate_ph
         "external_changes",
         "workspace",
         "policy_admission",
+        "restart_restore",
         "reconcile",
         "service",
     }

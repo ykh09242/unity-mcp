@@ -337,12 +337,14 @@ class GraphStore:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         check_owned_path(self.path)
         self._directory_owner = claim_directory(self.path.parent, self)
-        # A missing-main check and sidecar probe must share creation ownership:
+        # An empty/missing main and its sidecar probe must share creation ownership:
         # another opener can otherwise create a live WAL between those reads.
         # Existing stores keep their lock-free preflight. Release creation
         # ownership before _initialize acquires the same per-scope writer lock.
         ownership = (
-            nullcontext() if self.path.exists() else file_lock(Path(str(self.path) + ".lock"))
+            nullcontext()
+            if self.path.exists() and self.path.stat().st_size
+            else file_lock(Path(str(self.path) + ".lock"))
         )
         with ownership:
             existing_bytes = 0
@@ -354,7 +356,7 @@ class GraphStore:
                         connection.execute("PRAGMA page_count").fetchone()[0]
                         * connection.execute("PRAGMA page_size").fetchone()[0]
                     )
-            elif not self.path.exists() and any(
+            elif any(
                 Path(str(self.path) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")
             ):
                 raise ValueError(

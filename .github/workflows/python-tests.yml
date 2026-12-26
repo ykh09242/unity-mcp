@@ -171,6 +171,7 @@ jobs:
         tests/test_reference_graph_external_changes.py
         tests/test_reference_graph_workspace.py
         tests/test_reference_graph_policy_admission.py
+        tests/test_reference_graph_restart_restore.py
         tests/test_reference_graph_reconcile.py
         tests/test_reference_graph_service.py
     steps:

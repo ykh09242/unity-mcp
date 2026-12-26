@@ -278,7 +278,21 @@ admission complete. Prior files are preserved, and failures opening the current
 scope still propagate.
 
 A prior Editor can supersede an exclusion only for the exact policy revision
-it saw. Reopening an intact older database records its last policy version.
+and content it saw. Restoring a database can reuse a revision number. Older
+numeric acknowledgements cannot clear a restored restriction on their own.
+Exclusions may therefore reappear after an upgrade. Check the current policy
+before explicitly clearing it. If the complete acknowledgement history exceeds
+the read budget, the new Editor requires a choice and saves no partial history.
+
+The storage ledger distinguishes unfinished first creation from an initialized
+workspace. If the active database disappears or becomes empty, the same Editor
+requires a policy choice before collection. Reopening a restored workspace or
+publishing a new policy invalidates earlier acknowledgements of missing data.
+An interruption between the ledger update and policy commit can require
+another choice. Preserve any orphaned SQLite sidecars with the original
+database before trying to recover it.
+
+Reopening an intact older database records its last policy version.
 If a recorded policy later disappears, open `status` or `policy` and check
 `policy_choice_required`. Restore the intended rules with `set_policy` and
 `expected_version=0` when the row is missing. Use the version returned by

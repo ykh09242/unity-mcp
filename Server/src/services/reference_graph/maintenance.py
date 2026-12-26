@@ -491,6 +491,8 @@ def _stage_receipt(db: sqlite3.Connection, manifest: dict) -> None:
     # Stage both B-tree changes. Other connections retain the original quota
     # until the archive is verified and the transaction commits.
     db.execute("DELETE FROM scopes WHERE name=?", (name,))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='workspace_generations'").fetchone():
+        db.execute("DELETE FROM workspace_generations WHERE name=?", (name,))
 
 
 def _release_reservation(db: sqlite3.Connection) -> None:
