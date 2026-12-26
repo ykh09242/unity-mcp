@@ -658,3 +658,91 @@ def test_batch_refresh_matches_requested_job(actual):
     }
     check_batch_members(reply, [{"tool": "refresh_unity", "params": {"compile_id": "a" * 32}}])
     assert result["compilation_goal_satisfied"] is (actual == "a" * 32)
+
+
+INSTANCE = "Fixture@" + "b" * 16
+EDITOR = {"instance": INSTANCE, "generation": "3" * 32}
+FOREIGN = {"instance": "Other@" + "d" * 16, "generation": "3" * 32}
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+@pytest.mark.parametrize("case", ["matching", "foreign", "generation", "malformed", "outer"])
+def test_batch_compile_is_bound_to_original_editor(indexed, case):
+    from services.batch_member_checks import check_batch_members, check_raw_batch
+
+    requested = "a" * 32
+    params = {"compile_id": requested, "compile": "Request"}
+    tool = "refresh_unity" if indexed else "REFRESH_UNITY"
+    commands = [{"tool": tool, "params": params}]
+    data = {
+        "compilation": native_job(requested, "success"),
+        "compilation_goal_satisfied": True,
+        "source_revision_confirmed": True,
+        "editor_target": {"foreign": FOREIGN, "malformed": None}.get(case, EDITOR),
+        "follow_up": {"next_call": {"arguments": {"unity_instance": FOREIGN["instance"]}}},
+    }
+    member = {"tool": tool, "callSucceeded": True, "result": {"success": True, "data": data}}
+    if case == "generation":
+        member["editor_target"] = {**EDITOR, "generation": "5" * 32}
+    batch = {"success": True, "data": {"results": [member]}}
+    outer = {"status": "success", "result": batch}
+    if case == "outer":
+        (batch if indexed else outer)["unity_instance"] = FOREIGN["instance"]
+    if indexed:
+        batch["data"]["outcomes"] = [{"index": 0, "tool": tool, "state": "succeeded"}]
+        check_batch_members(batch, commands, INSTANCE)
+    else:
+        check_raw_batch(outer, {"commands": commands}, INSTANCE)
+    projected = member["result"]["data"]
+    assert projected["compilation_goal_satisfied"] is (case == "matching")
+    assert projected["source_revision_confirmed"] is False
+    assert projected["compilation"]["outcome"] == ("success" if case == "matching" else "unknown")
+    arguments = projected["follow_up"]["next_call"]["arguments"]
+    assert arguments["compile_id"] == requested
+    assert arguments["unity_instance"] == INSTANCE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [False, True])
+@pytest.mark.parametrize("case", ["matching", "foreign", "generation", "malformed", "outer"])
+async def test_refresh_compile_is_bound_before_any_wait(monkeypatch, wait, case):
+    calls = []
+
+    async def send(_sender, instance, command, params, **options):
+        calls.append((command, instance, params["compile_id"]))
+        job = native_job(params["compile_id"], "success")
+        if command == "get_compile_job":
+            return {"success": True, "data": job}
+        reply = {
+            "success": True,
+            "data": {
+                "editor_target": {"foreign": FOREIGN, "malformed": None}.get(case, EDITOR),
+                "compilation": job,
+                "compilation_goal_satisfied": True,
+            },
+        }
+        if case == "generation":
+            reply["editor_target"] = {**EDITOR, "generation": "5" * 32}
+        if case == "outer":
+            reply["unity_instance"] = FOREIGN["instance"]
+        return reply
+
+    monkeypatch.setattr(
+        refresh, "get_unity_instance_from_context", AsyncMock(return_value=INSTANCE)
+    )
+    monkeypatch.setattr(refresh.unity_transport, "send_with_unity_instance", send)
+    result = await refresh.refresh_unity(None, compile="request", wait_for_ready=wait)
+    matching = case == "matching"
+    assert result.data["compilation_goal_satisfied"] is matching
+    assert result.data["source_revision_confirmed"] is False
+    assert result.data["compilation"]["outcome"] == ("success" if matching else "unknown")
+    assert result.success is matching
+    if not matching:
+        assert result.error == "refresh_editor_identity_unverified"
+        assert result.data["follow_up"]["action"] == "poll_same_job"
+    arguments = result.data["follow_up"]["next_call"]["arguments"]
+    assert arguments["compile_id"] == calls[0][2]
+    assert arguments["unity_instance"] == INSTANCE
+    assert [call[0] for call in calls] == ["refresh_unity"] + ["get_compile_job"] * (
+        wait and matching
+    )

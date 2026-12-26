@@ -379,7 +379,7 @@ def prepare_raw_command(tool: str, params: dict) -> dict:
     return {**params, "commands": [prepare(index, member) for index, member in enumerate(commands)]}
 
 
-def check_raw_batch(reply, params, instance=None):
+def check_raw_batch(reply, params, instance=None, *, original_envelope=None):
     """Retain the transport envelope while validating members in an executed raw batch."""
     commands = params.get("commands") if isinstance(params, dict) else None
     if isinstance(commands, list) and all(isinstance(command, dict) for command in commands):
@@ -388,9 +388,11 @@ def check_raw_batch(reply, params, instance=None):
             and reply.get("status") == "success"
             and isinstance(reply.get("result"), dict)
         ):
-            check_batch_members(reply["result"], commands, instance)
+            check_batch_members(
+                reply["result"], commands, instance, original_envelope=original_envelope or reply
+            )
         else:
-            check_batch_members(reply, commands, instance)
+            check_batch_members(reply, commands, instance, original_envelope=original_envelope)
     return reply
 
 
@@ -548,7 +550,9 @@ def _start_requires_result(command, index, outcome, data, native_success):
     )
 
 
-def check_batch_members(reply: Any, commands: list[dict[str, Any]], instance=None) -> Any:
+def check_batch_members(
+    reply: Any, commands: list[dict[str, Any]], instance=None, *, original_envelope=None
+) -> Any:
     """Bind native job and UI evidence to the original indexed batch member."""
     from models.unity_response import JOB_COMMANDS, checked_job_receipt
 
@@ -657,30 +661,31 @@ def check_batch_members(reply: Any, commands: list[dict[str, Any]], instance=Non
                     checked_slots.add(index)
                 recount = True
             continue
-        if tool == "refresh_unity":
-            from services.tools.get_compile_job import parse_compile_job, observed_compile_cycle
+        if str(tool).lower() == "refresh_unity":
+            from services.compile_projection import project_compile_response
 
             result = item.get("result")
-            member_data = result.get("data") if isinstance(result, dict) else None
-            if not isinstance(member_data, dict) or not {
-                "compilation",
-                "compilation_goal_satisfied",
-            }.intersection(member_data):
+            if not isinstance(result, dict):
                 continue
             params = command.get("params")
             requested = params.get("compile_id") if aligned and isinstance(params, dict) else None
-            member_data["compilation_goal_satisfied"] = False
-            member_data["source_revision_confirmed"] = False
-            if isinstance(requested, str) and re.fullmatch(r"[a-f0-9]{32}", requested):
-                job = parse_compile_job(
-                    member_data.get("compilation"),
-                    requested,
-                    last_successful_compilation=member_data.get("last_successful_compilation"),
-                )
-                member_data["compilation"] = job
-                member_data["compilation_goal_satisfied"] = observed_compile_cycle(job)
-            else:
-                member_data.pop("compilation", None)
+            projected = project_compile_response(
+                result,
+                {"compile_id": requested},
+                instance,
+                original_envelope,
+                reply,
+                item,
+            )
+            # Batch consumers can retain references to the original row and data.
+            if projected is not result:
+                member_data = result.get("data")
+                if isinstance(member_data, dict):
+                    member_data.clear()
+                    member_data.update(projected["data"])
+                    projected["data"] = member_data
+                result.clear()
+                result.update(projected)
             continue
         if str(tool).lower() in JOB_COMMANDS:
             if item.get("notExecuted") is True or item.get("callSucceeded") is not True:

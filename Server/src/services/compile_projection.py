@@ -1,0 +1,154 @@
+"""Bind a compile observation to its originating Editor before publishing a verdict."""
+
+from models.unity_response import parse_editor_target, result_delivery_uncertain, start_was_refused
+from services.execution_receipt_identity import HEX_ID, PROJECT_HASH
+
+
+def compile_targets_agree(instance, *envelopes):
+    """Allow absent legacy targets, but require all supplied identities to agree."""
+    names, projects, generations = set(), set(), set()
+
+    def accept(target):
+        if not isinstance(target, str) or not target:
+            return False
+        name, _, suffix = target.rpartition("@")
+        if PROJECT_HASH.fullmatch(suffix.lower()):
+            projects.add(suffix.lower())
+        elif requested_project:
+            return False
+        else:
+            name = target
+        if name:
+            names.add(name)
+        return len(names) <= 1 and len(projects) <= 1
+
+    requested_project = False
+    if instance is not None and not accept(instance):
+        return False
+    requested_project = bool(projects)
+    for envelope in envelopes:
+        if not isinstance(envelope, dict):
+            continue
+        for layer in (envelope, envelope.get("result")):
+            if not isinstance(layer, dict):
+                continue
+            for value in (layer, layer.get("data")):
+                if not isinstance(value, dict):
+                    continue
+                if "unity_instance" in value and not accept(value["unity_instance"]):
+                    return False
+                if "editor_target" in value:
+                    target = parse_editor_target(value)
+                    if target is None or not accept(target[0]):
+                        return False
+                    generations.add(target[1])
+    return len(generations) <= 1
+
+
+def bind_compile_envelope(result, raw_result, instance):
+    """Keep an explicit identity failure if transport normalization hid a conflict."""
+    if not isinstance(result, dict) or compile_targets_agree(instance, raw_result, result):
+        return result
+    return {**result, "editor_target": None}
+
+
+def _compile_evidence(data, params, instance, uncertain):
+    from services.tools.get_compile_job import (
+        compile_follow_up,
+        observed_compile_cycle,
+        parse_compile_job,
+        unknown_compile_job,
+    )
+
+    observed = data.get("compilation")
+    compile_id = params.get("compile_id")
+    if "compile_id" not in params and isinstance(observed, dict):
+        # The native handler can issue its own ID when the request omits one.
+        compile_id = observed.get("compile_id")
+    if not isinstance(compile_id, str) or not HEX_ID.fullmatch(compile_id):
+        return {}
+
+    # Older uncertain replies can carry a partial tracking observation without
+    # a schema. Preserve the observation for recovery, never as proof of a cycle.
+    legacy = uncertain and isinstance(observed, dict) and "schema_version" not in observed
+    value = {"schema_version": "unity-mcp/compile_job@1", **observed} if legacy else observed
+    job = parse_compile_job(
+        value, compile_id, last_successful_compilation=data.get("last_successful_compilation")
+    )
+    if "compile_id" not in params and "evidence_diagnostics" in job:
+        return {}
+    if uncertain and (
+        not isinstance(observed, dict)
+        or observed.get("compile_id") != compile_id
+        or "evidence_diagnostics" in job
+    ):
+        job = unknown_compile_job(compile_id, "observation_unavailable")
+        legacy = False
+    return {
+        "compilation": observed if legacy else job,
+        "compilation_goal_satisfied": not legacy and observed_compile_cycle(job),
+        "follow_up": compile_follow_up(job, instance),
+    }
+
+
+# Neither a second spelling nor an old follow-up may rebind a request.
+_ADDRESS_FIELDS = {
+    "job_id",
+    "jobId",
+    "compile_id",
+    "compileId",
+    "compilation",
+    "ownership",
+    "next_read",
+    "next_call",
+    "follow_up",
+    "unity_instance",
+    "lookup",
+    "compilation_goal_satisfied",
+    "source_revision_confirmed",
+}
+
+
+def project_compile_response(result, params, instance, *envelopes, uncertain=False):
+    """Project only the live acknowledgement. Retained receipt bytes stay untouched."""
+    if not isinstance(result, dict):
+        return result
+    if not compile_targets_agree(instance, result, *envelopes):
+        # Retain dispatch status but never use another Editor's cycle or readiness target.
+        data = result.get("data")
+        data = dict(data) if isinstance(data, dict) else {}
+        data.pop("editor_target", None)
+        result = {
+            **{
+                key: value
+                for key, value in result.items()
+                if key not in ("result", "editor_target")
+            },
+            "data": {**data, "compilation": None},
+        }
+        uncertain = True
+    # A legacy wrapper with explicit outer success can survive normalization.
+    # A second handler copy must not bypass the same identity check.
+    nested = result.get("result")
+    if isinstance(nested, dict) and isinstance(nested.get("data"), dict):
+        result = {key: value for key, value in result.items() if key != "result"}
+        if "data" not in result and nested.get("success", True) is True:
+            result["data"] = nested["data"]
+    detail = result.get("data")
+    data = dict(detail) if isinstance(detail, dict) else {}
+    uncertain = uncertain or result_delivery_uncertain(data)
+    # Legacy peers may acknowledge only the refresh. Keep that payload intact.
+    if not uncertain and not (data.keys() | result.keys()) & _ADDRESS_FIELDS:
+        return result
+    if detail is not None and not isinstance(detail, dict):
+        data["detail"] = detail
+    projected = {key: value for key, value in data.items() if key not in _ADDRESS_FIELDS}
+    projected.update(compilation_goal_satisfied=False, source_revision_confirmed=False)
+    receipt = result.get("execution_receipt")
+    refused = isinstance(receipt, dict) and receipt.get("status") == "not_dispatched"
+    if not refused and not start_was_refused(result):
+        projected.update(_compile_evidence(data, params, instance, uncertain))
+    return {
+        **{key: value for key, value in result.items() if key not in _ADDRESS_FIELDS},
+        "data": projected,
+    }

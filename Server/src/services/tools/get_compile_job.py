@@ -12,6 +12,7 @@ from models import MCPResponse
 from models.evidence_diagnostics import EvidenceDiagnostics
 from models.native_recovery import NativeRecovery, RecoveryAction, parse_recovery, recovery_action
 from models.source_freshness import SOURCE_OBSERVATION_REQUIRED, SourceFreshness, parse_freshness
+from services.compile_projection import compile_targets_agree
 from services.registry import mcp_for_unity_tool
 from services.registry.action_catalog import OBSERVATION_META, COMPILE_JOB_OBSERVATION
 from services.tools import get_unity_instance_from_context
@@ -241,6 +242,7 @@ async def read_compile_job(
     *,
     observe_source: bool = False,
     evidence: dict | None = None,
+    expected_target: tuple[str, str] | None = None,
 ) -> dict:
     # This command is safe even on old peers: NEVER fall back to refresh_unity.
     try:
@@ -279,6 +281,13 @@ async def read_compile_job(
         return unknown_compile_job(
             compile_id, "invalid_evidence", EvidenceDiagnostics(code="invalid_shape")
         )
+    expected = (
+        {"editor_target": {"instance": expected_target[0], "generation": expected_target[1]}}
+        if expected_target
+        else None
+    )
+    if not compile_targets_agree(instance, expected, value):
+        return unknown_compile_job(compile_id, "observation_unavailable")
     result = parse_compile_job(
         value.get("data"),
         compile_id,

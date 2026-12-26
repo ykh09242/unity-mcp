@@ -18,6 +18,7 @@ from models import MCPResponse
 from models.unity_response import parse_editor_target, start_was_refused, result_delivery_uncertain
 from models.response_lifetime import ResponsePollLifetime
 from models.source_freshness import parse_freshness
+from services.compile_projection import compile_targets_agree
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
 import transport.unity_transport as unity_transport
@@ -644,18 +645,34 @@ async def refresh_unity(
     target = parse_editor_target(native_data)
 
     def identity_error():
+        nonlocal compilation, compilation_observed_at
+        if compile_id:
+            compilation = unknown_compile_job(compile_id, "observation_unavailable")
+            compilation_observed_at = None
         return with_compilation(
             MCPResponse(
                 success=False,
                 error="refresh_editor_identity_unverified",
                 message="Refresh was acknowledged, but the original Editor could not be verified. Inspect its state before retrying.",
                 data={
-                    **(native_data if isinstance(native_data, dict) else {}),
+                    **(native_data if not compile_id and isinstance(native_data, dict) else {}),
                     "reason": "editor_generation_mismatch",
                 },
             )
         )
 
+    if compile_id and not compile_targets_agree(dirty_instance, response_dict):
+        if response_dict.get("success", True):
+            return identity_error()
+        # Keep a refusal or lost delivery distinct from an acknowledgement.
+        # No foreign target may be used to resume readiness or job observation.
+        compilation = unknown_compile_job(
+            compile_id, "not_dispatched" if _refused(response_dict) else "observation_unavailable"
+        )
+        detail = dict(native_data) if isinstance(native_data, dict) else {}
+        for key in ("editor_target", "unity_instance", "source_freshness", "native_coordination"):
+            detail.pop(key, None)
+        return with_compilation({**response_dict, "data": detail})
     if compile_id and isinstance(native_data, dict):
         compilation = parse_compile_job(
             native_data.get("compilation"),
@@ -696,7 +713,12 @@ async def refresh_unity(
             return with_compilation(MCPResponse(**response_dict))
         recovered_from_disconnect = True
 
-    if wait_for_ready and isinstance(native_data, dict) and "editor_target" in native_data:
+    if (
+        not compile_id
+        and wait_for_ready
+        and isinstance(native_data, dict)
+        and "editor_target" in native_data
+    ):
         if target is None or (
             dirty_instance and "@" in dirty_instance and dirty_instance != target[0]
         ):
@@ -707,7 +729,10 @@ async def refresh_unity(
     async def read_observed_compile():
         evidence = {}
         observed = await read_compile_job(
-            target[0] if target else unity_instance, compile_id, evidence=evidence
+            target[0] if target else unity_instance,
+            compile_id,
+            evidence=evidence,
+            expected_target=target,
         )
         if (
             target
