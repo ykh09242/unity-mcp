@@ -497,7 +497,7 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
-        public void MetadataOnlyPathCanCreateNewPanel()
+        public void PanelCreationPreservesUnownedMetadataAndAcceptsVacantPath()
         {
             string path = assetRoot + "/MetadataOnly.asset";
             string physicalPath = Path.Combine(Application.dataPath, Path.GetFileName(assetRoot), "MetadataOnly.asset");
@@ -509,13 +509,22 @@ namespace MCPForUnityTests.Editor.Tools
                     + "\nNativeFormatImporter:\n  externalObjects: {}\n  mainObjectFileID: 0\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n"
             );
 
+            byte[] original = File.ReadAllBytes(physicalPath + ".meta");
             var response = Send("create_panel_settings", path, new JObject { ["sortingOrder"] = 0 });
 
-            Assert.IsTrue(response.Value<bool>("success"), response.ToString());
-            PanelSettings panel = AssetDatabase.LoadAssetAtPath<PanelSettings>(path);
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            StringAssert.Contains("already exists", response.Value<string>("error"));
+            Assert.IsFalse(File.Exists(physicalPath));
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(physicalPath + ".meta"), "An orphan sidecar still owns its original GUID.");
+
+            string vacant = assetRoot + "/Vacant.asset";
+            var created = Send("create_panel_settings", vacant, new JObject { ["sortingOrder"] = 3 });
+            Assert.IsTrue(created.Value<bool>("success"), created.ToString());
+            PanelSettings panel = AssetDatabase.LoadAssetAtPath<PanelSettings>(vacant);
             Assert.IsNotNull(panel);
             Assert.IsTrue(AssetDatabase.Contains(panel));
-            Assert.AreEqual(path, AssetDatabase.GetAssetPath(panel));
+            Assert.AreEqual(vacant, AssetDatabase.GetAssetPath(panel));
+            Assert.AreEqual(3, panel.sortingOrder);
         }
 
         [Test]
