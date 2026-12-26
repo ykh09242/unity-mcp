@@ -18,7 +18,7 @@ import pytest
 
 from core.config import config
 from tests.http.test_catalog_selection import catalog_server  # noqa: F401
-from tests.timing import watchdog_timeout
+from tests.timing import await_completion, watchdog_timeout
 from transport.legacy.stdio_auth import authentication_proof
 import transport.legacy.unity_connection as uc
 
@@ -192,7 +192,7 @@ class Editor:
 
 
 @pytest.fixture
-def editor(tmp_path, monkeypatch):
+def reconnecting_editor(tmp_path, monkeypatch):
     monkeypatch.setenv("UNITY_MCP_STATUS_DIR", str(tmp_path))
     monkeypatch.delenv("UNITY_MCP_DEFAULT_INSTANCE", raising=False)
     monkeypatch.setattr(config, "http_remote_hosted", False)
@@ -209,6 +209,14 @@ def editor(tmp_path, monkeypatch):
         connection.disconnect()
     double.close()
     assert not double.failures
+
+
+@pytest.fixture
+def editor(reconnecting_editor, monkeypatch):
+    # Count every foreground frame, including explicit catalog reads. The pool's
+    # independent reconnect refresh can otherwise race any of these assertions.
+    monkeypatch.setattr(reconnecting_editor.pool, "schedule_tool_resync", lambda connection: False)
+    return reconnecting_editor
 
 
 def call(editor, selector=INSTANCE):
@@ -247,6 +255,34 @@ async def test_async_call_reaches_the_new_launch_once(editor):
     second = await uc.async_send_command_with_retry("probe", {}, instance_id=INSTANCE)
     assert launch_of(second) == B, second
     assert editor.frames == [(A, "probe"), (B, "probe")]
+
+
+@pytest.mark.asyncio
+async def test_delayed_reconnect_refresh_reads_the_new_launch_without_replaying(
+    reconnecting_editor, monkeypatch
+):
+    editor = reconnecting_editor
+    release = asyncio.Event()
+    refresh = uc._resync_tools_after_reconnect
+
+    async def delayed_refresh(instance_id):
+        await release.wait()
+        await refresh(instance_id)
+
+    monkeypatch.setattr(uc, "_resync_tools_after_reconnect", delayed_refresh)
+    try:
+        first = await uc.async_send_command_with_retry("probe", {}, instance_id=INSTANCE)
+        assert launch_of(first) == A, first
+        (pending,) = editor.pool._resync_tasks
+        editor.launch(B)
+        # A synchronous probe does not schedule a second background refresh.
+        assert launch_of(await asyncio.to_thread(call, editor)) == B
+        assert editor.frames == [(A, "probe"), (B, "probe")]
+        release.set()
+        await await_completion(pending, "deferred reconnect refresh")
+        assert editor.frames == [(A, "probe"), (B, "probe"), (B, "get_tool_states")]
+    finally:
+        await editor.pool.aclose()
 
 
 @pytest.fixture
