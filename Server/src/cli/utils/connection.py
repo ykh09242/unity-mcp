@@ -468,6 +468,7 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
         )
     )
     starting_compile = is_compile_request(native_command, params)
+    executing_batch = native_command in {"batch_execute", "batch_apply_preview"}
     starting_tests = native_command == "run_tests" and not is_test_cleanup(params)
     if starting_tests:
         require_valid_test_selectors(params)
@@ -580,6 +581,11 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
         return UnityCommandError(failure)
 
     recovery_instance = cfg.unity_instance
+
+    def uncertain_batch():
+        from cli.utils.batch_recovery import missing_batch_reply
+
+        return UnityCommandError(missing_batch_reply(params, recovery_instance))
 
     def uncertain_test_start(reason, http_status=None):
         from services.test_selectors import test_start_recovery
@@ -708,11 +714,7 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                 accepting = None
             if (
                 accepting
-                and (
-                    starting_tests
-                    or starting_compile
-                    or native_command in {"batch_execute", "batch_apply_preview"}
-                )
+                and (starting_tests or starting_compile or executing_batch)
                 and exact_hash(recovery_instance) is None
             ):
                 recovery_instance = accepting
@@ -726,8 +728,12 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                     raise compile_transport_failure() from None
                 if starting_tests:
                     raise uncertain_test_start(type(error).__name__) from error
+                if executing_batch:
+                    raise uncertain_batch() from None
                 raise
             if not isinstance(raw_result, dict):
+                if executing_batch:
+                    raise uncertain_batch()
                 if starting_tests:
                     raise uncertain_test_start("invalid_start_response")
                 if starting_compile:
@@ -766,9 +772,15 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                     result = bind_compile_target(
                         result, raw_result, cfg.unity_instance, observation=True
                     )
-            if native_command in {"batch_execute", "batch_apply_preview"}:
+            if executing_batch:
+                from cli.utils.batch_recovery import incomplete_batch, missing_batch_reply
                 from services.batch_member_checks import check_raw_batch
 
+                missing = incomplete_batch(result, raw_result)
+                if missing == "malformed":
+                    raise uncertain_batch()
+                if missing == "lost":
+                    return missing_batch_reply(params, recovery_instance, result)
                 result = check_raw_batch(
                     result, params, recovery_instance, original_envelope=raw_result
                 )
@@ -832,7 +844,8 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
     except httpx.HTTPStatusError as e:
         _raise_known_no_editor(e.response)
         if execution is not None or (
-            (starting_tests or starting_compile) and e.response.status_code in {500, 502, 503, 504}
+            (starting_tests or starting_compile or executing_batch)
+            and e.response.status_code in {500, 502, 503, 504}
         ):
             try:
                 rejected = e.response.json()
@@ -851,6 +864,16 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                 raise compile_transport_failure(
                     isinstance(rejected, dict) and start_was_refused(rejected)
                 ) from None
+            if executing_batch:
+                if isinstance(rejected, dict) and start_was_refused(rejected):
+                    raise UnityCommandError(
+                        {
+                            "success": False,
+                            "error": "The batch was not dispatched to Unity.",
+                            "data": {"dispatch": "not_dispatched"},
+                        }
+                    ) from None
+                raise uncertain_batch() from None
             if not starting_tests:
                 raise UnityConnectionError("Protected request outcome unknown.") from None
             if (
@@ -916,18 +939,24 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                 f"Make sure the server is running and Unity is connected.\n"
                 f"Error: {error}"
             ) from error
-        if (starting_tests or starting_compile) and isinstance(
-            error,
-            (
-                httpx.TimeoutException,
-                httpx.ReadError,
-                httpx.WriteError,
-                httpx.DecodingError,
-                httpx.RemoteProtocolError,
-            ),
+        if (
+            not unsent
+            and (starting_tests or starting_compile or executing_batch)
+            and isinstance(
+                error,
+                (
+                    httpx.TimeoutException,
+                    httpx.ReadError,
+                    httpx.WriteError,
+                    httpx.DecodingError,
+                    httpx.RemoteProtocolError,
+                ),
+            )
         ):
             if starting_compile:
                 raise compile_transport_failure() from None
+            if executing_batch:
+                raise uncertain_batch() from None
             raise uncertain_test_start(type(error).__name__) from error
         if isinstance(error, httpx.TimeoutException):
             raise UnityCommandTimeoutError(

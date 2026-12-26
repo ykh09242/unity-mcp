@@ -270,6 +270,10 @@ def _unknown(
     }
     if is_compile_request(command, params):
         response = project_compile_response(response, params, instance, uncertain=True)
+    if command.lower() in {"batch_execute", "batch_apply_preview"} and failure is None:
+        from cli.utils.batch_recovery import missing_batch_reply
+
+        response["data"] = missing_batch_reply(params, instance)["data"]
     detail = response.get("data")
     data = dict(detail) if isinstance(detail, dict) else {}
     if detail is not None and not isinstance(detail, dict):
