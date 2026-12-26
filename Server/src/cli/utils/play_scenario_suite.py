@@ -67,6 +67,14 @@ def _unsent(exc: BaseException) -> bool:
     )
 
 
+def _outcome_unknown(exc: BaseException) -> bool:
+    if isinstance(exc, SuiteTransportError):
+        return not exc.answered and not exc.unsent
+    if isinstance(exc, UnityCommandError):
+        return result_delivery_uncertain(exc.response.get("data"))
+    return isinstance(exc, UnityConnectionError)
+
+
 def _detail(exc: BaseException) -> str:
     if isinstance(exc, KeyboardInterrupt):
         return "Interrupted"
@@ -198,12 +206,7 @@ def wait_for_suite(
                 if isinstance(exc, KeyboardInterrupt):
                     return {**last, "client_error": client_error}
                 continue
-            if (
-                isinstance(exc, UnityConnectionError)
-                and not (isinstance(exc, SuiteTransportError) and exc.answered)
-                or isinstance(exc, UnityCommandError)
-                and result_delivery_uncertain(exc.response.get("data"))
-            ):
+            if _outcome_unknown(exc):
                 unanswered = detail
                 continue
             if cancellation_sent:
