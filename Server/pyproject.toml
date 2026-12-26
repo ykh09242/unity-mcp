@@ -33,6 +33,9 @@ requires-python = ">=3.11"
 dependencies = [
  "anyio>=4.16.0",
  "httpx>=0.29.0",
+ # Keep unlocked installs on the same decoded-body and SSE ordering contracts.
+ "httpx2>=2.18.2",
+ "sse-starlette>=4.0.2",
  "fastmcp==4.2.11",
  "fastmcp-slim==4.2.11",
  "mcp==2.4.1",

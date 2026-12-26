@@ -1,4 +1,4 @@
-"""Exercise the real diagnostic HTTP factory with owned, network-free cookie fixtures.
+"""Exercise the real diagnostic HTTP factory with network-free cookie and decoding fixtures.
 
 Run with the server environment and Server/src on PYTHONPATH. Compare complete
 JSON receipts across separately installed dependency versions; timings exclude
@@ -6,14 +6,46 @@ client construction and cookie population. No Unity or remote endpoint is used.
 """
 
 import asyncio
+import gzip
 import hashlib
 import importlib.metadata
 import json
 import statistics
 import time
+import zlib
 
 import httpx2
-from cli.utils.doctor_connection import DoctorHttpFactory
+from cli.utils.doctor_connection import DiagnosticLimit, DoctorHttpFactory
+
+
+async def decoding_receipt():
+    """Report decoded bytes, refusal and cleanup even for older, permissive clients."""
+    body = b'{"id":1}'
+    member = gzip.compress(body, mtime=0)
+    cases = {
+        "single": ("gzip", member),
+        "padded": ("gzip", member + b"\0\0"),
+        "split_json": ("gzip", gzip.compress(body[:4], mtime=0) + gzip.compress(body[4:], mtime=0)),
+        "over_limit": ("gzip", member + gzip.compress(b" ", mtime=0)),
+        "incomplete": ("gzip", member[:-1]),
+        "trailing": ("deflate", zlib.compress(body) + b"!"),
+    }
+    receipts = {}
+
+    for name, (encoding, data) in cases.items():
+        stream = httpx2.ByteStream(data)
+        reply = httpx2.Response(200, headers={"content-encoding": encoding}, stream=stream)
+        factory = DoctorHttpFactory(response_limit=len(body))
+        async with factory(transport=httpx2.MockTransport(lambda request, r=reply: r)) as client:
+            try:
+                response = await client.get("https://probe.invalid/mcp")
+            except (DiagnosticLimit, httpx2.DecodingError) as error:
+                result = type(error).__name__
+            else:
+                result = "complete" if response.content == body else "mismatch"
+        assert client.is_closed and reply.is_closed
+        receipts[name] = {"result": result, "decoded_bytes": factory.budget.total}
+    return receipts
 
 
 async def measure(count):
@@ -55,7 +87,10 @@ async def measure(count):
                 durations.append(elapsed)
         assert client.follow_redirects is False
     assert factory.failure is None
+    assert client.is_closed
     assert len(outbound) == 220
+    assert "updated=value" not in outbound[0]
+    assert "updated=value" in outbound[1].split("; ")
     assert all(value == outbound[-1] for value in outbound[1:])
     assert factory.budget.total == 220 * len(body)
     ordered = sorted(durations)
@@ -79,6 +114,7 @@ async def main():
             {
                 "httpx2": importlib.metadata.version("httpx2"),
                 "httpcore2": importlib.metadata.version("httpcore2"),
+                "decoding": await decoding_receipt(),
                 "workloads": [await measure(count) for count in (0, 256, 2048)],
             }
         )
