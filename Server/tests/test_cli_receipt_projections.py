@@ -51,6 +51,7 @@ def invoke(request, tmp_path, monkeypatch):
 
     def run(args, expected):
         if guarded:
+            args = list(args)
             index = args.index("--no-project-context")
             args[index : index + 1] = ["--expect-project", str(tmp_path)]
         result = CliRunner().invoke(cli, args)
@@ -108,24 +109,133 @@ def test_control_rejects_another_owner_before_display_or_dispatch(invoke, output
     assert [body["type"] for _, body in peer.requests] == ["get_execution_receipt"]
 
 
-@pytest.mark.parametrize("route", ["describe", "raw_prepare", "discovery"])
-def test_control_accepts_current_server_text_mirror(invoke, route):
+def set_control_mirror(peer, record):
     from fastmcp.tools.base import ToolResult
 
+    # FastMCP generates this mirror when a server returns structured content alone.
+    peer.control_envelope["content"] = [
+        block.model_dump(mode="json", by_alias=True, exclude_none=True)
+        for block in ToolResult(structured_content=record).content
+    ]
+
+
+@pytest.mark.parametrize("route", ["describe", "raw_prepare", "discovery"])
+def test_control_accepts_current_server_text_mirror(invoke, route):
     peer, run = invoke
     args = control_args(peer, route, "json")
     record = peer.control_envelope.get(
         "structuredContent", {"version": 1, "available": True, "store_id": STORE}
     )
-    # The server passes structured content alone to ToolResult on these routes.
-    peer.control_envelope["content"] = [
-        block.model_dump(mode="json", by_alias=True, exclude_none=True)
-        for block in ToolResult(structured_content=record).content
-    ]
+    set_control_mirror(peer, record)
     result = run(args, 0)
     assert len(peer.requests) == (2 if route == "discovery" else 1)
     if route != "discovery":
         assert json.loads(result.stdout)["structuredContent"] == record
+
+
+@pytest.mark.parametrize("output", FORMATS)
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize(
+    ("section", "updates"),
+    [
+        ("arguments", {"receipt_id": OTHER_ID}),
+        ("arguments", {"include_result": None}),
+        ("arguments", {"include_result": "yes"}),
+        ("arguments", {"unknown_argument": "unverified"}),
+        ("arguments", {"idempotency_key": None}),
+        ("arguments", {"store_id": "c" * 32}),
+        ("arguments", {"project_hash": "a" * 16}),
+        ("call_params", {"lookup_override": {"receipt_id": OTHER_ID}}),
+        ("call_params", {"_meta": {META: {"receipt_id": OTHER_ID}}}),
+        ("options", {"receipt_id": OTHER_ID}),
+        ("options", {"retain_result": "yes"}),
+        ("options", {"retain_result": None}),
+        ("options", {"version": True}),
+        ("options", {"idempotency_key": OTHER_ID}),
+        ("request_meta", {"fastmcp": {"version": False}}),
+    ],
+)
+def test_prepare_refuses_unusable_lookup_or_execution_options(
+    invoke, output, mirror, section, updates
+):
+    peer, run = invoke
+    args = control_args(peer, "raw_prepare", output)
+    handle = peer.control_envelope["structuredContent"]
+    call_params = handle["lookup"]["params"]
+    sections = {
+        "arguments": call_params["arguments"],
+        "call_params": call_params,
+        "options": handle["request_meta"][META],
+        "request_meta": handle["request_meta"],
+    }
+    sections[section].update(updates)
+    if mirror:
+        set_control_mirror(peer, handle)
+    result = run(args, 1)
+    assert "request_meta" not in result.output and ("1" * 32) not in result.output
+    assert "unverified" not in result.output and OTHER_ID not in result.output
+    assert [body["params"]["action"] for _, body in peer.requests] == ["prepare"]
+    if output == "json":
+        assert json.loads(result.stdout)["code"] == "invalid_receipt_response"
+
+
+@pytest.mark.parametrize("output", FORMATS)
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize("variant", ["current", "null_selector", "legacy_defaults", "retention"])
+def test_prepared_handles_are_immediately_reusable(invoke, output, mirror, variant):
+    from services.execution_receipt_identity import ReceiptOptions
+
+    peer, run = invoke
+    args = control_args(peer, "raw_prepare", output)
+    handle = peer.control_envelope["structuredContent"]
+    arguments = handle["lookup"]["params"]["arguments"]
+    options = handle["request_meta"][META]
+    if variant == "null_selector":
+        arguments["receipt_id"] = None
+        handle["lookup"]["params"]["_meta"] = None
+        peer.control_envelope["_meta"] = None
+    elif variant == "legacy_defaults":
+        del options["retain_result"]
+        peer.control_envelope["_meta"] = {}
+    elif variant == "retention":
+        arguments["include_result"] = True
+        options["retain_result"] = True
+    if mirror:
+        set_control_mirror(peer, handle)
+    result = run(args, 0)
+    if output == "json":
+        printed = json.loads(result.stdout)["structuredContent"]
+        assert printed == handle
+    else:
+        printed = {}
+        for line in result.stdout.splitlines():
+            name, _, value = line.partition(": ")
+            if name in {"request_meta", "lookup"}:
+                printed[name] = json.loads(value)
+        assert printed == {name: handle[name] for name in ("request_meta", "lookup")}
+    assert len(peer.requests) == 1
+
+    peer.control_envelope = {}
+    lookup = printed["lookup"]["params"]
+    run([*args[:-2], lookup["name"], json.dumps(lookup["arguments"])], 0)
+    assert peer.requests[1][1]["params"] == arguments
+
+    parsed = ReceiptOptions.parse(printed["request_meta"][META])
+    execute = execute_args(
+        target=parsed.project_hash, store=parsed.store_id, key=parsed.idempotency_key
+    )
+    if parsed.retain_result:
+        execute.insert(execute.index("manage_scene"), "--retain-result")
+    run(execute, 0)
+    requests = [body for _, body in peer.requests]
+    assert [body["type"] for body in requests] == [
+        "get_execution_receipt",
+        "get_execution_receipt",
+        "get_execution_receipt",
+        "manage_scene",
+    ]
+    assert requests[2]["params"] == {"action": "describe"}
+    assert requests[3]["execution"] == {"retain_result": False, **options}
 
 
 def test_pending_control_cannot_authorize_a_command(invoke):

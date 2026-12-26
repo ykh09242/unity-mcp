@@ -1,5 +1,7 @@
 """Optional execution receipt commands for local HTTP native operations."""
 
+import json
+
 import click
 
 from cli.utils.config import get_config
@@ -12,6 +14,7 @@ from cli.utils.connection import (
 from cli.utils.execution_receipts import (
     execution_options,
     lookup_parameters,
+    raw_lookup_parameters,
     run_receipted_command,
     valid_control_response,
 )
@@ -28,22 +31,7 @@ def receipt() -> None:
 
 def render_raw_control(params: dict[str, JsonValue]) -> None:
     """Validate raw lookup selectors without changing the original wire request."""
-    expected = params
-    if params.get("action") == "get":
-        store = params.get("store_id")
-        project = params.get("project_hash")
-        receipt_id = params.get("receipt_id")
-        key = params.get("idempotency_key")
-        include_result = params.get("include_result", False)
-        if not (
-            isinstance(store, str)
-            and isinstance(project, str)
-            and (receipt_id is None or isinstance(receipt_id, str))
-            and (key is None or isinstance(key, str))
-            and isinstance(include_result, bool)
-        ):
-            raise CLIInputError("invalid_receipt_lookup", "Invalid execution receipt lookup.")
-        expected = lookup_parameters(store, project, receipt_id, key, include_result)
+    expected = raw_lookup_parameters(params) if params.get("action") == "get" else params
     render_control(params, expected=expected)
 
 
@@ -51,8 +39,9 @@ def render_control(
     params: dict[str, JsonValue], *, expected: dict[str, JsonValue] | None = None
 ) -> None:
     """Use the same response checks for receipt commands and raw REST controls."""
+    config = get_config()
     try:
-        result = run_command("get_execution_receipt", params, get_config())
+        result = run_command("get_execution_receipt", params, config)
     except (UnityCommandError, UnityConnectionError):
         # A failed transport can carry an unverified response body.
         raise CLIInputError(
@@ -67,7 +56,7 @@ def render_control(
         click.echo(
             format_output(
                 {"isError": True, "success": False, "error": "Execution receipt request failed."},
-                get_config().format,
+                config.format,
             )
         )
         raise click.exceptions.Exit(1)
@@ -76,7 +65,13 @@ def render_control(
         for key in ("content", "structuredContent", "isError", "resultType")
         if key in result
     }
-    click.echo(format_output(envelope, get_config().format, detailed_lists=True))
+    click.echo(format_output(envelope, config.format, detailed_lists=True))
+    if params.get("action") == "prepare" and config.format != "json":
+        # Human-readable summaries can abbreviate nested values. Keep both
+        # validated handles available as copyable JSON.
+        prepared = envelope["structuredContent"]
+        for name in ("request_meta", "lookup"):
+            click.echo(f"{name}: {json.dumps(prepared[name], separators=(',', ':'))}")
 
 
 @receipt.command("describe")

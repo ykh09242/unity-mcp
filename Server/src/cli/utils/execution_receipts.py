@@ -76,6 +76,24 @@ def lookup_parameters(
     return params
 
 
+def raw_lookup_parameters(params: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Validate raw lookup arguments and return the identity to check in the reply."""
+    store = params.get("store_id")
+    project = params.get("project_hash")
+    receipt_id = params.get("receipt_id")
+    key = params.get("idempotency_key")
+    include_result = params.get("include_result", False)
+    if not (
+        isinstance(store, str)
+        and isinstance(project, str)
+        and (receipt_id is None or isinstance(receipt_id, str))
+        and (key is None or isinstance(key, str))
+        and isinstance(include_result, bool)
+    ):
+        raise CLIInputError("invalid_receipt_lookup", "Invalid execution receipt lookup.")
+    return lookup_parameters(store, project, receipt_id, key, include_result)
+
+
 def _version_one(value: JsonValue) -> bool:
     return type(value) is int and value == 1
 
@@ -150,27 +168,43 @@ def valid_control_response(result: object, params: dict[str, JsonValue]) -> bool
 
 
 def _valid_preparation(metadata: dict[str, JsonValue], params: dict[str, JsonValue]) -> bool:
-    """The raw preparation result binds the same key to both returned handles."""
+    """Accept preparation only when both returned handles can be reused as issued."""
     match metadata:
         case {
-            "request_meta": {"io.github.ykh09242.unity-mcp/execution": dict() as options},
+            "request_meta": {"io.github.ykh09242.unity-mcp/execution": options} as request_meta,
             "lookup": {
                 "method": "tools/call",
-                "params": {"name": "get_execution_receipt", "arguments": dict() as arguments},
-            },
+                "params": {
+                    "name": "get_execution_receipt",
+                    "arguments": {"action": "get"} as arguments,
+                } as call_params,
+            } as lookup,
         }:
-            key = arguments.get("idempotency_key")
+            if (
+                not _version_one(metadata.get("version"))
+                or len(request_meta) != 1
+                or len(lookup) != 2
+                or call_params.keys() - {"name", "arguments", "_meta"}
+                or call_params.get("_meta") not in (None, {})
+            ):
+                return False
+            try:
+                execution = ReceiptOptions.parse(options)
+                expected_lookup = raw_lookup_parameters(arguments)
+            except (ReceiptInvalid, CLIInputError):
+                return False
+            key = execution.idempotency_key
             return (
-                _version_one(metadata.get("version"))
-                and _version_one(options.get("version"))
-                and arguments.get("action") == "get"
-                and isinstance(key, str)
+                key is not None
                 and HEX_ID.fullmatch(key) is not None
-                and options.get("idempotency_key") == key
-                and all(
-                    name in params and options.get(name) == arguments.get(name) == params[name]
-                    for name in ("store_id", "project_hash")
-                )
+                and key == expected_lookup.get("idempotency_key")
+                and execution.store_id == expected_lookup["store_id"] == params.get("store_id")
+                and execution.project_hash
+                == expected_lookup["project_hash"]
+                == params.get("project_hash")
+                # The normalized lookup omits the unused selector. The original
+                # arguments may include it as null, which the receiver accepts.
+                and not (arguments.keys() - expected_lookup.keys() - {"receipt_id"})
             )
     return False
 
