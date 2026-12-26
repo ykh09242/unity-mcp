@@ -1,6 +1,7 @@
 """Unit tests for Unity MCP CLI."""
 
 import json
+import httpx
 import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
 from click.testing import CliRunner
@@ -214,29 +215,31 @@ class TestConnection:
             assert result is False
 
     @pytest.mark.asyncio
-    async def test_send_command_success(self, mock_unity_response):
+    async def test_send_command_success(self, mock_unity_response, mock_config):
         """Test successful command sending."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = mock_unity_response
+        requests = []
 
-        with patch("httpx.AsyncClient") as mock_client:
-            mock_client.return_value.__aenter__.return_value.post = AsyncMock(
-                return_value=mock_response
-            )
-            mock_response.raise_for_status = MagicMock()
+        def respond(request):
+            requests.append((request.method, request.url.path, json.loads(request.content)))
+            return httpx.Response(200, json=mock_unity_response)
 
-            result = await send_command("test_command", {"param": "value"})
-            assert result == mock_unity_response
+        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        with patch("cli.utils.connection._http_client", return_value=client):
+            result = await send_command("test_command", {"param": "value"}, mock_config)
+        assert result == mock_unity_response
+        assert requests == [
+            ("POST", "/api/command", {"type": "test_command", "params": {"param": "value"}})
+        ]
 
     @pytest.mark.asyncio
     async def test_send_command_connection_error(self):
         """Test command sending with connection error."""
-        with patch("httpx.AsyncClient") as mock_client:
-            mock_client.return_value.__aenter__.return_value.post = AsyncMock(
-                side_effect=Exception("Connection refused")
-            )
 
+        def refuse(request):
+            raise httpx.ConnectError("Connection refused", request=request)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(refuse))
+        with patch("cli.utils.connection._http_client", return_value=client):
             with pytest.raises(UnityConnectionError):
                 await send_command("test_command", {})
 
@@ -1175,14 +1178,12 @@ class TestGlobalOptions:
         monkeypatch.setattr(
             "cli.utils.connection.read_local_auth_token", lambda *_: "synthetic-test-token"
         )
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.text = json.dumps(mock_unity_response)
-        mock_response.json.return_value = mock_unity_response
-        with patch("httpx.AsyncClient") as mock_client:
-            mock_client.return_value.__aenter__.return_value.post = AsyncMock(
-                return_value=mock_response
-            )
+
+        def respond(request):
+            return httpx.Response(200, text=json.dumps(mock_unity_response))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        with patch("cli.utils.connection._http_client", return_value=client):
             result = runner.invoke(cli, ["-v", "scene", "active"])
         assert result.exit_code == 0
         assert '{"type": "manage_scene", "params": {"action": "get_active"}}' in result.stderr
