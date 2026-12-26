@@ -12,6 +12,11 @@ import tempfile
 from urllib.request import urlopen
 import zipfile
 
+if __package__:
+    from .staged_file import staged_file
+else:
+    from staged_file import staged_file
+
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "1.7.12"
@@ -51,13 +56,8 @@ def verified_archive(cache: Path, key: str, filename: str, download: bool) -> by
         raise ValueError(f"Actionlint archive checksum mismatch: {path}")
     if not path.exists():
         cache.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=cache, delete=False) as stream:
-            temporary = Path(stream.name)
-            stream.write(content)
-        try:
+        with staged_file(cache, (content,)) as temporary:
             temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
     return content
 
 

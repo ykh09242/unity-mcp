@@ -6,7 +6,11 @@ import json
 import os
 from pathlib import Path
 import re
-import tempfile
+
+if __package__:
+    from .staged_file import staged_file
+else:
+    from staged_file import staged_file
 
 _EXCLUDED = {"obj", ".git", "__pycache__"}
 
@@ -239,6 +243,12 @@ def verify_destination(destination, previous):
     raise ValueError(f"Refresh conflict at publication: {destination.name}")
 
 
+def _chunks(source):
+    with source.open("rb") as incoming:
+        while chunk := incoming.read(65536):
+            yield chunk
+
+
 def apply_refresh(plan):
     for source, destination, checksum, previous in plan:
         if source is None:
@@ -246,25 +256,11 @@ def apply_refresh(plan):
             destination.unlink()
             continue
         destination.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            dir=destination.parent, prefix=".qa-", delete=False
-        ) as stream:
-            temporary = Path(stream.name)
-            try:
-                with source.open("rb") as incoming:
-                    while chunk := incoming.read(65536):
-                        stream.write(chunk)
-            except BaseException:
-                stream.close()
-                temporary.unlink(missing_ok=True)
-                raise
-        try:
+        with staged_file(destination.parent, _chunks(source), prefix=".qa-") as temporary:
             if digest(temporary) != checksum:
                 raise ValueError("Staged source changed during refresh")
             verify_destination(destination, previous)
             temporary.replace(destination)
-        finally:
-            temporary.unlink(missing_ok=True)
 
 
 def refresh_tree(old, new, target):

@@ -12,7 +12,6 @@ import secrets
 from statistics import median
 import subprocess
 import sys
-from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 if not __package__:
@@ -20,6 +19,7 @@ if not __package__:
 
 from tools.experiments import paired_unity_workflows as paired
 from tools.experiments import heldout_three_arm as three_arm
+from tools.staged_file import staged_file
 
 ROOT = Path(__file__).resolve().parents[2]
 LANGUAGES = ("en", "ko")
@@ -587,15 +587,9 @@ def report(plan, admitted):
 
 def write_json(path, value):
     # Publish only a complete document. Link creation is exclusive on both Windows and POSIX.
-    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-        pending = Path(stream.name)
-    try:
-        pending.write_bytes(
-            (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode()
-        )
+    content = (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode()
+    with staged_file(path.parent, (content,), keep_link=True) as pending:
         os.link(pending, path)
-    finally:
-        pending.unlink()
 
 
 def main():

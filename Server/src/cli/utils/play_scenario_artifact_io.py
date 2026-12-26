@@ -1,5 +1,6 @@
 """Guarded publication of a report pair with rollback and crash-safe ownership."""
 
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -90,7 +91,12 @@ def preflight_report_output(directory: Path, names: tuple[str, ...]) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     safe_local_path(directory)
     descriptor, probe = tempfile.mkstemp(prefix=".mcp-write-check-", dir=directory)
-    os.close(descriptor)
+    try:
+        os.close(descriptor)
+    except BaseException:
+        with suppress(OSError, ValueError):
+            safe_local_path(Path(probe)).unlink(missing_ok=True)
+        raise
     safe_local_path(Path(probe)).unlink()
     return directory
 

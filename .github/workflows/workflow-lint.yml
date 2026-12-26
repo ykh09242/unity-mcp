@@ -8,14 +8,18 @@ on:
       - .github/actions/**
       - .github/actionlint.yaml
       - tools/check_workflows.py
+      - tools/staged_file.py
       - tools/tests/test_check_workflows.py
+      - tools/tests/test_staged_file.py
   pull_request:
     paths:
       - .github/workflows/**
       - .github/actions/**
       - .github/actionlint.yaml
       - tools/check_workflows.py
+      - tools/staged_file.py
       - tools/tests/test_check_workflows.py
+      - tools/tests/test_staged_file.py
   workflow_dispatch: {}
 
 permissions:

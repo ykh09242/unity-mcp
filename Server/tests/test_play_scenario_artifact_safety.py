@@ -11,6 +11,7 @@ import pytest
 from cli.main import cli
 from cli.utils.play_scenario_artifact_io import (
     COMPLETION_MANIFEST,
+    preflight_report_output,
     publish_reports,
     read_completed_reports,
 )
@@ -18,6 +19,26 @@ from cli.utils.play_scenario_reports import write_suite_artifacts, write_player_
 from click.testing import CliRunner
 
 REPORT = {"suite": {"name": "new"}, "status": "succeeded", "scenarios": []}
+
+
+def test_failed_preflight_close_cleans_probe_and_keeps_existing_report(tmp_path, monkeypatch):
+    report = tmp_path / "report.json"
+    report.write_bytes(b"previous")
+    close = os.close
+
+    def fail_close(fd):
+        close(fd)
+        raise OSError("probe close")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "close", fail_close)
+        with pytest.raises(OSError, match="probe close"):
+            preflight_report_output(tmp_path, (report.name,))
+    assert list(tmp_path.iterdir()) == [report]
+    assert preflight_report_output(tmp_path, (report.name,)) == tmp_path
+    assert list(tmp_path.iterdir()) == [report]
+    assert report.read_bytes() == b"previous"
+
 
 _CRASHING_WRITER = """
 import os
