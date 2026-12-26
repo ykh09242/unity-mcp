@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using MCPForUnity.Editor.Services.ScriptQuality;
+using MCPForUnity.Editor.Tools;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 
@@ -21,6 +22,31 @@ namespace MCPForUnityTests.Editor.Tools
         public void TearDown()
         {
             Directory.Delete(root, true);
+        }
+
+        [Test]
+        public void OversizedProfileReturnsARefusalWithoutRewritingTheFile()
+        {
+            string settings = Directory.CreateDirectory(Path.Combine(root, "ProjectSettings")).FullName;
+            string path = Path.Combine(settings, "MCPVerificationProfiles.json");
+            byte[] oversized = new byte[256 * 1024 + 1];
+            File.WriteAllBytes(path, oversized);
+            JObject response = JObject.FromObject(ManageVerification.Handle(new JObject { ["action"] = "profiles" }, root));
+            Assert.IsFalse((bool)response["success"]);
+            Assert.AreEqual("analysis_file_bytes_limit", (string)response["data"]["reason"]);
+            CollectionAssert.AreEqual(oversized, File.ReadAllBytes(path));
+        }
+
+        [TestCase("2026-12-23T10:00:00Z")]
+        [TestCase("2026-12-23T10:00:00.1234567+05:30")]
+        [TestCase("/Date(1198908717056)/")]
+        public void SavedSelectorTextIsNotReinterpretedAsDate(string literal)
+        {
+            var profile = new JObject { ["test_mode"] = "EditMode", ["category_names"] = new JArray(literal, "ordinary") };
+            var written = VerificationProfileStore.Write(root, "local", profile, "missing");
+            VerificationProfileStore.Write(root, "other", new JObject(), (string)written["byte_hash"]);
+            var reloaded = VerificationProfileStore.Read(root);
+            Assert.IsTrue(JToken.DeepEquals(profile, reloaded["document"]["profiles"]["local"]));
         }
 
         [Test]
@@ -46,6 +72,20 @@ namespace MCPForUnityTests.Editor.Tools
             );
             Assert.That(File.ReadAllText(path), Does.EndWith("\n "));
             Assert.That(Directory.GetFiles(Path.GetDirectoryName(path), "*.tmp"), Is.Empty);
+        }
+
+        [Test]
+        public void SavedProfileRetainsSourceFormat([Values("\n", "\r\n")] string newline, [Values] bool trailing, [Values] bool bom)
+        {
+            VerificationProfileStore.Write(root, "local", new JObject(), "missing");
+            string path = Path.Combine(root, "ProjectSettings", "MCPVerificationProfiles.json");
+            string original = File.ReadAllText(path);
+            Assert.That(original, Does.Not.Contain("\r").And.EndWith("\n"));
+            File.WriteAllText(path, original.TrimEnd('\n').Replace("\n", newline) + (trailing ? newline : ""), new System.Text.UTF8Encoding(bom));
+            byte[] expected = File.ReadAllBytes(path);
+            string hash = (string)VerificationProfileStore.Read(root)["byte_hash"];
+            Assert.AreEqual(hash, (string)VerificationProfileStore.Write(root, "local", new JObject(), hash)["byte_hash"]);
+            CollectionAssert.AreEqual(expected, File.ReadAllBytes(path));
         }
 
         [TestCase("format", "true")]

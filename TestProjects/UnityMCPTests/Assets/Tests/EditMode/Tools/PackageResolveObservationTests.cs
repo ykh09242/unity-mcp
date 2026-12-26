@@ -25,9 +25,8 @@ namespace MCPForUnityTests.Editor.Tools
         private bool captured;
         private long clock;
 
-        [TestCase(true)]
-        [TestCase(false)]
-        public void RegistryRewritesKeepTheManifestByteOrderMark(bool bom)
+        [Test]
+        public void RegistryRewritesKeepTheManifestByteOrderMark([Values] bool bom, [Values("\n", "\r\n")] string newline, [Values] bool trailing)
         {
             string root = Path.Combine(Path.GetTempPath(), "McpRegistryBom_" + Guid.NewGuid().ToString("N"));
             string packages = Path.Combine(root, "Packages");
@@ -35,7 +34,9 @@ namespace MCPForUnityTests.Editor.Tools
             string path = Path.Combine(packages, "manifest.json");
             try
             {
-                File.WriteAllText(path, "{\"dependencies\":{}}", new System.Text.UTF8Encoding(bom));
+                string original = "{" + newline + "  \"dependencies\": {}" + newline + "}" + (trailing ? newline : "");
+                File.WriteAllText(path, original, new System.Text.UTF8Encoding(bom));
+                byte[] expected = File.ReadAllBytes(path);
                 Set(typeof(ManagePackages), "_registryDataPathForTests", (Func<string>)(() => Path.Combine(root, "Assets")));
                 Set(typeof(ManagePackages), "ResolveInvoker", (Action)(() => invocations++));
                 var added = JObject.FromObject(
@@ -52,6 +53,12 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.IsTrue(added.Value<bool>("success"), added.ToString());
                 byte[] bytes = File.ReadAllBytes(path);
                 Assert.AreEqual(bom, bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF);
+                string text = File.ReadAllText(path);
+                Assert.AreEqual(trailing, text.EndsWith(newline, StringComparison.Ordinal));
+                Assert.That(text.Replace(newline, ""), Does.Not.Contain("\n").And.Not.Contain("\r"));
+                var removed = JObject.FromObject(ManagePackages.HandleCommand(new JObject { ["action"] = "remove_registry", ["name"] = "Bom" }));
+                Assert.IsTrue(removed.Value<bool>("success"), removed.ToString());
+                CollectionAssert.AreEqual(expected, File.ReadAllBytes(path));
             }
             finally
             {

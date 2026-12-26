@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services;
+using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -735,7 +736,7 @@ namespace MCPForUnity.Editor.Tools
 
                 McpConfigurationHelper.WriteGuardedConfiguration(
                     manifestPath,
-                    manifest.ToString(Formatting.Indented),
+                    SourceTextFormat.Indent(manifest, manifestEncoding.GetString(snapshot)),
                     snapshot,
                     _beforeRegistryPublicationForTests,
                     manifestEncoding
@@ -813,7 +814,7 @@ namespace MCPForUnity.Editor.Tools
 
                 McpConfigurationHelper.WriteGuardedConfiguration(
                     manifestPath,
-                    manifest.ToString(Formatting.Indented),
+                    SourceTextFormat.Indent(manifest, manifestEncoding.GetString(snapshot)),
                     snapshot,
                     _beforeRegistryPublicationForTests,
                     manifestEncoding
@@ -1107,7 +1108,7 @@ namespace MCPForUnity.Editor.Tools
             bytes = File.ReadAllBytes(path);
             var text = McpConfigurationHelper.DecodeConfiguration(bytes, out bool bom);
             encoding = new UTF8Encoding(bom, true);
-            var manifest = JObject.Parse(text, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+            var manifest = TransportJson.ParseObject(text, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
             var registries = manifest["scopedRegistries"];
             if (registries != null && registries.Type != JTokenType.Null && registries is not JArray)
                 throw new FormatException("'scopedRegistries' must be an array; the manifest was not changed.");

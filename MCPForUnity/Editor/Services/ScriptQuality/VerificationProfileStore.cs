@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -15,8 +16,11 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
         private const string Relative = "ProjectSettings/MCPVerificationProfiles.json";
         private static readonly UTF8Encoding Utf8 = new(false, true);
 
-        internal static JObject Read(string root)
+        internal static JObject Read(string root) => Read(root, out _);
+
+        private static JObject Read(string root, out string original)
         {
+            original = null;
             string path = SafePathUtility.ResolveWithinRoot(root, Relative);
             if (!File.Exists(path))
                 return new JObject
@@ -28,7 +32,8 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             JObject document;
             try
             {
-                document = JObject.Parse(ScriptSelection.Text(bytes));
+                original = Utf8.GetString(bytes);
+                document = TransportJson.ParseObject(ScriptSelection.Text(bytes));
             }
             catch (JsonException)
             {
@@ -58,14 +63,15 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                 throw new ArgumentException("expected_profile_hash_required");
             lock (Gate)
             {
-                var current = Read(root);
+                var current = Read(root, out string original);
                 if ((string)current["byte_hash"] != expectedHash)
                     throw new InvalidOperationException("verification_profile_conflict");
                 var document = (JObject)current["document"];
                 ((JObject)document["profiles"])[identity] = profile.DeepClone();
                 if (((JObject)document["profiles"]).Count > 32)
                     throw new ArgumentException("verification_profile_limit");
-                byte[] bytes = Utf8.GetBytes(document.ToString(Formatting.Indented) + "\n");
+                string bom = original?.StartsWith("\uFEFF", StringComparison.Ordinal) == true ? "\uFEFF" : "";
+                byte[] bytes = Utf8.GetBytes(bom + Helpers.SourceTextFormat.Indent(document, original));
                 if (bytes.Length > 256 * 1024)
                     throw new ArgumentException("verification_profile_bytes_limit");
                 string path = SafePathUtility.ResolveWithinRoot(root, Relative);

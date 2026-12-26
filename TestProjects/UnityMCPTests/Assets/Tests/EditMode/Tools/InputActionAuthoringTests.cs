@@ -192,6 +192,23 @@ namespace MCPForUnityTests.Editor.Tools
             return result;
         }
 
+        [Test]
+        public void MapEditPreservesSourceFormat([Values("\n", "\r\n")] string newline, [Values] bool trailing, [Values] bool bom)
+        {
+            Succeed("create_asset");
+            string full = AssetPathUtility.GetFullAssetPath(path);
+            string source = File.ReadAllText(full);
+            Assert.That(source, Does.Not.Contain("\r").And.EndWith("\n"));
+            source = source.TrimEnd('\n').Replace("\n", newline) + (trailing ? newline : "");
+            File.WriteAllText(full, source, new System.Text.UTF8Encoding(bom));
+            Edit("add_map", new JObject { ["name"] = "Added" });
+            string saved = System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(full));
+            Assert.AreEqual(bom, saved.StartsWith("\uFEFF", StringComparison.Ordinal));
+            Assert.AreEqual(trailing, saved.EndsWith(newline, StringComparison.Ordinal));
+            Assert.That(saved.Replace(newline, ""), Does.Not.Contain("\n").And.Not.Contain("\r"));
+            Assert.That(saved, Does.Contain("Added"));
+        }
+
         private (string map, string action, string binding) CreateOneBinding()
         {
             Succeed("create_asset");

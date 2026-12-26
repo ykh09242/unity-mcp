@@ -256,7 +256,7 @@ namespace MCPForUnity.Editor.Services
                 if (string.IsNullOrWhiteSpace(json))
                     return;
 
-                var state = JsonConvert.DeserializeObject<PersistedState>(json);
+                var state = PersistedJson.Deserialize<PersistedState>(json);
                 if (state?.jobs == null)
                     return;
 
@@ -475,7 +475,7 @@ namespace MCPForUnity.Editor.Services
                     };
                 }
 
-                string serialized = JsonConvert.SerializeObject(snapshot);
+                string serialized = PersistedJson.Serialize(snapshot);
                 SessionWriter(serialized);
                 return !verify || SessionReader() == serialized;
             }
@@ -738,7 +738,7 @@ namespace MCPForUnity.Editor.Services
             };
             if (job.Operation != "resolve" && job.RecoveryReason == null)
                 return result;
-            var observation = JObject.FromObject(result);
+            var observation = JObject.FromObject(result, JsonSerializer.Create());
             if (job.Operation == "resolve")
                 observation["resolve"] = job.Resolve?.DeepClone() ?? ResolveEvidence("unknown", "trigger_state_unknown");
             else

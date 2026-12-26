@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Services.Transport;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
@@ -69,7 +70,7 @@ namespace MCPForUnity.Editor.Tools.InputActions
         internal static byte[] Encode(JObject document, byte[] before)
         {
             Validate(document);
-            byte[] body = Utf8.GetBytes(document.ToString(Formatting.Indented) + "\n");
+            byte[] body = Utf8.GetBytes(SourceTextFormat.Indent(document, before.Length == 0 ? null : Utf8.GetString(before)));
             bool bom = before.Length >= 3 && before[0] == 239 && before[1] == 187 && before[2] == 191;
             byte[] bytes = bom
                 ? new byte[] { 239, 187, 191 }
@@ -95,7 +96,7 @@ namespace MCPForUnity.Editor.Tools.InputActions
                     ManageInputActions.LoadFromJson.Invoke(asset, arguments);
                 }
                 asset.hideFlags = HideFlags.HideAndDontSave;
-                var normalized = JObject.Parse((string)ManageInputActions.ToJson.Invoke(asset, null));
+                var normalized = TransportJson.ParseObject((string)ManageInputActions.ToJson.Invoke(asset, null));
                 if (!Identities(Parse(bytes)).SequenceEqual(Identities(normalized)))
                     throw new InvalidOperationException("Native JSON loading would regenerate or reorder existing identities.");
             }
