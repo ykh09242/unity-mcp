@@ -1,5 +1,6 @@
 """Real filesystem/Git boundaries for the standalone lifecycle sample generator."""
 
+from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -108,9 +109,8 @@ def test_linked_cache_member_is_refused_before_output(repository, tmp_path):
         (folder / "package.json").write_text(json.dumps({"name": name, "version": version}))
     member = cache / "com.unity.ugui"
     if os.name == "nt":
-        import _winapi
-
-        _winapi.CreateJunction(str(tmp_path / "outside"), str(member))
+        winapi = import_module("_winapi")
+        winapi.CreateJunction(str(tmp_path / "outside"), str(member))
     else:
         member.symlink_to(tmp_path / "outside", target_is_directory=True)
     output = tmp_path / "new-sample"
