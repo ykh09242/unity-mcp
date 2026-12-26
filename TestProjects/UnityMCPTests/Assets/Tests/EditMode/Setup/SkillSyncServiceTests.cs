@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using MCPForUnity.Editor.Setup;
 using NUnit.Framework;
@@ -392,9 +393,9 @@ namespace MCPForUnityTests.Editor.Setup
         public void PreviewApply_UsesExactLocalNamesForNoOpAndUpdate()
         {
             EstablishBaseline();
-            var names = new List<string> { " notes.md", " dir/guide.md", "references/ n.md", "references/n.md\u00a0" };
+            var names = new List<string> { " notes.md", " dir/guide.md", "references/ n.md" };
             if (Path.DirectorySeparatorChar == '/')
-                names.AddRange(new[] { @"a\b.md", "a:b.md", "trailing " });
+                names.AddRange(new[] { @"a\b.md", "a:b.md", "trailing ", "references/n.md\u00a0" });
             foreach (string name in names)
                 Write(name, "local:" + name);
             foreach (string version in new[] { "old skill", "new skill" })
@@ -407,6 +408,42 @@ namespace MCPForUnityTests.Editor.Setup
                 foreach (string name in names)
                     CollectionAssert.AreEqual(Encoding.UTF8.GetBytes("local:" + name), File.ReadAllBytes(Path.Combine(_install, name)));
             }
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        private static extern bool MoveFileW(string source, string destination);
+
+        [Test]
+        public void PreviewApply_WindowsMonoPreservesTrailingWhitespaceAndUpdatesDistinctSibling()
+        {
+            if (Path.DirectorySeparatorChar != '\\')
+                Assert.Ignore("Windows Mono trims trailing Unicode whitespace in managed path APIs.");
+            const string managed = "references/n.md";
+            const string local = managed + "\u00a0";
+            Write(managed, "old guide");
+            EstablishBaseline(("SKILL.md", "old skill"), (managed, "old guide"));
+            // The fixture itself must bypass Mono's trimming, both when creating and verifying the file.
+            string stage = Path.Combine(_root, "local-content");
+            string exact = Path.Combine(_install, "references", "n.md\u00a0");
+            File.WriteAllText(stage, "private notes");
+            Assert.IsTrue(MoveFileW(stage, exact));
+            try
+            {
+                foreach (string version in new[] { "old guide", "new guide" })
+                {
+                    var remote = Remote(("SKILL.md", "old skill"), (managed, version));
+                    var preview = Preview(remote);
+                    CollectionAssert.Contains(preview.Preserved, local);
+                    var result = ApplyPreview(preview, remote);
+                    Assert.IsTrue(result.Success, result.Error);
+                    Assert.AreEqual(version, File.ReadAllText(Path.Combine(_install, managed)));
+                }
+            }
+            finally
+            {
+                Assert.IsTrue(MoveFileW(exact, stage));
+            }
+            Assert.AreEqual("private notes", File.ReadAllText(stage));
         }
 
         [Test]

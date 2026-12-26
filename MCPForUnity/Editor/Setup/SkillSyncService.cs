@@ -4,11 +4,13 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Runtime.Helpers;
+using Microsoft.Win32.SafeHandles;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
@@ -778,7 +780,7 @@ namespace MCPForUnity.Editor.Setup
             {
                 if (localHashes.ContainsKey(file.Key))
                     throw new InvalidOperationException("Local skill paths collide when compared without case.");
-                localHashes.Add(file.Key, ComputeGitBlobSha1(ValidateUnlinkedPath(file.Value)));
+                localHashes.Add(file.Key, HashLocalFile(file.Value));
             }
             var remote = new Dictionary<string, string>(remoteFiles, pathComparer);
             var previous = new Dictionary<string, string>(baseline, pathComparer);
@@ -1318,12 +1320,37 @@ namespace MCPForUnity.Editor.Setup
         }
 
         private static Dictionary<string, string> HashLocalFiles(string root) =>
-            ListFiles(root)
-                .ToDictionary(
-                    file => file.Key,
-                    file => ComputeGitBlobSha1(SafePathUtility.ResolveWithinRoot(ValidateUnlinkedPath(root), file.Value)),
-                    StringComparer.OrdinalIgnoreCase
-                );
+            ListFiles(root).ToDictionary(file => file.Key, file => HashLocalFile(file.Value), StringComparer.OrdinalIgnoreCase);
+
+        // Unity's Windows Mono trims trailing Unicode whitespace in GetFullPath, GetRelativePath
+        // and FileStream(string). Never inspect or hash a different, trimmed sibling.
+        private static bool NeedsExactWindowsRead(string path) => Path.DirectorySeparatorChar == '\\' && char.IsWhiteSpace(path[path.Length - 1]);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(
+            string path,
+            uint access,
+            FileShare share,
+            IntPtr security,
+            FileMode mode,
+            uint flags,
+            IntPtr template
+        );
+
+        private static string HashLocalFile(string path)
+        {
+            if (!NeedsExactWindowsRead(path))
+                return ComputeGitBlobSha1(ValidateUnlinkedPath(path));
+            ValidateUnlinkedPath(Path.GetDirectoryName(path));
+            const uint genericRead = 0x80000000;
+            const uint openReparsePoint = 0x00200000;
+            string exact = path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path.Substring(2) : @"\\?\" + path;
+            using var handle = CreateFileW(exact, genericRead, FileShare.Read, IntPtr.Zero, FileMode.Open, openReparsePoint, IntPtr.Zero);
+            if (handle.IsInvalid)
+                throw new IOException($"Cannot read local skill file '{path}'.", Marshal.GetLastWin32Error());
+            using var stream = new FileStream(handle, FileAccess.Read);
+            return HashBlob(stream);
+        }
 
         private static bool HashesEqual(Dictionary<string, string> left, Dictionary<string, string> right) =>
             left.Count == right.Count
@@ -1342,6 +1369,11 @@ namespace MCPForUnity.Editor.Setup
         internal static string ComputeGitBlobSha1(string filePath)
         {
             using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return HashBlob(stream);
+        }
+
+        private static string HashBlob(Stream stream)
+        {
             var headerBytes = Encoding.UTF8.GetBytes($"blob {stream.Length}\0");
             using var sha1 = SHA1.Create();
             sha1.TransformBlock(headerBytes, 0, headerBytes.Length, null, 0);
@@ -1367,11 +1399,12 @@ namespace MCPForUnity.Editor.Setup
         {
             var map = new Dictionary<string, string>(StringComparer.Ordinal);
             var normalizedRoot = ValidateUnlinkedPath(root);
+            var prefix = EnsureTrailingDirectorySeparator(normalizedRoot);
             foreach (var entry in EnumerateContainedEntries(normalizedRoot))
             {
                 if (entry.directory)
                     continue;
-                var relativePath = Path.GetRelativePath(normalizedRoot, entry.path).Replace(Path.DirectorySeparatorChar, '/');
+                var relativePath = entry.path.Substring(prefix.Length).Replace(Path.DirectorySeparatorChar, '/');
                 if (IsMetadataPath(relativePath))
                 {
                     continue;
@@ -1398,16 +1431,26 @@ namespace MCPForUnity.Editor.Setup
                 ValidateUnlinkedPath(root);
                 var safeDirectory = SafePathUtility.ResolveWithinRoot(root, directory.path);
                 // Top-level enumeration never descends automatically through a link.
-                foreach (var entry in Directory.EnumerateFileSystemEntries(safeDirectory))
+                foreach (var entry in new DirectoryInfo(safeDirectory).EnumerateFileSystemInfos())
                 {
                     if (++count > MaxLocalEntries)
                         throw new InvalidOperationException("Local skill tree exceeds the entry limit.");
                     ValidateUnlinkedPath(root);
-                    var safeEntry = SafePathUtility.ResolveWithinRoot(root, entry);
-                    var attributes = File.GetAttributes(safeEntry);
+                    var attributes = entry.Attributes;
                     if ((attributes & FileAttributes.ReparsePoint) != 0)
                         throw new InvalidOperationException("Linked skill entries are not permitted.");
                     bool isDirectory = (attributes & FileAttributes.Directory) != 0;
+                    if (NeedsExactWindowsRead(entry.Name))
+                    {
+                        if (isDirectory)
+                            throw new InvalidOperationException(
+                                $"Cannot safely traverse a local skill directory with trailing whitespace: '{entry.FullName}'."
+                            );
+                        SafePathUtility.ResolveWithinRoot(root, safeDirectory);
+                        yield return (Path.Combine(safeDirectory, entry.Name), false);
+                        continue;
+                    }
+                    var safeEntry = SafePathUtility.ResolveWithinRoot(root, entry.FullName);
                     if (isDirectory)
                     {
                         if (directory.depth >= MaxLocalDepth)
