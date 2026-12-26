@@ -187,6 +187,32 @@ def test_missing_mismatched_or_crashed_player_never_succeeds(bundle, child, mode
     assert child[1][0].poll() is not None
 
 
+@pytest.mark.parametrize(
+    "name", ["session.json", "session-start.json", "diagnostics.json", "process.json"]
+)
+def test_player_evidence_limit_includes_line_ending(tmp_path, name):
+    from cli.utils import play_scenario_player as player, play_scenario_player_session as session
+
+    def publish(data):
+        if name == "diagnostics.json":
+            player._write_diagnostics(tmp_path, data)
+        elif name == "process.json":
+            (tmp_path / name).write_bytes(
+                player.encode_launcher_evidence(data, "Owned process evidence", tmp_path)
+            )
+        else:
+            session._summary_file(data, tmp_path, name)
+
+    body = {"x": "x" * (65535 - len(b'{"x":""}'))}
+    publish(body)
+    written = (tmp_path / name).read_bytes()
+    assert len(written) == 65536 and written.endswith(b"\n")
+    assert session._read_small(tmp_path / name) == body
+    with pytest.raises(PlayerLaunchError, match="byte bound"):
+        publish({"x": body["x"] + "!"})
+    assert (tmp_path / name).read_bytes() == written
+
+
 @pytest.mark.parametrize("mode", ["failed", "export-error"])
 def test_actual_failure_or_report_persistence_error_returns_nonzero(bundle, child, mode):
     build, output, _manifest = bundle

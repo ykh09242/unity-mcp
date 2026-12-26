@@ -104,6 +104,43 @@ def test_cli_explains_missing_heartbeat_when_native_run_succeeded(verified_bundl
     assert json.loads((Path(response["output_directory"]) / "run.json").read_text()) == report
 
 
+@pytest.mark.parametrize("correction", [-60, -5, -2, 3600])
+def test_launcher_and_session_ignore_wall_clock_steps(
+    verified_bundle, child, monkeypatch, correction
+):
+    import time
+    from types import SimpleNamespace
+    from cli.utils import play_scenario_player as player
+
+    build, output, _ = verified_bundle
+    for module in (player, session_module):
+        stamps = iter((1_700_000_000, 1_700_000_000 + correction))
+        monkeypatch.setattr(
+            module,
+            "time",
+            SimpleNamespace(
+                time=lambda values=stamps: next(values),
+                monotonic=time.monotonic,
+                sleep=time.sleep,
+            ),
+        )
+    summary, directory, code = run_player_session(
+        PlayerSessionOptions(
+            build_directory=build,
+            output_directory=output,
+            iterations=1,
+            mode="fresh-process",
+        )
+    )
+    assert code == 0
+    receipt = json.loads(next((directory / "runs").glob("*/process.json")).read_bytes())
+    for record in (summary, receipt):
+        assert 0 <= record["finished_unix_ms"] - record["started_unix_ms"] < 60_000
+    receipt["finished_unix_ms"] = receipt["started_unix_ms"] - 1
+    with pytest.raises(ValidationError):
+        session_module.PlayerProcessReceipt.model_validate(receipt)
+
+
 def test_verified_player_preserves_payload_and_process_proof(verified_bundle, child):
     build, output, manifest = verified_bundle
     outcome = run_player(

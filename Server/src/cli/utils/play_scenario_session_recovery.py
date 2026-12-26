@@ -10,7 +10,6 @@ from unity_mcp_evidence.play_scenario_report_json import parse_report
 import os
 from pathlib import Path
 import stat
-import time
 from typing import Annotated, Final, Generic, Literal, TypeVar
 from uuid import uuid4
 
@@ -25,6 +24,7 @@ from pydantic import (
     model_validator,
 )
 from cli.utils.play_scenario_soak_environment import RecordedEnvironment
+from cli.utils.play_scenario_clock import scenario_unix_ms
 
 from cli.utils.play_scenario_iterations import (
     ATTEMPTED_KEYS,
@@ -549,7 +549,7 @@ def recover_player_session(
         "first_failure": first_failure,
         "active_child": None,
         "arms_complete": {mode: False for mode in header.modes},
-        "finished_unix_ms": max(header.started_unix_ms, int(time.time() * 1000)),
+        "finished_unix_ms": max(header.started_unix_ms, scenario_unix_ms()),
         "last_outcomes": list(recent),
         "retained_job_ids": [],
         "outcome_counts": failures,

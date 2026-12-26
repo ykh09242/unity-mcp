@@ -94,6 +94,17 @@ def invoke(project, registration, before, after):
     )
 
 
+def test_unreleased_player_is_a_cli_input_error(load_runs):
+    path = load_runs[2] / "run.json"
+    raw = json.loads(path.read_bytes())
+    raw["runner_resources_released"] = False
+    path.write_text(json.dumps(raw))
+    result = invoke(*load_runs)
+    assert result.exit_code == 1
+    assert "resource release proof" in result.output
+    assert isinstance(result.exception, SystemExit)
+
+
 def test_observed_branch_and_unvisited_prediction(load_runs):
     result = invoke(*load_runs)
     assert result.exit_code == 0, result.output

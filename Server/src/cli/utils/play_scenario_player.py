@@ -37,6 +37,7 @@ from pydantic import (
     model_validator,
 )
 from cli.utils.play_scenario_analysis_io import safe_local_path
+from cli.utils.play_scenario_clock import scenario_unix_ms
 from cli.utils.play_scenario_player_payload import (
     PAYLOAD_FILE_LIMIT,
     PAYLOAD_INVENTORY_LIMIT,
@@ -66,6 +67,7 @@ REPORT_LIMIT: Final = REPORT_BYTES
 PROCESS_LOG_LIMIT: Final = 1048576
 VERIFICATION_SAVE_ENV: Final = "UNITY_MCP_VERIFICATION_SAVE_DIRECTORY"
 # Version-two Players publish progress before entering scenario execution.
+LAUNCHER_EVIDENCE_LIMIT: Final = 65536
 STARTUP_SECONDS: Final = 60
 NO_PROGRESS_SECONDS: Final = 60
 STOP_GRACE_SECONDS: Final = 5
@@ -221,7 +223,7 @@ class PlayerFinalReport(BaseModel):
     @model_validator(mode="after")
     def require_release_proof(self) -> "PlayerFinalReport":
         if not self.runner_resources_released:
-            raise PlayerLaunchError("Player final report lacks native resource release proof")
+            raise ValueError("Player final report lacks native resource release proof")
         return self
 
     @field_validator("scenario", mode="before")
@@ -426,12 +428,18 @@ def _stop_owned(process: subprocess.Popen, record_kill: Callable[[], None]) -> N
         raise PlayerLaunchError("Owned Player did not exit after termination") from exc
 
 
+def encode_launcher_evidence(document: dict[str, JsonValue], label: str, directory: Path) -> bytes:
+    """Bound exactly the bytes accepted by the small Player evidence readers."""
+    encoded = json.dumps(document, ensure_ascii=True, separators=(",", ":")).encode("utf-8") + b"\n"
+    if len(encoded) > LAUNCHER_EVIDENCE_LIMIT:
+        raise PlayerLaunchError(f"{label} exceeds its byte bound", directory)
+    return encoded
+
+
 def _write_diagnostics(directory: Path, diagnostics: dict[str, JsonValue]) -> None:
     """Write launcher evidence separately without changing or inventing native run.json."""
-    encoded = json.dumps(diagnostics, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
-    if len(encoded) > 65536:
-        raise PlayerLaunchError("Player launcher diagnostics exceed the byte bound", directory)
-    (directory / "diagnostics.json").write_bytes(encoded + b"\n")
+    encoded = encode_launcher_evidence(diagnostics, "Player launcher diagnostics", directory)
+    (directory / "diagnostics.json").write_bytes(encoded)
 
 
 def _publish_cancellation(directory: Path, job_id: str) -> None:
@@ -586,7 +594,7 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
     request_path.write_text(json.dumps(request, ensure_ascii=True) + "\n", encoding="utf-8")
     (directory / "definition.json").write_text(bundle.definition_json + "\n", encoding="utf-8")
     check_deadline(options.deadline_monotonic)
-    process_started_unix_ms = int(time.time() * 1000)
+    process_started_unix_ms = scenario_unix_ms()
     timing = verification_timing.current()
     launch_clock = time.monotonic() if timing is not None else None
     dispatch.state = "dispatching"
@@ -765,19 +773,17 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
                 "process_ended": process.poll() is not None,
                 "forced_termination": forced_termination,
                 "started_unix_ms": process_started_unix_ms,
-                "finished_unix_ms": int(time.time() * 1000),
+                "finished_unix_ms": scenario_unix_ms(),
                 "request_sha256": sha256(request_path.read_bytes()).hexdigest(),
                 "progress_observations": list(observer.observations)
                 if observer is not None
                 else [],
             }
-            encoded_evidence = json.dumps(
-                process_evidence, ensure_ascii=True, separators=(",", ":")
-            ).encode("utf-8")
-            if len(encoded_evidence) > 65536:
-                raise PlayerLaunchError("Owned process evidence exceeds its byte bound", directory)
+            encoded_evidence = encode_launcher_evidence(
+                process_evidence, "Owned process evidence", directory
+            )
             with verification_timing.interval("process_evidence_write", command.job_id):
-                (directory / "process.json").write_bytes(encoded_evidence + b"\n")
+                (directory / "process.json").write_bytes(encoded_evidence)
         finally:
             if capture.ident is not None:
                 capture.join(timeout=5)

@@ -18,7 +18,14 @@ from xml.etree import ElementTree
 from models.play_scenarios import JobId, PlayScenarioCommand
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 from cli.utils.play_scenario_soak_environment import ENVIRONMENT_FIELDS, RecordedEnvironment
-from cli.utils.play_scenario_player import PlayerLaunchError, PlayerRunOptions, run_player
+from cli.utils.play_scenario_clock import scenario_unix_ms
+from cli.utils.play_scenario_player import (
+    LAUNCHER_EVIDENCE_LIMIT,
+    encode_launcher_evidence,
+    PlayerLaunchError,
+    PlayerRunOptions,
+    run_player,
+)
 from cli.utils.play_scenario_player_payload import PlayerPayloadError
 from cli.utils.play_scenario_iterations import (
     add_iteration_counts,
@@ -33,7 +40,7 @@ from cli.utils.play_scenario_checkpoint_artifacts import (
 
 OUTCOME_LIMIT: Final = 4096
 OUTCOME_FILE_LIMIT: Final = 8 * 1024**2
-SUMMARY_LIMIT: Final = 65536
+SUMMARY_LIMIT: Final = LAUNCHER_EVIDENCE_LIMIT
 CHILD_ARTIFACT_LIMIT: Final = 32 * 1024**2
 OWNED_FILES: Final = frozenset(
     {
@@ -195,11 +202,9 @@ def _retain(directory: Path, kept: deque[Path], pinned: str | None, limit: int) 
 def _summary_file(
     summary: dict[str, JsonValue], directory: Path, filename: str = "session.json"
 ) -> None:
-    encoded = json.dumps(summary, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
-    if len(encoded) > SUMMARY_LIMIT:
-        raise PlayerLaunchError("Player session summary exceeds its byte bound")
+    encoded = encode_launcher_evidence(summary, "Player session summary", directory)
     temporary = directory / (filename + ".tmp")
-    if temporary.write_bytes(encoded + b"\n") != len(encoded) + 1:
+    if temporary.write_bytes(encoded) != len(encoded):
         raise OSError("Player session summary write was incomplete")
     temporary.replace(directory / filename)
 
@@ -447,7 +452,7 @@ def run_player_session(options: PlayerSessionOptions) -> tuple[dict[str, JsonVal
         "first_failure": None,
         "session_error": None,
         "arms_complete": {mode: False for mode in modes},
-        "started_unix_ms": int(time.time() * 1000),
+        "started_unix_ms": scenario_unix_ms(),
         "finished_unix_ms": None,
         "last_outcomes": [],
         "retained_job_ids": [],
@@ -742,7 +747,7 @@ def run_player_session(options: PlayerSessionOptions) -> tuple[dict[str, JsonVal
     }
     summary["admissions_sha256"] = admissions_hash.hexdigest()
     summary["outcomes_sha256"] = outcomes_hash.hexdigest()
-    summary["finished_unix_ms"] = int(time.time() * 1000)
+    summary["finished_unix_ms"] = scenario_unix_ms()
     summary["active_child"] = None
     try:
         _summary_file(summary, directory)

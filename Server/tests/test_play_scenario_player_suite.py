@@ -147,6 +147,26 @@ def api():
     return importlib.import_module("cli.utils.play_scenario_player_suite")
 
 
+def test_suite_receipt_stays_ordered_after_clock_correction(
+    suite_bundle, owned_children, monkeypatch
+):
+    import time
+
+    build, output, _ = suite_bundle
+    module = api()
+    stamps = iter((1_700_000_000, 1_699_999_940))
+    monkeypatch.setattr(
+        module,
+        "time",
+        SimpleNamespace(time=lambda: next(stamps), monotonic=time.monotonic),
+    )
+    result = module.run_player_suite(
+        module.PlayerSuiteOptions(build_directory=build, output_directory=output)
+    )
+    assert result.exit_code == 0
+    assert result.report["finished_unix_ms"] >= result.report["started_unix_ms"]
+
+
 def test_three_frozen_children_get_distinct_processes_reports_identities_and_junit(
     suite_bundle, owned_children
 ):

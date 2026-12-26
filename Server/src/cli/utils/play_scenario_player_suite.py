@@ -26,6 +26,7 @@ from models.play_scenarios import (
     ScenarioName,
     normalize_native_definition,
 )
+from cli.utils.play_scenario_clock import scenario_unix_ms
 from cli.utils.play_scenario_player import (
     AdmittedSuiteChild,
     PlayerBundle,
@@ -211,7 +212,7 @@ class PlayerSuiteOutcome:
 def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
     """Launch each frozen child once, wait for ownership cleanup and export child plus suite JUnit."""
     deadline = time.monotonic() + options.max_runtime_seconds
-    started_unix_ms = int(time.time() * 1000)
+    started_unix_ms = scenario_unix_ms()
     root = options.build_directory.resolve(strict=True)
     raw = _read_bytes(root / "scenario-bundle.json", PAYLOAD_MANIFEST_LIMIT)
     manifest_hash = sha256(raw).hexdigest()
@@ -352,7 +353,7 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
         if report.get("client_error") or any(entry["status"] != "succeeded" for entry in entries)
         else "succeeded"
     )
-    report["finished_unix_ms"] = int(time.time() * 1000)
+    report["finished_unix_ms"] = scenario_unix_ms()
     write_suite_artifacts(report, directory)
     return PlayerSuiteOutcome(
         report, directory, 130 if interrupted else 0 if report["status"] == "succeeded" else 1
