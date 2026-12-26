@@ -1,5 +1,134 @@
 # Unity MCP improvement record
 
+## December 26 fixes for the fifteen dispatch and consumer defects
+
+**December 26, 2026 in Seoul · beta · 15 of 15 implemented and locally exercised.** This entry supersedes the open dispositions for the confirmed defects in the [dispatch review](#december-26-dispatch-and-start-decisions) and the [report, input and publication review](#december-26-report-and-discovery-decisions). The original cases, including the passing inputs, remain below. A late REST refresh now sends zero frames. A suite with one of two required iterations can no longer pass. A contradictory refusal no longer authorizes a second start. See the [repair rows](#december-26-fifteen-repair-decisions), [caller checks](#december-26-fifteen-fix-caller-checks) and [verification limits](#december-26-integrated-checks-for-the-fifteen-fixes).
+
+| Comparison | Commit | Tree |
+| --- | --- | --- |
+| Last tested integration before the review | `3593aa441` | `5416e8b5ecc1b88814aa6f20072e17930c67c838` |
+| Independent review target and pre-fix product | `9f26d5547abf7046b36bb927664a03ca63368238` | `b7ea76fb90ca073622c09b1213eb51b5aa003109` |
+| Review and root rules committed first | `12b25d6ee` | `aa398529483d60265a9889ce8de766dcccc2da0f` |
+| Last product change and new server source | `679b88d422ebdbd1efe19f14649188b1f6ece043` | `f9c802cb9526d673a763170af66f61480c24bc47` |
+| Integrated guides and launcher, before this entry | `3e542c8bc3000ba9ddba03b5f56e89bd09cc9731` | `fb8d30317d6aafa140aa9bdbf322e3cc9623607f` |
+
+The starting index was empty. The outstanding review and guidance edits made up all of `12b25d6ee`. There was no intervening product change. The 22 implementation and regression commits after that record are mapped below. `f14fd1fbd` documents the replay, admission, alias and publication decisions. `3e542c8bc` changed only the server SHA in six source and launch files. It replaces `0e82b97b6` and keeps the skill revision and package versions. The integrated tree and index were clean before writing this record. No squash or receiving-branch run occurred.
+
+### December 26 fifteen repair decisions
+
+Each row is dated December 26. **Executed** covers repository code with controlled clocks, synthetic responses, in-process clients or temporary files. Each repair included a failing reproduction and a check after the change. The cited commits include follow-through from three independent readers. Test names below omit the `test_` prefix and `.py` suffix. Each final column states what remains to check for closure. No native or hosted evidence is implied.
+
+| ID and fixing revisions | Executed change from the earlier control | Remaining check |
+| --- | --- | --- |
+| OPS-173 · `788cc0d97` | Typed refresh already stopped at the limit. Both REST routes now keep the original admission clock through selection, receipt handling and the last write. In `rest_refresh_deadline` both timeout spellings send 1/0/0/0 frames just before, at, after and beyond grace. A real registry lock released after 25 ms allowed one frame. At 1.085 s a 1 s request returned `not_dispatched` and zero frames on both routes. | Delay a real Editor across reload and lost acknowledgement. Check the negotiated resume deadline separately from the older relative socket timeout. |
+| OPS-175 · `b8ceada14`, `15fdb2d16`, `d5812ef52` | One encoding delay passed before. Two 299.9375 s delays on 600 s left 0.125 s but restored 300.0625 s. The CLI encodes user data once and finalizes the numeric suffix and HTTP timeouts at handoff. The first fix still allowed a default 300 s start at the receiver. `cli_test_handoff` and `cli_test_start_budget` now exercise a separate admission header. With 0.125 s left, simulated receiver delays of 0.0625/0.125/0.25 s send 1/0/0 starts on both routes. Explicit native fields and signed payloads retain their values. | Exercise installed CLI and Server across a slow network and older peers. The relative header measures from route entry. It cannot charge transit time or compel an older receiver to honor it. |
+| OPS-12 · `37d9f4869`, `4bd72aed1`, `4eacf2aac` | Exact selectors already kept the requested job. For a name or default, REST now supplies the accepting hash independently of the body. Direct and batch CLI recovery retains that hash even on malformed JSON or an injected uncertain HTTP status. `cli_test_target` and `local_job_target` disconnect A and name B after A's hash. Neither the original test start nor its follow-up reaches B. Reconnecting A restores the same read. | Check installed CLI and bridge versions. A peer without the header leaves the original selector. Verify that target manually before polling. The injected 5xx plus hash was a reader test. |
+| CLIENT-72 · `843fcee80` | `start_identity`, `verification_runner` and `tools/tests/test_local_harness.py` keep clean busy retryable. Contradictory outer status, pending/error flags or delivery evidence now give one attempt and no automatic poll. An outer claim of job creation can no longer settle a bare legacy unsupported-control refusal. Both UTF legs and owned and legacy starts were exercised. | Repeat over native stdio during a reload with one clean refusal and one lost response. No mixed native producer was demonstrated. |
+| CLIENT-75 · `843fcee80`, with the caller assignment in `fe880b203` | A clean wrapper still reports one success. `batch_settlement`, `batch_recovery` and `test_job_focus_policy` now preserve the transport decision through REST, MCP, stdio, CLI, replay and the passive observer. An outer refusal or row error cannot certify a start. Re-reading an empty legacy success under a contradictory wrapper yields 0/2 and the two submitted addresses. A sparse validation refusal retains zero attempts and no invented lookup. | Compare real indexed, omitted and partial native rows, a signed apply and reconnect. Verify top-level totals and focus cleanup after another read. |
+| OPS-47 · `875f0c17c`, `8e77b687f`, `42f243043`, `5bba631f2`, `843fcee80`, `679b88d42` | An ID match on another Editor no longer establishes a cycle. `refresh_compile_observation`, `compile_target_transport`, `compile_source_target`, `batch_settlement`, `verification_service` and the harness cover both waits, wrapper-only generation changes, foreign source proofs before refresh/start, changed row tools, skipped rows and resumed settlement. An explicit refusal keeps its reason without a poll. An aligned uncertain dispatch keeps only the original lookup. | Run two native Editors through reconnect and reload. Require the same target and compatible generation across refresh, observation and verification. A completed cycle alone cannot certify loaded source. |
+| CLIENT-76 · `9fe6d5b98` | `cli_compile_projection` checks raw and protected replies with a bare `result`, nested `result.data` or both. An unrelated acknowledgement survives, a foreign job and its positive verdict do not. The existing validated primary copy remains authoritative. | Check a retained legacy installation and its immutable receipt bytes. The bare secondary copy was injected. |
+| CLIENT-77 · `fa7919242`, `f48726d5f` | `cli_compile_verdict` checks both waits and all three formats. Replacing a formerly positive observation with unknown also replaces the goal and follow-up. A refusal has no new job. The table now shows the ID, verdict and complete follow-up outside the truncated cell. | Interrupt a real compile and follow the same ID from installed CLI output. |
+| CLIENT-71 · `1cccc3b51` | `cli_receipt_projections` exercises lookup and execution validators before rendering on both routes. A second non-null selector, wrong owner or invalid execution option fails before display. Absent and null alternatives still work. Text and tables now carry both copyable JSON handles. In-process MCP preparation and replay also passed. | Use an installed older client and peer to prepare, save, restart and look up the same record. Verify the original owner and key. |
+| REPORT-74 · `72b55b71c` | `play_scenario_suite_outcome` and `play_scenario_player_suite` check full and retained children against the parent count. 1/1 and 2/2 pass. A 1/2 ledger, missing child status with a failed iteration, or explicit incomplete release cannot pass. Independent replay caught a legacy regression in the first change. One passed and one failed step now stay 1/1 in JUnit. Status, reopened JSON and inline, framed and legacy HTML agree. A genuinely abbreviated clean receipt remains valid. | Compare native suite and Player output across real truncation, release failure and reload, including older summaries. |
+| REPORT-77 · `082201d4b` | `play_scenario_player`, `play_scenario_player_assurance`, replay, query, soak, verification, offline Player and shop fixture tests cover 19 initial failures. A zero exit with a nonempty save diagnostic now fails launch and retained verification. The CLI and comparison readers retain original bytes and exit evidence. Clean reports still pass. The current native writer already sets exit 2 on save failure. | Interrupt native publication, then check process status, retained reports, session ledger, replay and verification in a fresh process. The contradictory zero was supplied by tests. |
+| INPUT-64 · `380a0ed88` | `action_catalog_entrypoints` checks two protocol modes, seven argument shapes, whole-tool and bound preparation where supported. Duplicate names fail the schema. The same typed check as the SDK rejects a nonmember in `present`. Valid partial and complete evidence replays. Mixing structured and outer arguments remains invalid in either order. | Check compatibility with an installed client caching an earlier catalog. The local preparation and replay contract needs no Editor. |
+| INPUT-66 · `fe880b203` | `graphics_native_aliases` and `graphics_sdk_contract` now send one `async` or `type` for equal public pairs in either order on the applicable legacy and split routes. The same mapping precedes permissions and validation. Unequal copies, lookalikes, unauthorized writes and per-member routing still stop dispatch. A nested property retains its name. | Exercise a native older peer, permission-scoped session and actual preview authorization where supported. No new preview capability is implied. |
+| INPUT-67 · `380a0ed88` | Direct SDK acceptance of `rendererIndex` now agrees with registered preparation. `action_catalog_entrypoints` and `functional_tool_routing` check both public spellings, split and legacy schemas, target exclusion, default and exact replay. Each sends one `renderer_index`. Two spellings together remain ambiguous for this typed field. The contract snapshot was regenerated for both protocols. | Read back a real multi-renderer asset and verify the selected renderer, default and camera target. |
+| CI-83 · `b3f2ce8f5` | The deployment workflow now runs the package pin, timeout and Editor label assertions in its own checkout before build and artifact upload. `tools/tests/test_docs_workflow_inputs.py` checks selectors and dependency order. Replacing only the SHA in either site guide fails the real pin assertion. An independent reader also varied the timeout and label. README-only edits retain the separate onboarding job. | **Static workflow, executed assertions.** Check the actual beta and PR jobs, an intentionally stale guide on an isolated CI run, and suppression of upload and deployment on failure. No page was published. |
+
+**Disposition at the integrated revision.** All 15 confirmed items above have a repair and a passing local regression. This count includes nine extensions and six new findings from the [starting snapshot](#december-26-inventory-before-the-consumer-review). It counts OPS-47 once across all its readers. Shared commits and overlapping test selections add no items. Keep these 15 in the implemented group with the indicated compatibility, native or hosted checks outstanding. Zero new unconditional closures. No change to the 934 recorded IDs.
+
+**Outside this repair pass.** Carry the December 26 [starting snapshot and its earlier evidence groups](#december-26-inventory-before-the-consumer-review) and the [additional Editor, input and contract cases](#december-26-editor-risks-and-contract-decisions) with their next checks. The other open issue OPS-14 still needs its mixed and fresh Editor runs. The seven partial items, 29 prior likely items plus EDIT-140 and INPUT-68, 46 prior decisions plus OPS-184, INPUT-69 and EDIT-142, 15 prior candidates plus EDIT-141, 24 unimplemented options and two hosted gates retain their earlier status. EDIT-44 overlaps the partial and native discussions. The other eight of the previous sixteen repairs retain their recorded evidence gaps. These groups were not individually reassessed. CI-31 and RELEASE-1 still require the receiving revision's hosted native evidence.
+
+### December 26 fifteen fix caller checks
+
+**Static scans.** Reran the first sixteen [review expressions and scopes](#december-26-cross-check-of-producers-and-consumers) with `git grep -nE` at `9f26d5547` and `3e542c8bc`. Counts below are matching lines/distinct files, including definitions. The supplemental searches use the same scope key. They overlap. A match is an entry to inspect, never a test pass.
+
+```text
+No  Review  Integrated
+01  34/16   34/16
+02  9/1     12/1
+03  28/10   31/11
+04  15/3    18/3
+05  18/7    18/7
+06  7/2     7/2
+07  8/5     7/5
+08  31/5    35/6
+09  11/6    11/6
+10  35/4    37/5
+11  56/14   67/17
+12  6/4     6/4
+13  9/2     13/3
+14  5/2     5/2
+15  16/11   17/11
+16  33/17   44/19
+
+No  Review  Integrated  Scope      Additional expression
+17  0/0     13/5        S          X-Unity-MCP-Admission-Timeout|\.dispatch_deadline|\.admit_write\(|\badmission=\(deadline|_rest_budget\(
+18  2/2     8/2         S          X-Unity-MCP-Accepting-Instance|_accepting_headers\(|_command_timeout_response\(
+19  13/5    20/5        S          project_name_fallback\(|_?select_local_session\(|_local_target_refusal\(|matching_sessions\(|addresses_job\(
+20  0/0     18/10       S harness  compile_targets_agree\(|compile_editor_target\(|bind_compile_envelope\(|same_editor\(
+21  10/7    22/8        S          normalize_batch_envelope\(|confirmed_test_dispatch\(|project_test_start\(
+22  28/10   35/12       products   success_conflict\(|child_conflict\(|validate_iteration_results\(|iteration_counts\(
+23  4/3     56/29       extended   X-Unity-MCP-Admission-Timeout|X-Unity-MCP-Accepting-Instance|admit_write\(|_rest_budget\(|compile_targets_agree\(|bind_compile_envelope\(|confirmed_test_dispatch\(|normalize_batch_envelope\(|publication_errors\(|success_conflict\(|child_conflict\(
+24  26/7    37/13       S          compilation_goal_satisfied|bind_compile_target\(|parse_compile_job\(|project_compile_response\(|observed_compile_cycle\(|bind_compile_envelope\(|compile_targets_agree\(
+25  10/5    10/5        S          normalize_capability_probe\(|observe_source_freshness\(|bind_supported_test_start\(
+26  37/8    41/8        S          HostToolEvidence|host_tool_evidence|with_search_request\(|unpack_search_request\(|prepare_tool_call\(
+27  27/3    30/4        S          renderer_index|rendererIndex|AliasChoices\(|validation_alias=
+28  16/2    16/2        E          ResolveRenderer\(|renderer_index|rendererIndex
+29  47/13   53/13       S          request_meta|lookup_parameters|receipt_control_cannot_create_receipt|valid_control_response|_valid_preparation|raw_lookup_parameters|get_execution_receipt
+30  4/2     7/2         W          \btest_pinned_client_and_launch_examples_match_package_source\b|test_cli_guide_matches_the_timeout_option_default|test_current_setup_guides_use_editor_labels|upload-pages-artifact|actions/deploy-pages@
+```
+
+Here `extended` uses `S`, `tools/*.py`, `:!tools/tests` and `TestProjects/UnityMCPTests/Verification/*.py`. For the separate publication inventory see `test_player_publication_decision_inventory` in `tools/tests/test_play_scenario_player_e2e.py`. It checks 54 references in 25 files, including examples outside the usual server roots.
+
+- **01, 02, 17–19.** Followed the two public REST routes through the HTTP budget, capability probe, registry and Hub to the socket writer. The CLI has one actual send. Checks cover first send, refused send and loss after handoff. The four named Hub sends include the raw writer, capability, GameObject and wait observations. The last two do not initiate refresh. A static test watches dispatch callers. Local selection and refusal now share the same snapshot. Direct and batched job lookups, test starts and compile requests treat a complete hash as an exact address. The eight native job families are covered by the routing inventory. Ordinary literal names and custom discovery keep their separate selection rules.
+- **03, 05–07, 20–25.** The earlier two raw entry paths now call one batch checker. Its seven hits comprise two definitions and five calls. Check the raw envelope, actual handler, row, indexed outcome and original command before trusting totals or retry permission. Normalization, the member path and the passive observer share batch validation. Explicit refusal, omission after a possible attempt and never attempted are different cases. Source admission, typed MCP, protected and raw CLI, receipt replay, passive focus, both transports, harness and resumed verification are separate consumers. The harness owns its standalone identity check. Real multi-peer reconnection and mixed native replies remain outside the local evidence.
+- **04, 08–12, 26–29.** Raw CLI preparation has one renderer for both routes. Named and error-recovery lookups already construct typed selectors. Native batch has no receipt control. The two evidence-bearing discovery tools share the typed inventory model. SDK, whole-tool, operation-bound and exact replay were compared, including schemas retaining references. The graphics batch exception covers only the bake and feature pairs. Renderer selection is a separate typed alias with single-spelling semantics. Six feature actions and diagnostics share the native resolver by source trace. Forty additional inert replays covered add, remove, reorder, configure and toggle. No graphics mutation or signed preview was fabricated.
+- **13–16, 22–23, 30.** The same child decision reaches status, waiting, Player queue, JSON, JUnit and HTML. A single-child query does not own a parent repeat count. Cancellation reports an operation. Standalone launch, session, regression, replay, retained comparison, loader, soak, configuration and fixture gates now reject contradictory publication evidence. Strict clean CI gates require null or absent diagnostics. Diagnostic captures and deliberate failure witnesses have different expectations. Pages has one publisher. The existing onboarding check remains independent. Tests vary a single input for beta push and PR to beta and main and inspect the actual assertions before upload.
+
+### December 26 integrated checks for the fifteen fixes
+
+**Executed on Windows AMD64.** The coordinator used Python 3.14.11, FastMCP 4.2.11, HTTPX 0.29.0, pytest 9.2.0, Pylint 4.2.1 and Ruff 0.17.8. Some independent HTTP probes also used HTTPX 0.28.1. Red and green runs overlap. Do not sum the selections.
+
+- The full Server selection passed with **23,039 passed, 30 skipped, zero failures or errors** in 592.08 s. It used nine workers, warnings as errors, file-based scheduling and the isolated HTTP subprocess. The HTTP wrapper passed and counts once. The JUnit file identifies 15 skips requiring native exchanges or a manifest, 14 platform-specific skips on Windows and one empty parameter set. Collection began with the product changes through `4eacf2aac` present in the shared checkout. The last four files in `679b88d42` and the subsequent guide and pin changes landed during the run. Credit the new late-settlement and harness regressions to the final selections below.
+- At `3e542c8bc`, **928 passed** in a single selection of 15 Server and HTTP files. This includes the final verification service tests, start and batch settlement, source and target checks, compile projection through transport, CLI handoff to REST and the shared response-bound inventory.
+- At the same integration, **952 passed** across 21 tools test files. These include the standalone harness, Player E2E evidence readers, shop fixture, packaging and pin tests, public contracts, workflows, permissions and the three Pages assertions. The Player tests exercise evidence and fixture logic offline. The complete tools suite includes worktree-creating fixtures and was not run.
+- `tools/lint_python.py` passed both complete groups. The scoped formatter passed 84 Python files. The excluded verification script under TestProjects passed a direct Ruff check. After regeneration, `tools/generate_docs_reference.py --check` passed. Only `public_mcp_contracts.json` needed regeneration. The pin tool's dry run and update agreed. All seven SHA replacements in six files were checked against the original bytes after newline normalization. `tools/check_source_pin_drift.py --baseline 4ea3d4f87 --require-current` reported zero changed server inputs. `git diff --check` passed.
+- Independent checks exposed the short default timeout, wrong-Editor fallback in both orders, generation lost on unwrap, foreign source proof, outer delivery contradictions, false settlement of legacy refusal, conflicting counts, spurious or missing follow-ups, legacy iteration inference and truncated table output. Each acquired a regression or extended a matrix. The old full-hash literal-name control ruled out a global name change. The existing partition and unnamed-bound guards were updated for the advertised alias and the single shared timeout responder. Earlier setup attempts blocked by file access, a test namespace collision and an incorrect permission expectation supplied no passing evidence. The reruns used isolated writable paths, separate test roots and the existing bake permission.
+
+<details>
+<summary>Reproduce the two integrated subsets</summary>
+
+Run the Server group from `Server` and the tools group from the root with `python -m pytest -q -W error -p no:cacheprovider`. Use a fresh temporary base outside the checkout for each invocation. Set `UNITY_MCP_RUN_HTTP_TESTS=1` and `UNITY_MCP_SKIP_STARTUP_CONNECT=1` only for the explicit Server group, and disable telemetry. The tools invocation also used `-o asyncio_default_fixture_loop_scope=function`. Both used three workers and `--dist=loadfile`. The groups are file lists, one line per directory below. Expand each stem as `test_<stem>.py`.
+
+```text
+Server/tests       verification_service verification_runner verification_scan_recovery compile_target_transport cli_compile_verdict refresh_compile_observation batch_settlement start_identity native_response_normalization
+Server/tests/http  batch_recovery cli_test_start_budget cli_test_target compile_source_target local_job_target rest_refresh_deadline
+tools/tests        check_source_pin_drift update_source_pins packaging_pins local_harness shop_workflow_fixture player_e2e_soak player_e2e_iterations play_scenario_player_e2e player_e2e_imports fork_documentation docs_workflow_inputs onboarding_workflow tool_reference_examples setup_labels documented_contracts generate_docs_reference public_contracts cli_reference workflow_permissions fork_workflows check_workflows
+```
+
+</details>
+
+**Coverage of this repair pass.** Count `git diff --name-only 12b25d6ee..3e542c8bc`, grouping by the first matching path below. Parentheses count basenames absent as literal strings from `12b25d6ee:docs/improvements.md`. This conservative credit gives full coverage only to newly authored files. Existing files count as partial even if a reader examined the entire file. For generated and pin files the review concerned the changed schema or identity. The record commit and its two documentation files are outside this denominator.
+
+| Changed area | Full | Partial | Unopened |
+| --- | ---: | ---: | ---: |
+| Server CLI | 0 | 16 (1) | 0 |
+| Server services | 1 (0) | 14 (0) | 0 |
+| Server transport | 0 | 7 (1) | 0 |
+| Other Server source | 0 | 4 (0) | 0 |
+| Server HTTP tests | 4 (4) | 2 (2) | 0 |
+| Other Server tests including generated snapshot | 3 (3) | 26 (15) | 0 |
+| Tools source and TestProjects verification | 0 | 4 (1) | 0 |
+| Tools tests | 0 | 5 (2) | 0 |
+| Pages workflow | 0 | 1 (0) | 0 |
+| Guides under docs | 0 | 7 (1) | 0 |
+| Package, inputs, manifest and three launch documents | 0 | 6 (0) | 0 |
+| Total | 8 (7) | 92 (23) | 0 |
+
+**Limits.** The [independent review coverage](#december-26-consumer-review-coverage) remains the wider inventory. This pass followed the 15 confirmed mechanisms and their callers. No Unity Editor or Player launch, live project mutation, physical network interruption, external store, older installed bridge, Linux or macOS run, hosted CI, Pages build or upload, push or release qualification. The local server pin needs the corresponding commit on the remote before a fresh archive installation can fetch it. No worktree was created.
+
 ## December 26 review of final dispatch and consumer decisions on beta
 
 **Review only · December 26, 2026 in Seoul · `9f26d5547`.** Start with the [REST refresh deadline](#december-26-dispatch-and-start-decisions) and [suite verdict](#december-26-report-and-discovery-decisions). In a local handler test a one-second refresh first reached the simulated Editor after 1.09 s. A suite requesting two repetitions returned exit 0 and zero JUnit failures with one recorded repetition. Both failures survived the prior regression selection. The first used the real registry lock. The second used a constructed report. Neither establishes a production incident.
