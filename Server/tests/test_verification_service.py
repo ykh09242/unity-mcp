@@ -953,6 +953,56 @@ async def test_pre_dispatch_interruption_and_untracked_id_at_late_poll(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("current_evidence", [False, True])
+async def test_verification_source_deadline_keeps_recovery_evidence_without_admitting_sources(
+    service, monkeypatch, current_evidence
+):
+    from models.source_freshness import SourceFreshness, parse_freshness
+    from models.verification import VerificationProfile
+    from services.verification.runner import VerificationRunner
+    from services.verification.service import BoundContext, VerificationIO
+    from tests.test_source_freshness_contracts import current
+
+    _, ctx, target, native = service
+    io = VerificationIO(BoundContext(ctx.fastmcp, "Editor@project", None), target)
+    runner = VerificationRunner(io, VerificationProfile(), {})
+    compile_id, requested_id = "a" * 32, "b" * 32
+    evidence = (
+        parse_freshness(current())
+        if current_evidence
+        else SourceFreshness(
+            reason="observation_deadline",
+            compile_id=compile_id,
+            requested_compile_id=requested_id,
+            last_observed_reason="compilation_started",
+        )
+    )
+    clock = [9.0]
+    deadline = 10.0
+    monkeypatch.setattr("services.verification.service.monotonic", lambda: clock[0])
+
+    async def observe(*_args, **kwargs):
+        assert kwargs["deadline"] == deadline
+        clock[0] = deadline
+        return evidence
+
+    monkeypatch.setattr("services.verification.service.ensure_source_freshness", observe)
+
+    if current_evidence:
+        with pytest.raises(TimeoutError):
+            await runner.observe("freshness", "if_needed", deadline)
+    else:
+        _, state = await runner.observe("freshness", "if_needed", deadline)
+        assert state == "incomplete"
+        stage = runner.report["stages"][0]
+        assert stage["evidence"]["reason"] == "observation_deadline"
+        assert stage["evidence"]["compile_id"] == compile_id
+        assert stage["evidence"]["requested_compile_id"] == requested_id
+        assert stage["evidence"]["last_observed_reason"] == "compilation_started"
+    native.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("last_owner", ["other_source_only", "still_finishing", "released"])
 async def test_source_preflight_accounts_for_each_child_using_its_own_response(
     service, monkeypatch, last_owner

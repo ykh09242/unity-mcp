@@ -49,10 +49,12 @@ def source_summary(value):
         "project_id",
         "session_id",
         "compile_id",
+        "requested_compile_id",
         "compile_generation",
         "process_id",
         "observed_at_unix_ms",
         "reason",
+        "last_observed_reason",
         "basis",
         "coverage",
     }

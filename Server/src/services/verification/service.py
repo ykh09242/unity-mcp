@@ -258,7 +258,13 @@ class VerificationIO:
             dispatch_generation=lambda: generation,
             after_response=observed,
         )
-        await asyncio.wait_for(self.check(), max(0, deadline - monotonic()))
+        # A timed-out admission can still identify the original compilation for
+        # recovery. Only an unconfirmed result may survive an expired recheck.
+        try:
+            await asyncio.wait_for(self.check(), max(0, deadline - monotonic()))
+        except TimeoutError:
+            if evidence.status != "unavailable" or evidence.reason != "observation_deadline":
+                raise
         return evidence.model_dump(by_alias=True)
 
     async def quality(self, action, options, deadline, *, on_dispatch=None):
