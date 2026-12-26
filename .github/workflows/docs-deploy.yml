@@ -15,9 +15,14 @@ on:
       - docs/**
       - MCPForUnity/package.json
       - MCPForUnity/Editor/Clients/Configurators/**
+      - Server/src/cli/**
       - Server/src/services/tools/**
       - Server/src/services/resources/**
       - Server/src/services/registry/**
+      - Server/src/services/texture_actions.py
+      - Server/src/core/batch_limits.py
+      - Server/src/models/response_limits.py
+      - Server/src/models/response_limits.py
       - .github/workflows/docs-deploy.yml
   pull_request:
     branches: [beta, main]
@@ -26,9 +31,14 @@ on:
       - docs/**
       - MCPForUnity/package.json
       - MCPForUnity/Editor/Clients/Configurators/**
+      - Server/src/cli/**
       - Server/src/services/tools/**
       - Server/src/services/resources/**
       - Server/src/services/registry/**
+      - Server/src/services/texture_actions.py
+      - Server/src/core/batch_limits.py
+      - Server/src/models/response_limits.py
+      - Server/src/models/response_limits.py
       - .github/workflows/docs-deploy.yml
   workflow_dispatch: {}
 

@@ -20,10 +20,12 @@ on:
       - Server/src/services/declared_action_contracts.py
       - Server/src/services/addressable_prefab.py
       - Server/src/services/operation_permissions.py
+      - Server/src/services/texture_actions.py
       - Server/src/cli/**
       # CLI ranges and registration depend on shared models; version metadata
       # is resolved through core.telemetry and the Server project metadata.
       - Server/src/models/**
+      - Server/src/core/batch_limits.py
       - Server/src/core/telemetry.py
       - Server/pyproject.toml
       - Server/uv.lock
@@ -50,9 +52,11 @@ on:
       - Server/src/services/declared_action_contracts.py
       - Server/src/services/addressable_prefab.py
       - Server/src/services/operation_permissions.py
+      - Server/src/services/texture_actions.py
       - Server/src/cli/**
       # Keep shared CLI metadata inputs aligned with the PR trigger above.
       - Server/src/models/**
+      - Server/src/core/batch_limits.py
       - Server/src/core/telemetry.py
       - Server/pyproject.toml
       - Server/uv.lock
