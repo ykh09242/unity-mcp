@@ -129,13 +129,28 @@ def project_compile_response(result, params, instance, *envelopes, uncertain=Fal
             "data": {**data, "compilation": None},
         }
         uncertain = True
-    # A legacy wrapper with explicit outer success can survive normalization.
-    # A second handler copy must not bypass the same identity check.
+    # Explicit outer success can leave a second handler copy in either result
+    # or result.data. Keep one source of evidence and only unrelated acknowledgements.
     nested = result.get("result")
-    if isinstance(nested, dict) and isinstance(nested.get("data"), dict):
+    if isinstance(nested, dict) and (
+        isinstance(nested.get("data"), dict) or nested.keys() & _ADDRESS_FIELDS
+    ):
         result = {key: value for key, value in result.items() if key != "result"}
+        inner = nested.get("data")
+        acknowledgement = {
+            key: value
+            for key, value in nested.items()
+            if key not in _ADDRESS_FIELDS
+            and key not in ("data", "result", "success", "error", "status", "execution_receipt")
+        }
         if "data" not in result and nested.get("success", True) is True:
-            result["data"] = nested["data"]
+            result["data"] = (
+                inner
+                if isinstance(inner, dict)
+                else {key: value for key, value in nested.items() if key in _ADDRESS_FIELDS}
+            )
+        if isinstance(result.get("data"), dict):
+            result["data"] = {**acknowledgement, **result["data"]}
     detail = result.get("data")
     data = dict(detail) if isinstance(detail, dict) else {}
     uncertain = uncertain or result_delivery_uncertain(data)
