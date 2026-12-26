@@ -14,6 +14,11 @@ compilation start, readiness and compilation-status observation spend the same
 elapsed budget rather than each starting a new full wait. HTTP retains five
 seconds of response overhead outside the observation budget.
 
+On either local REST route the response allowance begins only after admission
+to the socket write. Waiting for an Editor, validating a receipt or encoding a
+request cannot authorize a first write after the refresh deadline. An older
+Editor may still measure its relative timeout from receipt of the frame.
+
 For the CLI, use `unity-mcp --timeout 1800 editor refresh --compile`. `--no-wait`
 still requests dispatch without a readiness wait. Unity 6 returns at the compile
 start edge before domain reload; the server observes readiness afterward.
@@ -164,12 +169,24 @@ seconds. After submission, `--wait 120` allows 120 seconds to observe the job.
 If a status read times out, the CLI can observe the same job ID again within
 that wait. Native initialization and test execution limits remain independent.
 
+The CLI sends the remaining admission time on unsigned test starts and
+source probes with an active deadline. The server measures this limit from
+route entry. It can shorten the time available to start a write, even when
+the native timeout field is omitted. It cannot measure time spent in transit.
+An older server can ignore the header.
+
 At the dispatch boundary, an expired request cannot start a new test, analysis
 or automatic refresh. A local `test_admission_deadline` response with
 `test_job_created=false` confirms that no test was submitted. If the start
 could have reached Unity, `test_start_not_confirmed` preserves the available
 job identity. Inspect that job or the Editor before submitting another start.
 A timed-out read never cancels the underlying job.
+
+For an uncertain test start, keep both the original job ID and the accepting
+project hash if supplied. A default or a project name can point elsewhere on
+the next call. If a peer gives no exact target, verify it before polling.
+Local REST refuses to use a different Editor whose name happens to equal an
+offline project's hash for test starts and addressed job operations.
 
 ## Test discovery and native startup
 

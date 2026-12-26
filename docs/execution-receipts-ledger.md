@@ -64,6 +64,10 @@ Preparation alone creates no history and grants no permission. Result retention
 defaults off. To retain bounded application output, set `retain_result` to
 `true` in the vendor metadata before sending the original.
 
+For a raw CLI preparation, keep both `request_meta` and `lookup`. Text and
+table output include a complete JSON copy of each validated handle. A prepared
+lookup uses the generated key. Do not add a second selector such as `receipt_id`.
+
 If delivery fails, reconnect with the same authority and store. Verify that
 the saved lookup names `tools/call`, `get_execution_receipt` and action `get`,
 and that its store and project match the intended scope. Pass its saved

@@ -562,6 +562,12 @@ executing effects are never replayed. The CLI poll interval defaults to 0.5 seco
 wait defaults to 1,860 seconds. If observation cannot finish, the exported receipt reports that limit
 instead of inventing a successful terminal result.
 
+For a successful suite, each reported child repeat count must agree with the
+suite plan. A partial or failed iteration ledger, a failed recorded step or
+an explicit `runner_resources_released=false` invalidates a success claim.
+The CLI checks these signals in both full reports and retained summaries
+before displaying status or exporting JUnit and HTML.
+
 A status read that provably did not reach the Editor, or whose reply was lost, says nothing about the
 suite. The CLI reads the same suite ID again until its deadline and does not cancel. When the start
 reply is lost, the CLI prints the suite ID it submitted on standard error and observes that ID.

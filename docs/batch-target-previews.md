@@ -5,6 +5,12 @@ Add `preview_scope="targets"` to inspect supported concrete targets without
 executing child commands, saving assets, creating folders or refreshing Unity.
 All members still require their ordinary permissions and Editor consent.
 
+During batch preparation, `bake_start` maps `async_bake` and `asyncBake` to
+`async`. For `feature_add`, `feature_type` and `featureType` map to `type`.
+The legacy graphics tool and its split tools accept equal copies in either
+order. Conflicting values stop the batch before dispatch. These mappings
+do not extend the set of operations that support a target preview.
+
 Supported initial operations:
 
 - `asset_edit` / `manage_asset`: move or rename an imported file into an existing

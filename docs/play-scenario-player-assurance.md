@@ -140,6 +140,10 @@ Progress never establishes success. A matching final report, completed finalizat
 resources and the actual process exit remain required. Cancellation allows bounded cleanup before
 terminating an unresponsive owned child. Never manufacture a successful `run.json` from progress.
 
+A nonempty `report_error`, `persistence_error` or `progress_error` prevents a
+successful launcher or verification verdict even when the process exited with
+code zero. Keep the original exit code and report for diagnosis.
+
 ## Compare bounded repeat sessions
 
 `player-run --repeat-count N` repeats in one Player, with `N` from 1 through 100. For longer foreground
