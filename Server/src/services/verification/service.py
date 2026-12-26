@@ -196,6 +196,7 @@ class VerificationIO:
             or command == "manage_play_scenario"
             and params.get("action") == "run",
             on_refusal=on_refusal,
+            deadline=deadline,
         )
         if on_refusal is not None and isinstance(response, VerifiedNotDispatched):
             on_refusal()

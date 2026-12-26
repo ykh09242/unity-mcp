@@ -123,6 +123,67 @@ async def test_delayed_http_authorization_rechecks_before_the_first_frame(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path", ["queued", "sent", "socket", "disconnect", "different_command", "different_cause"]
+)
+async def test_pending_identity_follows_the_stdio_observation_deadline(clock, monkeypatch, path):
+    from transport.legacy.unity_connection import _stdio_deadline_response
+
+    pending = {**current(), "status": "pending", "reason": "compilation_pending"}
+    attempts = []
+    sends = []
+
+    async def transport(command, params, **kwargs):
+        assert command == "get_compile_job"
+        attempts.append(command)
+        native_arbitration.track_dispatch(command)
+        if len(attempts) == 1:
+            assert native_arbitration.claim_dispatch(command)
+            return {"success": True, "source_freshness": pending}
+        if path == "queued":
+            return _stdio_deadline_response(command, None)
+        assert native_arbitration.claim_dispatch(command)
+        if path in {"socket", "disconnect"}:
+            from unittest.mock import Mock
+            from transport.legacy.unity_connection import UnityConnection
+
+            sock = Mock()
+            sock.gettimeout.return_value = None
+            connection = UnityConnection(port=1, sock=sock)
+            monkeypatch.setattr(connection, "_ensure_live_connection", lambda *a, **kw: True)
+            monkeypatch.setattr(connection, "_reload_blocks_dispatch", lambda *a, **kw: False)
+            error = TimeoutError("socket deadline") if path == "socket" else ConnectionResetError()
+            monkeypatch.setattr(connection, "receive_full_response", Mock(side_effect=error))
+            result = connection.send_command(command, params, max_attempts=0)
+            sends.append((sock.sendall.call_count, result.data.get("reason")))
+            return result
+        resume = SimpleNamespace(dispatched=True, state="running")
+        result = _stdio_deadline_response(command, resume)
+        if path == "different_command":
+            result.data["command"] = "another_command"
+        if path == "different_cause":
+            result.data["cause"] = "shutdown"
+        return result
+
+    monkeypatch.setattr(config, "transport_mode", "stdio")
+    monkeypatch.setattr(source_freshness, "async_send_command_with_retry", transport)
+    result = await source_freshness.ensure_source_freshness(
+        object(), instance=A_HASH, deadline=400, refresh_policy="if_needed"
+    )
+    assert attempts == ["get_compile_job"] * 2
+    if path in {"socket", "disconnect"}:
+        assert sends == [(1, "outcome_unknown")]
+    assert result.source_token is None and result.requested_compile_id is None
+    if path in ("queued", "sent", "socket"):
+        assert result.reason == "observation_deadline"
+        assert result.last_observed_reason == pending["reason"]
+        assert result.compile_id == pending["compile_id"]
+    else:
+        assert result.reason == "observation_unavailable"
+        assert result.compile_id is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["queued", "sent", "resume", "cancel"])
 async def test_start_timeout_preserves_ownership_only_after_dispatch(clock, monkeypatch, stage):
     source = parse_freshness({**current(), "test_job_identity": True})
@@ -199,3 +260,104 @@ async def test_stdio_test_start_rechecks_after_framing(clock, monkeypatch, late)
         assert response.data["test_job_created"] is False
     else:
         assert response.success and response.data.job_id == "one"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["refresh", "verify", "analyze", "observe"])
+@pytest.mark.parametrize("at", [399, 400, 401])
+async def test_related_native_starts_recheck_after_authorization(
+    clock, monkeypatch, hub_environment, tmp_path, route, at
+):
+    from services.script_quality import service as quality
+    from services.verification import service as verification
+    from transport.command_dispatch import CommandDispatch
+
+    monkeypatch.setattr(config, "transport_mode", "http")
+    for module in (quality, verification):
+        monkeypatch.setattr(module, "monotonic", clock.monotonic)
+
+    hub, registry = hub_environment
+    hub.configure(registry)
+    peer = await Peer(hub, tmp_path, A_HASH, {"success": True}).register()
+    authorize = CommandDispatch.authorize_write
+    target = SimpleNamespace(
+        authorize_public=None,
+        is_current=lambda: True,
+        scope=SimpleNamespace(key="test", generation="one"),
+        resume_generation=None,
+    )
+    refused = []
+    command = {
+        "refresh": "refresh_unity",
+        "verify": "run_tests",
+        "analyze": "manage_script_quality",
+        "observe": "get_compile_job",
+    }[route]
+
+    def register():
+        return lambda: refused.append(command)
+
+    async def authorize_at_write(dispatch):
+        approved = await authorize(dispatch)
+        if route != "refresh" or len(peer.executes) == 1:
+            clock.now = at
+        return approved
+
+    monkeypatch.setattr(CommandDispatch, "authorize_write", authorize_at_write)
+    try:
+        if route == "observe":
+            peer.reply = {"success": True, "source_freshness": current()}
+            evidence = await source_freshness.ensure_source_freshness(
+                object(),
+                instance=A_HASH,
+                deadline=400,
+                refresh_policy="if_needed",
+            )
+            if at < 400:
+                assert evidence.status == "observed_current"
+            else:
+                assert evidence.reason == "observation_deadline"
+        elif route == "refresh":
+            peer.reply = {
+                "success": True,
+                "source_freshness": {
+                    **current(),
+                    "status": "incomplete",
+                    "reason": "compilation_evidence_required",
+                },
+            }
+
+            async def before(name, params):
+                if name == command:
+                    peer.reply = {"success": True, "source_freshness": current()}
+                    return register()
+                return None
+
+            evidence = await source_freshness.ensure_source_freshness(
+                object(),
+                instance=A_HASH,
+                deadline=400,
+                refresh_policy="if_needed",
+                before_dispatch=before,
+            )
+            if at < 400:
+                assert evidence.status == "observed_current"
+            else:
+                assert evidence.reason == "refresh_not_dispatched"
+        else:
+            if route == "verify":
+                io = verification.VerificationIO(SimpleNamespace(instance=A_HASH), target)
+                monkeypatch.setattr(io, "authorize", AsyncMock(return_value=target))
+                result = await io.native(command, {}, 400, before_send=register)
+            else:
+                result = await quality.ScriptQualityService()._send(
+                    target, A_HASH, {"action": "analyze"}, 400, before_send=register
+                )
+            assert result["success"] is (at < 400)
+            if at >= 400:
+                assert isinstance(result, native_arbitration.VerifiedNotDispatched)
+        assert clock.now == at
+        assert [f["name"] for f in peer.executes].count(command) == int(at < 400)
+        assert refused == ([] if at < 400 or route == "observe" else [command])
+    finally:
+        await hub.shutdown()

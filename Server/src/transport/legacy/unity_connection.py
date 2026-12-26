@@ -1560,7 +1560,11 @@ class UnityConnection:
                             success=False,
                             error=str(e),
                             hint="inspect_state_before_retry",
-                            data={"reason": "outcome_unknown", "command": command_type},
+                            data={
+                                "reason": "outcome_unknown",
+                                "command": command_type,
+                                **({"cause": "timeout"} if isinstance(e, TimeoutError) else {}),
+                            },
                         )
                     last_error = e
 
@@ -2939,7 +2943,7 @@ def _stdio_deadline_response(command: str, resume: CommandResumeInvocation | Non
             success=False,
             error="Unity command deadline expired while observing its original invocation",
             hint="inspect_state_before_retry",
-            data={"reason": "outcome_unknown", "command": command},
+            data={"reason": "outcome_unknown", "command": command, "cause": "timeout"},
         )
     return MCPResponse(
         success=False,

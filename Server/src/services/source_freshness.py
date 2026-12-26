@@ -81,6 +81,7 @@ async def ensure_source_freshness(
             command=command,
             starting=command == "refresh_unity" and on_refusal is not None,
             on_refusal=on_refusal,
+            deadline=deadline,
         )
         if on_refusal is not None and isinstance(response, VerifiedNotDispatched):
             on_refusal()
@@ -146,6 +147,16 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy,
         except Exception:
             # A disconnected observer does not authorize another compilation.
             return unavailable("observation_unavailable")
+        if isinstance(reply, VerifiedNotDispatched):
+            # The local guard uses an error code. Stdio admission and the
+            # HTTP hub can instead put the code in a command-less refusal.
+            data = reply.get("data")
+            if reply.get("error") == "command_deadline_exceeded" or (
+                isinstance(data, dict)
+                and data.get("command", "get_compile_job") == "get_compile_job"
+                and data.get("reason") == "command_deadline_exceeded"
+            ):
+                return unavailable("observation_deadline")
         reply = normalize_capability_probe(reply)
         if reply.get("success") is not True:
             if target_changed(reply):

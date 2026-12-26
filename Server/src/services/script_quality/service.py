@@ -471,6 +471,7 @@ class ScriptQualityService:
             command=command,
             starting=params.get("action") in {"analyze", "capture_baseline"},
             on_refusal=on_refusal,
+            deadline=deadline,
         )
         # Settle this attempt before rechecking access to its public response.
         refused = on_refusal is not None and isinstance(response, VerifiedNotDispatched)
