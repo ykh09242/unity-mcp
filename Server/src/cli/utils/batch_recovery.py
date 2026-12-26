@@ -6,7 +6,7 @@ from services.execution_receipt_identity import HEX_ID
 from models.unity_response import result_delivery_uncertain, start_was_refused
 
 
-def incomplete_batch(result, raw):
+def incomplete_batch(result, raw, params):
     """Check the original success flags before normalization can erase a malformed value."""
     for envelope in (raw, result):
         receipt = envelope.get("execution_receipt") if isinstance(envelope, dict) else None
@@ -26,9 +26,43 @@ def incomplete_batch(result, raw):
     data = result.get("data")
     if result_delivery_uncertain(data):
         rows = data.get("results")
-        if not isinstance(rows, list) or not any(isinstance(row, dict) for row in rows):
+        commands = params.get("commands")
+        if not isinstance(commands, list) or not isinstance(rows, list) or not rows:
             return "lost"
+        # An empty object or a foreign row is not a partial receipt. Do not
+        # let one retain an unverified summary target or impossible totals.
+        if len(rows) > len(commands) or any(
+            not isinstance(row, dict)
+            or not isinstance(command, dict)
+            or not isinstance(row.get("tool"), str)
+            or row["tool"] != command.get("tool")
+            for row, command in zip(rows, commands)
+        ):
+            return "lost"
+        for key in ("attemptedCount", "notRunCount", "callSuccessCount", "callFailureCount"):
+            if key in data and (type(data[key]) is not int or not 0 <= data[key] <= len(commands)):
+                return "lost"
+        if data.get("attemptedCount", len(rows)) != len(rows):
+            return "lost"
+        return "partial"
     return None
+
+
+def without_batch_addresses(result):
+    """Only an individual checked member can supply a read on a partial response."""
+    fields = {
+        "possible_reads",
+        "unity_instance",
+        "next_read",
+        "next_call",
+        "follow_up",
+        "job_id",
+        "compile_id",
+    }
+    return {
+        **{k: v for k, v in result.items() if k not in fields},
+        "data": {k: v for k, v in result["data"].items() if k not in fields},
+    }
 
 
 def _compile_id(command):

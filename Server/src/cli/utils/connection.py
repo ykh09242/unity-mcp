@@ -778,14 +778,20 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                         result, raw_result, cfg.unity_instance, observation=True
                     )
             if executing_batch:
-                from cli.utils.batch_recovery import incomplete_batch, missing_batch_reply
+                from cli.utils.batch_recovery import (
+                    incomplete_batch,
+                    missing_batch_reply,
+                    without_batch_addresses,
+                )
                 from services.batch_member_checks import check_raw_batch
 
-                missing = incomplete_batch(result, raw_result)
+                missing = incomplete_batch(result, raw_result, params)
                 if missing == "malformed":
                     raise uncertain_batch()
                 if missing == "lost":
                     return missing_batch_reply(params, recovery_instance, result)
+                if missing == "partial":
+                    result = without_batch_addresses(result)
                 result = check_raw_batch(
                     result, params, recovery_instance, original_envelope=raw_result
                 )
