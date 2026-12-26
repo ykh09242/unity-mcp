@@ -1064,7 +1064,16 @@ class TestScriptCommands:
         replies = [{"success": True, "data": {"sha256": "a" * 64}}, {"success": True}]
         with patch("cli.commands.script.run_command", side_effect=replies) as mock_run:
             result = runner.invoke(
-                cli, ["script", "edit", "Assets/Scripts/Player.cs", "--edits", json.dumps(edits)]
+                cli,
+                [
+                    "--instance",
+                    "Game@" + "a" * 16,
+                    "script",
+                    "edit",
+                    "Assets/Scripts/Player.cs",
+                    "--edits",
+                    json.dumps(edits),
+                ],
             )
             assert result.exit_code == 0, result.output
             assert [c[0][1] for c in mock_run.call_args_list] == [
@@ -1086,7 +1095,16 @@ class TestScriptCommands:
             "cli.commands.script.run_command", side_effect=UnityCommandError(missing)
         ) as mock_run:
             result = runner.invoke(
-                cli, ["script", "edit", "Assets/Scripts/Player.cs", "--edits", "[]"]
+                cli,
+                [
+                    "--instance",
+                    "Game@" + "a" * 16,
+                    "script",
+                    "edit",
+                    "Assets/Scripts/Player.cs",
+                    "--edits",
+                    "[]",
+                ],
             )
             assert result.exit_code == 1, result.output
             assert "not found" in result.output

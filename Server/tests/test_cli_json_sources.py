@@ -114,7 +114,8 @@ def admission(monkeypatch):
 
 
 def invoke(cli, command, flag, value, *, input=None):
-    args = ["--format", "json", "--instance", "Owned@fixture", *command]
+    instance = "Owned@" + "a" * 16 if command[0] == "script" else "Owned@fixture"
+    args = ["--format", "json", "--instance", instance, *command]
     if flag:
         args.append(f"--{flag}")
     args.append(value)

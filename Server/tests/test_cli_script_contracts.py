@@ -2,8 +2,10 @@
 
 import importlib
 import json
+from pathlib import Path
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from click.testing import CliRunner
 from cli.utils.config import CLIConfig
@@ -11,13 +13,177 @@ from cli.utils.config import CLIConfig
 script_cli = importlib.import_module("cli.commands.script")
 
 
+def test_dependent_cli_actions_stay_on_the_reviewed_paths():
+    # Classify new callers before another read/write path inherits name fallback.
+    import ast
+
+    root = Path(__file__).resolve().parents[1] / "src" / "cli"
+    sites = []
+    for path in root.rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Constant) and node.value in ("get_sha", "apply_text_edits"):
+                sites.append((path.relative_to(root).as_posix(), node.value))
+            elif isinstance(node, ast.Call):
+                name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+                if name in ("prepare_test_start", "observe_source_freshness"):
+                    sites.append((path.relative_to(root).as_posix(), name))
+    assert sorted(sites) == [
+        ("commands/script.py", "apply_text_edits"),
+        ("commands/script.py", "get_sha"),
+        ("utils/connection.py", "prepare_test_start"),
+        ("utils/source_freshness.py", "observe_source_freshness"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "selector,inventory,accepted",
+    [
+        (None, {"target_ready": True}, True),
+        (None, {}, False),
+        (None, {"target_ready": False}, False),
+        (None, {"target_ready": True, "selected_hash": "b" * 16}, False),
+        (None, {"target_ready": True, "selected_hash": "a" * 8}, False),
+        (None, {"target_ready": True, "selected_hash": None}, False),
+        (
+            "Game",
+            {
+                "instances": [
+                    {"project": "Game", "hash": "a" * 16},
+                    {"project": "Game", "hash": "b" * 16},
+                ]
+            },
+            False,
+        ),
+        (
+            "Game",
+            {
+                "instances": [
+                    {"project": "Game", "hash": "a" * 16},
+                    {"project": "Other", "hash": "a" * 16},
+                ]
+            },
+            False,
+        ),
+        (None, {"target_ready": True, "instances": [{"project": "Game", "hash": "a" * 8}]}, False),
+        ("Game", {}, True),
+        ("a" * 16, {}, True),
+        ("a" * 8, {}, False),
+        ("b" * 16, {}, False),
+        ("Game@" + "a" * 16, None, True),
+    ],
+)
+def test_legacy_script_edit_requires_an_unambiguous_project(
+    monkeypatch, selector, inventory, accepted
+):
+    from cli.utils import connection
+
+    config = CLIConfig(format="json", unity_instance=selector)
+    monkeypatch.setattr(script_cli, "get_config", lambda: config)
+    monkeypatch.setattr(connection, "get_config", lambda: config)
+    monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
+    commands = []
+
+    def respond(request):
+        if request.url.path == "/api/instances":
+            assert inventory is not None
+            if request.method == "POST" and not inventory:
+                return httpx.Response(405)
+            return httpx.Response(
+                200,
+                json={"instances": [{"project": "Game", "hash": "a" * 16}], **inventory},
+            )
+        body = json.loads(request.content)
+        assert body["unity_instance"] == "Game@" + "a" * 16
+        commands.append(body["params"]["action"])
+        # This peer supplies no accepting header and an unrelated body selector.
+        return httpx.Response(
+            200, json={"success": True, "unity_instance": "b" * 16, "data": {"sha256": "a" * 64}}
+        )
+
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+    result = CliRunner().invoke(script_cli.script, ["edit", "Assets/Foo.cs", "--edits", "[]"])
+    assert result.exit_code == (0 if accepted else 1), result.output
+    assert json.loads(result.stdout)["success"] is accepted
+    assert commands == (["get_sha", "apply_text_edits"] if accepted else [])
+
+
 @pytest.fixture
 def command_sender(monkeypatch):
-    monkeypatch.setattr(script_cli, "get_config", lambda: CLIConfig(format="json"))
-    monkeypatch.setattr("cli.utils.connection.get_config", lambda: CLIConfig(format="json"))
+    config = CLIConfig(format="json", unity_instance="Owned@" + "a" * 16)
+    monkeypatch.setattr(script_cli, "get_config", lambda: config)
+    monkeypatch.setattr("cli.utils.connection.get_config", lambda: config)
     sender = Mock(return_value={"success": True, "data": {"contents": "first\nsecond\nthird\n"}})
     monkeypatch.setattr(script_cli, "run_command", sender)
     return sender
+
+
+@pytest.mark.parametrize("format_type", ["text", "table", "json"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_script_edit_refusal_does_not_advertise_an_effect(command_sender, format_type, explicit):
+    from cli.utils.connection import UnityCommandError
+
+    config = script_cli.get_config()
+    config.format = format_type
+    failure = {"success": False, "error": "stale_file"}
+    args = ["edit", "Assets/Foo.cs", "--edits", "[]"]
+    if explicit:
+        config.unity_instance = None
+        args.extend(["--expected-sha", "a" * 64])
+        command_sender.side_effect = UnityCommandError(failure)
+    else:
+        command_sender.side_effect = [
+            {"success": True, "data": {"sha256": "a" * 64}},
+            UnityCommandError(failure),
+        ]
+    result = CliRunner().invoke(script_cli.script, args)
+    assert result.exit_code == 1
+    assert "Applied edits" not in result.output and "No changes" not in result.output
+    if format_type == "json":
+        assert json.loads(result.stdout) == failure
+    else:
+        assert "stale_file" in result.output
+    assert command_sender.call_count == (1 if explicit else 2)
+
+
+@pytest.mark.parametrize("format_type", ["text", "table", "json"])
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize(
+    "data,notice",
+    [
+        ({"no_op": True, "editsApplied": 0}, "No changes"),
+        ({"source_saved": True, "editsApplied": 1}, "Applied edits"),
+        ({"source_saved": False, "editsApplied": 1}, None),
+        ({"editsApplied": 0}, None),
+        ({"no_op": True, "editsApplied": 1, "source_saved": True}, None),
+        ({}, None),
+    ],
+)
+def test_script_edit_reports_only_the_observed_effect(
+    command_sender, format_type, explicit, data, notice
+):
+    script_cli.get_config().format = format_type
+    edit = {"startLine": 1, "startCol": 1, "endLine": 1, "endCol": 2, "newText": "c"}
+    args = ["edit", "Assets/Foo.cs", "--edits", json.dumps([edit])]
+    receipt = {"success": True, "data": data}
+    digest = "a" * 64
+    if explicit:
+        args.extend(["--expected-sha", digest])
+        command_sender.return_value = receipt
+    else:
+        command_sender.side_effect = [{"success": True, "data": {"sha256": digest}}, receipt]
+    result = CliRunner().invoke(script_cli.script, args)
+    assert result.exit_code == 0, result.output
+    if format_type == "json":
+        assert json.loads(result.stdout) == receipt
+    else:
+        assert ("Applied edits" in result.stdout) == (notice == "Applied edits")
+        assert ("No changes" in result.stdout) == (notice == "No changes")
+    assert command_sender.call_count == (1 if explicit else 2)
 
 
 @pytest.mark.parametrize("command,expected_action", [("read", "read"), ("delete", "delete")])

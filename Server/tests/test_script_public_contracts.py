@@ -95,7 +95,7 @@ for args, wire in cases:
             raw = {'status': 'success', 'result': expected} if wrapped else expected
             before = len(requests)
             result = runner.invoke(
-                cli, ['--format', 'json', '--instance', 'Project@fixture', 'script', *args]
+                cli, ['--format', 'json', '--instance', 'Project@' + ('a' * 16 if args[0] == 'edit' else 'fixture'), 'script', *args]
             )
             label = repr((args, failed, wrapped))
             check(len(requests) == before + (2 if args[0] == 'edit' else 1), 'HTTP dispatch count ' + label)
@@ -117,7 +117,11 @@ for args, wire in cases:
             check(document == wanted, 'single JSON document ' + label)
             print('CLI_WIRE', json.dumps({'args': args, 'request': requests[-1]}, ensure_ascii=True))
     raw = {'success': True, 'data': {'contents': 'first\r\n😀second\nthird\n'}}
-    text_result = runner.invoke(cli, ['--format', 'text', 'script', *args])
+    target = []
+    if args[0] == 'edit':
+        target = ['--instance', 'Project@' + 'a' * 16]
+        raw = {'success': True, 'data': {'editsApplied': 1, 'source_saved': True}}
+    text_result = runner.invoke(cli, ['--format', 'text', *target, 'script', *args])
     check(text_result.exit_code == 0, 'text success ' + repr(args))
     if args[0] == 'read':
         wanted = '😀second\n' if '--start-line' in args else raw['data']['contents']

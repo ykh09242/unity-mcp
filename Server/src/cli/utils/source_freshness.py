@@ -2,13 +2,13 @@
 
 import asyncio
 from contextlib import nullcontext
-from dataclasses import replace
 import json
 from time import monotonic
 
 import click
 
-from cli.utils.connection import UnityCommandError, UnityCommandTimeoutError
+from cli.utils.connection import UnityCommandError, UnityCommandTimeoutError, UnityConnectionError
+from cli.utils.instance_inventory import editor_is_pinned, pin_editor
 from cli.utils.project_context import exact_hash
 from services import test_start_timing as timing
 
@@ -27,7 +27,9 @@ async def prepare_test_start(params, config, *, deadline, send, inventory):
     selected = config
     if exact_hash(config.unity_instance) is None:
         try:
-            response = await asyncio.wait_for(inventory(config), max(0, deadline - monotonic()))
+            selected = await asyncio.wait_for(
+                pin_editor(config, inventory), max(0, deadline - monotonic())
+            )
         except TimeoutError:
             raise UnityCommandError(
                 {
@@ -36,25 +38,18 @@ async def prepare_test_start(params, config, *, deadline, send, inventory):
                     "error": "Editor selection deadline expired; no tests were started.",
                 }
             ) from None
-        matches = []
-        for row in response.get("instances", []):
-            name, digest = row.get("project"), row.get("hash")
-            if not isinstance(name, str) or exact_hash(digest) is None:
-                continue
-            identity = name + "@" + digest
-            if config.unity_instance is None or config.unity_instance in (name, digest, identity):
-                matches.append(identity)
-        if len(matches) != 1:
-            raise UnityCommandError(
-                {
-                    "success": False,
-                    "code": "exact_editor_required",
-                    "error": "Select one exact Editor instance before starting source-guarded tests.",
-                }
-            )
-        selected = replace(config, unity_instance=matches[0])
 
     async def dispatch(command, arguments):
+        nonlocal selected
+        # Addressed probes already require the full hash. A plain import also
+        # accepts literal project names, so pin it before the first such write.
+        if command == "refresh_unity" and not editor_is_pinned(selected):
+            try:
+                selected = await asyncio.wait_for(
+                    pin_editor(selected, inventory), max(0, deadline - monotonic())
+                )
+            except (TimeoutError, UnityConnectionError, UnityCommandError):
+                return {"success": False, "dispatch": "not_dispatched"}
         remaining = max(0, deadline - monotonic())
         if remaining <= 0 and command == "refresh_unity":
             return {"success": False, "dispatch": "not_dispatched"}

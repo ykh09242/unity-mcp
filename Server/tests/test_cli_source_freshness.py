@@ -133,10 +133,63 @@ async def test_cli_start_imports_compiles_and_keeps_exact_target_and_project_gua
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["current", "changed", "namesake", "deadline", "unavailable"])
+async def test_bare_hash_import_binding_is_lazy_and_shares_the_deadline(monkeypatch, case):
+    from cli.utils import source_freshness
+
+    digest = "a" * 16
+    config = CLIConfig(unity_instance=digest)
+    origin = time.monotonic()
+    now = 1.0
+    monkeypatch.setattr(source_freshness, "monotonic", lambda: origin + now)
+    changed = {"success": True, "source_freshness": {**current(), "status": "changed"}}
+    proof = {"success": True, "source_freshness": current()}
+    send = AsyncMock(
+        side_effect=[proof] if case == "current" else [changed, {"success": True}, proof]
+    )
+
+    async def discover(_):
+        nonlocal now
+        assert send.await_count == 1
+        if case == "unavailable":
+            raise connection.InventoryError("instance_discovery_failed")
+        now = 12.0 if case == "deadline" else 3.0
+        rows = [{"project": digest, "hash": "b" * 16}]
+        if case != "namesake":
+            rows.append({"project": "Game", "hash": digest})
+        return {"instances": rows}
+
+    inventory = AsyncMock(side_effect=discover)
+    start = source_freshness.prepare_test_start(
+        {}, config, deadline=origin + 11.0, send=send, inventory=inventory
+    )
+    if case in {"current", "changed"}:
+        _, selected = await start
+        if case == "current":
+            inventory.assert_not_awaited()
+            assert selected is config and send.await_count == 1
+        else:
+            assert selected.unity_instance == "Game@" + digest
+            assert send.await_count == 3
+            for call in send.await_args_list[1:]:
+                assert call.args[2] is selected and call.kwargs["timeout"] == 8.0
+    else:
+        with pytest.raises(UnityCommandError) as caught:
+            await start
+        assert (
+            caught.value.response["data"]["source_freshness"]["reason"] == "refresh_not_dispatched"
+        )
+        assert send.await_count == 1
+    assert config.unity_instance == digest
+
+
+@pytest.mark.asyncio
 async def test_cli_auto_target_is_frozen_before_source_observation():
     from cli.utils.source_freshness import prepare_test_start
 
-    inventory = AsyncMock(return_value={"instances": [{"project": "Fixture", "hash": "a" * 16}]})
+    inventory = AsyncMock(
+        return_value={"target_ready": True, "instances": [{"project": "Fixture", "hash": "a" * 16}]}
+    )
     send = AsyncMock(return_value={"success": True, "source_freshness": current()})
     _, selected = await prepare_test_start(
         {},

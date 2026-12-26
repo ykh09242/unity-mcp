@@ -1,7 +1,12 @@
 """Bound and validate public local HTTP discovery before CLI presentation."""
 
+from dataclasses import replace
+
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from cli.utils.config import CLIConfig
+from cli.utils.project_context import exact_hash
 
 
 class InstanceRow(BaseModel):
@@ -32,6 +37,7 @@ class InstanceInventory(BaseModel):
     success: bool = True  # Older inventories omit the envelope flag.
     instances: list[InstanceRow] = Field(max_length=256)
     target_ready: bool = False
+    selected_hash: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{16}$")
 
     @classmethod
     async def read(cls, response: httpx.Response) -> dict:
@@ -49,3 +55,56 @@ class InstanceInventory(BaseModel):
             raise ValueError("Invalid inventory result")
         # Drop unrelated envelope fields rather than relaying server diagnostics.
         return inventory.model_dump(exclude_unset=True)
+
+
+def editor_is_pinned(config: CLIConfig) -> bool:
+    """Only guarded routes and full composites exclude literal-name fallback."""
+    selector = config.unity_instance
+    if not selector or not exact_hash(selector):
+        return False
+    return config.expected_project_root is not None or bool(selector.rpartition("@")[0])
+
+
+async def pin_editor(config: CLIConfig, inventory) -> CLIConfig:
+    """Keep dependent commands on one Editor, including peers with literal-name fallback."""
+    from cli.utils.connection import UnityCommandError
+
+    selector = config.unity_instance
+    digest = exact_hash(selector)
+
+    def unavailable():
+        return UnityCommandError(
+            {
+                "success": False,
+                "code": "exact_editor_required",
+                "error": "Select one exact Editor with --instance Name@hash before continuing.",
+            }
+        )
+
+    if config.expected_project_root is not None or (selector and "@" in selector):
+        raise unavailable()
+    if not selector:
+        # Only the server knows its configured default. A GET-only peer cannot
+        # distinguish a sole visible Editor from a missing configured one.
+        response = await inventory(config, target={})
+        if response.get("target_ready") is not True:
+            raise unavailable()
+        if "selected_hash" in response:
+            digest = exact_hash(response["selected_hash"])
+            if not digest:
+                raise unavailable()
+    else:
+        response = await inventory(config)
+    rows = response["instances"]
+    if digest:
+        rows = [row for row in rows if row["hash"].lower() == digest]
+    elif selector:
+        rows = [row for row in rows if row["project"] == selector]
+    if len(rows) != 1:
+        raise unavailable()
+    name, value = rows[0]["project"], rows[0]["hash"]
+    if not name or exact_hash(value) != value.lower():
+        raise unavailable()
+    if sum(row["hash"].lower() == value.lower() for row in response["instances"]) != 1:
+        raise unavailable()
+    return replace(config, unity_instance=f"{name}@{value}")

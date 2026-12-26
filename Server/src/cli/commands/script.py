@@ -1,15 +1,20 @@
 """Script CLI commands."""
 
-import json
-import sys
+import asyncio
 from typing import Any, Optional
 
 import click
 from cli.utils.parsers import admit_json_inputs
 
 from cli.utils.config import get_config
-from cli.utils.output import format_output, print_error, print_success
-from cli.utils.connection import run_command, handle_unity_errors, UnityCommandError
+from cli.utils.output import format_output, print_success
+from cli.utils.connection import (
+    run_command,
+    handle_unity_errors,
+    list_unity_instances,
+    UnityCommandError,
+)
+from cli.utils.instance_inventory import editor_is_pinned, pin_editor
 from cli.utils.parsers import parse_json_list_or_exit
 from services.animator_actions import unique_input_fields
 from cli.utils.confirmation import confirm_destructive_action
@@ -193,6 +198,8 @@ def edit(path: str, edits: str, expected_sha: str | None):
     # When omitted, retain the legacy just-in-time lookup for existing callers.
     sha = expected_sha
     if sha is None:
+        if not editor_is_pinned(config):
+            config = asyncio.run(pin_editor(config, list_unity_instances))
         sha_result = run_command(
             "manage_script", {"action": "get_sha", "name": name, "path": directory}, config
         )
@@ -220,8 +227,15 @@ def edit(path: str, edits: str, expected_sha: str | None):
 
     result = run_command("manage_script", params, config)
     click.echo(format_output(result, config.format))
-    if result.get("success") and config.format != "json":
-        print_success(f"Applied edits to: {path}")
+    data = result.get("data")
+    if result.get("success") is True and config.format != "json" and isinstance(data, dict):
+        count = data.get("editsApplied")
+        if type(count) is not int:
+            return
+        if data.get("no_op") is True and count == 0 and data.get("source_saved", False) is False:
+            print_success(f"No changes to {path}")
+        elif count > 0 and data.get("source_saved") is True and data.get("no_op", False) is False:
+            print_success(f"Applied edits to: {path}")
 
 
 @script.command("validate")
