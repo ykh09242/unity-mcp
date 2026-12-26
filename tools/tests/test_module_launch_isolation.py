@@ -9,6 +9,8 @@ import ast
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1]
+ROOT = TOOLS.parent
+VERIFICATION = ROOT / "TestProjects/UnityMCPTests/Verification"
 # Each of these sets cwd to this checkout or its Server folder and imports from there.
 FIXED_DIRECTORY = {
     ("check_codex_interop.py", "tests.http.codex_interop_server"),
@@ -22,7 +24,7 @@ FIXED_DIRECTORY = {
 
 def test_module_launch_from_an_inherited_directory_is_isolated():
     unclassified = []
-    for path in sorted(TOOLS.rglob("*.py")):
+    for path in sorted((*TOOLS.rglob("*.py"), *VERIFICATION.rglob("*.py"))):
         if "tests" in path.parts:
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -40,6 +42,6 @@ def test_module_launch_from_an_inherited_directory_is_isolated():
             if not module or module.startswith("-") or {"-P", "-I"} & set(words[:index]):
                 continue
             if (path.name, module) not in FIXED_DIRECTORY:
-                unclassified.append(f"{path.relative_to(TOOLS).as_posix()}:{node.lineno} {module}")
+                unclassified.append(f"{path.relative_to(ROOT).as_posix()}:{node.lineno} {module}")
 
     assert unclassified == []

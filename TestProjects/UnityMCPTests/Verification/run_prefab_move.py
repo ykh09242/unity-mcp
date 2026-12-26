@@ -94,6 +94,7 @@ def run_player(directory: Path, revision: str) -> tuple[dict, dict, Path]:
         Invocation(
             [
                 sys.executable,
+                "-P",
                 "-m",
                 "cli.main",
                 "--format",
