@@ -100,6 +100,72 @@ namespace MCPForUnityTests.EditMode.Tools
             Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(location)));
         }
 
+        [TestCase(".events")]
+        [TestCase(".json.pending")]
+        [TestCase(".lease")]
+        public void StartReportsLeftoversWithoutAdoptingOrOverwritingThem(string suffix)
+        {
+            string next = Path.Combine(Path.GetDirectoryName(location), new string('b', 64));
+            File.WriteAllText(next + suffix, suffix == ".lease" ? "" : "preserve");
+            byte[] before = File.ReadAllBytes(next + suffix);
+            try
+            {
+                JObject interrupted = HandleAt("runtime_start", next);
+                Assert.AreEqual("interrupted", interrupted.Value<string>("state"));
+                Assert.AreEqual("incomplete_spool", interrupted.Value<string>("stop_reason"));
+                Assert.IsFalse(ActiveCaptures().Contains(Path.GetFileName(next)));
+                CollectionAssert.AreEqual(before, File.ReadAllBytes(next + suffix));
+                Assert.AreEqual(1, Directory.GetFiles(Path.GetDirectoryName(next), Path.GetFileName(next) + ".*").Length);
+            }
+            finally
+            {
+                HandleAt("runtime_release", next);
+            }
+            Assert.AreEqual("active", HandleAt("runtime_start", location).Value<string>("state"));
+        }
+
+        [Test, Platform(Include = "Win")]
+        public void ReleaseRetainsMetadataUntilPendingPayloadCanBeRemoved()
+        {
+            Stop();
+            byte[] metadata = File.ReadAllBytes(location + ".json");
+            string pending = location + ".json.pending";
+            File.WriteAllText(pending, "partial metadata");
+            using (File.Open(pending, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                var failure = Assert.Throws<TargetInvocationException>(() => HandleAt("runtime_release", location));
+                Assert.IsInstanceOf<IOException>(failure.InnerException);
+                Assert.IsFalse(File.Exists(location + ".events"));
+                Assert.IsTrue(File.Exists(location + ".lease"));
+                CollectionAssert.AreEqual(metadata, File.ReadAllBytes(location + ".json"));
+                Assert.AreEqual("partial metadata", File.ReadAllText(pending));
+                JObject interrupted = HandleAt("runtime_start", location);
+                Assert.AreEqual("interrupted", interrupted.Value<string>("state"));
+                Assert.AreEqual("incomplete_spool", interrupted.Value<string>("stop_reason"));
+                Assert.AreEqual(Metadata().Value<string>("runtime_session"), interrupted.Value<string>("runtime_session"));
+            }
+            Assert.IsTrue(HandleAt("runtime_release", location).Value<bool>("released"));
+            Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(location)));
+        }
+
+        [Test]
+        public void OpenPageReaderCanFinishWhileItsCaptureIsReleased()
+        {
+            ReferenceGraphRuntime.Load("custom", "retained");
+            Assert.AreEqual("retained", Read()["events"][0].Value<string>("key"));
+            Stop();
+            MethodInfo open = captureType.DeclaringType.GetMethod("OpenEventReader", BindingFlags.Static | BindingFlags.NonPublic);
+            using (var stream = (FileStream)open.Invoke(null, new object[] { location }))
+            using (var reader = new BinaryReader(stream))
+            {
+                Assert.IsTrue(HandleAt("runtime_release", location).Value<bool>("released"));
+                string payload = Encoding.UTF8.GetString(reader.ReadBytes(reader.ReadInt32()));
+                Assert.AreEqual("retained", JObject.Parse(payload).Value<string>("key"));
+            }
+            Assert.IsFalse(File.Exists(location + ".events"));
+            Assert.IsFalse(File.Exists(location + ".json"));
+        }
+
         [Test]
         public void PressureCountsFlushedBytesOfAnOpenWriter()
         {

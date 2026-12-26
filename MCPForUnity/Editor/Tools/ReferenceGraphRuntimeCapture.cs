@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services;
+using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Runtime;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json;
@@ -35,6 +36,12 @@ namespace MCPForUnity.Editor.Tools
         private static string SafeFile(string location, string extension) =>
             SafePathUtility.ResolveWithinRoot(Path.GetPathRoot(location), location + extension);
 
+        private static bool HasSpoolFiles(string location) =>
+            File.Exists(SafeFile(location, ".events"))
+            || File.Exists(SafeFile(location, ".json"))
+            || File.Exists(SafeFile(location, ".json.pending"))
+            || File.Exists(SafeFile(location, ".lease"));
+
         internal static JObject Handle(JObject request) => HandleAt(request, Location(request.Value<string>("token")));
 
         private static JObject HandleAt(JObject request, string location)
@@ -45,18 +52,25 @@ namespace MCPForUnity.Editor.Tools
             {
                 if (Active.TryGetValue(token, out Capture existing))
                     return existing.Status();
-                if (File.Exists(SafeFile(location, ".json")))
-                    return ReadMetadata(location);
                 string spoolRoot = ReferenceGraphRuntimeSpool.Root(location);
                 Directory.CreateDirectory(spoolRoot);
-                // No lifecycle observer is retained while idle. A gap starts a
-                // fresh context even when Play Mode disables domain reload.
-                if (Active.Count == 0)
-                    runtimeSession = Guid.NewGuid().ToString("N");
                 Capture capture;
                 lock (ReferenceGraphRuntimeSpool.Gate)
                     using (ReferenceGraphRuntimeSpool.Lock(Path.Combine(spoolRoot, ".spool.lock")))
                     {
+                        // A failed first save or interrupted release can leave only part
+                        // of the capture. Never adopt or overwrite it on a start retry.
+                        if (HasSpoolFiles(location))
+                        {
+                            bool hasMetadata = File.Exists(SafeFile(location, ".json"));
+                            JObject retained = hasMetadata ? ReadMetadata(location) : new JObject();
+                            if (!hasMetadata || !File.Exists(SafeFile(location, ".events")))
+                            {
+                                retained["state"] = "interrupted";
+                                retained["stop_reason"] = "incomplete_spool";
+                            }
+                            return retained;
+                        }
                         ReferenceGraphRuntimeSpool.PruneEmptyOwners(spoolRoot);
                         string pressure = ReferenceGraphRuntimeSpool.Pressure(location, 0, true);
                         if (pressure != null)
@@ -67,6 +81,10 @@ namespace MCPForUnity.Editor.Tools
                                 ["count"] = 0,
                             };
                         Directory.CreateDirectory(Path.GetDirectoryName(location));
+                        // No lifecycle observer is retained while idle. A gap starts a
+                        // fresh context even when Play Mode disables domain reload.
+                        if (Active.Count == 0)
+                            runtimeSession = Guid.NewGuid().ToString("N");
                         capture = new Capture(location, runtimeSession);
                     }
                 Active.Add(token, capture);
@@ -109,21 +127,17 @@ namespace MCPForUnity.Editor.Tools
                                 // Admission can refuse a fresh Editor before its
                                 // directory/capture exists. Release is still a
                                 // successful no-op and must not create a lease.
-                                bool present =
-                                    File.Exists(SafeFile(location, ".events"))
-                                    || File.Exists(SafeFile(location, ".json"))
-                                    || File.Exists(SafeFile(location, ".json.pending"))
-                                    || File.Exists(SafeFile(location, ".lease"));
-                                if (!present)
+                                if (!HasSpoolFiles(location))
                                 {
                                     ReferenceGraphRuntimeSpool.PruneEmptyOwner(root, Path.GetDirectoryName(location));
                                     return new JObject { ["released"] = true };
                                 }
                                 using (ReferenceGraphRuntimeSpool.Lock(SafeFile(location, ".lease")))
                                 {
+                                    // Offline recovery needs the identity in .json until both payloads are gone.
                                     File.Delete(SafeFile(location, ".events"));
-                                    File.Delete(SafeFile(location, ".json"));
                                     File.Delete(SafeFile(location, ".json.pending"));
+                                    File.Delete(SafeFile(location, ".json"));
                                 }
                                 File.Delete(SafeFile(location, ".lease"));
                                 ReferenceGraphRuntimeSpool.PruneEmptyOwner(root, Path.GetDirectoryName(location));
@@ -147,7 +161,7 @@ namespace MCPForUnity.Editor.Tools
 
         private static JObject ReadMetadata(string location)
         {
-            JObject metadata = JObject.Parse(File.ReadAllText(SafeFile(location, ".json"), Encoding.UTF8));
+            JObject metadata = TransportJson.ParseObject(File.ReadAllText(SafeFile(location, ".json"), Encoding.UTF8));
             // Only inactive captures reach this reader; a persisted pending state
             // cannot imply that this domain still owns its lost in-memory queue.
             if (metadata.Value<string>("state") == "active" || metadata.Value<string>("state") == "finishing")
@@ -161,12 +175,15 @@ namespace MCPForUnity.Editor.Tools
             return metadata;
         }
 
+        private static FileStream OpenEventReader(string location) =>
+            new FileStream(SafeFile(location, ".events"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
         private static JObject ReadPage(string location, JObject metadata, long offset, int limit)
         {
             var events = new JArray();
             const int pageBytes = 8 * 1024 * 1024;
             int usedBytes = 0;
-            using (var stream = new FileStream(SafeFile(location, ".events"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var stream = OpenEventReader(location))
             using (var reader = new BinaryReader(stream, Encoding.UTF8))
             {
                 if (offset > stream.Length)
@@ -189,7 +206,7 @@ namespace MCPForUnity.Editor.Tools
                         stream.Position = recordOffset;
                         break;
                     }
-                    events.Add(JObject.Parse(Encoding.UTF8.GetString(reader.ReadBytes(size))));
+                    events.Add(TransportJson.ParseObject(Encoding.UTF8.GetString(reader.ReadBytes(size))));
                     usedBytes += size;
                 }
                 metadata["next_offset"] = stream.Position;

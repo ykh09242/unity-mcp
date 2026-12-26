@@ -558,6 +558,11 @@ events. Persistent contention stays visible as `finishing` until ownership can b
 acquired; no root lease is held while waiting between retries.
 
 `runtime_release` explicitly cancels any finishing work and removes that capture.
+If a first save or release stops midway, retrying `runtime_start` with the same
+ID reports `interrupted` with `stop_reason` set to `incomplete_spool` when
+files remain but the metadata or events file is missing. The retry preserves
+those files. Inspect retained evidence before requesting `runtime_release` again.
+
 Domain reload, Editor quit and Play Mode transitions cannot wait across updates.
 If the queue fills or a forced close cannot drain it, `storage_backpressure` and
 `unwritten_count` make the incomplete capture explicit. Existing event bytes are
