@@ -93,6 +93,7 @@ namespace MCPForUnity.Editor.Helpers
                     {
                         if (value is JObject color)
                         {
+                            ToolParams.CheckKeys(color, "color", "name", "value");
                             target = color["name"]?.ToString() ?? GetMainColorPropertyName(probe);
                             value = color["value"];
                         }
@@ -107,6 +108,7 @@ namespace MCPForUnity.Editor.Helpers
                     {
                         if (!(value is JObject number) || (number["value"]?.Type != JTokenType.Float && number["value"]?.Type != JTokenType.Integer))
                             throw new ArgumentException("Invalid material property 'float'.");
+                        ToolParams.CheckKeys(number, "float", "name", "value");
                         target = number["name"]?.ToString();
                         value = number["value"];
                     }
@@ -114,6 +116,7 @@ namespace MCPForUnity.Editor.Helpers
                     {
                         if (!(value is JObject texture))
                             throw new ArgumentException("Invalid material property 'texture'.");
+                        ToolParams.CheckKeys(texture, "texture", "name", "Name", "path", "Path");
                         string path = (texture["path"] ?? texture["Path"])?.ToString();
                         target = ResolvePropertyName(probe, (texture["name"] ?? texture["Name"])?.ToString() ?? "_BaseMap");
                         // An empty structured path has historically meant no change.

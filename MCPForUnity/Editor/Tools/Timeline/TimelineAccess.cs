@@ -97,7 +97,7 @@ namespace MCPForUnity.Editor.Tools.TimelineTools
         {
             if (value == null || (value.Type != JTokenType.Integer && value.Type != JTokenType.Float))
                 throw new ArgumentException(key + " requires a finite number without bool/string coercion.");
-            double number = value.Value<double>();
+            double number = value.ReadScalar<double>();
             if (double.IsNaN(number) || double.IsInfinity(number) || number < min || number > max)
                 throw new ArgumentException(key + " is outside the finite supported range.");
             return number;

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -133,8 +134,13 @@ namespace MCPForUnity.Editor.Helpers
             try
             {
                 // Validate untrusted input before reflection touches a window or preset.
+                var inputs = new ToolParams(parameters);
+                if (action != "set_game_view_size" && inputs.RefuseIgnored(action, "width", "height", "aspect_ratio", "preset") is ErrorResponse ignoredSize)
+                    return ignoredSize;
+                if (action != "restore_game_view_size" && inputs.RefuseIgnored(action, "restore_token") is ErrorResponse ignoredRestore)
+                    return ignoredRestore;
                 Selection requested = action == "set_game_view_size" ? Parse(parameters) : null;
-                var restores = JObject.Parse(SessionState.GetString(RestoreKey, "{}"));
+                var restores = TransportJson.ParseObject(SessionState.GetString(RestoreKey, "{}"));
                 string token = parameters["restore_token"]?.ToString();
                 if (action == "restore_game_view_size" && (string.IsNullOrEmpty(token) || (requested = restores[token]?.ToObject<Selection>()) == null))
                     return new ErrorResponse("game_view_restore_token_not_found");

@@ -12,8 +12,13 @@ namespace MCPForUnity.Editor.Tools.Navigation
         {
             if (p == null)
                 return new ErrorResponse("Navigation parameters are required.");
+            if (p["action"]?.Type != JTokenType.String)
+                return new ErrorResponse("Navigation action must be a string.");
+            string action = (string)p["action"];
+            if (action is "add" or "configure" or "bake" && new ToolParams(p).RefuseIgnored(action, "agent_type_id", "area_mask") is ErrorResponse ignoredQuery)
+                return ignoredQuery;
 #if !MCP_FOR_UNITY_AI_MODULE
-            if ((string)p["action"] == "capabilities")
+            if (action == "capabilities")
                 return new SuccessResponse(
                     "Navigation module unavailable.",
                     new
@@ -30,7 +35,7 @@ namespace MCPForUnity.Editor.Tools.Navigation
 #else
             try
             {
-                switch ((string)p["action"])
+                switch (action)
                 {
                     case "capabilities":
                         return NavigationAccess.Capabilities();

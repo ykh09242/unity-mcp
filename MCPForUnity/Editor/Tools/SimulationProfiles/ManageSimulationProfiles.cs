@@ -17,7 +17,16 @@ namespace MCPForUnity.Editor.Tools.SimulationProfiles
                 return new ErrorResponse("Simulation profile parameters are required.");
             try
             {
-                switch ((string)p["action"])
+                string action = (string)p["action"];
+                var inputs = new ToolParams(p);
+                if (action == "delete" && inputs.RefuseIgnored(action, "profile_revision", "current_revision", "receipt_id") is ErrorResponse ignoredDelete)
+                    return ignoredDelete;
+                if (
+                    action == "restore"
+                    && inputs.RefuseIgnored(action, "name", "profile_revision", "current_revision", "domains", "settings") is ErrorResponse ignoredRestore
+                )
+                    return ignoredRestore;
+                switch (action)
                 {
                     case "capabilities":
                         return new SuccessResponse("Simulation profile applicability and explicit supported settings.", SimulationSettings.Capabilities());

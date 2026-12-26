@@ -28,6 +28,8 @@ namespace MCPForUnity.Editor.Tools.TimelineTools
                 if (request == null || System.Text.Encoding.UTF8.GetByteCount(request.ToString(Newtonsoft.Json.Formatting.None)) > 65536)
                     throw new ArgumentException("Timeline request is required and must fit 64 KiB.");
                 string action = TimelineAccess.Text(request, "action");
+                if (action is "add_clip" or "bind" && new ToolParams(request).RefuseIgnored(action, "track_id") is ErrorResponse ignoredTrack)
+                    return ignoredTrack;
                 if (action == "capabilities")
                     return new SuccessResponse("Timeline package capabilities.", Capabilities());
                 TimelineAccess.Available();

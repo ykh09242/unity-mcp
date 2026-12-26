@@ -28,6 +28,13 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
 
             try
             {
+                if (action is "setup_clips" or "full_setup" or "setup_controller" && @params["clips"] is JArray clips)
+                {
+                    string[] allowed = action == "setup_controller" ? new[] { "name", "path" } : new[] { "name", "start_frame", "end_frame", "fps", "loop" };
+                    for (int index = 0; index < clips.Count; index++)
+                        if (clips[index] is JObject definition)
+                            ToolParams.CheckKeys(definition, $"clips[{index}]", allowed);
+                }
                 switch (action)
                 {
                     case "resolve_reference":
@@ -40,6 +47,8 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                         return SpriteImportSetup.GetInfo(@params, diagnostics);
 
                     case "slice_sheet":
+                        if (new ToolParams(@params).RefuseIgnored(action, "expected_revision") != null)
+                            return diagnostics.Fail("BAD_PARAM", "slice_sheet does not support expected_revision.");
                         return SpriteImportSetup.SliceSheet(@params, diagnostics);
 
                     case "setup_clips":
@@ -54,6 +63,10 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                     default:
                         return diagnostics.Fail("BAD_PARAM", $"Unknown action '{action}'. Valid: " + string.Join(", ", ValidActions));
                 }
+            }
+            catch (System.ArgumentException e)
+            {
+                return diagnostics.Fail("BAD_PARAM", e.Message);
             }
             catch (System.Exception e)
             {

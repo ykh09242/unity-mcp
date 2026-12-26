@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers; // For Response class
+using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Editor.Tools;
 using MCPForUnity.Editor.Tools.Prefabs;
 using MCPForUnity.Runtime.Helpers;
@@ -87,6 +88,12 @@ namespace MCPForUnity.Editor.Tools
                 return new ErrorResponse($"Unknown action: '{action}'. Valid actions are: {validActionsList}");
             }
 
+            if (
+                action == "delete"
+                && new ToolParams(@params).RefuseIgnored(action, "search_pattern", "filter_type", "asset_type", "filter_date_after")
+                    is ErrorResponse ignoredFilters
+            )
+                return ignoredFilters;
             var searchOptionError = AssetSearchSnapshots.ValidateOptions(@params, action == "search_metadata_v1");
             if (searchOptionError != null)
                 return searchOptionError;
@@ -122,7 +129,7 @@ namespace MCPForUnity.Editor.Tools
             {
                 try
                 {
-                    var parsed = JObject.Parse(propertiesToken.ToString());
+                    var parsed = TransportJson.ParseObject(propertiesToken.ToString());
                     @params["properties"] = parsed;
                 }
                 catch (Exception e)
@@ -288,7 +295,7 @@ namespace MCPForUnity.Editor.Tools
                 {
                     try
                     {
-                        properties = JObject.Parse(properties.Value<string>());
+                        properties = TransportJson.ParseObject(properties.Value<string>());
                     }
                     catch (Newtonsoft.Json.JsonReaderException)
                     {
@@ -1084,6 +1091,7 @@ namespace MCPForUnity.Editor.Tools
 
         private static void ValidatePhysicsMaterialProperties(JObject properties)
         {
+            ToolParams.CheckKeys(properties, "PhysicsMaterial", "dynamicFriction", "staticFriction", "bounciness", "frictionCombine", "bounceCombine");
             if (properties == null)
                 return;
             foreach (string field in new[] { "dynamicFriction", "staticFriction", "bounciness" })

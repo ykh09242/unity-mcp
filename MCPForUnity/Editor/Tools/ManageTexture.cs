@@ -294,6 +294,22 @@ namespace MCPForUnity.Editor.Tools
 
             try
             {
+                if (@params["setPixels"] is JObject region)
+                    ToolParams.CheckKeys(region, "setPixels", "x", "y", "width", "height", "color", "pixels");
+                if (@params["pattern"] != null)
+                    ToolParams.Choice(
+                        @params["pattern"],
+                        "pattern",
+                        null,
+                        "checkerboard",
+                        "stripes",
+                        "stripes_v",
+                        "stripes_h",
+                        "stripes_diag",
+                        "dots",
+                        "grid",
+                        "brick"
+                    );
                 switch (action)
                 {
                     case "create":
@@ -318,6 +334,10 @@ namespace MCPForUnity.Editor.Tools
             catch (OperationCanceledException)
             {
                 throw;
+            }
+            catch (ArgumentException e)
+            {
+                return new ErrorResponse(e.Message);
             }
             catch (Exception e)
             {
@@ -435,7 +455,7 @@ namespace MCPForUnity.Editor.Tools
                     );
                 case "apply_gradient":
                     if (
-                        string.Equals(p.Get("gradientType"), "radial", StringComparison.OrdinalIgnoreCase)
+                        string.Equals(p.Get("gradientType")?.Trim(), "radial", StringComparison.OrdinalIgnoreCase)
                         && p.RefuseIgnored(action + " with radial gradient", "gradientAngle") is ErrorResponse ignoredAngle
                     )
                         return ignoredAngle;
@@ -608,7 +628,7 @@ namespace MCPForUnity.Editor.Tools
             var patternToken = @params["pattern"];
             var pixelsToken = @params["pixels"];
             Color32? fillColor = fillColorToken is JArray fill ? TextureOps.ParseColor32(fill) : null;
-            string pattern = patternToken?.ToString();
+            string pattern = patternToken?.ToString().Trim().ToLowerInvariant();
             var palette = patternToken != null ? TextureOps.ParsePalette(@params["palette"] as JArray) : null;
             var pixels = pixelsToken != null && pixelsToken.Type != JTokenType.Null ? TextureOps.PreparePixelData(pixelsToken, width, height) : null;
             return texture =>
@@ -794,6 +814,7 @@ namespace MCPForUnity.Editor.Tools
 
         private static object ApplyGradient(JObject @params)
         {
+            string gradientType = ToolParams.Choice(@params["gradientType"], "gradientType", "linear", "linear", "radial");
             string path = @params["path"]?.ToString();
             if (string.IsNullOrEmpty(path))
                 return new ErrorResponse("'path' is required for apply_gradient.");
@@ -804,7 +825,6 @@ namespace MCPForUnity.Editor.Tools
             var dimensionError = ValidateDimensions(width, height, warnings);
             if (dimensionError != null)
                 return dimensionError;
-            string gradientType = @params["gradientType"]?.ToString() ?? "linear";
             float angle = @params["gradientAngle"]?.ReadScalar<float?>() ?? 0f;
 
             List<Color32> palette;
@@ -1020,8 +1040,6 @@ namespace MCPForUnity.Editor.Tools
             int width = texture.width;
             int height = texture.height;
             var pixels = texture.GetPixelData<Color32>(0);
-            if (width > 0 && height > 0)
-                pattern = pattern.ToLower();
 
             for (int y = 0; y < height; y++)
             {

@@ -148,7 +148,7 @@ namespace MCPForUnity.Editor.Tools.Navigation
         {
             if (token == null || (token.Type != JTokenType.Float && token.Type != JTokenType.Integer))
                 throw new ArgumentException(name + " must be a finite number.");
-            float value = token.Value<float>();
+            float value = token.ReadScalar<float>();
             if (float.IsNaN(value) || float.IsInfinity(value))
                 throw new ArgumentException(name + " must be a finite number.");
             return value;

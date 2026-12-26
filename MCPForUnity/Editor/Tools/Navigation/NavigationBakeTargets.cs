@@ -3,6 +3,7 @@ using System;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -74,7 +75,7 @@ namespace MCPForUnity.Editor.Tools.Navigation
             {
                 if (component == null)
                     throw new InvalidOperationException("Missing source scripts prevent safe bake continuation.");
-                JObject serialized = JObject.Parse(EditorJsonUtility.ToJson(component));
+                JObject serialized = TransportJson.ParseObject(EditorJsonUtility.ToJson(component));
                 foreach (JObject reference in serialized.Descendants().OfType<JObject>().Where(j => j["instanceID"] != null).ToArray())
                 {
                     int instanceId = (int)reference["instanceID"];

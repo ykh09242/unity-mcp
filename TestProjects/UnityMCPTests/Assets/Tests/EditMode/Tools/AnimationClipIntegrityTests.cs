@@ -65,11 +65,7 @@ namespace MCPForUnityTests.Editor.Tools
 
         private JObject CreateRequest(bool preset = false)
         {
-            var request = new JObject
-            {
-                ["action"] = preset ? "clip_create_preset" : "clip_create",
-                ["clip_path"] = assetRoot + "/Fixture.anim",
-            };
+            var request = new JObject { ["action"] = preset ? "clip_create_preset" : "clip_create", ["clip_path"] = assetRoot + "/Fixture.anim" };
             if (preset)
                 request["preset"] = "bounce";
             return request;
