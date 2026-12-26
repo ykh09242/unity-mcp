@@ -1,6 +1,6 @@
 """Exercise real file leases and positively owned diagnostic retention."""
 
-from tests.timing import watchdog_timeout
+from tests.timing import ChildWatchdog, watchdog_timeout
 
 import os
 from pathlib import Path
@@ -100,6 +100,7 @@ Path(sys.argv[2]).write_text('ready')
 sys.stdin.read()
 """
     ready = tmp_path / "child-ready"
+    watchdog = ChildWatchdog()
     process = subprocess.Popen(
         [sys.executable, "-u", "-c", code, str(path), str(ready)],
         stdin=subprocess.PIPE,
@@ -108,16 +109,13 @@ sys.stdin.read()
         text=True,
     )
     try:
-        deadline = time.monotonic() + watchdog_timeout()
-        while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert ready.exists(), "Child did not acquire its diagnostic lease"
+        watchdog.wait_for_marker(ready, process, "diagnostic lease acquisition")
         age([path, path.with_suffix(".owner")])
         assert sweep(tmp_path)["active_sessions"] == 1
         assert path.exists()
     finally:
         process.kill()
-        process.communicate(timeout=watchdog_timeout())
+        watchdog.finish(process)
     assert sweep(tmp_path)["deleted_sessions"] == 1
     assert not path.exists()
 

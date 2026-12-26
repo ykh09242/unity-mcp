@@ -9,7 +9,6 @@ import sqlite3
 import os
 import subprocess
 import sys
-import time
 
 import pytest
 
@@ -17,6 +16,7 @@ from services.reference_graph.queries import GraphQueries
 from services.reference_graph.restart import open_workspace
 from services.reference_graph.store import Edge, GraphScope, GraphStore
 from services.reference_graph.storage_budget import StorageBudgetError
+from tests.timing import ChildWatchdog
 
 
 def _maintenance():
@@ -377,13 +377,6 @@ def _environment():
     return {**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")}
 
 
-def _ready(path, child):
-    deadline = time.monotonic() + 10
-    while not path.exists() and child.poll() is None and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert path.exists(), child.communicate(timeout=5)
-
-
 def test_other_process_live_ownership_refuses_archive_until_process_exit(tmp_path):
     maintenance = _maintenance()
     root = tmp_path / "state"
@@ -398,6 +391,7 @@ Path(sys.argv[2]).write_text('ready')
 sys.stdin.readline()
 os._exit(23)
 """
+    watchdog = ChildWatchdog()
     child = subprocess.Popen(
         [sys.executable, "-c", code, str(root), str(ready)],
         env=_environment(),
@@ -407,14 +401,14 @@ os._exit(23)
         text=True,
     )
     try:
-        _ready(ready, child)
+        watchdog.wait_for_marker(ready, child, "live graph ownership")
         with pytest.raises(ValueError, match="live"):
             maintenance.archive_scope(
                 root, scope.key, tmp_path / "archive", all_servers_stopped=True, apply=True
             )
         assert _count(root) == 1
     finally:
-        child.communicate("stop\n", timeout=10)
+        watchdog.finish(child, "stop\n")
     assert child.returncode == 23
     assert (
         maintenance.archive_scope(
@@ -438,6 +432,7 @@ Path(sys.argv[2]).write_text('attempting')
 store = GraphStore.open(Path(sys.argv[1]), GraphScope('owner','new','project'))
 print(store.status()['backend'])
 """
+    watchdog = ChildWatchdog()
     original = maintenance._copy_file
     children = []
 
@@ -451,17 +446,21 @@ print(store.status()['backend'])
                 text=True,
             )
             children.append(child)
-            _ready(ready, child)
+            watchdog.wait_for_marker(ready, child, "concurrent graph opener")
             assert child.poll() is None
         original(*args)
 
     monkeypatch.setattr(maintenance, "_copy_file", raced_copy)
+    result = None
     try:
         maintenance.archive_scope(
             root, scope.key, tmp_path / "archive", all_servers_stopped=True, apply=True
         )
     finally:
-        output, errors = children[0].communicate(timeout=15)
+        if children:
+            result = watchdog.finish(children[0])
+    assert result is not None, "The archive never reached its first copy"
+    output, errors = result
     assert children[0].returncode == 0, errors
     assert output.strip() == "sqlite"
     assert _count(root) == 1

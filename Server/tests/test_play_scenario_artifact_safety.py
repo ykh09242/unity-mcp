@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import time
 
 import pytest
 from cli.main import cli
@@ -17,6 +16,7 @@ from cli.utils.play_scenario_artifact_io import (
 )
 from cli.utils.play_scenario_reports import write_suite_artifacts, write_player_artifacts
 from click.testing import CliRunner
+from tests.timing import ChildWatchdog
 
 REPORT = {"suite": {"name": "new"}, "status": "succeeded", "scenarios": []}
 
@@ -307,6 +307,7 @@ def test_active_exporter_keeps_ownership_until_process_exit(tmp_path):
     ready = tmp_path / "ready"
     previous = {"suite.json": b"old", "junit.xml": b"old"}
     publish_reports(directory, previous)
+    watchdog = ChildWatchdog()
     child = subprocess.Popen(
         [sys.executable, "-c", _CRASHING_WRITER, str(directory), "holding", str(ready)],
         env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
@@ -315,10 +316,7 @@ def test_active_exporter_keeps_ownership_until_process_exit(tmp_path):
         text=True,
     )
     try:
-        deadline = time.monotonic() + 10
-        while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert ready.exists(), "Child did not acquire the publication lock"
+        watchdog.wait_for_marker(ready, child, "publication lock acquisition")
         with pytest.raises(OSError):
             publish_reports(directory, {"suite.json": b"competing", "junit.xml": b"competing"})
         with pytest.raises(OSError), (directory / ".mcp-report-export.lock").open("xb"):
@@ -326,12 +324,7 @@ def test_active_exporter_keeps_ownership_until_process_exit(tmp_path):
         with pytest.raises(OSError, match="in progress"):
             read_completed_reports(directory)
     finally:
-        try:
-            _, stderr = child.communicate("exit\n", timeout=10)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.communicate()
-            raise
+        _, stderr = watchdog.finish(child, "exit\n")
     assert child.returncode == 23, stderr
     assert read_completed_reports(directory) == previous
 

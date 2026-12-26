@@ -9,6 +9,9 @@ import asyncio
 from collections.abc import Iterable
 import math
 import os
+from pathlib import Path
+import subprocess
+import time
 from typing import TypeVar
 
 T = TypeVar("T")
@@ -25,6 +28,37 @@ def watchdog_timeout(default_seconds: float = 60.0) -> float:
     if not math.isfinite(scale) or scale <= 0 or not math.isfinite(result) or result <= 0:
         raise ValueError(f"{TIMEOUT_SCALE_ENV} must produce a positive finite watchdog")
     return result
+
+
+class ChildWatchdog:
+    """Validate the fixture timeout before starting an owned process."""
+
+    def __init__(self):
+        self.seconds = watchdog_timeout()
+
+    def wait_for_marker(self, path: Path, child: subprocess.Popen, phase: str) -> None:
+        """Observe readiness without closing the child's input or draining its pipes."""
+        deadline = time.monotonic() + self.seconds
+        while not path.exists():
+            status = child.poll()
+            remaining = deadline - time.monotonic()
+            if status is not None or remaining <= 0:
+                # The producer may have published its marker just before exiting.
+                if path.exists():
+                    return
+                if status is not None:
+                    raise AssertionError(f"Child exited with {status} before {phase}")
+                raise AssertionError(f"Timed out waiting for {phase} after {self.seconds:g}s")
+            time.sleep(min(0.01, remaining))
+
+    def finish(self, child: subprocess.Popen, message: str | None = None):
+        """Complete the fixture-owned handshake, reaping a stuck child on failure."""
+        try:
+            return child.communicate(message, timeout=self.seconds)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate(timeout=self.seconds)
+            raise
 
 
 async def await_completion(

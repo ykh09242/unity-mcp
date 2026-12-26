@@ -1,7 +1,52 @@
 """Test runner watchdogs are separate from production deadline semantics."""
 
 import asyncio
+import subprocess
+from unittest.mock import Mock, call
+
 import pytest
+
+
+@pytest.mark.parametrize("state", ["ready", "late_marker", "exit", "timeout"])
+def test_child_readiness_does_not_start_a_second_wait(monkeypatch, state):
+    from tests import timing
+
+    child = Mock()
+    child.poll.return_value = 23 if state in {"exit", "late_marker"} else None
+    path = Mock()
+    path.exists.side_effect = [state == "ready", state == "late_marker"]
+    clock = Mock()
+    clock.monotonic.side_effect = [1.0, 31.0]
+    monkeypatch.setattr(timing, "time", clock)
+    monkeypatch.setenv(timing.TIMEOUT_SCALE_ENV, "0.5")
+    watchdog = timing.ChildWatchdog()
+    if state in {"exit", "timeout"}:
+        match = "exited with 23 before fixture" if state == "exit" else "fixture after 30s"
+        with pytest.raises(AssertionError, match=match):
+            watchdog.wait_for_marker(path, child, "fixture")
+    else:
+        watchdog.wait_for_marker(path, child, "fixture")
+    clock.sleep.assert_not_called()
+    child.communicate.assert_not_called()
+    child.kill.assert_not_called()
+
+
+def test_stalled_child_teardown_sends_input_once_and_bounds_final_collection(monkeypatch):
+    from tests import timing
+
+    monkeypatch.setenv(timing.TIMEOUT_SCALE_ENV, "2")
+    watchdog = timing.ChildWatchdog()
+    # Even a later invalid environment cannot strand the owned child.
+    monkeypatch.setenv(timing.TIMEOUT_SCALE_ENV, "nan")
+    child = Mock()
+    child.communicate.side_effect = [subprocess.TimeoutExpired("fixture", 120), ("", "")]
+    with pytest.raises(subprocess.TimeoutExpired):
+        watchdog.finish(child, "stop")
+    assert child.mock_calls == [
+        call.communicate("stop", timeout=120),
+        call.kill(),
+        call.communicate(timeout=120),
+    ]
 
 
 def test_watchdog_defaults_and_slow_runner_override(monkeypatch):
@@ -22,6 +67,19 @@ def test_invalid_watchdog_override_fails_explicitly(monkeypatch, value):
     monkeypatch.setenv("UNITY_MCP_TEST_TIMEOUT_SCALE", value)
     with pytest.raises(ValueError, match="UNITY_MCP_TEST_TIMEOUT_SCALE"):
         watchdog_timeout()
+
+
+def test_invalid_child_watchdog_fails_before_starting_a_process(monkeypatch, tmp_path):
+    from tests import test_play_scenario_artifact_safety, timing
+
+    start = Mock()
+    monkeypatch.setattr(subprocess, "Popen", start)
+    monkeypatch.setenv(timing.TIMEOUT_SCALE_ENV, "0")
+    with pytest.raises(ValueError, match=timing.TIMEOUT_SCALE_ENV):
+        test_play_scenario_artifact_safety.test_active_exporter_keeps_ownership_until_process_exit(
+            tmp_path
+        )
+    start.assert_not_called()
 
 
 @pytest.mark.asyncio

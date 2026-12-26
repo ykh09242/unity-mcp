@@ -35,6 +35,10 @@ computed test watchdog explicitly after their environment isolation.
 - Use `await_completion(task_or_future, "phase")` when observing an existing
   operation. A watchdog failure does not cancel that operation; inspect its state
   and release or cancel it in the fixture's owned teardown.
+- Create a `ChildWatchdog` before starting a test subprocess that signals
+  readiness with a file. Its `wait_for_marker(path, child, "phase")` observes
+  readiness or early exit. Call `finish` in the owner's teardown to send the
+  final message once and bound collection after termination.
 - `watchdog_timeout()` can supply existing AnyIO, queue and task waits. Preserve
   their existing cancellation semantics and cleanup instead of globally replacing
   the event loop's timeout functions.
