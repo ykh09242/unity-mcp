@@ -21,13 +21,14 @@ from transport.legacy.unity_connection import async_send_command_with_retry
         OBSERVATION_META: CAMERA_INVENTORY_OBSERVATION,
     },
     description=(
-        "Read the current scene camera inventory. Count the unityCameras and cinemachineCameras "
-        "entries and read their names. Includes brain state, Cinemachine priorities, pipeline "
+        "Read the inventory of cameras on active GameObjects across loaded scenes. "
+        "Count the unityCameras and cinemachineCameras entries and read their names. "
+        "Includes brain state, Cinemachine priorities, pipeline "
         "components, follow/lookAt targets and Unity Camera info."
     ),
 )
 async def get_cameras(ctx: Context) -> MCPResponse:
-    """Get all cameras in the scene."""
+    """Read the native camera inventory across loaded scenes."""
     unity_instance = await get_unity_instance_from_context(ctx)
     projected = internal_resource_read_target(ctx, CAMERA_INVENTORY_URI)
     if projected is not None and projected != unity_instance:

@@ -153,7 +153,7 @@ remains accessible by path.
 
 | Area | Capacity |
 | --- | --- |
-| Saved definitions | 1,000 scenarios and 256 suites, 1 MiB/definition. A scenario has up to 128 main, 32 setup and 32 cleanup steps; a suite has 64 children. Frozen suite definitions share a 16 MiB budget. |
+| Saved definitions | 1,000 scenarios at 1 MiB each and 256 suites at 64 KiB each. A scenario has up to 128 main, 32 setup and 32 cleanup steps; a suite has up to 64 children. Frozen child definitions share a 16 MiB budget. |
 | Repetition/time | 100 ordinary repeats, up to 24 hours/run or suite, 1 hour/step and 30 minutes/cleanup. Ordinary defaults remain 300-second runs, 30-second steps and 30-second cleanup. Same-process soak retains its separate 1,000-iteration/24-hour policy. |
 | Parameters/scene lookup | 64 parameters, 256 bindings, 64 datasets/values; 256 referenced/loaded scenes. Editor and Player target searches and loaded-object metrics inspect up to 250,000 objects. Recording all initially loaded scenes is limited to the 32 setup slots. |
 | Input/recording | Explicit recording allowance 127 events/1 hour (defaults remain 31/300 seconds). Input holds/waits permit 36,000 frames; stability windows permit 10 minutes. Active device updates renew a 30-second inactivity lease, with an absolute 1-hour lifetime. A stalled update loop still releases devices. |

@@ -308,7 +308,7 @@ Each plugin can register at most 256 tools with 512 KiB of serialized metadata. 
 
 Custom-tool polling is limited to 16 active executions per selected project, 32 per user, and 256 overall. Its server-owned deadline is at most 600 seconds, including initial dispatch, subsequent polling commands, and sleeps. Plugin metadata cannot extend that deadline.
 
-Plugin messages and final MCP responses have independent 32 MiB ceilings. Result depth, node count, and retained data are also bounded. Slow HTTP/SSE delivery continues to consume result capacity until delivery or cancellation finishes; exceeding a budget returns a small error. Use pagination and asset paths for large content instead of returning full files inline. Model downloads and archive extraction retain their separate larger limits.
+Incoming plugin JSON messages and assembled plugin results have a 64 MiB ceiling. Final HTTP/SSE MCP responses have a separate 8 MiB ceiling, including the response envelope. Result depth, node count, and retained data are also bounded. Slow HTTP/SSE delivery continues to consume result capacity until delivery or cancellation finishes. Use pagination and asset paths for large content. Model downloads and archive extraction have separate limits.
 
 ### "API key authentication required" error on every tool call
 

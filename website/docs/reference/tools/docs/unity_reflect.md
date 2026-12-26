@@ -95,6 +95,6 @@ When several loaded types share the short name, the response has `ambiguous: tru
 }
 ```
 
-`scope` defaults to `unity` (UnityEngine / UnityEditor / Unity.* assemblies). `project` covers only the `Assembly-CSharp*` assemblies, so types in your own `.asmdef` assemblies need `packages` (everything except `System*`, `mscorlib` and `netstandard`, so UnityEngine too) or `all`. Results are capped at 25 (`truncated: true` when more matched), so keep the query specific when the scope is wide.
+`scope` defaults to `unity` (UnityEngine / UnityEditor / Unity.* assemblies). `project` covers only the `Assembly-CSharp*` assemblies, so types in your own `.asmdef` assemblies need `packages` (everything except `System*`, `mscorlib` and `netstandard`, so UnityEngine too) or `all`. Search returns up to 25 results per page by default. Set `page_size` from 1 to 100 and pass `next_cursor` with the same search parameters to continue.
 <!-- examples:end -->
 

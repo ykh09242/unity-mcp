@@ -10,7 +10,10 @@ from transport.legacy.unity_connection import async_send_command_with_retry
 @mcp_for_unity_resource(
     uri="mcpforunity://scene/volumes",
     name="volumes",
-    description="Lists all Volume components in the active scene with their profiles, effects, and settings.",
+    description=(
+        "Lists Volume components on active GameObjects across loaded scenes, "
+        "with their profiles, effects and settings."
+    ),
 )
 async def get_volumes(ctx: Context) -> MCPResponse:
     unity_instance = await get_unity_instance_from_context(ctx)

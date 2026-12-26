@@ -111,6 +111,17 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
             testConnectionButton = Root.Q<Button>("test-connection-button");
         }
 
+        private void RefreshLogRecordTooltip()
+        {
+            string tooltip =
+                "Log execution metadata (tool, status, duration) to Library/MCPForUnity/Logs/mcp.log. "
+                + "Parameters and error text are excluded. A full 1024-entry queue drops new records. "
+                + McpLogRecord.BufferStatus;
+            logRecordToggle.tooltip = tooltip;
+            if (logRecordToggle.Q<Label>() is Label label)
+                label.tooltip = tooltip;
+        }
+
         private void InitializeUI()
         {
             // Set tooltips for fields
@@ -128,11 +139,7 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
             }
             if (logRecordToggle != null)
             {
-                logRecordToggle.tooltip =
-                    "Log execution metadata (tool, status, duration) to Library/MCPForUnity/Logs/mcp.log. Parameters and error text are excluded.";
-                var logRecordLabel = logRecordToggle?.parent?.Q<Label>();
-                if (logRecordLabel != null)
-                    logRecordLabel.tooltip = logRecordToggle.tooltip;
+                RefreshLogRecordTooltip();
             }
             if (devModeForceRefreshToggle != null)
             {
@@ -211,7 +218,7 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
             if (logRecordToggle != null)
             {
                 logRecordToggle.value = McpLogRecord.IsEnabled;
-                logRecordToggle.tooltip = "Metadata-only logging; a full 1024-entry queue drops new records. " + McpLogRecord.BufferStatus;
+                RefreshLogRecordTooltip();
             }
 
             devModeForceRefreshToggle.value = EditorPrefs.GetBool(EditorPrefKeys.DevModeForceServerRefresh, false);
@@ -506,7 +513,7 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
             if (logRecordToggle != null)
             {
                 logRecordToggle.SetValueWithoutNotify(McpLogRecord.IsEnabled);
-                logRecordToggle.tooltip = "Metadata-only logging; a full 1024-entry queue drops new records. " + McpLogRecord.BufferStatus;
+                RefreshLogRecordTooltip();
             }
             devModeForceRefreshToggle.SetValueWithoutNotify(EditorPrefs.GetBool(EditorPrefKeys.DevModeForceServerRefresh, false));
             if (allowLanHttpBindToggle != null)

@@ -21,7 +21,11 @@ from services.registry.preview_continuation import PreviewApply, has_field_edits
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
 from services.tools.refresh_unity import send_mutation
-from services.tools.rendering_limits import render_dimensions_error, screenshot_limits_error
+from services.tools.rendering_limits import (
+    MAX_FRAME_PIXELS,
+    render_dimensions_error,
+    screenshot_limits_error,
+)
 from services.tools.pagination import validate_page
 from transport.unity_transport import send_with_unity_instance
 from transport.legacy.unity_connection import async_send_command_with_retry
@@ -341,7 +345,7 @@ async def manage_ui(
     width: Annotated[
         int,
         "Render width in pixels, 1 to 8192 (default 1920). "
-        "The frame may contain at most 33,554,432 pixels. For render_ui.",
+        f"The frame may contain at most {MAX_FRAME_PIXELS:,} pixels. For render_ui.",
     ]
     | None = None,
     height: Annotated[int, "Render height in pixels, 1 to 8192 (default 1080). For render_ui."]

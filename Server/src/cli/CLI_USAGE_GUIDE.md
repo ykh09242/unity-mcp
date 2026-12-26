@@ -551,6 +551,7 @@ unity-mcp component remove "Cube" Rigidbody --force  # Skip confirmation
 
 # Set single property
 unity-mcp component set "Cube" Rigidbody mass 5
+unity-mcp component set "Cube" Rigidbody mass 1_000         # The Editor stores 1000
 unity-mcp component set "Cube" Rigidbody useGravity false
 unity-mcp component set "Cube" Light intensity 2.5
 unity-mcp component set "Label" TMP_Text text 007            # Not JSON: sent as the text 007
@@ -804,7 +805,10 @@ use `::` whenever the property itself contains dots. Repeat `--set-property` for
 multiple edits.
 
 A `--set-property` value, like the VALUE of `component set`, is typed when it is JSON
-(`5`, `1.10`, `true`, `null`, `[0,5,0]`) and is sent as text otherwise (`007`, `+5`).
+(`5`, `1.10`, `true`, `null`, `[0,5,0]`) and is sent as text otherwise (`007`, `+5`, `1_000`).
+For both commands the Editor accepts a single underscore between adjacent digits
+in numeric component members. For example, `Rigidbody.mass=1_000` stores `1000`,
+while a string member keeps `1_000` unchanged.
 For a string member whose text looks like JSON, use `--set-text-property` (or
 `component set --text`), which sends the value unchanged, or quote it as a JSON string:
 `Label::m_text="1.10"`.
@@ -933,7 +937,7 @@ unity-mcp graphics volume-remove-effect --target "PostProcessing" --effect "Bloo
 unity-mcp graphics volume-info --target "PostProcessing"
 unity-mcp graphics volume-set-properties --target "PostProcessing" --weight 0.5 --priority 2 --local
 unity-mcp graphics volume-list-effects
-unity-mcp graphics volume-create-profile --path "Assets/Profiles/MyProfile.asset" --name "MyProfile"
+unity-mcp graphics volume-create-profile --path "Assets/Profiles/MyProfile.asset"
 
 # --- Render Pipeline ---
 unity-mcp graphics pipeline-info

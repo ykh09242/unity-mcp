@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """Update independently versioned Unity or Python distribution metadata.
 
-This script updates the version in all files that need it:
+Version-number updates can change these files:
 - MCPForUnity/package.json (Unity package version)
 - manifest.json (MCP bundle manifest)
 - Server/pyproject.toml (Python package version)
 - Server/uv.lock (the project's own entry, so `uv sync --locked` keeps passing)
-- Server/README.md (version references)
-- README.md (fixed version examples)
-- docs/i18n/README-zh.md (fixed version examples)
+- Server/README.md (upstream version references, with --component all)
 
 Usage:
     python3 tools/update_versions.py [--component unity|server|all] [--dry-run] [--version VERSION]
@@ -49,8 +47,6 @@ MANIFEST_JSON = REPO_ROOT / "manifest.json"
 PYPROJECT_TOML = REPO_ROOT / "Server" / "pyproject.toml"
 UV_LOCK = REPO_ROOT / "Server" / "uv.lock"
 SERVER_README = REPO_ROOT / "Server" / "README.md"
-ROOT_README = REPO_ROOT / "README.md"
-ZH_README = REPO_ROOT / "docs" / "i18n" / "README-zh.md"
 
 
 def load_package_version() -> str:
@@ -269,60 +265,6 @@ def _prepare_server_readme(version: str) -> VersionChange:
     replacement = f"git+https://github.com/CoplayDev/unity-mcp@v{version}#subdirectory=Server"
     after = re.sub(pattern, lambda _: replacement, before.decode("utf-8")).encode("utf-8")
     return VersionChange(SERVER_README, before, after)
-
-
-def update_root_readme(new_version: str, dry_run: bool = False) -> bool:
-    """Update fixed version examples in README.md."""
-    if not ROOT_README.exists():
-        print(f"Warning: {ROOT_README.relative_to(REPO_ROOT)} not found")
-        return False
-
-    content = ROOT_README.read_text(encoding="utf-8")
-
-    # Pattern to match git URLs with fixed version tags
-    pattern = (
-        r"https://github\.com/CoplayDev/unity-mcp\.git\?path=/MCPForUnity#v[0-9]+\.[0-9]+\.[0-9]+"
-    )
-    replacement = f"https://github.com/CoplayDev/unity-mcp.git?path=/MCPForUnity#v{new_version}"
-
-    if not re.search(pattern, content):
-        print(f"✓ {ROOT_README.relative_to(REPO_ROOT)} has no version references to update")
-        return False
-
-    print(f"Updating version references in {ROOT_README.relative_to(REPO_ROOT)}")
-
-    if not dry_run:
-        content = re.sub(pattern, replacement, content)
-        ROOT_README.write_text(content, encoding="utf-8")
-
-    return True
-
-
-def update_zh_readme(new_version: str, dry_run: bool = False) -> bool:
-    """Update fixed version examples in docs/i18n/README-zh.md."""
-    if not ZH_README.exists():
-        print(f"Warning: {ZH_README.relative_to(REPO_ROOT)} not found")
-        return False
-
-    content = ZH_README.read_text(encoding="utf-8")
-
-    # Pattern to match git URLs with fixed version tags
-    pattern = (
-        r"https://github\.com/CoplayDev/unity-mcp\.git\?path=/MCPForUnity#v[0-9]+\.[0-9]+\.[0-9]+"
-    )
-    replacement = f"https://github.com/CoplayDev/unity-mcp.git?path=/MCPForUnity#v{new_version}"
-
-    if not re.search(pattern, content):
-        print(f"✓ {ZH_README.relative_to(REPO_ROOT)} has no version references to update")
-        return False
-
-    print(f"Updating version references in {ZH_README.relative_to(REPO_ROOT)}")
-
-    if not dry_run:
-        content = re.sub(pattern, replacement, content)
-        ZH_README.write_text(content, encoding="utf-8")
-
-    return True
 
 
 def main() -> int:

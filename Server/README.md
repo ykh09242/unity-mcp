@@ -163,7 +163,7 @@ This adapter requires the locked MCP SDK **2.4.0** and FastMCP **4.2.10**. A cli
 
 Call the existing `get_test_job` with its `job_id`, an integer `wait_timeout` from 1 to 60, and `unity_instance` when routing requires it. Calls requesting details, failed tests, page size, or a cursor remain ordinary. An admitted eligible call returns a Task handle; use a Tasks-capable SDK to poll `tasks/get` with its `taskId` and matching encoded `Mcp-Name` header. The nested result preserves the ordinary tool result. `tasks/update` acknowledges the wait Task without changing native inputs. There is no separate `wait_for_test_job` tool; `run_tests` is unchanged.
 
-The Task observes the same bounded wait and original HTTP budget (normally at most 30 seconds). Its result can still say the native job is running. Clients without Tasks, ineligible calls, and capacity refusals retain ordinary `get_test_job` results and polling. Tasks never start a new native run or grant a fresh wait deadline.
+The Task observes the requested wait, up to 60 seconds for eligible calls, within the original HTTP budget. Its result can still say the native job is running. Clients without Tasks, ineligible calls, and capacity refusals retain ordinary `get_test_job` results and polling. Tasks never start a new native run or grant a fresh wait deadline.
 
 Journal results and job metadata are private and subject to bounded disk/worker admission. Tasks expire for retrieval after one hour. Expired files are cleaned up lazily when the journal reopens or admits a new wait, so an idle or stopped server can retain files longer; this is not timed disk erasure. Use one dedicated journal per server process, outside shared/synced folders and source control. POSIX roots/entries must be current-user owned and private; new owned directories/files use 0700/0600, and insecure existing paths are refused rather than chmodded. On Windows, supply a per-user directory with private inherited ACLs; POSIX modes do not enforce Windows ACL privacy.
 
@@ -276,7 +276,7 @@ does not submit a separate conversion task.
 
 Poll the returned job with the status action. Retained generation task receipts can
 reconnect after a domain reload in the same Editor session within the original
-600-second budget. An unknown submission or import outcome is not replayed; inspect
+generation budget of up to two hours. An unknown submission or import outcome is never replayed. Inspect
 retained output before retrying. A saved local output may resume without a provider
 key only when its recorded file/metadata identity still matches. Recovery across
 Editor exit is not promised. Cancel stops local continuation; it does not guarantee
@@ -331,7 +331,7 @@ On Windows, a failed internal event-loop wakeup socket stops the server with an 
 
 ## Local development and containers
 
-Clone the fork's `beta` branch for development and run from `Server` with `uv run --locked src/main.py --transport stdio`. An Editor **Server Source Override** can point to this local `Server` directory; **Dev Mode** is an explicit fresh-install setting. Neither changes the published release/pin.
+Clone the fork's `beta` branch for development and run from `Server` with `uv run --locked src/main.py --transport stdio`. In the Editor, set **Advanced > Paths and output > Server Source** to the local `Server` directory and click **Apply source**. **Force Fresh Install** requests a fresh install. Neither changes the published release/pin.
 
 Local Docker builds are optional, not the normal onboarding path. Build from this checkout's `Server` directory. If exposing local-token HTTP from a container, authorized clients need access to its private current token; a bare port mapping is not a complete client setup. For hosted deployment use the private-network/proxy configuration in [Remote Server Auth](../website/docs/guides/remote-server-auth.md).
 
