@@ -22,7 +22,7 @@ def test_modern_sdk_script_edit_preserves_locator_and_replacement():
         async def instance(ctx):
             return None
         async def read(*args, **kwargs):
-            contents = "😀x" if args[3]["name"] == "Unicode" else "name=abc"
+            contents = {"Unicode": "😀x", "Fuzzy": "XY YX"}.get(args[3]["name"], "name=abc")
             return {"success": True, "data": {"contents": contents}}
         async def write(ctx, target, command, params, **kwargs):
             sent.append((command, params))
@@ -53,6 +53,14 @@ def test_modern_sdk_script_edit_preserves_locator_and_replacement():
                 assert unicode_result.structured_content["success"] is True
                 span = sent[-1][1]["edits"][0]
                 assert (span["startCol"], span["endCol"], span["newText"]) == (2, 3, "Z")
+                # Request both edits so the single-anchor preference does not select only the last.
+                fuzzy = await client.call_tool("script_apply_edits", {
+                    "name": "Fuzzy", "path": "Assets/Scripts",
+                    "edits": [{"op": "regex_replace", "pattern": r"\\m(?:Y){i<=1}\\M", "count": 2, "replacement": "Z"}],
+                })
+                assert fuzzy.structured_content["success"] is True
+                spans = sent[-1][1]["edits"]
+                assert sorted((s["startCol"], s["endCol"], s["newText"]) for s in spans) == [(1, 3, "Z"), (4, 6, "Z")], spans
                 print("real modern SDK script edit passed")
         asyncio.run(main())
     """)

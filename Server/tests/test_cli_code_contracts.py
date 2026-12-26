@@ -148,6 +148,19 @@ def test_search_returns_one_json_document_for_matches_and_empty_sources(
     assert data["truncated"] is False
 
 
+def test_search_keeps_initial_fuzzy_match_when_truncating(script_response):
+    response, _ = script_response
+    response["data"]["contents"] = "XY YX"
+    result = CliRunner().invoke(
+        cli,
+        ["--format", "json", "code", "search", r"\m(?:Y){i<=1}\M", "Assets/Foo.cs", "-n", "1"],
+    )
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)["data"]
+    assert [match["match"] for match in data["matches"]] == ["XY"]
+    assert data["truncated"] is True
+
+
 @pytest.mark.parametrize("separator", ["\r", "\r\n", "\n"])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_search_uses_native_line_boundaries_in_regex_order(script_response, separator, reverse):

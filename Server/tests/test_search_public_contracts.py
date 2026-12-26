@@ -271,6 +271,10 @@ async def main():
                 for pattern, wanted in (('needle', expected), ('(?r)needle', expected[::-1])):
                     result = await client.call_tool('find_in_file', {'uri': 'Assets/Fixture.cs', 'pattern': pattern})
                     check(result.structured_content == {'success': True, 'data': {'matches': wanted, 'count': 3, 'total_matches': 3, 'sha256': None, 'bytes_sha256': None}}, 'source boundary ' + repr(separator) + ' ' + pattern)
+            raw = {'success': True, 'data': {'contents': 'XY YX'}}
+            result = await client.call_tool('find_in_file', {'uri': 'Assets/Fixture.cs', 'pattern': r'\m(?:Y){i<=1}\M', 'max_results': 1})
+            page = result.structured_content['data']
+            check(page['total_matches'] == 2 and [(m['start'], m['end'], m['match']) for m in page['matches']] == [(0, 2, 'XY')], 'first fuzzy word at offset zero survives pagination')
             raw = {'success': False, 'message': 'Controlled read failure', 'data': None}
             result = await client.call_tool('find_in_file', {'uri': 'Assets/Fixture.cs', 'pattern': 'needle'})
             check(result.structured_content == raw, 'native read rejection preserved')
