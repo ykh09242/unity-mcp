@@ -1,6 +1,7 @@
 """REST recovery addresses must survive a lost reply on the selected connection."""
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -17,7 +18,7 @@ from transport.command_budget import http_request_budget
 @pytest.mark.asyncio
 @pytest.mark.parametrize("guarded", [False, True])
 @pytest.mark.parametrize("command", ["batch_execute", "batch_apply_preview", "refresh_unity"])
-@pytest.mark.parametrize("outcome", ["delivered", "timeout", "unsent"])
+@pytest.mark.parametrize("outcome", ["delivered", "timeout", "unsent", "refused"])
 async def test_command_owner_survives_dispatch_only(
     environment, guarded, command, outcome, monkeypatch
 ):
@@ -36,19 +37,24 @@ async def test_command_owner_survives_dispatch_only(
         http_request_budget.get().scope.reschedule(asyncio.get_running_loop().time())
         await asyncio.Event().wait()
 
-    if outcome == "unsent":
+    if outcome in {"unsent", "refused"}:
         from transport.plugin_hub import PluginHub
 
         async def stall_before_send(*args, **kwargs):
             await interrupt()
 
-        monkeypatch.setattr(PluginHub, "send_command", stall_before_send)
+        if outcome == "refused":
+            monkeypatch.setattr(
+                PluginHub, "_admit_command_response", AsyncMock(side_effect=TimeoutError)
+            )
+        else:
+            monkeypatch.setattr(PluginHub, "send_command", stall_before_send)
     elif outcome == "timeout":
         a.before_reply = interrupt
 
     response = await server.post("/api/context-command" if guarded else "/api/command", json=body)
     assert not b.executes
-    if outcome == "unsent":
+    if outcome in {"unsent", "refused"}:
         assert not a.executes and HEADER not in response.headers
         assert response.json()["data"]["reason"] == "command_deadline_exceeded"
     else:

@@ -585,7 +585,8 @@ def install_http_routes(
             if session_details is not None and (
                 test_start
                 or command_type.lower() in {"batch_execute", "batch_apply_preview"}
-                or command_type.lower() == "refresh_unity" and addresses_job(command_type, params)
+                or command_type.lower() == "refresh_unity"
+                and addresses_job(command_type, params)
                 or command_type == "manage_packages"
                 and params.get("action") in ("list_packages", "search_packages")
             ):
@@ -670,7 +671,10 @@ def install_http_routes(
                     ),
                     status_code=503,
                 )
-            headers = _accepting_headers(budget.accepting_instance)
+            evidence = budget.execution_evidence()
+            headers = _accepting_headers(
+                evidence.accepting_instance if evidence.dispatched else None
+            )
             from models.unity_response import checked_job_receipt
 
             result = checked_job_receipt(command_type, params, result)
