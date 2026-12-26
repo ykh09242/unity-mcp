@@ -1,6 +1,11 @@
 from pathlib import Path
+import re
+import xml.etree.ElementTree as ET
+
 import pytest
 import yaml
+
+from tools.tests.test_ci_trigger_policy import selected
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = (
@@ -10,6 +15,59 @@ WORKFLOWS = (
     "unity-player-tests.yml",
     "transport-wire-compatibility.yml",
 )
+
+WORKFLOW_FIXTURES = {
+    "atomic-publication.yml": ["atomic_asset_file/AtomicHarness.csproj"],
+    "compile-check.yml": ["script_diagnostics_host/ScriptDiagnosticsHost.Tests.csproj"],
+    "credential-assurance.yml": [
+        "encrypted_key_store/StoreHarness.csproj",
+        "key_store_process/LifecycleHarness.csproj",
+        "key_store_process/ProcessHarness.csproj",
+    ],
+    "generation-journal.yml": ["generation_journal/JournalHarness.csproj"],
+    "transport-wire-compatibility.yml": ["transport_wire/WirePeer.csproj"],
+}
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+@pytest.mark.parametrize("name", WORKFLOW_FIXTURES)
+def test_workflow_fixture_build_inputs_select_their_own_checks(name, event):
+    fixture_root = ROOT / "tools/tests/fixtures"
+    unmatched = set()
+    for project in WORKFLOW_FIXTURES[name]:
+        project_file = fixture_root / project
+        project_path = project_file.relative_to(ROOT).as_posix()
+        assert selected(name, event, "beta", project_path, "synchronize"), project_path
+        xml = ET.parse(project_file)
+        properties = {
+            "PackageRoot": str(ROOT / "MCPForUnity"),
+            "MSBuildThisFileDirectory": str(project_file.parent) + "/",
+        }
+        properties.update((item.tag, item.text) for item in xml.findall("./PropertyGroup/*"))
+        inputs = [
+            item.attrib[attribute]
+            for tag, attribute in (
+                ("Compile", "Include"),
+                ("ProjectReference", "Include"),
+                ("Import", "Project"),
+                ("EmbeddedResource", "Include"),
+            )
+            for item in xml.iter(tag)
+            if attribute in item.attrib
+        ]
+        for include in inputs:
+            path = include
+            for _ in properties:
+                if "$(" not in path:
+                    break
+                path = re.sub(r"\$\(([^)]*)\)", lambda match: properties[match[1]], path)
+            assert "$(" not in path, include
+            source = (project_file.parent / path).resolve()
+            assert source.is_file(), source
+            relative = source.relative_to(ROOT).as_posix()
+            if not selected(name, event, "beta", relative, "synchronize"):
+                unmatched.add(relative)
+    assert not unmatched, f"Build inputs absent from {name} {event}: {sorted(unmatched)}"
 
 
 @pytest.mark.parametrize("name", WORKFLOWS)

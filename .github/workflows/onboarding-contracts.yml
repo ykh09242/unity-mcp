@@ -20,6 +20,7 @@ on:
       - CODE_OF_CONDUCT.md
       - LICENSE
       - Server/LICENSE
+      - .gitattributes
       - MCPForUnity/Documentation~/LICENSE.md
       - website/DEPENDENCIES.md
       - .github/ISSUE_TEMPLATE/**
@@ -36,6 +37,12 @@ on:
       - tools/tests/test_fork_documentation.py
       - tools/tests/test_onboarding_workflow.py
       - tools/tests/test_check_stable_install.py
+      - tools/tests/test_asset_search_guide.py
+      - tools/tests/test_execution_receipt_limits.py
+      - tools/tests/test_cli_reference.py
+      - tools/tests/test_editor_window_ui_contracts.py
+      - tools/tests/test_vendor_worktree_checkout.py
+      - Server/tests/test_fork_identity.py
       - .github/workflows/onboarding-contracts.yml
   push:
     branches: [beta]
@@ -76,4 +83,9 @@ jobs:
           uv run --project Server --locked --extra dev python -m pytest
           tools/tests/test_fork_documentation.py tools/tests/test_onboarding_workflow.py
           tools/tests/test_check_stable_install.py
+          tools/tests/test_asset_search_guide.py tools/tests/test_execution_receipt_limits.py
+          tools/tests/test_cli_reference.py::test_cli_guide_matches_the_timeout_option_default
+          tools/tests/test_editor_window_ui_contracts.py::test_setup_is_manual_and_documentation_preserves_windowless_operation
+          tools/tests/test_vendor_worktree_checkout.py
+          Server/tests/test_fork_identity.py::test_distribution_includes_the_source_license
           -o asyncio_default_fixture_loop_scope=function -q -W error -p no:cacheprovider

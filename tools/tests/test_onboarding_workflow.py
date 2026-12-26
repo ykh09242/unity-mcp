@@ -3,11 +3,13 @@
 import shlex
 from fnmatch import fnmatchcase
 from pathlib import Path
+import re
 from urllib.parse import unquote, urlsplit
 
 import pytest
 import yaml
 
+from tools.tests import test_asset_search_guide
 from tools.tests import test_fork_documentation as contracts
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,6 +60,49 @@ def test_focused_gate_executes_existing_contracts_without_site_or_unity_setup(wo
     assert "-W" in check and check[check.index("-W") + 1] == "error"
     assert "tools/tests/test_check_stable_install.py" in check
     assert len(commands) == 3
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+def test_contract_only_changes_select_their_reader(workflow, event):
+    readers = {
+        test_asset_search_guide.GUIDE.relative_to(ROOT).as_posix(): (
+            "tools/tests/test_asset_search_guide.py"
+        ),
+        "docs/execution-receipts-ledger.md": "tools/tests/test_execution_receipt_limits.py",
+        "website/docs/guides/cli.md": (
+            "tools/tests/test_cli_reference.py::test_cli_guide_matches_the_timeout_option_default"
+        ),
+        "website/docs/getting-started/install.md": (
+            "tools/tests/test_editor_window_ui_contracts.py"
+            "::test_setup_is_manual_and_documentation_preserves_windowless_operation"
+        ),
+        ".gitattributes": "tools/tests/test_vendor_worktree_checkout.py",
+        "LICENSE": (
+            "Server/tests/test_fork_identity.py::test_distribution_includes_the_source_license"
+        ),
+    }
+    readers["Server/LICENSE"] = readers["LICENSE"]
+    paths = workflow.get("on", workflow.get(True))[event]["paths"]
+    check = workflow["jobs"]["contracts"]["steps"][-1]
+    assert "if" not in check and not check.get("continue-on-error")
+    command = shlex.split(check["run"])
+    for path, reader in readers.items():
+        assert any(fnmatchcase(path, pattern) for pattern in paths), path
+        assert reader in command, reader
+
+
+def test_wrong_asset_search_limit_fails_the_selected_reader(tmp_path, monkeypatch):
+    label = "Snapshots per Editor domain"
+    args = ("MaximumSnapshots", label, "", 1)
+    test_asset_search_guide.test_documented_limit_matches_native_search(*args)
+    guide = tmp_path / "asset-search.md"
+    original = test_asset_search_guide.GUIDE.read_text(encoding="utf-8")
+    wrong, edits = re.subn(rf"(\| {label} \| )[\d,]+( \|)", r"\g<1>0\2", original)
+    assert edits == 1
+    guide.write_text(wrong, encoding="utf-8")
+    monkeypatch.setattr(test_asset_search_guide, "GUIDE", guide)
+    with pytest.raises(AssertionError, match=label):
+        test_asset_search_guide.test_documented_limit_matches_native_search(*args)
 
 
 @pytest.mark.parametrize("development_version", ["2.8.0-beta.1", "2.8.0"])

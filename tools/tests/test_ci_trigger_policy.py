@@ -1,6 +1,8 @@
 """Work branches validate through PRs; beta retains integration validation routes."""
 
+import ast
 from fnmatch import fnmatchcase
+from importlib.util import resolve_name
 from pathlib import Path
 
 import pytest
@@ -274,6 +276,50 @@ def test_player_qualification_dependencies_select_receiving_and_offline_validati
 )
 def test_player_dependency_only_pr_selects_unity_validation(target: str, activity: str, path: str):
     assert selected("unity-tests.yml", "pull_request", target, path, activity)
+
+
+def player_checker_source_dependencies():
+    roots = (ROOT / "tools", ROOT / "Server/src", ROOT)
+    pending = [(roots[0], "check_play_scenario_player_evidence")]
+    seen = set()
+    while pending:
+        root, module = pending.pop()
+        source = (root.joinpath(*module.split("."))).with_suffix(".py")
+        if source in seen or not source.is_file():
+            continue
+        seen.add(source)
+        imports = set()
+        for node in ast.walk(ast.parse(source.read_bytes(), filename=str(source))):
+            if isinstance(node, ast.Import):
+                imports.update(alias.name for alias in node.names)
+            if isinstance(node, ast.ImportFrom):
+                imported = node.module or ""
+                if node.level:
+                    package = module.rpartition(".")[0]
+                    imported = resolve_name("." * node.level + imported, package)
+                imports.add(imported)
+                imports.update(f"{imported}.{alias.name}" for alias in node.names)
+        # Follow explicit modules and relative submodules. Package initializers
+        # that run implicitly can re-export unrelated CLI and transport features,
+        # which are covered by the regular Python matrix.
+        pending.extend((search_root, name) for search_root in roots for name in imports)
+    return {path.relative_to(ROOT).as_posix() for path in seen}
+
+
+def test_player_checker_source_dependencies_select_unity_validation():
+    paths = player_checker_source_dependencies()
+    assert "Server/src/cli/utils/play_scenario_iterations.py" in paths
+    assert "Server/src/unity_mcp_evidence/play_scenario_report_json.py" in paths
+    missing = {
+        path
+        for path in paths
+        if not selected("unity-tests.yml", "pull_request", "beta", path, "synchronize")
+    }
+    assert not missing, f"Unity tests miss Player evidence dependencies: {sorted(missing)}"
+    assert all(selected("release-qualification.yml", "push", "beta", path) for path in paths)
+    assert not selected(
+        "unity-tests.yml", "pull_request", "beta", "Server/src/main.py", "synchronize"
+    )
 
 
 @pytest.mark.parametrize("target", ["main", "beta"])

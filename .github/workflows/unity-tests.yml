@@ -109,6 +109,7 @@ on:
       - tools/check_unity_playmode_evidence.py
       - tools/check_play_scenario_evidence.py
       - tools/check_play_scenario_player_evidence.py
+      - tools/owned_process_tree.py
       - tools/export_mixed_ui_pointer_traces.py
       - Server/src/cli/main.py
       - Server/pyproject.toml
@@ -120,10 +121,20 @@ on:
       - Server/src/cli/utils/play_scenario_soak*.py
       - Server/src/cli/utils/play_scenario_reports.py
       - Server/src/cli/utils/play_scenario_analysis_io.py
+      - Server/src/cli/utils/play_scenario_artifact_io.py
+      - Server/src/cli/utils/play_scenario_checkpoint_artifacts.py
+      - Server/src/cli/utils/play_scenario_clock.py
       - Server/src/cli/utils/play_scenario_iterations.py
+      - Server/src/cli/utils/play_scenario_suite_json.py
+      - Server/src/cli/utils/play_scenario_visual_compare.py
+      - Server/src/cli/utils/play_scenario_visual_reports.py
+      - Server/src/core/authored_json.py
+      - Server/src/core/file_lock.py
       - Server/src/core/verification_timing.py
       - Server/src/models/play_scenario_limits.py
+      - Server/src/models/play_scenario_parameters.py
       - Server/src/models/play_scenarios.py
+      - Server/src/unity_mcp_evidence/**
       - tools/unity-native-e2e-tests.json
       - tools/unity-versions.json
       - tools/unity_ci.py
