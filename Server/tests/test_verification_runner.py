@@ -471,6 +471,47 @@ async def test_contradictory_success_does_not_authorize_test_observation(marker,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outer",
+    [
+        {"status": "error"},
+        {"error": "rejected"},
+        {"_mcp_status": "pending"},
+        {"isError": True},
+        {"data": {"test_job_created": False}},
+        {},
+    ],
+)
+async def test_only_confirmed_wrapped_start_can_settle_test_stage(outer):
+    io = IO()
+    native = io.native
+    submitted = []
+
+    async def wrapped(command, params, deadline):
+        if command == "run_tests":
+            submitted.append(command)
+            return {
+                "status": "success",
+                "result": {"success": True, "data": {"job_id": io.tests["job_id"]}},
+                **outer,
+            }
+        return await native(command, params, deadline)
+
+    io.native = wrapped
+    report = await run(io, test_mode="EditMode")
+    stage = next(stage for stage in report["stages"] if stage["name"] == "tests")
+    child = next(child for child in report["children"] if child["kind"] == "tests")
+    calls = [name for name, _ in io.calls if name in {"get_test_job", "cancel_test_job"}]
+    assert submitted == ["run_tests"]
+    if outer:
+        assert stage["state"] == "incomplete"
+        assert not child["settled"] and child["job_id"] is None and calls == []
+    else:
+        assert stage["state"] == "passed" and child["settled"]
+        assert child["job_id"] == io.tests["job_id"] and calls == ["get_test_job"]
+
+
+@pytest.mark.asyncio
 async def test_permission_revocation_before_analysis_blocks_all_dependent_dispatch():
     io = IO()
     original = io.freshness

@@ -1631,6 +1631,7 @@ def _completed_probe_envelope(reply):
     return (
         isinstance(reply, dict)
         and reply.get("success", True) is True
+        and reply.get("isError", False) is False
         and reply.get("status") in (None, "success")
         and reply.get("_mcp_status") in (None, "complete")
         and not reply.get("error")
@@ -1904,18 +1905,20 @@ def _start_utf(
             }
         if hasattr(start, "model_dump"):
             start = start.model_dump()
-        if (
-            isinstance(start, dict)
-            and start.get("status") == "success"
-            and _completed_probe_envelope(start)
-            and isinstance(start.get("result"), dict)
-            and "success" in start["result"]
-        ):
-            start = start["result"]
+        start = contract["normalize_test_start_envelope"](start)
         envelope = start if isinstance(start, dict) else {}
         data = envelope.get("data")
         data = data if isinstance(data, dict) else {}
         err = envelope.get("error") or envelope.get("code")
+        if err == "test_start_not_confirmed":
+            # The first tuple element authorizes an automatic poll. Keep the
+            # reserved job for manual inspection only, including in JUnit.
+            recovery = contract["project_test_start"](start, identity, instance_id)
+            if identity:
+                recovery["message"] = (
+                    f"Test start not confirmed. Inspect job {identity} on {instance_id}."
+                )
+            return None, recovery
         if (
             envelope.get("success") is False
             and err == "tests_running"
@@ -1952,20 +1955,8 @@ def _start_utf(
         job_id = (
             data.get("job_id") if isinstance(data, dict) and start.get("success") is True else None
         )
-        if contract["has_test_start_refusal"](data):
-            if not identity:
-                return None, {"error": "test_start_not_confirmed"}
-            job_id = None
         if identity and job_id != identity:
-            return identity, {
-                "error": "test_start_not_confirmed",
-                "job_id": identity,
-                "next_read": {
-                    "tool": "get_test_job",
-                    "job_id": identity,
-                    "unity_instance": instance_id,
-                },
-            }
+            return None, contract["test_start_recovery"](identity, instance_id)
         if type(job_id) in (str, int) and str(job_id).strip():
             return str(job_id), start
         return None, start

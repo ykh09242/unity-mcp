@@ -1015,26 +1015,20 @@ async def run_tests(
             isinstance(detail, dict) and detail.get("reason") == "command_deadline_exceeded"
         ):
             return admission_expired()
-    projected = project_test_start(reply, requested_id, unity_instance)
-    if projected is not reply:
-        return MCPResponse(**projected)
+    reply = project_test_start(reply, requested_id, unity_instance)
+    if not reply["success"]:
+        if (
+            not isinstance(response, VerifiedNotDispatched)
+            and reply.get("error") != "test_start_not_confirmed"
+        ):
+            timing.answer("refused")
+        return MCPResponse(**reply)
 
-    if reply.get("success") is True:
-        timing.answer("acknowledged")
-        if wait_timeout:
-            timing.step("wait")
-    elif not isinstance(response, VerifiedNotDispatched):
-        timing.answer("refused")
-
-    if isinstance(response, MCPResponse):
-        return await complete_job(ctx, observation_target, "test", response, wait_timeout)
-    if isinstance(response, dict):
-        if not response.get("success", True):
-            return MCPResponse(**response)
-        return await complete_job(
-            ctx, observation_target, "test", RunTestsStartResponse(**response), wait_timeout
-        )
-    return MCPResponse(success=False, error=str(response))
+    timing.answer("acknowledged")
+    if wait_timeout:
+        timing.step("wait")
+    start = response if isinstance(response, MCPResponse) else RunTestsStartResponse(**reply)
+    return await complete_job(ctx, observation_target, "test", start, wait_timeout)
 
 
 @mcp_for_unity_tool(

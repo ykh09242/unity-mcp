@@ -1,6 +1,9 @@
 """A success that denies starting tests is never a usable job acknowledgement."""
 
+import ast
+from collections import Counter
 import json
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
@@ -9,11 +12,13 @@ from click.testing import CliRunner
 
 from cli.main import cli
 from cli.utils import connection
+from models.models import MCPResponse
 from models.source_freshness import parse_freshness
 from services import job_completion, source_freshness
 from services.test_selectors import project_test_start
 from services.tools import run_tests as starts
 from tests.test_source_freshness_contracts import current
+from tests.test_stdio_json_codec import reply_connection  # noqa: F401
 
 REFUSALS = [
     {"test_job_created": False},
@@ -21,9 +26,40 @@ REFUSALS = [
     {"reason": "command_not_dispatched"},
 ]
 FOREIGN = "f" * 32
+ENVELOPE_CONFLICTS = [
+    {"status": "error"},
+    {"error": "rejected"},
+    {"success": False},
+    {"_mcp_status": "pending"},
+    {"isError": True},
+    *({"data": marker} for marker in REFUSALS),
+]
+START_CASES = [
+    *((actual, marker) for actual in ("matching", "foreign", "missing") for marker in REFUSALS),
+    *(("outer", marker) for marker in ENVELOPE_CONFLICTS),
+    *(("inner", marker) for marker in ENVELOPE_CONFLICTS),
+    *(("recovery", key) for key in ("job_id", "next_read", "unity_instance", "all")),
+]
 
 
 def acknowledgement(requested, actual, marker):
+    if actual == "recovery":
+        data = {
+            "job_id": requested,
+            "next_read": {"tool": "get_test_job", "job_id": requested},
+            "ownership": "requested",
+        }
+        for key in ("job_id", "next_read", "unity_instance"):
+            if marker in (key, "all"):
+                data[key] = (
+                    {"tool": "get_test_job", "job_id": FOREIGN} if key == "next_read" else FOREIGN
+                )
+        return {"success": False, "error": "test_start_not_confirmed", "data": data}
+    if actual in ("outer", "inner"):
+        nested = {"success": True, "data": {"job_id": requested, "status": "running"}}
+        if actual == "outer":
+            return {"status": "success", "result": nested, **marker}
+        return {"status": "success", "success": True, "result": {**nested, **marker}}
     data = {"status": "running", **marker}
     if actual != "missing":
         data["job_id"] = requested if actual == "matching" else FOREIGN
@@ -48,8 +84,7 @@ def test_refusal_preserved_only_on_failure(marker):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("marker", REFUSALS)
-@pytest.mark.parametrize("actual", ["matching", "foreign", "missing"])
+@pytest.mark.parametrize("actual,marker", START_CASES)
 async def test_mcp_never_waits_on_contradictory_start(monkeypatch, marker, actual):
     source = parse_freshness({**current(), "test_job_identity": True})
     monkeypatch.setattr(source_freshness, "ensure_source_freshness", AsyncMock(return_value=source))
@@ -70,10 +105,30 @@ async def test_mcp_never_waits_on_contradictory_start(monkeypatch, marker, actua
     wait.assert_not_awaited()
     assert len(requested) == 1
     assert_recovery(reply.model_dump(), requested[0])
+    assert reply.data["unity_instance"] == "Editor"
 
 
-@pytest.mark.parametrize("marker", REFUSALS)
-@pytest.mark.parametrize("actual", ["matching", "foreign", "missing"])
+@pytest.mark.asyncio
+async def test_typed_busy_refusal_never_waits_on_the_occupied_job(monkeypatch):
+    source = parse_freshness({**current(), "test_job_identity": True})
+    monkeypatch.setattr(source_freshness, "ensure_source_freshness", AsyncMock(return_value=source))
+    monkeypatch.setattr(starts, "preflight", AsyncMock(return_value=None))
+    monkeypatch.setattr(starts, "get_unity_instance_from_context", AsyncMock(return_value="Editor"))
+    monkeypatch.setattr(job_completion, "prepare_wait", AsyncMock(return_value=None))
+    wait = AsyncMock()
+    monkeypatch.setattr(job_completion, "complete_job", wait)
+    refusal = MCPResponse(
+        success=False, error="tests_running", data={"job_id": FOREIGN, "test_job_created": False}
+    )
+    monkeypatch.setattr(
+        starts.unity_transport, "send_with_unity_instance", AsyncMock(return_value=refusal)
+    )
+    reply = await starts.run_tests(object(), wait_timeout=5)
+    wait.assert_not_awaited()
+    assert reply.model_dump() == refusal.model_dump()
+
+
+@pytest.mark.parametrize("actual,marker", START_CASES)
 def test_cli_never_polls_contradictory_start(monkeypatch, marker, actual):
     commands = []
     requested = []
@@ -101,3 +156,139 @@ def test_cli_never_polls_contradictory_start(monkeypatch, marker, actual):
     assert commands == ["get_compile_job", "run_tests"], result.output
     assert result.exit_code == 1, result.output
     assert_recovery(json.loads(result.output), requested[0])
+    assert json.loads(result.output)["data"]["unity_instance"] == "a" * 16
+
+
+@pytest.mark.parametrize("marker", ["job_id", "next_read", "unity_instance", "all"])
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_reprojected_recovery_owns_all_addresses(marker, wrapped):
+    bad = acknowledgement("A", "recovery", marker)
+    bad["data"].update(
+        jobId=FOREIGN,
+        next_call={"job_id": FOREIGN},
+        follow_up=FOREIGN,
+        completion={"job_id": FOREIGN},
+    )
+    reply = {"status": "success", "result": bad} if wrapped else bad
+    first = project_test_start(reply, "A", "Editor")
+    assert_recovery(first, "A")
+    assert first["data"]["unity_instance"] == "Editor"
+    assert project_test_start(first, "A", "Editor") == first
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+@pytest.mark.parametrize("inner_flag", [True, False])
+def test_clean_start_keeps_application_fields_and_server_issued_id(explicit, inner_flag):
+    data = {"job_id": "server", "status": "running", "isError": True, "error": "application"}
+    inner = {"data": data, **({"success": True} if inner_flag else {})}
+    reply = {"status": "success", "result": inner, **({"success": True} if explicit else {})}
+    assert project_test_start(reply, None) == {"success": True, "data": data}
+
+
+@pytest.mark.parametrize("marker", ENVELOPE_CONFLICTS)
+def test_stdio_checks_full_test_reply_before_unwrap(reply_connection, marker):
+    reply = acknowledgement("A", "outer", marker)
+    conn, sock = reply_connection(json.dumps(reply).encode())
+    result = conn.send_command("run_tests", {"mode": {"job_id": "A"}}, max_attempts=0)
+    assert_recovery(project_test_start(result, "A"), "A")
+    assert len(sock.sent) == 2  # Frame length and one body.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marker", ENVELOPE_CONFLICTS)
+async def test_http_transport_checks_both_layers_before_unwrap(monkeypatch, marker):
+    from transport import unity_transport as transport
+
+    send = AsyncMock(return_value=acknowledgement("A", "outer", marker))
+    monkeypatch.setattr(transport.config, "http_remote_hosted", False)
+    monkeypatch.setattr(transport, "_is_http_transport", lambda: True)
+    monkeypatch.setattr(transport.PluginHub, "send_command_for_instance", send)
+    result = await transport.send_with_unity_instance(
+        send, "Editor", "run_tests", {"mode": {"job_id": "A"}}
+    )
+    assert_recovery(project_test_start(result, "A"), "A")
+    send.assert_awaited_once()
+
+
+@pytest.mark.parametrize("conflict", [None, "next_read", "unity_instance"])
+def test_unbound_start_recovery_requires_consistent_server_addresses(conflict):
+    data = {
+        "job_id": "server",
+        "ownership": "requested",
+        "next_read": {"tool": "get_test_job", "job_id": "server"},
+        "unity_instance": "Editor",
+    }
+    if conflict == "next_read":
+        data["next_read"]["job_id"] = FOREIGN
+    elif conflict:
+        data[conflict] = FOREIGN
+    reply = {"success": False, "error": "test_start_not_confirmed", "data": data}
+    checked = project_test_start(reply, None, "Editor")
+    if conflict:
+        assert checked["data"] == {"ownership": "unavailable", "unity_instance": "Editor"}
+    else:
+        assert checked == reply
+
+
+@pytest.mark.parametrize(
+    "target,reported,accepted",
+    [
+        ("b" * 16, "b" * 16, True),
+        ("Fixture@" + "b" * 16, "b" * 16, True),
+        ("b" * 16, "Fixture@" + "B" * 16, True),
+        ("Fixture@" + "b" * 16, "c" * 16, False),
+        ("Fixture@" + "b" * 16, "b" * 8, False),
+    ],
+)
+def test_raw_cli_recovery_binds_server_id_to_full_project_hash(
+    monkeypatch, target, reported, accepted
+):
+    from services.test_selectors import test_start_recovery
+
+    commands = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        commands.append(body["type"])
+        if body["type"] == "get_compile_job":
+            return httpx.Response(200, json={"success": True, "data": {}})
+        assert body["params"]["mode"] == "EditMode"
+        return httpx.Response(200, json=test_start_recovery("e" * 32, reported))
+
+    monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+    params = {"source_token": "a" * 64, "mode": "EditMode"}
+    args = ["--format", "json", "--no-project-context", "--instance", target]
+    result = CliRunner().invoke(cli, [*args, "raw", "run_tests", json.dumps(params)])
+    assert result.exit_code == 1, result.output
+    assert commands == ["get_compile_job", "run_tests"]
+    data = json.loads(result.stdout)["data"]
+    assert data == test_start_recovery("e" * 32 if accepted else None, target)["data"]
+
+
+def test_start_projection_callers_bind_the_target_or_own_a_separate_child_record():
+    # Review first-time consumers before letting them publish an actionable address.
+    src = Path(__file__).resolve().parents[1] / "src"
+    calls = Counter()
+    for path in src.rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        if "project_test_start" not in source:
+            continue
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name == "project_test_start":
+                calls[path.relative_to(src).as_posix(), len(node.args)] += 1
+    assert calls == {
+        ("cli/utils/connection.py", 3): 1,
+        ("services/batch_member_checks.py", 3): 4,
+        ("services/tools/run_tests.py", 3): 1,
+        ("services/verification/runner.py", 2): 1,  # The report owns its captured target.
+        ("transport/http_routes.py", 3): 1,
+        ("transport/execution_receipts.py", 3): 1,
+    }

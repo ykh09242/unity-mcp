@@ -89,6 +89,7 @@ def _capability_envelope_ok(reply):
     return (
         isinstance(reply, dict)
         and reply.get("success", True) is True
+        and reply.get("isError", False) is False
         and reply.get("status") in (None, "success")
         and reply.get("_mcp_status") in (None, "complete")
         and not reply.get("error")
@@ -215,15 +216,84 @@ def has_test_start_refusal(data):
     )
 
 
+def normalize_test_start_envelope(reply):
+    """Inspect both layers before an adapter discards a transport or handler marker.
+
+    This policy is also loaded by the standalone harness. Only the two protocol
+    envelopes own completion flags. Inside data only start identity/refusal counts.
+    """
+    if not isinstance(reply, dict):
+        return reply
+    nested = reply.get("result")
+    wrapped = isinstance(nested, dict)
+    handler = nested if wrapped else reply
+    if not wrapped and "success" not in reply:
+        return reply
+    # status=success means dispatch succeeded, even for a handler refusal.
+    if handler.get("success") is False and reply.get("success", False) is False:
+        return handler
+    for frame in (reply, handler) if wrapped else (reply,):
+        if (
+            not _capability_envelope_ok(frame)
+            or has_test_start_refusal(frame)
+            or has_test_start_refusal(frame.get("data"))
+        ):
+            return test_start_recovery(None)
+    if wrapped:
+        outer_data, inner_data = reply.get("data"), handler.get("data")
+        if (
+            isinstance(outer_data, dict)
+            and "job_id" in outer_data
+            and (
+                not isinstance(inner_data, dict) or outer_data["job_id"] != inner_data.get("job_id")
+            )
+        ):
+            return test_start_recovery(None)
+    if "success" in handler:
+        return handler
+    if reply.get("status") == "success" or reply.get("success") is True:
+        return {**handler, "success": True}
+    return test_start_recovery(None)
+
+
+def _same_test_target(instance, reported):
+    if instance == reported:
+        return True
+
+    # Match full_hash without loading the server in the standalone harness.
+    def project_hash(value):
+        if isinstance(value, str) and len(value) <= 256:
+            match = re.fullmatch(r"(?:[^\x00-\x1f\x7f]*@)?([0-9a-fA-F]{16})", value)
+            if match:
+                return match[1].lower()
+        return None
+
+    expected = project_hash(instance)
+    return expected is not None and expected == project_hash(reported)
+
+
 def project_test_start(reply, job_id, instance=None):
     """Keep a bound request observable through an uncertain or contradictory response."""
+    reply = normalize_test_start_envelope(reply)
     if not isinstance(reply, dict) or type(reply.get("success")) is not bool:
         return test_start_recovery(job_id, instance)
     data = reply.get("data")
     data = data if isinstance(data, dict) else {}
+    projected = reply.get("error") == "test_start_not_confirmed"
+    if projected and not job_id:
+        # A REST peer can bind the job after receiving an unbound legacy request.
+        observed = data.get("job_id")
+        if (
+            isinstance(observed, str)
+            and observed.strip()
+            and data.get("ownership") == "requested"
+            and data.get("next_read") == {"tool": "get_test_job", "job_id": observed}
+            and _same_test_target(instance, data.get("unity_instance", instance))
+        ):
+            job_id = observed
     if has_test_start_refusal(data):
         # A contradictory success is neither an acknowledgement nor proof of non-dispatch.
-        return test_start_recovery(job_id, instance) if reply["success"] else reply
+        return test_start_recovery(job_id, instance) if projected or reply["success"] else reply
     if (
         reply["success"]
         and (
@@ -234,7 +304,8 @@ def project_test_start(reply, job_id, instance=None):
         )
         or not reply["success"]
         and (
-            job_id
+            projected
+            or job_id
             and str(reply.get("error", "")).startswith("Failed to start test job:")
             or data.get("reason") == "outcome_unknown"
             and data.get("command") == "run_tests"
@@ -256,7 +327,7 @@ def project_test_start(reply, job_id, instance=None):
                     "outcome",
                     "completion",
                 )
-                if key in data
+                if key in data and not isinstance(data[key], (dict, list))
             }
         )
         return recovery

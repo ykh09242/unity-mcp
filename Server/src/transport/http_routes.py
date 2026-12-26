@@ -591,7 +591,11 @@ def install_http_routes(
             if command_type.lower() in {"batch_execute", "batch_apply_preview"}:
                 from services.batch_member_checks import check_raw_batch
 
-                result = check_raw_batch(result, params)
+                result = check_raw_batch(
+                    result,
+                    params,
+                    (session_details.hash if session_details else None) or unity_instance,
+                )
             if command_type.lower() in {"get_test_job", "cancel_test_job"}:
                 from services.test_selectors import normalize_requested_job
 

@@ -372,7 +372,7 @@ async def batch_execute(
             "data": {"reason": "batch_validation_unavailable"},
         }
     if not validate_only:
-        check_batch_members(reply, normalized_commands)
+        check_batch_members(reply, normalized_commands, unity_instance)
     if verification == "scripts":
         from services.verification.batch import complete_batch
 

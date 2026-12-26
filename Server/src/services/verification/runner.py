@@ -510,11 +510,11 @@ class VerificationRunner:
         self.report["children"].append(child)
         self.publish()
         response = await self.io.native("run_tests", parameters, deadline)
+        response = project_test_start(response, requested_id)
         data = response.get("data")
         data = data if isinstance(data, dict) else {}
         # A negative response may identify someone else's busy job. Never poll or cancel it.
-        acknowledged = project_test_start(response, requested_id).get("success") is True
-        if acknowledged:
+        if response.get("success") is True:
             child["job_id"] = data["job_id"]
         else:
             # Older handlers have one exact error emitted only before StartJob.

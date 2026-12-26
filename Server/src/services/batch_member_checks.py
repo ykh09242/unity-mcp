@@ -379,7 +379,7 @@ def prepare_raw_command(tool: str, params: dict) -> dict:
     return {**params, "commands": [prepare(index, member) for index, member in enumerate(commands)]}
 
 
-def check_raw_batch(reply, params):
+def check_raw_batch(reply, params, instance=None):
     """Retain the transport envelope while validating members in an executed raw batch."""
     commands = params.get("commands") if isinstance(params, dict) else None
     if isinstance(commands, list) and all(isinstance(command, dict) for command in commands):
@@ -388,9 +388,9 @@ def check_raw_batch(reply, params):
             and reply.get("status") == "success"
             and isinstance(reply.get("result"), dict)
         ):
-            check_batch_members(reply["result"], commands)
+            check_batch_members(reply["result"], commands, instance)
         else:
-            check_batch_members(reply, commands)
+            check_batch_members(reply, commands, instance)
     return reply
 
 
@@ -478,7 +478,10 @@ def _settled_omission(reply, commands, results, outcomes):
     return last
 
 
-def _check_test_start(command, item, outcome, aligned, counted_success):
+def _check_test_start(
+    command, item, outcome, aligned, counted_success, instance, *, requires_result
+):
+    """Project recovery even for existing failures. Flag rows that need a failure decision."""
     from services.test_selectors import is_test_cleanup, project_test_start
 
     params = command.get("params") if str(command.get("tool")).lower() == "run_tests" else None
@@ -496,18 +499,17 @@ def _check_test_start(command, item, outcome, aligned, counted_success):
     mode = modes[0] if modes and all(_same_alias_value(modes[0], v) for v in modes[1:]) else None
     requested = mode.get("job_id") if isinstance(mode, dict) else None
     result = item.get("result")
-    if isinstance(result, dict) and result.get("status") == "success" and "success" not in result:
-        result = result.get("result")
-    if not counted_success:
-        # A handler can throw after admitting the job. Preserve a genuine
-        # refusal, or project recovery, without counting the failure twice.
+    if not attempted and not counted_success and not requires_result:
         if isinstance(result, dict) and result.get("success") is True:
-            # A failed invocation cannot acknowledge even a matching job.
-            item["result"] = project_test_start(None, requested)
-        elif attempted and isinstance(result, dict) and result.get("success") is False:
-            checked = project_test_start(result, requested)
-            if checked is not result:
-                item["result"] = checked
+            item["result"] = project_test_start(None, requested, instance)
+        return False
+    if attempted and not counted_success:
+        # Handler exceptions can omit the body after admission. Do not infer
+        # an attempt from a sparse validation failure or a stopped tail.
+        checked = project_test_start(result, requested, instance)
+        if checked.get("success") is True:
+            checked = project_test_start(None, requested, instance)
+        item["result"] = checked
         return False
     if (
         not attempted
@@ -518,7 +520,7 @@ def _check_test_start(command, item, outcome, aligned, counted_success):
         and mode is None
     ):
         result = None
-    checked = project_test_start(result, requested)
+    checked = project_test_start(result, requested, instance)
     if checked.get("success") is True:
         return False
     item["result"] = checked
@@ -527,10 +529,10 @@ def _check_test_start(command, item, outcome, aligned, counted_success):
 
 def _start_requires_result(command, index, outcome, data, native_success):
     """Look for an attempted start, excluding validation failures and fail-fast tails."""
-    from services.test_selectors import is_test_cleanup
-
     if str(command.get("tool")).lower() != "run_tests":
         return False
+    from services.test_selectors import is_test_cleanup
+
     params = command.get("params")
     if isinstance(params, dict) and is_test_cleanup(params):
         return False
@@ -546,7 +548,7 @@ def _start_requires_result(command, index, outcome, data, native_success):
     )
 
 
-def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
+def check_batch_members(reply: Any, commands: list[dict[str, Any]], instance=None) -> Any:
     """Bind native job and UI evidence to the original indexed batch member."""
     from models.unity_response import JOB_COMMANDS, checked_job_receipt
 
@@ -556,10 +558,14 @@ def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
     results = data.get("results") if isinstance(data.get("results"), list) else []
     outcomes = data.get("outcomes")
     omitted = _settled_omission(reply, commands, results, outcomes)
+    # A verified omission uses a bounded name. A locally rejected start
+    # identifies its slot by the original command, even if the echo was wrong.
+    checked_slots = {omitted} if omitted is not None else set()
     legacy_aligned = (
         # The indexed receipt added these fields together. An incomplete
         # modern receipt must not be interpreted as a legacy response.
         not {"outcomes", "executionStatus", "attemptedCount", "notRunCount"}.intersection(data)
+        and reply.get("error") != "One or more commands failed validation."
         and len(results) <= len(commands)
         and (
             len(results) == len(commands)
@@ -579,7 +585,10 @@ def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
             for row, member in zip(results, commands)
         )
     )
-    recount = False
+    # Validate execution totals independently of whether a row changes from
+    # success to failure. Native validation counts invalid inputs separately.
+    attempted = data.get("attemptedCount")
+    recount = bool(legacy_aligned and results) or type(attempted) is int and attempted > 0
     native_success = reply.get("success") is True
     for index in range(max(len(commands), len(results))):
         if index == omitted:
@@ -591,10 +600,13 @@ def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
         # used only when its tool and outcome index match this command.
         if not _indexed_outcome(outcome, index, command.get("tool")):
             outcome = None
+        elif outcome.get("state") in ("succeeded", "failed"):
+            recount = True
         item = results[index] if index < len(results) else None
         missing = not isinstance(item, dict)
+        requires_result = _start_requires_result(command, index, outcome, data, native_success)
         if missing:
-            if not _start_requires_result(command, index, outcome, data, native_success):
+            if not requires_result:
                 continue
             # Keep the original slot even when adjacent members have the same name.
             reply["data"] = data
@@ -617,24 +629,32 @@ def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
         if "resultOmitted" in item:
             # The same evidence decides whether a missing row or a missing
             # body needs recovery. A malformed marker cannot hide a start.
-            lost_start = test_member and (
-                "result" in item
-                or legacy_aligned
-                or _start_requires_result(command, index, outcome, data, native_success)
-            )
+            lost_start = test_member and ("result" in item or legacy_aligned or requires_result)
             item.pop("result", None)
             if counted_success or lost_start:
                 item["error"] = "Invalid batch result omission"
                 if test_member:
                     # Only the verified limit marker above may suppress recovery.
                     item.pop("resultOmitted")
-                    _check_test_start(command, item, outcome, aligned, counted_success=True)
+                    _check_test_start(
+                        command, item, outcome, aligned, True, instance, requires_result=True
+                    )
                 _fail_member(reply, item, outcome)
                 recount = True
             continue
         if test_member:
-            if _check_test_start(command, item, outcome, aligned, counted_success):
+            if _check_test_start(
+                command,
+                item,
+                outcome,
+                aligned,
+                counted_success,
+                instance,
+                requires_result=requires_result,
+            ):
                 _fail_member(reply, item, outcome)
+                if outcome is not None and str(command.get("tool")).lower() == "run_tests":
+                    checked_slots.add(index)
                 recount = True
             continue
         if tool == "refresh_unity":
@@ -749,35 +769,66 @@ def check_batch_members(reply: Any, commands: list[dict[str, Any]]) -> Any:
         _fail_member(reply, item, outcome if aligned else None)
         recount = True
     if recount:
-        _recount_attempts(data, commands, results, outcomes)
+        _recount_attempts(data, commands, results, outcomes, checked_slots)
     return reply
 
 
-def _recount_attempts(data, commands, results, outcomes):
-    """Count each attempted slot once, preserving evidence outside a missing result row."""
+def _attempt_totals(commands, results, outcomes, attempted, checked_slots):
+    """Count a slot only when its row, indexed outcome and attempted prefix agree."""
+    if len(results) > len(commands) or isinstance(outcomes, list) and len(outcomes) > len(commands):
+        return None
+    if attempted is not None and (
+        type(attempted) is not int or not 0 <= attempted <= len(commands)
+    ):
+        return None
     totals = {True: 0, False: 0}
-    for index in range(max(len(commands), len(results))):
+    stopped = False
+    for index, command in enumerate(commands):
         row = results[index] if index < len(results) else None
-        if isinstance(row, dict):
-            if row.get("notExecuted") is not True and type(row.get("callSucceeded")) is bool:
-                totals[row["callSucceeded"]] += 1
-            continue
-        if not isinstance(outcomes, list) or index >= len(outcomes) or index >= len(commands):
-            continue
-        outcome = outcomes[index]
-        tool = commands[index].get("tool")
-        if isinstance(tool, str):
+        tool = command.get("tool")
+        if not isinstance(tool, str):
+            return None
+        state = None
+        if isinstance(outcomes, list) and index < len(outcomes):
+            outcome = outcomes[index]
             echo, truncated = _echoed_name(tool)
-            if _indexed_outcome(outcome, index, echo, truncated=truncated) and outcome.get(
-                "state"
-            ) in ("succeeded", "failed"):
-                totals[outcome["state"] == "succeeded"] += 1
-    attempted = data.get("attemptedCount")
+            if not _indexed_outcome(outcome, index, echo, truncated=truncated):
+                return None
+            state = outcome.get("state")
+            if state not in ("succeeded", "failed", "not_run"):
+                return None
+        if isinstance(row, dict) and row.get("notExecuted", False) is False:
+            if index not in checked_slots and (
+                row.get("tool") != tool or row.get("toolTruncated", False) is not False
+            ):
+                return None
+            success = row.get("callSucceeded")
+            if type(success) is not bool or state not in (
+                None,
+                "succeeded" if success else "failed",
+            ):
+                return None
+        elif not isinstance(row, dict) and state in ("succeeded", "failed"):
+            success = state == "succeeded"
+        else:
+            if state in ("succeeded", "failed") or attempted is not None and index < attempted:
+                return None
+            stopped = True
+            continue
+        if stopped or attempted is not None and index >= attempted:
+            return None
+        totals[success] += 1
+    return totals
+
+
+def _recount_attempts(data, commands, results, outcomes, checked_slots):
+    if not {"callSuccessCount", "callFailureCount"}.intersection(data):
+        return
+    totals = _attempt_totals(commands, results, outcomes, data.get("attemptedCount"), checked_slots)
     for key, success in (("callSuccessCount", True), ("callFailureCount", False)):
         if key not in data:
             continue
-        if type(attempted) is int and attempted != sum(totals.values()):
-            # No trustworthy split is available. Never invent a result for a missing slot.
+        if totals is None:
             data.pop(key)
         else:
             data[key] = totals[success]

@@ -1677,7 +1677,8 @@ def test_utf_source_keeps_owned_and_observed_ids_separate(monkeypatch, terminal,
     ],
 )
 @pytest.mark.parametrize("owned", [False, True])
-def test_contradictory_start_cannot_grant_harness_ownership(monkeypatch, marker, owned):
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_contradictory_start_cannot_grant_harness_ownership(monkeypatch, marker, owned, wrapped):
     source = {"status": "observed_current", "source_token": "token", "session_id": "owned"}
     monkeypatch.setattr(lh, "_utf_source", lambda *args: {**source, "test_job_identity": owned})
     sent = []
@@ -1685,12 +1686,47 @@ def test_contradictory_start_cannot_grant_harness_ownership(monkeypatch, marker,
     def send(command, params, **kwargs):
         assert command == "run_tests"
         sent.append(params["mode"]["job_id"] if owned else None)
-        return {"success": True, "data": {"job_id": sent[0] or "foreign", **marker}}
+        data = {"job_id": sent[0] or "foreign"}
+        if wrapped:
+            return {"status": "success", "data": marker, "result": {"success": True, "data": data}}
+        return {"success": True, "data": {**data, **marker}}
 
     actual, reply = lh._start_utf(send, "EditMode", "owned", None, 0, 0)
-    assert len(sent) == 1 and actual == sent[0]
+    assert len(sent) == 1 and actual is None  # The leg must not automatically poll.
     assert reply["error"] == "test_start_not_confirmed"
     assert "foreign" not in str(reply)
+    if owned:
+        assert reply["data"]["next_read"]["job_id"] == sent[0]
+        assert sent[0] in lh._message(reply)
+
+
+@pytest.mark.parametrize(
+    "outer",
+    [{"error": "rejected"}, {"status": "error"}, {"isError": True}, {"_mcp_status": "pending"}],
+)
+def test_harness_keeps_manual_recovery_on_failed_transport(monkeypatch, outer):
+    source = {
+        "status": "observed_current",
+        "source_token": "token",
+        "session_id": "owned",
+        "test_job_identity": True,
+    }
+    monkeypatch.setattr(lh, "_utf_source", lambda *args: source)
+    sent = []
+
+    def send(command, params, **kwargs):
+        assert command == "run_tests"
+        sent.append(params["mode"]["job_id"])
+        return {
+            "status": "success",
+            **outer,
+            "result": {"success": True, "data": {"job_id": sent[0]}},
+        }
+
+    job, reply = lh._start_utf(send, "EditMode", "owned", None, 0, 0)
+    assert len(sent) == 1 and job is None
+    assert reply["data"]["job_id"] == reply["data"]["next_read"]["job_id"] == sent[0]
+    assert reply["data"]["unity_instance"] == "owned"
 
 
 @pytest.mark.parametrize("wrapped", [False, True])

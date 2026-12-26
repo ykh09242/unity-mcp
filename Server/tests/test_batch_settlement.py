@@ -12,6 +12,7 @@ from cli.utils import connection
 from cli.utils.config import CLIConfig
 from models.unity_response import JOB_COMMANDS
 from services.batch_member_checks import check_batch_members, check_raw_batch
+from tests.test_cli_batch_file_contracts import batch_transport  # noqa: F401
 from tests.test_start_identity import REFUSALS, assert_recovery
 
 
@@ -56,6 +57,165 @@ def batch(commands, *bodies, omitted=False):
     if omitted:
         reply.update(code="batch_result_limit", error="batch_result_limit")
     return reply
+
+
+def failed_start_batch(commands, case):
+    """An attempted start with stale totals and a successful neighbor."""
+    reply = batch(commands, {"job_id": "B"}, {})
+    reply.update(success=False, error="One or more commands failed.")
+    data = reply["data"]
+    row = data["results"][0]
+    row["callSucceeded"] = False
+    data["outcomes"][0].update(state="failed", reason="handler_failed")
+    if case in ("exception", "null"):
+        row["error"] = "lost"
+        data["outcomes"][0]["reason"] = "handler_exception"
+    if case == "exception":
+        del row["result"]
+    elif case == "null":
+        row["result"] = None
+    elif case == "projected":
+        row["result"] = {
+            "success": False,
+            "error": "test_start_not_confirmed",
+            "data": {
+                "job_id": "B",
+                "next_read": {"tool": "get_test_job", "job_id": "B"},
+                "unity_instance": "other",
+            },
+        }
+    else:
+        assert case == "foreign"
+    return reply
+
+
+@pytest.mark.parametrize("case", ["exception", "null", "foreign"])
+@pytest.mark.parametrize("shape", ["modern", "indexed", "legacy"])
+def test_failed_start_recounts_only_the_attempted_prefix(case, shape):
+    commands = [start("A"), start("B"), start("C")]
+    reply = failed_start_batch(commands, case)
+    data = reply["data"]
+    data["results"][1]["result"]["data"] = {"job_id": "B"}
+    data["outcomes"][2]["reason"] = "fail_fast"
+    # A successful first invocation, then a failed one followed by the stopped tail.
+    commands[:2] = reversed(commands[:2])
+    for key in ("results", "outcomes"):
+        data[key][:2] = reversed(data[key][:2])
+    for index, outcome in enumerate(data["outcomes"]):
+        outcome["index"] = index
+    if shape != "modern":
+        for key in ("attemptedCount", "notRunCount", "executionStatus"):
+            del data[key]
+    if shape == "legacy":
+        del data["outcomes"]
+    for _ in range(2):
+        check_batch_members(reply, commands)
+        assert_recovery(data["results"][1]["result"], "A")
+        assert (data["callSuccessCount"], data["callFailureCount"]) == (1, 1)
+        assert len(data["results"]) == 2
+        if shape != "legacy":
+            reason = "handler_failed" if case == "foreign" else "handler_exception"
+            assert data["outcomes"][1]["reason"] == reason
+            assert data["outcomes"][2]["state"] == "not_run"
+
+
+@pytest.mark.parametrize("case", ["opposite", "not_run", "shifted", "tail", "gap", "wrong_tool"])
+def test_conflicting_neighbor_cannot_supply_a_split(case):
+    commands = [start("A"), {"tool": "read_console"}, {"tool": "read_console"}]
+    reply = failed_start_batch(commands, "exception")
+    data = reply["data"]
+    if case == "shifted":
+        data["outcomes"][1]["index"] = 2
+    elif case == "wrong_tool":
+        data["results"][1]["tool"] = "manage_scene"
+    elif case in ("tail", "gap"):
+        # A later row cannot stand in for a missing attempted slot.
+        data["results"].insert(1, None)
+        data["outcomes"][1]["state"] = "not_run"
+        if case == "gap":
+            del data["attemptedCount"]
+            data["outcomes"][2]["state"] = "succeeded"
+    else:
+        data["outcomes"][1]["state"] = "failed" if case == "opposite" else "not_run"
+    for _ in range(2):
+        check_batch_members(reply, commands)
+        assert_recovery(data["results"][0]["result"], "A")
+        assert "callSuccessCount" not in data and "callFailureCount" not in data
+
+
+@pytest.mark.parametrize("case", ["exception", "projected"])
+@pytest.mark.parametrize("index_evidence", ["missing", "not_run"])
+def test_attempted_prefix_rejects_an_unconfirmed_failed_start(case, index_evidence):
+    commands = [start("A"), {"tool": "read_console"}]
+    reply = failed_start_batch(commands, case)
+    data = reply["data"]
+    if index_evidence == "missing":
+        data["outcomes"] = []
+    else:
+        data["outcomes"][0]["state"] = "not_run"
+    for _ in range(2):
+        check_batch_members(reply, commands)
+        assert_recovery(data["results"][0]["result"], "A")
+        assert (data["callSuccessCount"], data["callFailureCount"]) == (1, 1)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("case", ["cleanup", "validation"])
+def test_non_start_exception_has_no_follow_up(legacy, case):
+    commands = [start("A")]
+    reply = batch(commands, {})
+    reply.update(success=False, error="One or more commands failed.")
+    data = reply["data"]
+    data.update(callSuccessCount=0, callFailureCount=1)
+    data["results"][0] = {"tool": "run_tests", "callSucceeded": False, "error": "lost"}
+    if case == "cleanup":
+        commands[0]["params"] = {"clear_stuck": True}
+        data["outcomes"][0].update(state="failed", reason="handler_exception")
+    else:
+        reply["error"] = "One or more commands failed validation."
+        data.update(attemptedCount=0, notRunCount=1, executionStatus="not_started")
+        data["outcomes"][0].update(state="not_run", reason="invalid_batch")
+    if legacy:
+        for key in ("outcomes", "attemptedCount", "notRunCount", "executionStatus"):
+            del data[key]
+    expected = deepcopy(reply)
+    check_batch_members(reply, commands)
+    assert reply == expected
+
+
+@pytest.mark.parametrize(
+    "route", ["inline", "run", "apply", "batch_execute", "batch_apply_preview"]
+)
+def test_click_batch_reports_recovery_once(batch_transport, tmp_path, route):
+    from click.testing import CliRunner
+    from tests.test_batch_target_preview import receipt
+
+    cli, sent, response = batch_transport
+    commands = [start("A"), {"tool": "read_console", "params": {}}]
+    response.update(failed_start_batch(commands, "exception"))
+    if route in {"run", "apply"}:
+        path = tmp_path / "commands.json"
+        path.write_text(json.dumps(commands))
+        args = ["batch", route, str(path)]
+        if route == "apply":
+            preview = tmp_path / "preview.json"
+            preview.write_text(json.dumps(receipt(commands)))
+            args.extend(["--preview", str(preview)])
+    elif route == "inline":
+        args = ["batch", route, json.dumps(commands)]
+    else:
+        params = {"commands": commands}
+        if route == "batch_apply_preview":
+            params["preview"] = receipt(commands)["data"]["preview"]
+        args = ["raw", route, json.dumps(params)]
+    options = ["--format", "json", "--no-project-context", "--instance", "a" * 16]
+    result = CliRunner().invoke(cli, [*options, *args])
+    assert len(sent) == 1 and sent[0]["params"]["commands"] == commands, result.output
+    assert result.exit_code == 1, result.output
+    data = json.loads(result.output)["data"]
+    assert_recovery(data["results"][0]["result"], "A")
+    assert data["results"][0]["result"]["data"]["unity_instance"] == "a" * 16
+    assert (data["callSuccessCount"], data["callFailureCount"]) == (1, 1)
 
 
 @pytest.mark.parametrize(
@@ -505,7 +665,19 @@ async def test_cli_native_mode_alias_binds_the_original_identity(monkeypatch, ke
 @pytest.mark.parametrize("route", ["mcp", "cli"])
 @pytest.mark.parametrize(
     "case",
-    ["limit", "false_marker", "forged_marker", "not_run", "missing_prefix", "missing_suffix"],
+    [
+        "limit",
+        "false_marker",
+        "forged_marker",
+        "not_run",
+        "missing_prefix",
+        "missing_suffix",
+        "exception",
+        "null",
+        "foreign",
+        "projected",
+        "wrapper",
+    ],
 )
 async def test_public_batch_reconciles_success_once(monkeypatch, preview, route, case):
     commands = [start("A"), {"tool": "read_console", "params": {}}]
@@ -516,6 +688,17 @@ async def test_public_batch_reconciles_success_once(monkeypatch, preview, route,
             start("C"),
         ]
         reply = batch(commands, {"job_id": "B"}, None, omitted=True)
+    elif case in ("exception", "null", "foreign", "projected"):
+        reply = failed_start_batch(commands, case)
+    elif case == "wrapper":
+        reply = batch(commands, {"job_id": "A"}, {})
+        row = reply["data"]["results"][0]
+        row["result"] = {
+            "status": "success",
+            "success": True,
+            "data": {"test_job_created": False},
+            "result": row["result"],
+        }
     else:
         if case == "missing_prefix":
             commands.reverse()
@@ -555,7 +738,7 @@ async def test_public_batch_reconciles_success_once(monkeypatch, preview, route,
             lambda _: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
         )
         result = await connection.send_command(
-            operation, {"commands": commands, **options}, CLIConfig()
+            operation, {"commands": commands, **options}, CLIConfig(unity_instance="Editor")
         )
         assert sent == [operation]
     for _ in range(2):
@@ -565,6 +748,7 @@ async def test_public_batch_reconciles_success_once(monkeypatch, preview, route,
         assert (data["callSuccessCount"], data["callFailureCount"]) == (1, 1)
         slot = 1 if case == "missing_prefix" else 0
         assert_recovery(data["results"][slot]["result"], "A")
+        assert data["results"][slot]["result"]["data"]["unity_instance"] == "Editor"
         assert data["outcomes"][slot]["state"] == "failed"
         if case == "limit":
             assert result["code"] == "batch_result_limit"
@@ -572,4 +756,6 @@ async def test_public_batch_reconciles_success_once(monkeypatch, preview, route,
                 data["results"][1]["callSucceeded"] is True and "result" not in data["results"][1]
             )
             assert data["outcomes"][2]["state"] == "not_run"
-        check_raw_batch(result, {"commands": commands})
+        expected = deepcopy(result)
+        check_raw_batch(result, {"commands": commands}, "Editor")
+        assert result == expected

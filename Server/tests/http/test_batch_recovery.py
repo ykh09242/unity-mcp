@@ -1,0 +1,136 @@
+"""Protected batch execution and retained reads share one checked result."""
+
+import pytest
+
+from services import batch_member_checks
+from tests.http.test_local_project_context import environment, hub_environment, payload  # noqa: F401
+from tests.test_batch_settlement import failed_start_batch, start
+from tests.test_execution_receipt_integration import options
+from tests.test_start_identity import assert_recovery
+from transport import http_routes
+from transport.execution_receipts import (
+    ExecutionReceipts,
+    execute_receipted_rest,
+    rest_receipt_control,
+)
+
+
+def test_batch_result_callers_forward_the_original_target():
+    """Keep raw, direct and replay consumers in the recovery matrix, including aliases."""
+    import ast
+    from collections import Counter
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "src"
+    helpers = {"check_batch_members", "check_raw_batch"}
+    callers = Counter()
+    for path in root.rglob("*.py"):
+        source = path.read_text(encoding="utf-8-sig")
+        if not any(name in source for name in helpers):
+            continue
+        tree = ast.parse(source)
+        aliases = {
+            alias.asname: alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+            if alias.asname and alias.name in helpers
+        }
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call):
+                continue
+            name = getattr(call.func, "id", None) or getattr(call.func, "attr", None)
+            name = aliases.get(name, name)
+            if name in helpers:
+                callers[path.relative_to(root).as_posix(), name] += 1
+                target = (
+                    call.args[2]
+                    if len(call.args) >= 3
+                    else next((kw.value for kw in call.keywords if kw.arg == "instance"), None)
+                )
+                assert target is not None and not isinstance(target, ast.Constant), (
+                    path,
+                    call.lineno,
+                )
+    assert callers == {
+        ("services/tools/batch_execute.py", "check_batch_members"): 1,
+        ("services/batch_member_checks.py", "check_batch_members"): 2,
+        ("cli/utils/connection.py", "check_raw_batch"): 1,
+        ("transport/http_routes.py", "check_raw_batch"): 1,
+        ("transport/execution_receipts.py", "check_raw_batch"): 1,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("case", ["exception", "projected", "conflict", "historical"])
+async def test_batch_recovery_survives_receipt_replay_and_lookup(
+    environment, tmp_path, monkeypatch, route, operation, case
+):
+    import main
+
+    _, _, a, b, client = environment
+    runtime = ExecutionReceipts(tmp_path / "batch-recovery", private_root=True)
+    await runtime.start()
+
+    async def execute(_, *args, **kwargs):
+        return await execute_receipted_rest(runtime, *args, **kwargs)
+
+    async def lookup(_, *args, **kwargs):
+        return await rest_receipt_control(runtime, *args, **kwargs)
+
+    monkeypatch.setattr(main, "execute_receipted_rest", execute)
+    monkeypatch.setattr(http_routes, "rest_receipt_control", lookup)
+    try:
+        commands = [start("A"), {"tool": "read_console", "params": {}}, start("C")]
+        params = {"commands": commands}
+        if operation == "batch_apply_preview":
+            params["preview"] = {"token": "fixture"}
+        request = payload(a.root, a.project_hash, operation, params)
+        if route == "/api/command":
+            request.pop("expected_project")
+        request["execution"] = options(runtime, project=a.project_hash)
+        variant = {"conflict": "foreign", "historical": "projected"}.get(case, case)
+        a.reply = failed_start_batch(commands, variant)
+        if case == "conflict":
+            a.reply["data"]["outcomes"][1]["state"] = "failed"
+        with monkeypatch.context() as issued:
+            if case == "historical":
+                # Simulate a receipt already stored by a peer that trusted a projected failure.
+                issued.setattr(batch_member_checks, "check_raw_batch", lambda reply, *_: reply)
+            first = (await client.post(route, json=request)).json()
+        second = (await client.post(route, json=request)).json()
+        assert second["execution_receipt"]["replayed"] is True
+        read = {
+            "type": "get_execution_receipt",
+            "params": {
+                "action": "get",
+                "store_id": runtime.store.store_id,
+                "project_hash": a.project_hash,
+                "receipt_id": first["execution_receipt"]["receipt_id"],
+                "include_result": True,
+            },
+        }
+        stored = (await client.post("/api/command", json=read)).json()["structuredContent"]
+        retained = stored["result"]["structuredContent"]["body"]
+        assert [frame["name"] for frame in a.executes] == [operation] and not b.executes
+        assert first["success"] is second["success"] is retained["success"] is False
+        assert first["data"] == retained["data"]
+        data = second["data"]
+        if case == "historical":
+            # A lookup has no original arguments for rebinding and is historical evidence.
+            assert retained["data"]["results"][0]["result"]["data"]["job_id"] == "B"
+        else:
+            assert data == retained["data"]
+        recovery = data["results"][0]["result"]
+        assert_recovery(recovery, "A")
+        assert recovery["data"]["unity_instance"] == a.project_hash
+        assert data["attemptedCount"] == len(data["results"]) == 2
+        assert data["outcomes"][2]["state"] == "not_run"
+        if case == "conflict":
+            assert "callSuccessCount" not in data and "callFailureCount" not in data
+        else:
+            assert (data["callSuccessCount"], data["callFailureCount"]) == (1, 1)
+    finally:
+        runtime.close()

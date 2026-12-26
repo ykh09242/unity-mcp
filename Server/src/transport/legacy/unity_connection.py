@@ -1501,6 +1501,14 @@ class UnityConnection:
                             return {"message": "pong"}
                         raise Exception("Ping unsuccessful")
 
+                    if command_type == "run_tests" and reply is wire_reply:
+                        from services.test_selectors import (
+                            is_test_cleanup,
+                            normalize_test_start_envelope,
+                        )
+
+                        if not is_test_cleanup(params) and isinstance(resp.get("result"), dict):
+                            return normalize_test_start_envelope(resp)
                     if (
                         wire_reply.payload.get("status") == "success"
                         and command_type
@@ -1512,7 +1520,8 @@ class UnityConnection:
                             "get_compile_job",
                         }
                         and any(
-                            key in wire_reply.payload for key in ("_mcp_status", "error", "success")
+                            key in wire_reply.payload
+                            for key in ("_mcp_status", "error", "success", "isError")
                         )
                     ):
                         from services.test_selectors import _capability_envelope_ok

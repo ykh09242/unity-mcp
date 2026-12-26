@@ -1123,6 +1123,24 @@ def rest_receipt_options(body) -> ReceiptOptions:
     return options
 
 
+def _checked_rest_replay(command, params, project_hash, value):
+    """Bind actionable replay output without changing the retained historical result."""
+    if command in {"batch_execute", "batch_apply_preview"}:
+        from services.batch_member_checks import check_raw_batch
+
+        return check_raw_batch(value, params, project_hash)
+    if command == "run_tests":
+        from services.test_selectors import is_test_cleanup, project_test_start
+
+        if not is_test_cleanup(params):
+            mode = params.get("mode")
+            requested = mode.get("job_id") if isinstance(mode, dict) else None
+            checked = project_test_start(value, requested, project_hash)
+            if checked.get("error") == "test_start_not_confirmed":
+                return checked
+    return value
+
+
 async def execute_receipted_rest(
     runtime, request, raw_body, route: Surface, forward, *, options=None
 ):
@@ -1217,12 +1235,20 @@ async def execute_receipted_rest(
         finally:
             prepared.close()
     structured = result.structured_content or {}
-    if set(structured) == {"http_status", "body"}:
+    has_body = set(structured) == {"http_status", "body"}
+    if has_body:
         status, value = structured["http_status"], structured["body"]
     else:
         status, value = 200, structured
     receipt = (result.meta or {}).get(META_KEY)
     if isinstance(value, dict) and receipt is not None:
+        if has_body and receipt.get("replayed") is True:
+            value = await response_work(
+                lambda: _checked_rest_replay(
+                    body.type.lower(), body.params, options.project_hash, value
+                ),
+                large=large or needs_response_worker(value),
+            )
         value = {**value, "execution_receipt": receipt}
     return await response_work(
         lambda: JSONResponse(value, status_code=status), large=needs_response_worker(value)

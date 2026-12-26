@@ -685,7 +685,7 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
             if native_command in {"batch_execute", "batch_apply_preview"}:
                 from services.batch_member_checks import check_raw_batch
 
-                result = check_raw_batch(result, params)
+                result = check_raw_batch(result, params, cfg.unity_instance)
             if starting_tests and (
                 not isinstance(result, dict) or type(result.get("success")) is not bool
             ):

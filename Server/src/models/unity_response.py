@@ -68,6 +68,13 @@ def normalize_unity_response(response: Any, *, command: tuple[str, dict] | None 
     if not isinstance(response, dict):
         return response
 
+    if command and command[0].lower() == "run_tests":
+        from services.test_selectors import is_test_cleanup, normalize_test_start_envelope
+
+        if not is_test_cleanup(command[1]):
+            # A generic result unwrap would hide conflicts from the job owner.
+            response = normalize_test_start_envelope(response)
+
     status = response.get("status")
     result = response.get("result")
 
