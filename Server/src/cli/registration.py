@@ -140,7 +140,7 @@ COMMANDS = (
     LazyCommand("reflect", "Inspect Unity C# APIs via reflection."),
     LazyCommand(
         "scenario-recording",
-        "Record Play Mode Button interactions and observed scene changes into a draft.",
+        "Record Play Mode clicks, raw input and scene changes into a draft.",
     ),
     LazyCommand(
         "scene", "Scene operations - hierarchy, load, save, create, multi-scene, validation."

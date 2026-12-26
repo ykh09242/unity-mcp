@@ -5,6 +5,23 @@ using MCPForUnity.Runtime;
 
 namespace MCPForUnity.Editor.Services.PlayScenarios
 {
+    /// <summary>UTC attribution with deadlines and ordering driven by the monotonic process clock.</summary>
+    internal sealed class PlayScenarioClock
+    {
+        internal static readonly PlayScenarioClock Player = new PlayScenarioClock();
+        private readonly Func<long> monotonic;
+        internal long Offset { get; }
+        internal long Now => monotonic() + Offset;
+
+        internal PlayScenarioClock(long? offset = null, Func<long> utc = null, Func<long> monotonic = null)
+        {
+            this.monotonic = monotonic ?? MonotonicMilliseconds;
+            Offset = offset ?? ((utc?.Invoke() ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) - this.monotonic());
+        }
+
+        private static long MonotonicMilliseconds() => (long)(System.Diagnostics.Stopwatch.GetTimestamp() * (1000.0 / System.Diagnostics.Stopwatch.Frequency));
+    }
+
     /// <summary>Bounded clock-driven execution; evaluation, cleanup and sampling never replay a dispatched step.</summary>
     public sealed partial class PlayScenarioEngine
     {
@@ -41,6 +58,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             _onEvaluationCompleted = onEvaluationCompleted;
             _resources = resources ?? host as IPlayScenarioResourceHost;
             _stepObserver = stepObserver ?? new PlayScenarioStepObserver();
+            MCPForUnity.Runtime.PlayScenarios.PlayScenarioInputSession.BindRecordedHolds(state.Scenario);
         }
 
         public static PlayScenarioRun Create(PlayScenarioDefinition scenario, string jobId, int repeatCount, int timeoutSeconds, long now)
@@ -194,8 +212,39 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 return;
             }
 
-            PlayScenarioStepResult result = State.Steps[State.Cursor];
-            PlayScenarioStep step = DefinitionStep(result);
+            // Dispatch adjacent input immediately after the previous wait completes. Each
+            // iteration must advance the cursor, so even a chain of release_all is bounded.
+            while (true)
+            {
+                int cursor = State.Cursor;
+                PlayScenarioStepResult result = State.Steps[cursor];
+                PlayScenarioStep step = DefinitionStep(result);
+                TickStep(now, ready, result, step);
+                if (
+                    !ready
+                    || !Running
+                    || step.Action != "input"
+                    || result.Status != "passed"
+                    || State.Cursor != cursor + 1
+                    || State.Cursor >= State.Steps.Count
+                    || State.Steps[State.Cursor].Stage != result.Stage
+                    || State.Steps[State.Cursor].Iteration != result.Iteration
+                    || State.Steps[State.Cursor].Action != "input"
+                    // The Editor must admit a measured step through its Player frame pump.
+                    || RequiresPlayerFrameEvaluation
+                )
+                    return;
+            }
+        }
+
+        private void TickStep(long now, bool ready, PlayScenarioStepResult result, PlayScenarioStep step)
+        {
+            if (_stepReady)
+            {
+                // The condition was met in time. Observer limits now bound the pending evidence.
+                CompleteObservedStep(result, step, now);
+                return;
+            }
             if (result.StartedUnixMs.HasValue && now >= result.StartedUnixMs.Value + step.TimeoutSeconds * 1000L)
             {
                 string error = "Step timed out: " + result.Name + ". Last observation: " + result.Detail;
@@ -205,12 +254,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     RequestOutcome("timed_out", error, now, _observationFailure ?? Failure(ScenarioFailureCode.StepTimeout, error));
                 return;
             }
-            if (_stepReady)
-            {
-                CompleteObservedStep(result, step, now);
-                return;
-            }
-            if (!ready || now < State.NextPollUnixMs)
+            if (!ready || (step.Action != "input" && now < State.NextPollUnixMs))
                 return;
             BeginIteration(result.Iteration, now);
             if (!BeginResourceIteration(result.Iteration, now))

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Runtime.PlayScenarios;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -165,7 +166,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             string json = SessionState.GetString(SnapshotKey, "");
             if (json.Length == 0)
                 throw new InvalidOperationException("No scenario recording is available.");
-            JObject previous = JObject.Parse(json);
+            JObject previous = TransportJson.ParseObject(json);
             MatchId(id, (string)previous["recording_id"]);
             return previous;
         }

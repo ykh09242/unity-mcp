@@ -82,8 +82,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         {
             if (definition == null)
                 throw new ArgumentNullException(nameof(definition));
-            PlayScenarioSuiteDefinition validated = PlayScenarioSuiteDefinition.Parse(JObject.FromObject(definition));
-            byte[] bytes = Encode(JObject.FromObject(validated), DefinitionLimit);
+            PlayScenarioSuiteDefinition validated = PlayScenarioSuiteDefinition.Parse(JObject.FromObject(definition, JsonSerializer.Create()));
+            byte[] bytes = Encode(JObject.FromObject(validated, JsonSerializer.Create()), DefinitionLimit);
             lock (Gate)
             {
                 string path = DefinitionPath(validated.Name);
@@ -151,7 +151,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         {
             ValidateId(report?.SuiteId);
             string relative = Reports + "/" + report.SuiteId + ".json";
-            JObject value = JObject.FromObject(report);
+            JObject value = JObject.FromObject(report, JsonSerializer.Create());
             value["report_path"] = relative;
             ValidateReport(value);
             byte[] bytes = Encode(value, ReportLimit);

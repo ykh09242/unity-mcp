@@ -55,7 +55,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     status = step.Status,
                     detail = step.Detail,
                     query_counts = step.QueryCounts,
-                }
+                },
+                Newtonsoft.Json.JsonSerializer.Create()
             );
 
         // Owned by a single window. Only the detached view may be updated in place.
@@ -147,7 +148,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     logs = value.Logs,
                     dropped_log_count = value.DroppedLogCount,
                     scenario = new { diagnostics = new { screenshot_on_failure = value.Scenario?.Diagnostics?.ScreenshotOnFailure ?? false } },
-                }
+                },
+                Newtonsoft.Json.JsonSerializer.Create()
             );
 
         internal static JObject FromSnapshot(JObject value)

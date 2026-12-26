@@ -67,6 +67,52 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
 
         [TestCase(true)]
         [TestCase(false)]
+        public void RenamedDefinitionReturnsAStoreErrorAndPreservesTheOriginal(bool suite)
+        {
+            string root = Path.GetDirectoryName(UnityEngine.Application.dataPath);
+            string name = "integrity-" + Guid.NewGuid().ToString("N");
+            string alias = name + "-renamed";
+            string directory = Path.Combine(root, "ProjectSettings/MCPForUnity", suite ? "PlayScenarioSuites" : "PlayScenarios");
+            string original = Path.Combine(directory, name + ".json");
+            string renamed = Path.Combine(directory, alias + ".json");
+            var definition = StartingRun().Scenario;
+            definition.Name = name;
+            try
+            {
+                if (suite)
+                    new PlayScenarioSuiteStore(root).Save(
+                        new PlayScenarioSuiteDefinition
+                        {
+                            Name = name,
+                            Scenarios = new List<string> { "example" },
+                        }
+                    );
+                else
+                    new PlayScenarioStore(root).Save(definition);
+                File.Copy(original, renamed);
+                object Send(string action, string selected) => ManagePlayScenario.HandleCommand(new JObject { ["action"] = action, ["name"] = selected });
+                string get = suite ? "suite_get" : "get";
+                string message = suite ? "Stored suite name does not match its filename." : "Stored scenario name does not match its filename.";
+                Assert.That(((ErrorResponse)Send(get, alias)).Error, Is.EqualTo(message));
+                Assert.That(Send(get, name), Is.TypeOf<SuccessResponse>());
+                if (!suite && PlayModeReadiness.IsEditorStable && !NativeOperationBarriers.TryGetScenarioBlocker(null, null, out _))
+                {
+                    var refusal = (ErrorResponse)Send("run", alias);
+                    Assert.That(refusal.Error, Is.EqualTo(message));
+                    Assert.That((bool)((JObject)refusal.Data)["scenario_job_created"], Is.False);
+                    Assert.That(QueuedPlayRequests(), Is.Zero);
+                }
+                CollectionAssert.AreEqual(File.ReadAllBytes(original), File.ReadAllBytes(renamed));
+            }
+            finally
+            {
+                File.Delete(renamed);
+                File.Delete(original);
+            }
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
         public void WindowAndSuiteStartsRejectForeignNativeOwnerBeforeReserving(bool runningTest)
         {
             string owner = Guid.NewGuid().ToString("N");

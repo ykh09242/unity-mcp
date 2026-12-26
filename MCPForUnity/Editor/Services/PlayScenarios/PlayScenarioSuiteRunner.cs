@@ -115,7 +115,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     SuiteId = suiteId ?? Guid.NewGuid().ToString("N"),
                     RepeatCount = repeats,
                     TimeoutSeconds = timeout,
-                    Suite = PlayScenarioSuiteDefinition.Parse(JObject.FromObject(suite)),
+                    Suite = PlayScenarioSuiteDefinition.Parse(JObject.FromObject(suite, JsonSerializer.Create())),
                     StartedUnixMs = now,
                     SourceRevision = revision,
                 },
@@ -137,7 +137,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                     }
                 );
             }
-            if (Encoding.UTF8.GetByteCount(JArray.FromObject(state.Definitions).ToString(Formatting.None)) > 16 * 1024 * 1024)
+            if (Encoding.UTF8.GetByteCount(JArray.FromObject(state.Definitions, JsonSerializer.Create()).ToString(Formatting.None)) > 16 * 1024 * 1024)
                 throw new ArgumentException("Frozen suite definitions exceed the snapshot limit.");
             return state;
         }
@@ -345,7 +345,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             child.Report = snapshot;
             long limit =
                 PlayScenarioSuiteStore.ReportLimit - 65536L - (State.Report.Scenarios.Count - State.Cursor - 1) * PlayScenarioSuiteStore.ChildSummaryReserve;
-            if (Encoding.UTF8.GetByteCount(JObject.FromObject(State.Report).ToString(Formatting.None)) <= limit)
+            if (Encoding.UTF8.GetByteCount(JObject.FromObject(State.Report, JsonSerializer.Create()).ToString(Formatting.None)) <= limit)
                 return true;
             child.Report = null;
             try

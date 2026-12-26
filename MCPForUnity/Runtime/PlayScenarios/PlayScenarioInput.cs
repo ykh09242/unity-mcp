@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using MCPForUnity.Editor.Services.PlayScenarios;
+using MCPForUnity.Editor.Tools.Input;
 using MCPForUnity.Runtime.Helpers;
 using UnityEngine;
 
@@ -115,6 +117,35 @@ namespace MCPForUnity.Runtime.PlayScenarios
         private MCPForUnity.Editor.Tools.Input.IScenarioInputSimulationBackend backend;
         private long startedUpdate;
         private Exception releaseFailure;
+        private readonly HashSet<string> pairedHolds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        internal static void BindRecordedHolds(PlayScenarioDefinition scenario)
+        {
+            if (scenario?.Tags?.Contains("recorded-draft") != true)
+                return;
+            // The recorder emits explicit releases in main steps. A partial gesture keeps its
+            // exact observed lease, as do authored presses and direct manage_input requests.
+            var presses = new Dictionary<string, PlayScenarioStep>(StringComparer.OrdinalIgnoreCase);
+            foreach (PlayScenarioStep step in scenario.Steps)
+            {
+                if (step.Action != "input")
+                    continue;
+                step.HoldUntilRelease = false;
+                var request = InputSimulationRequest.ParseScenario(step.Input);
+                if (request.Action == "release_all")
+                    presses.Clear();
+                else if (request.ScenarioControl is string control)
+                {
+                    if (request.State == "press")
+                        presses[control] = step;
+                    else if (request.State == "release" && presses.TryGetValue(control, out PlayScenarioStep press))
+                    {
+                        press.HoldUntilRelease = true;
+                        presses.Remove(control);
+                    }
+                }
+            }
+        }
 
         public void Maintain()
         {
@@ -136,6 +167,10 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 }
                 backend = backend ?? PlayScenarioPlayerInput.CreateInputBackend?.Invoke();
                 RequireBackend();
+                if (pairedHolds.Count != 0 && !backend.LeaseActive)
+                    LeaseExpired();
+                request.HoldUntilRelease = step.HoldUntilRelease;
+                request.ScenarioWaitFrames = step.WaitFrames ?? 1;
                 var dispatchBackend = backend;
                 try
                 {
@@ -158,23 +193,30 @@ namespace MCPForUnity.Runtime.PlayScenarios
                     return new PlayScenarioObservation(false, "Input dispatch was interrupted and its devices were released.");
                 }
                 startedUpdate = dispatchBackend.UpdateCount;
+                if (request.HoldUntilRelease)
+                    pairedHolds.Add(request.ScenarioControl);
+                else if (request.State == "release" && request.ScenarioControl != null)
+                    pairedHolds.Remove(request.ScenarioControl);
             }
             RequireBackend();
             if (!backend.LeaseActive)
-            {
-                Release();
-                throw new PlayScenarioException(
-                    new PlayScenarioFailure
-                    {
-                        Code = ScenarioFailureCode.InputLeaseExpired,
-                        Message = "Scenario virtual devices were released before the input step completed.",
-                    }
-                );
-            }
+                LeaseExpired();
             long updates = backend.UpdateCount - startedUpdate;
             return new PlayScenarioObservation(
                 updates >= (step.WaitFrames ?? 1),
                 "Completed input updates: " + updates + "; expected: " + (step.WaitFrames ?? 1) + "."
+            );
+        }
+
+        private void LeaseExpired()
+        {
+            Release();
+            throw new PlayScenarioException(
+                new PlayScenarioFailure
+                {
+                    Code = ScenarioFailureCode.InputLeaseExpired,
+                    Message = "Scenario virtual devices were released before the input step completed.",
+                }
             );
         }
 
@@ -194,6 +236,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 throw new InvalidOperationException("Previous input release has an unknown outcome: " + releaseFailure.Message, releaseFailure);
             var owned = backend;
             backend = null;
+            pairedHolds.Clear();
             ReleaseOwned(owned);
         }
 

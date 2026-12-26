@@ -24,6 +24,19 @@ namespace MCPForUnityTests.Editor.Helpers
         public void RestoreRunnerBootstrap() => _batchSceneFixture.RestoreRunnerBootstrap();
 
         [Test]
+        public void InlineCaptureRejectsInvalidDimensionsBeforePreparingTheViewAndPropagatesCancellation()
+        {
+            string folder = "Temp/mcp-rejected-" + Guid.NewGuid().ToString("N");
+            var rejected = ManageScene.CaptureCompositedScreenshotAsync(folder, "invalid", int.MaxValue, 0, default);
+            Assert.That(rejected.IsCompleted, Is.True);
+            var response = (ErrorResponse)rejected.GetAwaiter().GetResult();
+            Assert.That(response.Error, Does.StartWith("Error capturing screenshot: superSize"));
+            var cancelled = ManageScene.CaptureCompositedScreenshotAsync(folder, "cancelled", int.MaxValue, 0, new System.Threading.CancellationToken(true));
+            Assert.That(cancelled.IsCanceled, Is.True);
+            Assert.That(Directory.Exists(folder), Is.False);
+        }
+
+        [Test]
         public void RejectedCapturesNeverRequestWindowFocus()
         {
             int focus = 0,

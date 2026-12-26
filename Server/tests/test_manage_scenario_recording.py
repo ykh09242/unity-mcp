@@ -17,6 +17,15 @@ from services import tools
 from services.tools.manage_scenario_recording import manage_scenario_recording
 
 
+def test_recording_help_explains_hover_and_raw_event_budget():
+    result = CliRunner().invoke(scenario_recording, ["start", "--help"])
+    assert result.exit_code == 0
+    help_text = " ".join(result.stdout.split())
+    assert "raw input steps" in help_text
+    assert "hover samples count once" in help_text
+    assert "Each drag move counts separately" in help_text
+
+
 def test_substantial_recording_request_keeps_explicit_capacity():
     result = ScenarioRecordingCommand(
         action="start", name="large", max_events=127, duration_seconds=3600

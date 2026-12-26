@@ -59,7 +59,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 || MatchCount < 0
                 || MatchCount > 128
                 || (MatchedSequences != null && MatchedSequences.Count > 16)
-                || Encoding.UTF8.GetByteCount(JsonConvert.SerializeObject(this, Formatting.None)) > 1024
+                || Encoding.UTF8.GetByteCount(Newtonsoft.Json.Linq.JObject.FromObject(this, JsonSerializer.Create()).ToString(Formatting.None)) > 1024
             )
                 throw new InvalidOperationException("Event proof exceeded its fixed bounded shape.");
             if (DroppedTotal != RetainedFromSequence - 1 || DroppedTotal > ObservedThroughSequence || ObservedThroughSequence - DroppedTotal > 128)

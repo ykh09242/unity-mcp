@@ -61,7 +61,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 ["unity_version"] = unityVersion,
                 ["package_version"] = packageVersion,
                 ["scene_paths"] = new JArray(Scenes(definition)),
-                ["definition"] = JObject.FromObject(definition),
+                ["definition"] = JObject.FromObject(definition, JsonSerializer.Create()),
             };
         }
 
@@ -190,7 +190,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
             SuiteChildIndex = index;
         }
 
-        public static string DefinitionJson(PlayScenarioDefinition definition) => CanonicalJson(JObject.FromObject(definition));
+        public static string DefinitionJson(PlayScenarioDefinition definition) => CanonicalJson(JObject.FromObject(definition, JsonSerializer.Create()));
 
         public static string CanonicalJson(JToken value) => Sort(value).ToString(Formatting.None);
 
@@ -433,7 +433,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
         {
             if (logs == null)
                 throw new ArgumentNullException(nameof(logs));
-            return (message, stack, type) => logs.Add(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), type.ToString(), message, stack);
+            return (message, stack, type) => logs.Add(PlayScenarioClock.Player.Now, type.ToString(), message, stack);
         }
 
         public static void Apply(PlayScenarioLogBuffer logs, PlayScenarioEngine engine, ref int processed, long now)

@@ -29,6 +29,7 @@ namespace MCPForUnity.Editor.Tools.Input
         private Touchscreen _previousTouchscreen;
         private Vector2 _mousePosition;
         private long _tick;
+        private long _waitingThrough;
         private double _deadline;
         private double _maximumDeadline;
         private bool _subscribed;
@@ -118,6 +119,7 @@ namespace MCPForUnity.Editor.Tools.Input
                     throw new ArgumentException("Unsupported raw input action.");
             }
             EnsureLease();
+            _waitingThrough = _tick + request.ScenarioWaitFrames;
             return new Dictionary<string, object>
             {
                 ["action"] = request.Action,
@@ -133,7 +135,7 @@ namespace MCPForUnity.Editor.Tools.Input
         {
             if (!_subscribed)
             {
-                // Commands alone cannot renew the inactivity lease; only actual held-input updates can.
+                // Commands alone cannot renew the inactivity lease.
                 _deadline = Clock + InputSimulationRequest.DeviceTimeoutSeconds;
                 _maximumDeadline = Clock + InputSimulationRequest.MaximumActiveSeconds;
                 InputSystem.onBeforeUpdate += BeforeInputUpdate;
@@ -160,7 +162,7 @@ namespace MCPForUnity.Editor.Tools.Input
             if (request.State == "release")
                 _keys.Remove(key);
             else
-                _keys[key] = _tick + request.Frames;
+                _keys[key] = ReleaseAt(request);
             QueueKeyboard();
         }
 
@@ -188,7 +190,7 @@ namespace MCPForUnity.Editor.Tools.Input
             switch (request.State)
             {
                 case "press":
-                    _buttons[button] = _tick + request.Frames;
+                    _buttons[button] = ReleaseAt(request);
                     break;
                 case "release":
                     _buttons.Remove(button);
@@ -219,7 +221,7 @@ namespace MCPForUnity.Editor.Tools.Input
             {
                 case "press":
                     phase = InputSystemCompatibility.TouchTransition.Press;
-                    _touches.Add(request.TouchId, new TouchContact { Position = position, ReleaseAt = _tick + request.Frames });
+                    _touches.Add(request.TouchId, new TouchContact { Position = position, ReleaseAt = ReleaseAt(request) });
                     break;
                 case "move":
                     phase = InputSystemCompatibility.TouchTransition.Move;
@@ -233,6 +235,8 @@ namespace MCPForUnity.Editor.Tools.Input
             }
             QueueTouch(request.TouchId, phase, position);
         }
+
+        private long ReleaseAt(InputSimulationRequest request) => request.HoldUntilRelease ? long.MaxValue : _tick + request.Frames;
 
         private void QueueKeyboard()
         {
@@ -302,7 +306,7 @@ namespace MCPForUnity.Editor.Tools.Input
                     QueueTouch(id, InputSystemCompatibility.TouchTransition.Release, _touches[id].Position);
                 _touches.Remove(id);
             }
-            if (_keys.Count > 0 || _buttons.Count > 0 || _touches.Count > 0 || _gamepadReleases.Count > 0)
+            if (_tick <= _waitingThrough || _keys.Count > 0 || _buttons.Count > 0 || _touches.Count > 0 || _gamepadReleases.Count > 0)
                 _deadline = Math.Min(_maximumDeadline, Clock + InputSimulationRequest.DeviceTimeoutSeconds);
         }
 
@@ -349,6 +353,7 @@ namespace MCPForUnity.Editor.Tools.Input
             _buttons.Clear();
             _touches.Clear();
             _tick = 0;
+            _waitingThrough = 0;
         }
     }
 }

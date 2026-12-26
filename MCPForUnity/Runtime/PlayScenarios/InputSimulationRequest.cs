@@ -20,6 +20,15 @@ namespace MCPForUnity.Editor.Tools.Input
         public Vector2? Position { get; private set; }
         public JToken Target { get; private set; }
 
+        // Execution metadata, never accepted from a raw input command.
+        public bool HoldUntilRelease { get; internal set; }
+        public int ScenarioWaitFrames { get; internal set; }
+        internal string ScenarioControl =>
+            Action == "key" ? "key:" + Key
+            : Action == "mouse" ? "mouse:" + Button
+            : Action == "touch" ? "touch:" + TouchId.ToString(CultureInfo.InvariantCulture)
+            : null;
+
         public static InputSimulationRequest ParseScenario(JObject parameters)
         {
             if (parameters == null)

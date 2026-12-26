@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using MCPForUnity.Editor.Services.PlayScenarios;
+using MCPForUnity.Editor.Services.Transport;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -272,7 +273,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             {
                 try
                 {
-                    JObject command = JObject.Parse(evt.newValue);
+                    JObject command = TransportJson.ParseObject(evt.newValue);
                     MCPForUnity.Editor.Tools.Input.InputSimulationRequest.ParseScenario(command);
                     edit(() => step.Input = command);
                 }
@@ -286,7 +287,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             OptionalInteger(card, "Wait for input updates", "stepWaitFrames" + index, step.WaitFrames, value => edit(() => step.WaitFrames = value));
             card.Add(
                 new Label(
-                    "Commands: key, mouse, touch or release_all. Press frames bounds the hold (1-36000); subsequent move/release commands share the scenario devices. Wait defaults to one actual game input update. All devices release on failure, cancellation and iteration completion."
+                    "Commands include key, mouse, touch, wheel, gamepad and release_all. Press frames (1-36000) bound the hold. In recorded-draft scenarios, paired presses last until their release. Waits count game input updates on every host tick, independent of the poll interval. Devices release on failure, cancellation and iteration completion."
                 )
             );
         }

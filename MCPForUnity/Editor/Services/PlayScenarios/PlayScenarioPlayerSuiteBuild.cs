@@ -29,7 +29,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             {
                 PlayScenarioDefinition concrete = PlayScenarioParameters.Materialize(definition);
                 PlayScenarioPlayerCapabilities.Validate(concrete, MCPForUnity.Editor.Tools.Input.ManageInput.UguiBackend != null);
-                children.Add(new JObject { ["definition"] = JObject.FromObject(concrete) });
+                children.Add(new JObject { ["definition"] = JObject.FromObject(concrete, JsonSerializer.Create()) });
             }
             string package = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(PlayScenarioPlayerBuild).Assembly)?.version ?? "unknown";
             JObject manifest = PlayScenarioPlayerSuite.Create(

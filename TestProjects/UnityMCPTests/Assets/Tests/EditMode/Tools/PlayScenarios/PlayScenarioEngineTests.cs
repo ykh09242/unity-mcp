@@ -102,6 +102,43 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                 )
             );
 
+        [TestCase(-60000)]
+        [TestCase(-5000)]
+        [TestCase(-2000)]
+        [TestCase(3600000)]
+        public void ClockCorrectionsAndDomainReloadDoNotChangeRunDeadlinesOrSavedOrdering(int change)
+        {
+            long utc = 1700000000000;
+            long elapsed = 1234;
+            var clock = new PlayScenarioClock(utc: () => utc, monotonic: () => elapsed);
+            var run = PlayScenarioEngine.Create(Definition(), new string('a', 32), 1, 30, clock.Now);
+            var engine = new PlayScenarioEngine(run, new Host());
+            engine.EnteredPlayMode();
+            engine.Tick(clock.Now, true);
+            utc += change;
+            elapsed += 250;
+            engine.Tick(clock.Now, true);
+            var restored = new PlayScenarioClock(clock.Offset, () => utc, () => elapsed);
+            for (int tick = 0; tick < 3; tick++)
+            {
+                elapsed += 250;
+                engine.Tick(restored.Now, true);
+            }
+            Assert.That(run.Status, Is.EqualTo("succeeded"));
+            Assert.That(run.FinishedUnixMs, Is.EqualTo(run.StartedUnixMs + 1000));
+            var directory = Path.Combine(Path.GetTempPath(), "mcp-clock-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                new PlayScenarioStore(directory).SaveReport(run);
+                Assert.That(new PlayScenarioStore(directory).GetReport(run.JobId).FinishedUnixMs, Is.EqualTo(run.FinishedUnixMs));
+            }
+            finally
+            {
+                if (Directory.Exists(directory))
+                    Directory.Delete(directory, true);
+            }
+        }
+
         [Test]
         public void DayLongPolicyAllowsSlowSceneWorkAndStillCancelsWithoutReplay()
         {

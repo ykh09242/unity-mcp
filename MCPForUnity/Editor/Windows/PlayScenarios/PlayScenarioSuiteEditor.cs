@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services.PlayScenarios;
+using MCPForUnity.Editor.Services.Transport;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEditor.UIElements;
@@ -132,7 +133,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
                     ["tags"] = new JArray(),
                     ["failure_policy"] = "stop",
                 }
-                : JObject.Parse(json);
+                : TransportJson.ParseObject(json);
 
         private static JArray Lines(string value) =>
             new JArray(

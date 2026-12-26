@@ -40,7 +40,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
         private PlayScenarioEnvironment environment;
         private readonly PlayScenarioPlayerPersistence persistence = new PlayScenarioPlayerPersistence();
         private PlayScenarioLoaderCapture loaderCapture;
-        private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        private static long Now => PlayScenarioClock.Player.Now;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
         private static void Bootstrap()
@@ -280,13 +280,14 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 Debug.LogError(message);
             if (run == null && request != null)
             {
+                long started = Now;
                 run = new PlayScenarioRun
                 {
                     JobId = request.JobId,
                     Scenario = bundle?.Definition,
                     RepeatCount = request.RepeatCount,
-                    StartedUnixMs = Now,
-                    DeadlineUnixMs = Now + request.TimeoutSeconds * 1000L,
+                    StartedUnixMs = started,
+                    DeadlineUnixMs = started + request.TimeoutSeconds * 1000L,
                     ExecutionEnvironment = "player",
                     Reproduction = new PlayScenarioReproduction
                     {

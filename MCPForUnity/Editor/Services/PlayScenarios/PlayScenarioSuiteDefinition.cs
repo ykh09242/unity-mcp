@@ -66,7 +66,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         public IReadOnlyList<PlayScenarioDefinition> Resolve(PlayScenarioStore store)
         {
-            PlayScenarioSuiteDefinition suite = Parse(JObject.FromObject(this));
+            PlayScenarioSuiteDefinition suite = Parse(JObject.FromObject(this, JsonSerializer.Create()));
             var selected = new List<PlayScenarioDefinition>();
             var names = new HashSet<string>(StringComparer.Ordinal);
             foreach (string name in suite.Scenarios)

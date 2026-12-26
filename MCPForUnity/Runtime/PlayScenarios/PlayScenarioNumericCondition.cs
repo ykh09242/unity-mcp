@@ -49,7 +49,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         internal Predicate Compile() => new Predicate(this);
 
-        internal string Description() => JObject.FromObject(this).ToString(Formatting.None);
+        internal string Description() => JObject.FromObject(this, JsonSerializer.Create()).ToString(Formatting.None);
 
         internal sealed class Predicate
         {

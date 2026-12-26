@@ -23,10 +23,12 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             public bool ThrowOnApply;
             public Action DuringApply;
             public Action DuringRelease;
+            public InputSimulationRequest LastRequest;
 
             public object Apply(InputSimulationRequest request)
             {
                 Applies++;
+                LastRequest = request;
                 LeaseActive = true;
                 DuringApply?.Invoke();
                 if (ThrowOnApply)
@@ -94,6 +96,40 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             ]}"
                 )
             );
+
+        [Test]
+        public void RecordedPairsDispatchOnUpdateBoundariesWithoutChangingPressOnlyLeases()
+        {
+            var draft = new PlayScenarioRecordingDraft("chord", "Assets/Test.unity");
+            draft.InputObserved(JObject.Parse("{'action':'key','key':'LeftCtrl'}"), 1);
+            draft.InputObserved(JObject.Parse("{'action':'key','key':'C'}"), 2);
+            draft.InputObserved(JObject.Parse("{'action':'key','key':'LeftCtrl','state':'release'}"), 3);
+            draft.InputFrameObserved(5);
+            var definition = draft.Definition();
+            definition.Draft = false;
+            definition.PollIntervalMs = 2000;
+            var engine = new PlayScenarioEngine(PlayScenarioEngine.Create(definition, new string('a', 32), 1, 30, 1000), new Host());
+            engine.EnteredPlayMode();
+            engine.Tick(1000, true);
+            engine.Tick(1010, true);
+            Assert.That(backend.LastRequest.HoldUntilRelease, Is.True);
+            engine.Tick(1011, true);
+            Assert.That(backend.Applies, Is.EqualTo(1));
+            backend.UpdateCount = 1;
+            engine.Tick(1020, true);
+            Assert.That(backend.LastRequest.Key, Is.EqualTo("C"));
+            Assert.That(backend.LastRequest.HoldUntilRelease, Is.False);
+            Assert.That(backend.LastRequest.Frames, Is.EqualTo(3));
+            backend.UpdateCount = 2;
+            engine.Tick(1030, true);
+            Assert.That(backend.LastRequest.State, Is.EqualTo("release"));
+            Assert.That(backend.LastRequest.ScenarioWaitFrames, Is.EqualTo(2));
+            backend.UpdateCount = 4;
+            engine.Tick(1040, true);
+            engine.Tick(1400, true);
+            Assert.That(engine.State.Status, Is.EqualTo("succeeded"));
+            Assert.That(backend.Applies, Is.EqualTo(3));
+        }
 
         [Test]
         public void FocusStepRequiresOneExactSelectorAndRejectsClickModes()

@@ -111,6 +111,59 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
         }
 
         [Test]
+        public void ConsecutiveHoverKeepsItsLastPositionAndLeavesRoomForTheClick()
+        {
+            var draft = new PlayScenarioRecordingDraft("hover", Menu, 31);
+            for (int frame = 1; frame <= 300; frame++)
+                Assert.IsTrue(draft.InputObserved(Mouse("move", frame), frame));
+            Assert.IsTrue(draft.InputObserved(Mouse("press", 301), 301));
+            Assert.IsTrue(draft.InputObserved(Mouse("release", 302), 302));
+            JArray steps = Steps(draft);
+            Assert.That(draft.Status, Is.EqualTo("recording"));
+            Assert.That(steps.Count, Is.EqualTo(4));
+            Assert.That((int)steps[1]["input"]["position"][0], Is.EqualTo(300));
+            Assert.That((int)steps[1]["wait_frames"], Is.EqualTo(300));
+            Assert.That((string)steps[2]["input"]["state"], Is.EqualTo("press"));
+            Assert.That((string)steps[3]["input"]["state"], Is.EqualTo("release"));
+        }
+
+        [Test]
+        public void HoverDoesNotMergeAcrossKeyWheelSceneOrAnyHeldButton()
+        {
+            var draft = new PlayScenarioRecordingDraft("hover-breaks", Menu);
+            draft.InputObserved(Mouse("move", 1), 1);
+            draft.InputObserved(Key("press"), 2);
+            draft.InputObserved(Mouse("move", 3), 3);
+            draft.InputObserved(new JObject { ["action"] = "wheel", ["delta"] = new JArray(0, 1) }, 4);
+            draft.InputObserved(Mouse("move", 5), 5);
+            draft.SceneChanged("Assets/Scenes/Next.unity");
+            draft.InputObserved(Mouse("move", 6), 6);
+            JObject press = Mouse("press", 7);
+            press["button"] = "right";
+            draft.InputObserved(press, 7);
+            for (int frame = 8; frame <= 10; frame++)
+                draft.InputObserved(Mouse("move", frame), frame);
+            Assert.That(Steps(draft).Count, Is.EqualTo(12));
+        }
+
+        [Test]
+        public void LongHoldAndFinalIdleGapHaveExplicitReplayTimeouts()
+        {
+            var draft = new PlayScenarioRecordingDraft("long-hold", Menu);
+            draft.InputObserved(Key("press"), 0);
+            draft.InputObserved(Key("release"), 2400);
+            draft.InputFrameObserved(4800);
+            draft.Finish("stopped", "requested");
+            var saved = draft.Definition();
+            foreach (var step in saved.Steps.Skip(1))
+            {
+                Assert.That(step.WaitFrames, Is.EqualTo(2400));
+                Assert.That(step.TimeoutSeconds, Is.GreaterThan(40));
+            }
+            Assert.That((int)saved.Steps[1].Input["frames"], Is.EqualTo(2400));
+        }
+
+        [Test]
         public void EventCapsAndInterruptedDrafts_NeverAcceptLaterInputOrLoseReviewMarker()
         {
             var draft = new PlayScenarioRecordingDraft("raw-cap", Menu, 2);

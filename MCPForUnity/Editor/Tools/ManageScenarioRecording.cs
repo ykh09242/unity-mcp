@@ -13,7 +13,7 @@ namespace MCPForUnity.Editor.Tools
         "manage_scenario_recording",
         AutoRegister = false,
         Group = "testing",
-        Description = "Record bounded uGUI clicks, scene transitions and available Input System or Old-mode legacy input into a reviewable draft. Status identifies observation source and replay limits. Stop saves; cancel discards."
+        Description = "Record bounded uGUI clicks, scene transitions and available Input System or Old-mode legacy input into a reviewable draft. Consecutive mouse hover samples count as one event. Each drag move counts separately. Status identifies observation source and replay limits. Stop saves and cancel discards."
     )]
     public static class ManageScenarioRecording
     {
@@ -58,7 +58,14 @@ namespace MCPForUnity.Editor.Tools
                     result
                 );
             }
-            catch (Exception error) when (error is ArgumentException || error is InvalidOperationException || error is IOException || error is JsonException)
+            catch (Exception error)
+                when (error is ArgumentException
+                    || error is InvalidOperationException
+                    || error is IOException
+                    || error is InvalidDataException
+                    || error is UnauthorizedAccessException
+                    || error is JsonException
+                )
             {
                 return new ErrorResponse(error.Message);
             }

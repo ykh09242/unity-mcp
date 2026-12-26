@@ -1145,7 +1145,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 foreach (JToken position in array)
                     EventInteger(position);
             }
-            PlayScenarioEventEvidence proof = value.ToObject<PlayScenarioEventEvidence>();
+            PlayScenarioEventEvidence proof = value.ToObject<PlayScenarioEventEvidence>(JsonSerializer.Create());
             try
             {
                 proof.CheckSize();

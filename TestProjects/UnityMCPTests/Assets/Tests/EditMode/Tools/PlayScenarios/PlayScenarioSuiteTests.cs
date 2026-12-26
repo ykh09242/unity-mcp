@@ -6,6 +6,7 @@ using System.Reflection;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services.PlayScenarios;
 using MCPForUnity.Editor.Tools;
+using MCPForUnity.Runtime.PlayScenarios;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -136,6 +137,51 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             }
 
             public void Release() { }
+        }
+
+        [TestCase("nulls")]
+        [TestCase("defaults")]
+        [TestCase("types")]
+        [TestCase("references")]
+        [TestCase("auto")]
+        [Parallelizable(ParallelScope.None)]
+        public void FrozenPlayerAndSuiteDataIgnoreProjectJsonSettings(string setting)
+        {
+            var previous = JsonConvert.DefaultSettings;
+            try
+            {
+                JsonConvert.DefaultSettings = null;
+                var definition = Definition("frozen");
+                scenarios.Save(definition);
+                string hash = PlayScenarioReproduction.Hash(definition);
+                string baseline = PlayScenarioPlayerBundle.Create(definition, "2022.3", "1.0", new string('a', 32)).ToString(Formatting.None);
+                JsonConvert.DefaultSettings = () =>
+                    setting switch
+                    {
+                        "nulls" => new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore },
+                        "defaults" => new JsonSerializerSettings { DefaultValueHandling = DefaultValueHandling.Ignore },
+                        "types" => new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.All },
+                        "references" => new JsonSerializerSettings { PreserveReferencesHandling = PreserveReferencesHandling.Objects },
+                        _ => new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.Auto },
+                    };
+                Assert.AreEqual(hash, PlayScenarioReproduction.Hash(definition));
+                Assert.AreEqual(hash, PlayScenarioPlayerBundle.Parse(baseline).DefinitionHash);
+                Assert.AreEqual(baseline, PlayScenarioPlayerBundle.Create(definition, "2022.3", "1.0", new string('a', 32)).ToString(Formatting.None));
+                var suite = PlayScenarioSuiteDefinition.Parse(new JObject { ["name"] = "test", ["scenarios"] = new JArray(definition.Name) });
+                suites.Save(suite);
+                var state = PlayScenarioSuiteRunner.Create(suite, suite.Resolve(scenarios), 1, 30, null, 1000);
+                suites.SaveReport(state.Report);
+                Assert.AreEqual(hash, new PlayScenarioSuiteStore(root).GetReport(state.Report.SuiteId).Scenarios.Single().DefinitionHash);
+                var metrics = new PlayScenarioPlayerSoakMetrics(new PlayScenarioMetricsOptions { Enabled = true, WarmupIterations = 0 });
+                var run = new PlayScenarioRun();
+                run.Metrics.Add(new PlayScenarioMetricsSnapshot { ManagedBytes = 25 });
+                metrics.Observe(metrics.Boundary(run, 1), 1);
+                Assert.AreEqual(1, (int)metrics.Snapshot()["usable_samples"]);
+            }
+            finally
+            {
+                JsonConvert.DefaultSettings = previous;
+            }
         }
 
         [Test]

@@ -472,6 +472,8 @@ namespace MCPForUnity.Editor.Tools
             switch (ResolveAction(action))
             {
                 case ActionKind.Create:
+                    if (cmd.additive.HasValue)
+                        return new ErrorResponse("additive requires load.");
                     if (string.IsNullOrEmpty(name))
                         return new ErrorResponse("'name' parameter is required for 'create' action. 'path' is optional (defaults to 'Assets/Scenes/').");
                     if (
@@ -497,6 +499,8 @@ namespace MCPForUnity.Editor.Tools
                         return CreateSceneFromTemplate(fullPath, relativePath, cmd.template);
                     return CreateScene(fullPath, relativePath);
                 case ActionKind.Load:
+                    if (buildIndex.HasValue && (!string.IsNullOrEmpty(name) || !string.IsNullOrEmpty(path)))
+                        return new ErrorResponse("Specify either buildIndex or a scene name/path, not both.");
                     // Loading can be done by path/name or build index
                     // When path ends with .unity and no name is given, use path directly as the scene path
                     string loadPath = relativePath;
@@ -1111,7 +1115,7 @@ namespace MCPForUnity.Editor.Tools
             ensureView();
         }
 
-        private static async Task<object> CaptureCompositedScreenshotAsync(
+        internal static async Task<object> CaptureCompositedScreenshotAsync(
             string folderOverride,
             string fileName,
             int resolvedSuperSize,
@@ -1148,6 +1152,10 @@ namespace MCPForUnity.Editor.Tools
             catch (InvalidOperationException ex)
             {
                 return new ErrorResponse(ex.Message);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                return new ErrorResponse($"Error capturing screenshot: {ex.Message}");
             }
 
             cancellationToken.ThrowIfCancellationRequested();

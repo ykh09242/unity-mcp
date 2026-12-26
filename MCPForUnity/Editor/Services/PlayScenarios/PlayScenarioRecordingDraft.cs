@@ -25,6 +25,8 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         private long? inputFrame;
         private JObject previousInput;
         private long previousInputFrame;
+        private readonly System.Diagnostics.Stopwatch elapsed = System.Diagnostics.Stopwatch.StartNew();
+        private double previousInputSeconds;
         private string scene;
         private readonly string sceneScope;
         private readonly JArray setup = new JArray();
@@ -142,7 +144,17 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             foreach (HeldInput value in held.Values)
                 value.Step["input"]["frames"] = Math.Max(1, frame - value.Started);
             if (previousInput != null)
-                previousInput["wait_frames"] = Math.Max(1, frame - previousInputFrame);
+            {
+                long updates = Math.Max(1, frame - previousInputFrame);
+                previousInput["wait_frames"] = updates;
+                // Allow the observed gap plus scheduling slack, including the last wait before stop.
+                // A fast recording can be replayed at a slower input rate.
+                double seconds = Math.Max(elapsed.Elapsed.TotalSeconds - previousInputSeconds, updates / 30.0);
+                if (seconds + 5 > InputSimulationRequest.MaximumActiveSeconds)
+                    Diagnose("This input wait approaches the one-hour device limit. Shorten the wait before replay.");
+                if (seconds + 5 > 30)
+                    previousInput["timeout_seconds"] = (int)Math.Min(InputSimulationRequest.MaximumActiveSeconds, Math.Ceiling(seconds) + 5);
+            }
             inputFrame = frame;
             return true;
         }
@@ -166,13 +178,21 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 Diagnose("An unsupported observed input was omitted: " + error.Message);
                 return false;
             }
-            string identity =
-                request.Action == "key" ? "key:" + request.Key
-                : request.Action == "mouse" ? "mouse:" + request.Button
-                : request.Action == "touch" ? "touch:" + request.TouchId
-                : null;
+            string identity = request.ScenarioControl;
             if (!InputFrameObserved(frame))
                 return false;
+            if (
+                request.Action == "mouse"
+                && request.State == "move"
+                && (string)previousInput?["input"]?["action"] == "mouse"
+                && (string)previousInput["input"]["state"] == "move"
+                && !held.Keys.Any(key => key.StartsWith("mouse:", StringComparison.Ordinal))
+            )
+            {
+                // Retain the first sample's timing and the last position. A drag keeps every move.
+                previousInput["input"] = observed.DeepClone();
+                return true;
+            }
             if (identity != null && request.State == "press" && held.ContainsKey(identity))
             {
                 Diagnose("A repeated observed press was omitted; the existing hold was not restarted.");
@@ -191,7 +211,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             }
             if (previousInput != null && frame == previousInputFrame)
                 Diagnose(
-                    "Events in the same input update retain arrival order, but executable replay requires at least one update per input step; review simultaneous timing."
+                    "Events in the same input update retain arrival order. Replay needs at least one game input update per command and may take more when host ticks are slower."
                 );
             var input = (JObject)observed.DeepClone();
             if (request.State == "press" && identity != null)
@@ -221,6 +241,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             }
             previousInput = step;
             previousInputFrame = frame;
+            previousInputSeconds = elapsed.Elapsed.TotalSeconds;
             return true;
         }
 

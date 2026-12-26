@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services.Transport;
@@ -10,6 +11,24 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Services.PlayScenarios
 {
+    internal static class PlayScenarioEditorClock
+    {
+        // Stopwatch timestamps and SessionState survive the same Editor domain reloads.
+        // Keep the original UTC offset so a reload also counts the time spent reloading.
+        private const string Key = "MCPForUnity.PlayScenario.ClockOffsetMs";
+        private static readonly PlayScenarioClock Clock = Restore();
+        internal static long Now => Clock.Now;
+
+        private static PlayScenarioClock Restore()
+        {
+            if (long.TryParse(SessionState.GetString(Key, ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out long offset))
+                return new PlayScenarioClock(offset);
+            var clock = new PlayScenarioClock();
+            SessionState.SetString(Key, clock.Offset.ToString(CultureInfo.InvariantCulture));
+            return clock;
+        }
+    }
+
     /// <summary>Owns editor subscriptions and the single current job across Play-entry reloads.</summary>
     [InitializeOnLoad]
     public static class PlayScenarioService
@@ -42,7 +61,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         private static bool? _activityResourcesReleased;
         private static string _storeRoot;
         private static PlayScenarioStore Store => new PlayScenarioStore(_storeRoot ??= Path.GetDirectoryName(Application.dataPath));
-        private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        private static long Now => PlayScenarioEditorClock.Now;
 
         static PlayScenarioService() => Restore();
 
@@ -233,7 +252,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             string suiteChildId = frozen == null ? null : jobId;
             ErrorResponse RefusedBeforeStart(string reason, object details = null)
             {
-                var evidence = details == null ? new JObject() : JObject.FromObject(details);
+                var evidence = details == null ? new JObject() : JObject.FromObject(details, JsonSerializer.Create());
                 evidence["scenario_job_created"] = false;
                 evidence["requested_job_id"] = jobId;
                 return new ErrorResponse(reason, evidence);
@@ -257,6 +276,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             catch (Exception exception)
                 when (exception is ArgumentException
                     || exception is IOException
+                    || exception is InvalidDataException
                     || exception is UnauthorizedAccessException
                     || exception is InvalidOperationException
                     || exception is JsonException

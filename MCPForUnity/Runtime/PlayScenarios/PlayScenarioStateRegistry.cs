@@ -132,7 +132,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
                 case PlayScenarioStateValueKind.Integer:
                     return _integer.ToString(CultureInfo.InvariantCulture);
                 case PlayScenarioStateValueKind.Number:
-                    return JsonConvert.SerializeObject(_number);
+                    return JsonConvert.ToString(_number);
                 case PlayScenarioStateValueKind.String:
                     return JsonConvert.ToString(_string);
                 default:

@@ -86,6 +86,7 @@ namespace MCPForUnity.Editor.Tools
             catch (Exception exception)
                 when (exception is ArgumentException
                     || exception is IOException
+                    || exception is InvalidDataException
                     || exception is UnauthorizedAccessException
                     || exception is InvalidOperationException
                     || exception is JsonException

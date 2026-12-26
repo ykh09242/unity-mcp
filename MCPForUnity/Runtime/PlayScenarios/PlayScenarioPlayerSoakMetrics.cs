@@ -26,7 +26,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
             // A completed one-repeat engine has at most one boundary snapshot.
             if (run.Metrics.Count > 1)
                 throw new InvalidOperationException("A soak iteration cannot supply multiple boundary samples.");
-            JObject sample = run.Metrics.Count == 0 ? null : JObject.FromObject(run.Metrics[0]);
+            JObject sample = run.Metrics.Count == 0 ? null : JObject.FromObject(run.Metrics[0], Newtonsoft.Json.JsonSerializer.Create());
             if (sample != null)
             {
                 sample["iteration"] = iteration;

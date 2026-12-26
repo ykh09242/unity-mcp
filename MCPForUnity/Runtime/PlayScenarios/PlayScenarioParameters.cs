@@ -17,7 +17,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         {
             if (definition == null)
                 throw new ArgumentNullException(nameof(definition));
-            JObject source = JObject.FromObject(definition);
+            JObject source = JObject.FromObject(definition, JsonSerializer.Create());
             Validate(source);
             if (dataset != null)
                 PlayScenarioDefinition.ValidateName(dataset);

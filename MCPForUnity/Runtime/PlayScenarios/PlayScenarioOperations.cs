@@ -155,7 +155,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         public static string Hash(PlayScenarioDefinition definition)
         {
-            return HashSerializedDefinition(JObject.FromObject(definition));
+            return HashSerializedDefinition(JObject.FromObject(definition, JsonSerializer.Create()));
         }
 
         internal static string HashSerializedDefinition(JObject definition)

@@ -224,6 +224,131 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
         }
 
         [Test]
+        [TestCase("main", 900)]
+        [TestCase("main", 1000)]
+        [TestCase("main", 1200)]
+        [TestCase("setup", 1200)]
+        [TestCase("cleanup", 900)]
+        [TestCase("cleanup", 1000)]
+        [TestCase("cleanup", 1200)]
+        public void EvidenceCanFinishAfterTheConditionDeadlineWithoutReevaluation(string stage, int delay)
+        {
+            var definition = Definition(",'timeout_seconds':1");
+            if (stage == "setup")
+                definition.SetupSteps.Add(definition.Steps[0]);
+            if (stage == "cleanup")
+                definition.CleanupSteps.Add(definition.Steps[0]);
+            var host = new Host();
+            var observer = new Observer { Ready = stage == "cleanup" };
+            var engine = new PlayScenarioEngine(PlayScenarioEngine.Create(definition, new string('a', 32), 1, 30, 1000), host, stepObserver: observer);
+            try
+            {
+                engine.EnteredPlayMode();
+                if (stage == "cleanup")
+                {
+                    engine.Tick(1000, true);
+                    engine.Tick(1250, true);
+                    observer.Ready = false;
+                }
+                engine.Tick(1500, true);
+                var result = observer.Result;
+                int calls = host.Calls;
+                observer.Ready = true;
+                engine.Tick(1500 + delay, false);
+                Assert.That(result.Stage, Is.EqualTo(stage));
+                Assert.That(result.Status, Is.EqualTo("passed"));
+                Assert.That(result.FinishedUnixMs, Is.EqualTo(1500 + delay));
+                Assert.That(host.Calls, Is.EqualTo(calls));
+            }
+            finally
+            {
+                engine.Release();
+            }
+        }
+
+        [TestCase("screenshot_checkpoint_failed")]
+        [TestCase("performance_budget_failed")]
+        [TestCase("run_timeout")]
+        [TestCase("cleanup_timeout")]
+        public void PendingObservationPreservesItsFailureOrTheOverallLimit(string expected)
+        {
+            var definition = Definition(",'timeout_seconds':1");
+            bool cleanup = expected == "cleanup_timeout";
+            if (cleanup)
+            {
+                definition.CleanupSteps.Add(definition.Steps[0]);
+                definition.CleanupTimeoutSeconds = 2;
+            }
+            var observer = new Observer { Ready = cleanup };
+            var engine = new PlayScenarioEngine(PlayScenarioEngine.Create(definition, new string('a', 32), 1, 10, 1000), new Host(), stepObserver: observer);
+            engine.EnteredPlayMode();
+            if (cleanup)
+            {
+                engine.Tick(1000, true);
+                engine.Tick(1250, true);
+                observer.Ready = false;
+            }
+            engine.Tick(1500, true);
+            engine.Tick(2500, true);
+            Assert.That(observer.Result.Status, Is.EqualTo("running"));
+            if (expected == "screenshot_checkpoint_failed")
+                observer.Result.Screenshot = new PlayScenarioScreenshotResult { Status = "unavailable", Error = "Capture timed out." };
+            if (expected == "performance_budget_failed")
+                observer.Result.Performance = new PlayScenarioPerformanceResult { Passed = false, Error = "No final sample." };
+            observer.Ready = observer.Result.Performance != null || observer.Result.Screenshot != null;
+            engine.Tick(
+                observer.Ready ? 2700
+                    : cleanup ? 3500
+                    : 11000,
+                true
+            );
+            Assert.That(engine.State.Failure.Code, Is.EqualTo(expected));
+            Assert.That(engine.Running, Is.False);
+        }
+
+        [TestCase("max_frame_time_p95_ms", true)]
+        [TestCase("max_gc_allocated_bytes_per_frame", true)]
+        [TestCase("max_duration_ms", false)]
+        [TestCase(null, false)]
+        public void AdjacentReleaseWaitsForThePlayerLoopOnlyForFrameMetrics(string metric, bool requiresFrame)
+        {
+            var wire = JObject.FromObject(Definition());
+            var steps = (JArray)wire["steps"];
+            steps.Add(JObject.Parse("{'name':'First','action':'input','input':{'action':'release_all'}}"));
+            var next = JObject.Parse("{'name':'Next','action':'input','input':{'action':'release_all'}}");
+            if (metric != null)
+                next["performance"] = new JObject { [metric] = 20 };
+            steps.Add(next);
+            var host = new Host();
+            var observer = new Observer { Ready = true };
+            var run = PlayScenarioEngine.Create(PlayScenarioDefinition.Parse(wire), new string('a', 32), 1, 30, 1000);
+            var engine = new PlayScenarioEngine(run, host, stepObserver: observer);
+            try
+            {
+                engine.EnteredPlayMode();
+                engine.Tick(1000, true);
+                engine.Tick(1010, true);
+                Assert.That(run.Steps[1].Status, Is.EqualTo("passed"));
+                Assert.That(engine.RequiresPlayerFrameEvaluation, Is.EqualTo(requiresFrame));
+                if (requiresFrame)
+                {
+                    engine.Tick(1020, false);
+                    Assert.That(run.Steps[2].Status, Is.EqualTo("pending"));
+                    Assert.That(observer.Result, Is.SameAs(run.Steps[1]));
+                    Assert.That(host.Calls, Is.EqualTo(2));
+                    engine.Tick(1030, true);
+                }
+                Assert.That(run.Steps[2].StartedUnixMs, Is.EqualTo(requiresFrame ? 1030 : 1010));
+                Assert.That(run.Steps[2].Status, Is.EqualTo("passed"));
+                Assert.That(host.Calls, Is.EqualTo(3));
+            }
+            finally
+            {
+                engine.Release();
+            }
+        }
+
+        [Test]
         public void NextStepWaitsForFinalObservationWithoutRepeatingEvaluation()
         {
             var host = new Host();

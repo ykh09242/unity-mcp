@@ -665,6 +665,9 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         [JsonProperty("input", NullValueHandling = NullValueHandling.Ignore)]
         public JObject Input;
 
+        [JsonIgnore]
+        internal bool HoldUntilRelease;
+
         [JsonProperty("wait_frames", NullValueHandling = NullValueHandling.Ignore)]
         public int? WaitFrames;
 

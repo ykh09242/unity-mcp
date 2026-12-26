@@ -23,7 +23,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
         private static PlayScenarioSuiteEditorProjection _editorProjection = new PlayScenarioSuiteEditorProjection();
         internal static int ActiveSubscriptionCount => _attached ? 3 : 0;
         internal static bool IsBusy => _runner != null && (_runner.Running || !_finalized);
-        private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        private static long Now => PlayScenarioEditorClock.Now;
         private static string _storeRoot;
         private static string StoreRoot => _storeRoot ??= Path.GetDirectoryName(Application.dataPath);
         private static PlayScenarioSuiteStore Store => new PlayScenarioSuiteStore(StoreRoot);
@@ -98,6 +98,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             catch (Exception exception)
                 when (exception is ArgumentException
                     || exception is IOException
+                    || exception is InvalidDataException
                     || exception is UnauthorizedAccessException
                     || exception is InvalidOperationException
                     || exception is JsonException

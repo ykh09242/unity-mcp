@@ -23,7 +23,14 @@ def register_recording_commands(group: click.Group) -> None:
 
     @group.command("start")
     @click.argument("name")
-    @click.option("--max-events", type=click.IntRange(1, 127), default=31, show_default=True)
+    @click.option(
+        "--max-events",
+        type=click.IntRange(1, 127),
+        default=31,
+        show_default=True,
+        help="Count clicks, raw input steps, scene changes and checkpoints. Consecutive mouse "
+        "hover samples count once. Each drag move counts separately.",
+    )
     @click.option(
         "--duration-seconds", type=click.IntRange(1, 3600), default=300, show_default=True
     )
@@ -35,7 +42,7 @@ def register_recording_commands(group: click.Group) -> None:
     )
     @handle_unity_errors
     def start(name: str, max_events: int, duration_seconds: int, scene_scope: str) -> None:
-        """Observe supported Buttons in current Play Mode; return immediately."""
+        """Observe supported Buttons, raw input and scene changes in current Play Mode."""
         _dispatch(
             action="start",
             name=name,
@@ -76,7 +83,7 @@ def register_recording_commands(group: click.Group) -> None:
 
 @click.group("scenario-recording")
 def scenario_recording() -> None:
-    """Record Play Mode Button interactions and observed scene changes into a draft."""
+    """Record Play Mode clicks, raw input and scene changes into a draft."""
 
 
 register_recording_commands(scenario_recording)

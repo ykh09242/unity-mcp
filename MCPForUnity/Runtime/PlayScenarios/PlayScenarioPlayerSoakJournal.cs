@@ -153,7 +153,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
             row["error"] = PlayScenarioEngine.Bounded(run.Error ?? run.ReportError, 512);
             row["cleanup_error"] = PlayScenarioEngine.Bounded(run.CleanupError, 512);
             row["unexpected_log_count"] = run.UnexpectedLogCount;
-            row["query_counts"] = JObject.FromObject(run.QueryCounts);
+            row["query_counts"] = JObject.FromObject(run.QueryCounts, JsonSerializer.Create());
             JArray boundaryMetrics = metrics.Boundary(run, iteration);
             row["metrics"] = boundaryMetrics;
             row["report_file"] = filename;
