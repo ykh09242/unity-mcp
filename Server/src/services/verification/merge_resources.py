@@ -5,7 +5,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from services.reference_graph.analysis import AnalysisIndex, Catalog, Edge, parse_csharp
+from services.reference_graph.analysis import AnalysisIndex, Catalog, parse_csharp
 from services.verification.git_draft import _GUID, _OID, _Git, _eligible, _records
 from services.verification.player_runner import _resource_key
 
@@ -13,17 +13,12 @@ from services.verification.player_runner import _resource_key
 _FILES_LIMIT = 4096
 _ANALYSIS_SECONDS = 300
 _FINDINGS_LIMIT = 1024
-_LOOKUPS = {
-    prefix + method
-    for prefix in ("Resources.", "UnityEngine.Resources.")
-    for method in ("Load", "LoadAsync", "LoadAll")
-}
 _FAILURES = {"key_not_found", "ambiguous_key"}
 
 
 @dataclass(frozen=True, slots=True)
 class _Snapshot:
-    failures: dict[tuple[str, str, str, bool], dict]
+    failures: dict[tuple[str, str, str, str], dict]
     catalog: Catalog
     asset_paths: dict[str, str]
     scripts: int
@@ -142,31 +137,40 @@ def _analyze(sources, scripts, resource_metadata, blobs, parsed, check):
     failures = {}
     resolved = 0
     for path in sorted(scripts):
-        for event in index.events(path):
-            if isinstance(event, Edge):
-                resolved += event.kind == "resources_load"
-                continue
-            if (
-                event.get("reason") not in _FAILURES
-                or event.get("call", "").removeprefix("global::") not in _LOOKUPS
-            ):
-                continue
-            # Load and LoadAsync look up a single key. LoadAll can resolve its children.
-            identity = (
-                path,
-                Catalog.canonical_key("resources", event["key"]),
-                event["reason"],
-                event["call"].endswith(".LoadAll"),
-            )
-            failures.setdefault(identity, {"path": path, "blob": blobs[path], **event})
-            if len(failures) > _FINDINGS_LIMIT:
-                raise ValueError("candidate_anticipated_merge_finding_limit")
+        check()
+        for call_index, call in enumerate(index.facts[path].calls):
+            for lookup in index.call_lookups(path, call_index):
+                if isinstance(lookup, str):
+                    continue
+                effect, key = lookup
+                if effect.scheme != "resources":
+                    continue
+                providers, reason = catalog.resolve(effect.scheme, key, effect.mode, visit=check)
+                resolved += len(providers)
+                if reason not in _FAILURES:
+                    continue
+                # Aliases and wrappers change the displayed call, not the bound lookup mode.
+                identity = (path, Catalog.canonical_key(effect.scheme, key), reason, effect.mode)
+                failures.setdefault(
+                    identity,
+                    {
+                        "path": path,
+                        "blob": blobs[path],
+                        "call": call.name,
+                        "line": call.line,
+                        "key": key,
+                        "mode": effect.mode,
+                        "reason": reason,
+                    },
+                )
+                if len(failures) > _FINDINGS_LIMIT:
+                    raise ValueError("candidate_anticipated_merge_finding_limit")
     return _Snapshot(failures, catalog, asset_paths, len(scripts), resolved)
 
 
 def _matching_providers(snapshot, row, check):
     key = Catalog.canonical_key("resources", row["key"])
-    if row["call"].endswith(".LoadAll"):
+    if row["mode"] == "all":
         targets, _ = snapshot.catalog.resolve("resources", key, "all", visit=check)
     else:
         # Catalog.resolve rejects an ambiguous single lookup. Retain all of its

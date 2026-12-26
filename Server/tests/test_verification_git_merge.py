@@ -143,15 +143,32 @@ def test_reports_only_merged_resource_regression_from_actual_merged_blob(
 
 
 @pytest.mark.parametrize("first", [True, False])
-@pytest.mark.parametrize("single", ["Resources.Load", "UnityEngine.Resources.LoadAsync"])
-def test_existing_single_failure_does_not_hide_new_folder_regression(repo, first, single):
+@pytest.mark.parametrize(
+    ("single", "folder"),
+    [
+        ("Resources.Load", "Resources.LoadAll"),
+        ("UnityEngine.Resources.LoadAsync", "Resources.LoadAll"),
+        ("Resources.Load", "R.LoadAll"),
+        ("R.LoadAsync", "UnityEngine.Resources.LoadAll"),
+        ("R.Load", "Folder"),
+    ],
+)
+def test_existing_single_failure_does_not_hide_new_folder_regression(repo, first, single, folder):
     script = repo / _SCRIPT
     existing = f'        {single}("ui");'
-    added = '        Resources.LoadAll("UI");'
+    added = f'        {folder}("UI");'
     lines = [existing, added] if first else [added, existing]
 
     def save(calls):
-        source = "\n".join(["using UnityEngine;", "class X { void Run() {", *calls, "} }"])
+        source = "\n".join(
+            [
+                "using UnityEngine; using R = UnityEngine.Resources;",
+                "class X { void Run() {",
+                *calls,
+                'UnityEngine.AddressableAssets.Addressables.LoadAssetAsync<Object>("Foreign/Only");',
+                "} static void Folder(string path) { R.LoadAll(path); } }",
+            ]
+        )
         script.write_bytes(source.encode())
         git(repo, "add", _SCRIPT)
         git(repo, "commit", "-m", "update lookups")
@@ -168,9 +185,13 @@ def test_existing_single_failure_does_not_hide_new_folder_regression(repo, first
     code, report = _invoke(repo)
     assert code == 1 and report["status"] == "regression", report
     resources = report["resources"]
+    [prior] = resources["snapshots"]["head"]["failures"]
+    assert (prior["call"], prior["mode"], prior["key"]) == (single, "single", "ui")
+    assert resources["snapshots"]["head"]["resolved_references"] == 1
     assert len(resources["snapshots"]["merged"]["failures"]) == 2
     [failure] = resources["regressions"]
-    assert failure["call"] == "Resources.LoadAll"
+    assert failure["call"] == folder and failure["mode"] == "all"
+    assert failure["key"] == "UI"
     assert failure["line"] == 3 + lines.index(added)
     assert failure["previous_providers"] == [
         {"guid": _GUID, "path": _BEFORE, "merged_path": _AFTER}
