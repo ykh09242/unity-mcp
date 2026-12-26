@@ -10,6 +10,8 @@ import click
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from cli.utils.play_scenario_analysis_io import read_bytes, read_json
+from cli.utils.play_scenario_iterations import validate_iteration_results
+from models.play_scenarios import RepeatCount, RunTimeout
 from unity_mcp_evidence.play_scenario_report_json import native_finalized, parse_report
 
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -204,6 +206,46 @@ class Pixel(BaseModel):
     rgba: Annotated[list[Annotated[int, Field(ge=0, le=255)]], Field(min_length=4, max_length=4)]
 
 
+_REPEATS = TypeAdapter(RepeatCount)
+_TIMEOUT = TypeAdapter(RunTimeout)
+
+
+def _matches_request(request, report, reproduction):
+    """Check supplied launch fields even when older receipts omit unrelated details."""
+    if "schema_version" in request or "player_schema_version" in report:
+        version = report.get("player_schema_version")
+        requested = request.get("schema_version", version)
+        if any(type(value) is not int or value != 2 for value in (version, requested)):
+            return False
+    if "scenario_name" in request:
+        scenario = report.get("scenario")
+        if (
+            not isinstance(scenario, dict)
+            or not isinstance(request["scenario_name"], str)
+            or scenario.get("name") != request["scenario_name"]
+        ):
+            return False
+    source = request.get("source_revision")
+    if source is not None and not isinstance(source, str):
+        return False
+    if source != reproduction.get("source_revision"):
+        return False
+    try:
+        for key, adapter in (("repeat_count", _REPEATS), ("timeout_seconds", _TIMEOUT)):
+            if key in report or key in request:
+                value = adapter.validate_python(report.get(key))
+                if key in request and adapter.validate_python(request[key]) != value:
+                    return False
+        if {"iteration_results_version", "iteration_results"} & report.keys():
+            validate_iteration_results(report, report.get("repeat_count"), terminal=True)
+    except ValueError:
+        return False
+    return all(
+        isinstance(request.get(key), str) and request[key] and request[key] == reproduction.get(key)
+        for key in ("build_id", "build_source_revision", "payload_hash", "definition_hash")
+    )
+
+
 def read_pixel(directory, snapshot):
     report = read_json(directory / "run.json")
     request_bytes = read_bytes(directory / "request.json", 64 * 1024)
@@ -212,6 +254,7 @@ def read_pixel(directory, snapshot):
     diagnostics = read_json(directory / "diagnostics.json")
     compact = (
         "player_schema_version" not in report
+        and "schema_version" not in request
         and "schema_version" not in process
         and "schema_version" not in diagnostics
     )
@@ -222,10 +265,15 @@ def read_pixel(directory, snapshot):
         "StandaloneOSX": "OSXPlayer",
     }.get(snapshot.target)
     if (
-        not all(
-            doc.get("job_id") == directory.name for doc in (report, request, process, diagnostics)
+        report.get("job_id") != directory.name
+        or request.get("job_id") != directory.name
+        or any(
+            type(receipt["schema_version"]) is not int or receipt["schema_version"] != 1
+            for receipt in (process, diagnostics)
+            if "schema_version" in receipt
         )
         or not isinstance(reproduction, dict)
+        or not _matches_request(request, report, reproduction)
         or not target
         or snapshot.platform != "Standalone"
         or not isinstance(reproduction.get("environment"), dict)
@@ -235,10 +283,6 @@ def read_pixel(directory, snapshot):
         or report.get("status") != "succeeded"
         or process.get("actual_exit_code") != 0
         or reproduction.get("build_source_revision") != snapshot.observation_revision
-        or not all(
-            request.get(k) and request[k] == reproduction.get(k)
-            for k in ("build_id", "build_source_revision", "payload_hash", "definition_hash")
-        )
     ):
         raise ValueError("player_run_does_not_match_observed_configuration")
     marker = "MCP_CONFIGURATION_PIXEL "

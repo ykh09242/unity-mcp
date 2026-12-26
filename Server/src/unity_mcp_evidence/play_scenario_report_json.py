@@ -72,6 +72,31 @@ def native_step_conflict(report: dict[str, JsonValue]) -> str | None:
 
 def native_finalized(raw, process, diagnostics, *, compact=False):
     """Match an owned process to its native result, allowing old pixel receipts by opt-in."""
+    job = raw.get("job_id")
+    reproduction = raw.get("reproduction", {})
+    if (
+        not isinstance(job, str)
+        or not job
+        or process.get("job_id") != job
+        or diagnostics.get("job_id") != job
+        or not isinstance(reproduction, dict)
+        or reproduction.get("job_id", job) != job
+        or reproduction.get("payload_verification", "launcher_admission") != "launcher_admission"
+    ):
+        return False
+    # A progress snapshot is not terminal evidence, but must belong to this launch.
+    progress = diagnostics.get("last_progress")
+    if progress is not None and (
+        not isinstance(progress, dict)
+        or progress.get("job_id") != job
+        or type(progress.get("process_id")) is not int
+        or progress["process_id"] != process.get("process_id")
+        or any(
+            progress.get(key) != reproduction.get(key)
+            for key in ("build_id", "build_source_revision", "payload_hash", "definition_hash")
+        )
+    ):
+        return False
     # Compact observations may lack both PIDs and some redundant terminal fields.
     # A present field, even null, must agree with the other receipts.
     if not compact or "process_id" in process or "process_id" in diagnostics:
@@ -93,6 +118,7 @@ def native_finalized(raw, process, diagnostics, *, compact=False):
         and not native_publication_errors(raw)
         and not native_step_conflict(raw)
         and diagnostics.get("cleanup_state") == "native_finalized"
+        and diagnostics.get("failure_code") in (None, "")
         and diagnostics.get("payload_verification") == "launcher_admission"
         and diagnostics.get("deadline_reached", False if compact else None) is False
         and diagnostics.get("caller_deadline_reached", False) is False

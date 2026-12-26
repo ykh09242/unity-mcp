@@ -14,6 +14,8 @@ from cli.commands.verification_configuration import (
     load_observation,
 )
 from models.verification import parse_verification_options
+from .test_play_scenario_player import bundle, child
+from .test_play_scenario_player_assurance import verified_bundle
 
 
 def seal(value):
@@ -167,8 +169,13 @@ def run(root, observation, name, red):
         ),
         encoding="utf-8",
     )
+    write_pixel(directory, red)
+    return directory
+
+
+def write_pixel(directory, red):
     pixel = {
-        "job_id": name,
+        "job_id": directory.name,
         "method": "render_texture_read_pixels",
         "sample": "center",
         "color_space": "Linear",
@@ -180,7 +187,44 @@ def run(root, observation, name, red):
     (directory / "player.log").write_text(
         "MCP_CONFIGURATION_PIXEL " + json.dumps(pixel), encoding="utf-8"
     )
-    return directory
+
+
+def test_pixel_comparison_reopens_launcher_receipts(verified_bundle, child, tmp_path):
+    from cli.utils.play_scenario_player import PlayerRunOptions, run_player
+
+    snapshot = seal(texture())
+    observation = load_observation(snapshot)
+    before = run(tmp_path, snapshot, "c" * 32, 55)
+    build, output, manifest = verified_bundle
+    manifest["build_source_revision"] = snapshot["observation_revision"]
+    (build / "scenario-bundle.json").write_text(json.dumps(manifest))
+    reproduction = {
+        key: manifest[key]
+        for key in (
+            "definition_hash",
+            "package_version",
+            "unity_version",
+            "payload_hash",
+            "build_source_revision",
+            "build_id",
+        )
+    }
+    reproduction.update(
+        payload_verification="launcher_admission", environment={"platform": "WindowsPlayer"}
+    )
+    child[0][0] = "diagnostic:" + json.dumps({"reproduction": reproduction})
+    launched = run_player(PlayerRunOptions(build, output, require_verified_payload=True))
+    assert launched.exit_code == 0 and launched.diagnostics["heartbeat_observed"]
+    after = launched.directory
+    write_pixel(after, 78)
+    result = compare(observation, observation, before, after)
+    assert result["player_observation"]["state"] == "changed"
+    path = after / "diagnostics.json"
+    diagnostics = json.loads(path.read_bytes())
+    diagnostics["last_progress"]["process_id"] += 1
+    path.write_text(json.dumps(diagnostics))
+    with pytest.raises(ValueError, match="does_not_match"):
+        compare(observation, observation, before, after)
 
 
 def test_prediction_and_matched_player_measurement_are_independent(tmp_path):
@@ -221,7 +265,23 @@ def test_prediction_and_matched_player_measurement_are_independent(tmp_path):
         ("run", "exit_code", False),
         ("run", "runner_resources_released", False),
         ("run", "runner_resources_released", 1),
+        (
+            "run",
+            "iteration_results",
+            [{"iteration": 1, "status": "failed", "started_unix_ms": 1, "finished_unix_ms": 2}],
+        ),
+        ("run", "iteration_results_version", None),
+        ("run", "repeat_count", 2),
+        ("run", "scenario", {"name": "other"}),
+        ("run", "timeout_seconds", 30.0),
+        ("run", "player_schema_version", 1),
+        ("reproduction", "source_revision", "revB"),
+        ("run", "steps", [{"status": "skipped"}]),
+        ("reproduction", "payload_verification", "unverified_legacy"),
+        ("reproduction", "job_id", "e" * 32),
         ("process", "actual_exit_code", False),
+        ("process", "schema_version", True),
+        ("diagnostics", "schema_version", 1.0),
         ("process", "process_id", 12.0),
         ("diagnostics", "process_id", 13),
         ("diagnostics", "process_id", None),
@@ -231,6 +291,9 @@ def test_prediction_and_matched_player_measurement_are_independent(tmp_path):
         ("diagnostics", "deadline_reached", True),
         ("diagnostics", "heartbeat_observed", False),
         ("diagnostics", "progress_error", "progress unavailable"),
+        ("diagnostics", "failure_code", "player_report_invalid"),
+        ("diagnostics", "last_progress", {"job_id": "e" * 32}),
+        ("diagnostics", "last_progress", {"process_id": 13}),
     ],
 )
 def test_configuration_diff_reconciles_saved_player_receipts(tmp_path, document, field, value):
@@ -239,10 +302,56 @@ def test_configuration_diff_reconciles_saved_player_receipts(tmp_path, document,
     source.write_text(json.dumps(snapshot), encoding="utf-8")
     before, after = run(tmp_path, snapshot, "c" * 32, 55), run(tmp_path, snapshot, "d" * 32, 78)
     for directory in (before, after):
+        request_path = directory / "request.json"
+        request = json.loads(request_path.read_bytes())
+        request.update(
+            schema_version=2,
+            scenario_name="menu",
+            source_revision="revA",
+            repeat_count=1,
+            timeout_seconds=30,
+        )
+        request_path.write_text(json.dumps(request))
+        reproduction = json.loads((directory / "run.json").read_bytes())["reproduction"]
         for name, fields in (
-            ("run", dict(exit_code=0, runner_resources_released=True)),
-            ("process", dict(process_id=12)),
-            ("diagnostics", dict(process_id=12, process_exit_code=0, deadline_reached=False)),
+            (
+                "run",
+                {
+                    "exit_code": 0,
+                    "player_schema_version": 2,
+                    "scenario": {"name": "menu"},
+                    "timeout_seconds": 30,
+                    "reproduction": {**reproduction, "source_revision": "revA"},
+                    "runner_resources_released": True,
+                    "repeat_count": 1,
+                    "iteration_results_version": 1,
+                    "iteration_results": [
+                        {
+                            "iteration": 1,
+                            "status": "passed",
+                            "started_unix_ms": 1,
+                            "finished_unix_ms": 2,
+                        }
+                    ],
+                },
+            ),
+            (
+                "process",
+                {
+                    "schema_version": 1,
+                    "process_id": 12,
+                    "request_sha256": hashlib.sha256(request_path.read_bytes()).hexdigest(),
+                },
+            ),
+            (
+                "diagnostics",
+                {
+                    "schema_version": 1,
+                    "process_id": 12,
+                    "process_exit_code": 0,
+                    "deadline_reached": False,
+                },
+            ),
         ):
             path = directory / f"{name}.json"
             path.write_text(json.dumps({**json.loads(path.read_bytes()), **fields}))
@@ -251,8 +360,11 @@ def test_configuration_diff_reconciles_saved_player_receipts(tmp_path, document,
     clean = runner.invoke(configuration_diff, args)
     assert clean.exit_code == 0, clean.output
     assert json.loads(clean.output)["player_observation"]["state"] == "changed"
-    path = after / f"{document}.json"
-    path.write_text(json.dumps({**json.loads(path.read_bytes()), field: value}))
+    path = after / ("run.json" if document == "reproduction" else f"{document}.json")
+    saved = json.loads(path.read_bytes())
+    target = saved["reproduction"] if document == "reproduction" else saved
+    target[field] = value
+    path.write_text(json.dumps(saved))
     (after / "player.log").unlink()  # Reject the receipts before trying to read the pixel.
     rejected = runner.invoke(configuration_diff, args)
     assert rejected.exit_code == 1 and "does_not_match" in rejected.output
