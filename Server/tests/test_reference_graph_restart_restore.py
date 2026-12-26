@@ -12,7 +12,7 @@ import pytest
 
 from services.reference_graph.restart import open_workspace
 from services.reference_graph.storage_budget import StorageBudget
-from services.reference_graph.store import GraphScope, GraphStore, RevisionConflict
+from services.reference_graph.store import GraphScope, GraphStore, RevisionConflict, _hash
 from tests.timing import watchdog_timeout
 
 
@@ -23,6 +23,294 @@ def _open(root, instance, project="project"):
 def _backup(source, destination):
     with closing(sqlite3.connect(source)) as db, closing(sqlite3.connect(destination)) as copy:
         db.backup(copy)
+
+
+def _lose_row(path):
+    with closing(sqlite3.connect(path)) as db, db:
+        assert db.execute("DELETE FROM graph_state WHERE key='policy'").rowcount == 1
+
+
+def test_policy_publication_sites_share_the_generation_fence():
+    import ast
+
+    from services.reference_graph import workspace
+
+    sites = []
+    for path in Path(workspace.__file__).parent.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for function in ast.walk(tree):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for call in ast.walk(function):
+                if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                    continue
+                name = call.func.attr
+                if name == "advance_generation" or (
+                    name == "_set"
+                    and len(call.args) >= 2
+                    and isinstance(call.args[1], ast.Constant)
+                    and call.args[1].value == "policy"
+                ):
+                    sites.append((path.name, function.name, name))
+    assert sorted(sites) == [
+        ("workspace.py", "__init__", "advance_generation"),
+        ("workspace.py", "_record_policy", "_set"),
+        ("workspace.py", "_record_policy", "advance_generation"),
+    ]
+
+
+def _probe_in_child(root, instance, pending):
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            """
+import sys
+from pathlib import Path
+from services.reference_graph.restart import open_workspace
+from services.reference_graph.store import GraphScope, RevisionConflict
+scope = GraphScope("alice", sys.argv[2], "project")
+workspace = open_workspace(Path(sys.argv[1]), scope)
+if sys.argv[3] == "True":
+    assert not workspace.acquire("collector")
+    try:
+        workspace.admitted("Assets/Private/file.asset")
+    except RevisionConflict:
+        pass
+    else:
+        raise AssertionError("Collection did not wait for an explicit choice")
+else:
+    workspace.require_restart_policy()
+    assert not workspace.admitted("Assets/Private/file.asset")
+""",
+            str(root),
+            instance,
+            str(pending),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=watchdog_timeout(),
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("when", "project", "loss"),
+    [
+        ("before", "project", "row"),
+        ("between", "project", "row"),
+        ("between", "default", "file"),
+        ("after", "project", "file"),
+    ],
+)
+def test_observer_cannot_acknowledge_the_next_loss(tmp_path, monkeypatch, when, project, loss):
+    origin = _open(tmp_path, "origin", project)
+    origin.set_policy({"exclude": ["Assets/Earlier/**"]}, expected_version=0)
+    path = origin.store.path
+    _lose_row(path)
+    advance = origin.store._budget.advance_generation
+
+    def publish():
+        advance()
+        if when == "between":
+            # The peer must return even though our transaction is waiting for it.
+            _probe_in_child(tmp_path, "observer", True)
+
+    if when == "before":
+        _probe_in_child(tmp_path, "observer", True)
+    monkeypatch.setattr(origin.store._budget, "advance_generation", publish)
+    origin.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
+    assert not origin.admitted("Assets/Private/file.asset")
+    if when == "after":
+        _probe_in_child(tmp_path, "observer", False)
+    observer = _open(tmp_path, "observer")
+    seen = observer.state("restart_policy_inputs")
+    observer.set_policy({"exclude": []}, expected_version=int(when == "after"))
+    assert _open(tmp_path, "observer").state("restart_policy_inputs") == seen
+    if loss == "row":
+        _lose_row(path)
+    else:
+        path.rename(path.with_suffix(".saved"))
+    _probe_in_child(tmp_path, "next", True)
+    assert (seen[origin.store.scope.key] == -1) == (when == "between")
+    next_scope = _open(tmp_path, "next")
+    next_scope.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
+    _probe_in_child(tmp_path, "verified", False)
+
+
+@pytest.mark.parametrize("old_format", [True, False])
+def test_unsafe_or_stale_ledger_observation_cannot_clear_a_loss(tmp_path, monkeypatch, old_format):
+    origin = _open(tmp_path, "origin")
+    origin.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
+    path = origin.store.path
+    _lose_row(path)
+    observer = _open(tmp_path, "observer")
+    observer.set_policy({"exclude": []}, expected_version=0)
+    inventory = StorageBudget.previous_files
+    if old_format:
+        candidates, _ = inventory(observer.store._budget)
+        with observer.store._connect(write=True) as db:
+            observer._set(
+                db,
+                "restart_policy_inputs",
+                {origin.store.scope.key: _hash(("missing", candidates[path.name]))},
+            )
+    else:
+
+        def stale(budget, project):
+            result = inventory(budget, project)
+            origin.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
+            _lose_row(path)
+            return result
+
+        monkeypatch.setattr(StorageBudget, "previous_files", stale)
+    with pytest.raises(RevisionConflict, match="set_policy"):
+        _open(tmp_path, "next").require_restart_policy()
+
+
+def test_repeated_busy_donor_is_not_a_shared_absence(tmp_path):
+    origin = _open(tmp_path, "origin")
+    origin.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
+    with origin.store._connect(write=True):
+        healthy = _open(tmp_path, "healthy")
+        assert not healthy.admitted("Assets/Private/file.asset")
+    for version in (2, 3):
+        _lose_row(origin.store.path)
+        with origin.store._connect(write=True) as db:
+            # The previous writer protocol updates both values under the
+            # existing writer lock, with no additional publication marker.
+            origin._set(db, "policy_expected", version)
+            origin._set(db, "policy", {"version": version, "exclude": ["Assets/Private/**"]})
+            origin.store._budget.advance_generation()
+            reader = _open(tmp_path, f"observer{version}")
+            assert reader.state("restart_policy_inputs")[origin.store.scope.key] == -1
+            assert not reader.acquire("collector")
+            reader.set_policy({"exclude": []}, expected_version=0)
+    assert not _open(tmp_path, "fresh").admitted("Assets/Private/file.asset")
+
+
+def test_busy_loss_does_not_acknowledge_a_later_archive(tmp_path, monkeypatch):
+    import gc
+
+    from services.reference_graph.maintenance import archive_scope
+
+    root = tmp_path / "state"
+    origin = _open(root, "origin")
+    origin.set_policy({"exclude": ["Assets/Earlier/**"]}, expected_version=0)
+    path, scope = origin.store.path, origin.store.scope
+    _lose_row(path)
+    advance = origin.store._budget.advance_generation
+
+    def observe():
+        advance()
+        assert _open(root, "observer").restart_policy_pending
+
+    with monkeypatch.context() as patch:
+        patch.setattr(origin.store._budget, "advance_generation", observe)
+        origin.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
+    observer = _open(root, "observer")
+    assert observer.state("restart_policy_inputs")[scope.key] == -1
+    observer.set_policy({"exclude": []}, expected_version=0)
+    del origin, observer
+    gc.collect()
+    archived = tmp_path / "archive"
+    before = path.read_bytes()
+    report = archive_scope(root, scope.key, archived, all_servers_stopped=True, apply=True)
+    assert report["outcome"] == "archived"
+    current = _open(root, "current")
+    assert not current.acquire("collector")
+    assert current.state("restart_policy_inputs")[scope.key] != -1
+    current.set_policy({"exclude": []}, expected_version=0)
+    assert _open(root, "fresh").admitted("Assets/Private/file.asset")
+    assert (archived / path.name).read_bytes() == before
+
+
+@pytest.mark.parametrize("legacy_ledger", [False, True])
+def test_older_writer_advancing_only_the_policy_revision_cannot_reuse_a_loss(
+    tmp_path, legacy_ledger
+):
+    origin = _open(tmp_path, "origin")
+    origin.set_policy({"exclude": ["Assets/Earlier/**"]}, expected_version=0)
+    if legacy_ledger:
+        with closing(sqlite3.connect(tmp_path / ".storage.sqlite")) as db, db:
+            db.execute("DROP TABLE workspace_generations")
+    _lose_row(origin.store.path)
+    observer = _open(tmp_path, "observer")
+    observer.set_policy({"exclude": []}, expected_version=0)
+    _open(tmp_path, "cleared").require_restart_policy()
+    # Writers predating workspace_generations only advanced policy_expected.
+    with origin.store._connect(write=True) as db:
+        origin._set(db, "policy_expected", 2)
+        origin._set(db, "policy", {"version": 2, "exclude": ["Assets/Private/**"]})
+    assert not origin.admitted("Assets/Private/file.asset")
+    _lose_row(origin.store.path)
+    assert not _open(tmp_path, "next").acquire("collector")
+
+
+@pytest.mark.parametrize("phase", ["before", "after", "committed"])
+def test_repair_preserves_recovery_across_process_exit(tmp_path, phase):
+    origin = _open(tmp_path, "origin")
+    origin.set_policy({"exclude": ["Assets/Earlier/**"]}, expected_version=0)
+    _lose_row(origin.store.path)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            """
+import os, sys
+from pathlib import Path
+from services.reference_graph.restart import open_workspace
+from services.reference_graph.store import GraphScope
+origin = open_workspace(Path(sys.argv[1]), GraphScope("alice", "origin", "project"))
+advance = origin.store._budget.advance_generation
+def interrupt():
+    if sys.argv[2] == "before":
+        os._exit(23)
+    advance()
+    if sys.argv[2] == "after":
+        os._exit(23)
+origin.store._budget.advance_generation = interrupt
+origin.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
+os._exit(23)
+""",
+            str(tmp_path),
+            phase,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=watchdog_timeout(),
+    )
+    assert result.returncode == 23, result.stderr
+    _probe_in_child(tmp_path, "next", phase != "committed")
+    if phase != "committed":
+        assert not origin.acquire("collector")
+        origin.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
+    _probe_in_child(tmp_path, "origin", False)
+
+
+def test_interrupted_inheritance_retries_before_collection(tmp_path, monkeypatch):
+    origin = _open(tmp_path, "origin")
+    origin.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
+    advance = StorageBudget.advance_generation
+    rotations = []
+
+    def interrupt(budget):
+        advance(budget)
+        rotations.append(budget.path)
+        if len(rotations) == 2:
+            raise OSError("inherited policy interrupted before commit")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(StorageBudget, "advance_generation", interrupt)
+        with pytest.raises(OSError, match="inherited policy"):
+            _open(tmp_path, "receiver")
+    with closing(sqlite3.connect(rotations[-1])) as db:
+        assert not db.execute(
+            "SELECT 1 FROM graph_state WHERE key IN ('policy','editor_identity','restart_policy_inputs')"
+        ).fetchall()
+    _probe_in_child(tmp_path, "receiver", False)
 
 
 @pytest.mark.parametrize("reverse", [False, True])

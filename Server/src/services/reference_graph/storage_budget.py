@@ -590,6 +590,17 @@ class StorageBudget:
             )
         self.creating_workspace = False
 
+    def generation_current(self, name: str, generation: str) -> bool:
+        """A donor may have been repaired and lost again since inventory."""
+        with self._ledger() as db:
+            return bool(
+                db.execute(
+                    "SELECT 1 FROM scopes LEFT JOIN workspace_generations USING(name) "
+                    "WHERE name=? AND coalesce(generation,'')=?",
+                    (name, generation),
+                ).fetchone()
+            )
+
     def grow(self) -> None:
         requested = min(self.policy.scope_bytes, self.capacity * 2)
         if requested <= self.capacity:
@@ -621,9 +632,12 @@ class StorageBudget:
                     (self.path.name,),
                 )
             ]
+            # Keep active, pre-generation reservations ('') distinct from
+            # archived names (None). An old writer may still advance the
+            # expected policy revision in the active database.
             current = dict(
                 db.execute(
-                    "SELECT name,generation FROM scopes LEFT JOIN workspace_generations USING(name) "
+                    "SELECT name,coalesce(generation,'') FROM scopes LEFT JOIN workspace_generations USING(name) "
                     "WHERE owner=? AND (?='default' OR project IS NULL OR project=?) "
                     "AND name<>? ORDER BY scopes.rowid DESC",
                     (self.owner, project, _hash((project,)), self.path.name),

@@ -831,6 +831,47 @@ async def hosted_graph(setup, command_hub, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["set_policy", "import_config", "http"])
+async def test_policy_repair_does_not_publish_a_future_loss(hosted_graph, monkeypatch, route):
+    from services.reference_graph.restart import open_workspace
+    from services.reference_graph.store import GraphScope
+
+    graph = hosted_graph
+    options = {"config": {"exclude": ["Assets/Private/**"]}, "expected_version": 0}
+    assert (await graph.invoke("set_policy", options))["success"]
+    origin = next(iter(graph.service.entries.values())).workspace
+    store = origin.store
+
+    def peer(instance):
+        scope = GraphScope(store.scope.user_id, instance, store.scope.project_id)
+        return open_workspace(store.path.parent, scope)
+
+    def drop_policy():
+        with store._connect(write=True) as db:
+            assert db.execute("DELETE FROM graph_state WHERE key='policy'").rowcount == 1
+
+    drop_policy()
+    advance = store._budget.advance_generation
+
+    def observe():
+        advance()
+        assert peer("observer").restart_policy_pending
+
+    monkeypatch.setattr(store._budget, "advance_generation", observe)
+    if route != "set_policy":
+        options["kind"] = "policy"
+    if route == "http":
+        response = (await graph.post("import_config", options)).json()
+    else:
+        response = await graph.invoke(route, options)
+    assert response["data"]["version"] == 2
+    assert not origin.admitted("Assets/Private/file.asset")
+    peer("observer").set_policy({"exclude": []}, expected_version=0)
+    drop_policy()
+    assert not peer("next").acquire("collector")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["set_rule", "import_config"])
 async def test_rule_enabled_requires_json_boolean(hosted_graph, action):
     graph = hosted_graph

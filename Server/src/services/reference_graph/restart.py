@@ -11,7 +11,7 @@ from services.reference_graph.analysis import ANALYSIS_VERSION
 from services.reference_graph import serialized_documents
 from services.reference_graph.collection_protocol import CollectionBudget
 from services.reference_graph.response_budget import GraphResponseTooLarge, PageBudget, bounded_rows
-from services.reference_graph.storage_budget import SIDECARS, _regular
+from services.reference_graph.storage_budget import SIDECARS, _regular, file_lock
 from services.reference_graph.store import GraphScope, GraphStore, _hash, _json
 from services.reference_graph.workspace import GraphWorkspace
 
@@ -163,6 +163,29 @@ def _merge_exclusions(store, active, decisions, cached):
     return sorted(unique)
 
 
+def _published_generation(path, generation):
+    # Policy writers own this lock from before rotating the ledger generation
+    # through graph commit or rollback. Probe *after* inventory and *before*
+    # opening the SQLite snapshot. A free lock means the inventoried write has
+    # ended. Do not block collection or hold a lock across donor validation.
+    if generation is not None:
+        try:
+            with file_lock(Path(str(path) + ".lock"), wait=False):
+                return generation
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def _loss_identity(store, name, generation, *evidence):
+    # A subsequent write may have started after the probe. Only acknowledge
+    # a loss bracketed by the same generation. Older, unguarded hashes cannot
+    # prove this ordering, even when they contain the current generation.
+    if generation is None or not store._budget.generation_current(name, generation):
+        return -1
+    return _hash(("observed-loss", generation, *evidence))
+
+
 def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, _History]:
     scope = store.scope
     donor = None
@@ -176,16 +199,19 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, _History
     observed: set[tuple[str, str | int]] = set()
     candidates, unclaimed = store._budget.previous_files(scope.project_id)
     possible = {name[:-7] for name in (*candidates, *unclaimed)}
-    # An unclaimed pre-ledger DB may hold restrictions. Treat its opaque identity
-    # like a missing candidate until an explicit policy acknowledges it.
+    # A legacy unclaimed name and a permanent archive are separate choices.
+    # Neither can be acknowledged by an uncertain read of an active workspace.
     for name in unclaimed:
         if re.fullmatch(r"[a-f0-9]{64}\.sqlite", name):
-            decisions[name[:-7]] = -1
+            key = name[:-7]
+            decisions[key] = _hash(("unclaimed", key))
+            unresolved.add(key)
     for name, generation in candidates.items():
         if not re.fullmatch(r"[a-f0-9]{64}\.sqlite", name):
             continue
         path = store.path.with_name(name)
         key = name[:-7]
+        generation = _published_generation(path, generation)
         try:
             with _prior_snapshot(path, scope, key) as (db, previous):
                 # A claimed foreign project can only be skipped after both
@@ -196,19 +222,26 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, _History
                 policy = _prior_policy(db, key, cached)
                 version, patterns = policy.version, policy.patterns
                 lost = GraphWorkspace._policy_missing(db)
-                if lost and (
-                    policy.raw is not None
-                    or GraphWorkspace._state(db, "policy_expected", bounded=True) != 0
-                ):
-                    # A lost authored row is neither an unconfigured scope
-                    # nor a version-zero choice another Editor can supersede.
-                    raise ValueError("Prior reference graph policy is missing")
+                if lost:
+                    expected = GraphWorkspace._state(db, "policy_expected", bounded=True)
+                    if policy.raw is not None or expected != 0:
+                        # Older writers may only rotate the expected revision.
+                        # A missing row and a missing file are separate evidence.
+                        decisions[key] = _loss_identity(
+                            store, name, generation, "policy", expected, policy.identity
+                        )
+                        unresolved.add(key)
+                        continue
                 if not identified:
                     # A provisional Editor may itself have lost a restriction.
                     # A pending choice inherited from another project carries
                     # no independent restriction for a known distinct project.
                     if patterns or (lost and (previous is None or _workspace_lost(db))):
-                        decisions[key] = _pending_identity(db, policy) if lost else policy.identity
+                        decisions[key] = (
+                            _loss_identity(store, name, generation, _pending_identity(db, policy))
+                            if lost
+                            else policy.identity
+                        )
                         unresolved.add(key)
                     continue
                 # Read the entire candidate before letting it acknowledge any
@@ -226,7 +259,11 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, _History
                 ):
                     candidate = earlier
                 # Pending is distinct even from an unconfigured scope with no row.
-                decisions[key] = _pending_identity(db, policy) if pending else policy.identity
+                decisions[key] = (
+                    _loss_identity(store, name, generation, _pending_identity(db, policy))
+                    if pending
+                    else policy.identity
+                )
                 # A scope with no policy row (version zero) has no independent
                 # authority to drop exclusions or resolve a missing candidate.
                 if not pending and version > 0:
@@ -246,12 +283,16 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, _History
                         cached = policy
                 if donor is None and not pending:
                     donor = candidate
-        except (OSError, ValueError, RecursionError, sqlite3.DatabaseError):
+        except (OSError, ValueError, RecursionError, sqlite3.DatabaseError) as error:
             # Unknown prior policy must remain repairable without treating the
             # damaged candidate as permission to collect. Preserve its bytes.
             # If this scope was repaired and disappeared again, an earlier
             # acknowledgement of absence must not cover the second loss.
-            decisions[key] = _hash(("missing", generation)) if generation else -1
+            decisions[key] = (
+                _hash(("archived", key))
+                if candidates[name] is None and isinstance(error, FileNotFoundError)
+                else _loss_identity(store, name, generation)
+            )
             unresolved.add(key)
     # Independent current decisions must agree on the exact revision. An
     # acknowledgement of absence (-1) cannot mask a restored or later edit.
@@ -260,7 +301,10 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, _History
     for history in histories.values():
         for ancestor, seen in history.items():
             covered[ancestor] = seen if covered.get(ancestor, seen) == seen else None
-    active = {key for key, decision in decisions.items() if covered.get(key) != decision}
+    # Two busy or changed donors can both use -1 without proving the same loss.
+    active = {
+        key for key, decision in decisions.items() if decision == -1 or covered.get(key) != decision
+    }
     return (
         donor,
         None

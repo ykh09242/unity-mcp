@@ -416,13 +416,15 @@ class GraphWorkspace:
         with self.store._connect() as connection:
             return self._policy_pending(connection)
 
-    @classmethod
-    def _record_policy(cls, connection, value):
-        cls._set(connection, "policy_expected", 0 if value is None else value["version"])
+    def _record_policy(self, connection, value):
+        self._set(connection, "policy_expected", 0 if value is None else value["version"])
         if value is None:
-            cls._set(connection, "restart_policy_pending", True)
+            self._set(connection, "restart_policy_pending", True)
         else:
-            cls._set(connection, "policy", value)
+            self._set(connection, "policy", value)
+            # Inherited and explicitly authored policies both end any earlier
+            # loss. The scope writer lock covers this rotation through commit.
+            self.store._budget.advance_generation()
 
     def state(self, key: str, fallback=None, *, bounded: bool = False):
         with self.store._connect() as connection:
@@ -1149,7 +1151,6 @@ class GraphWorkspace:
                     and not recovering
                 ):
                     self._record_policy(connection, replacement)
-                    self.store._budget.advance_generation()
                     return expected_version + 1, False
             guard.enter_context(self.requested_page_guard())
             self._record_policy(connection, replacement)
@@ -1164,10 +1165,6 @@ class GraphWorkspace:
             connection.execute(
                 "UPDATE graph_admission SET revision=(SELECT revision FROM graph_meta),ready=0 WHERE id=1"
             )
-            # Invalidate an earlier missing-policy acknowledgement before
-            # commit. An interrupted commit can require an extra choice but
-            # must never make a future loss look like the acknowledged one.
-            self.store._budget.advance_generation()
             return replacement["version"], True
 
     def rebuild(self) -> None:

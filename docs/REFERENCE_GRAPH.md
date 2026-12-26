@@ -287,10 +287,20 @@ the read budget, the new Editor requires a choice and saves no partial history.
 The storage ledger distinguishes unfinished first creation from an initialized
 workspace. If the active database disappears or becomes empty, the same Editor
 requires a policy choice before collection. Reopening a restored workspace or
-publishing a new policy invalidates earlier acknowledgements of missing data.
-An interruption between the ledger update and policy commit can require
-another choice. Preserve any orphaned SQLite sidecars with the original
-database before trying to recover it.
+publishing an inherited or edited policy invalidates earlier acknowledgements
+of missing data. A new Editor can acknowledge a loss only if the prior writer
+has finished publishing the observed generation and the generation still
+matches after the read. A busy writer does not prevent reading an intact
+policy. If the loss is uncertain, the next Editor may need another explicit
+choice, even after a clear in the current Editor.
+
+Older loss acknowledgements cannot prove this ordering. An upgrade or an
+interrupted policy save can therefore require another choice. Upgrade all
+servers sharing the directory together. When a policy row goes missing, its
+expected revision can still identify a repair by an older server. If the
+entire file disappears, servers that predate workspace generations cannot
+signal an intervening repair. Preserve any orphaned SQLite sidecars with the
+original database before recovery.
 
 Reopening an intact older database records its last policy version.
 If a recorded policy later disappears, open `status` or `policy` and check
