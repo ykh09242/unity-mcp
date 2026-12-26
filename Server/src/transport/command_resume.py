@@ -9,12 +9,15 @@ from threading import Event
 import json
 import math
 import time
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 from uuid import uuid4
 
 from services.operation_permissions import JsonValue
 from services.operation_policy import OperationMode, resolve_operation_policy
 from transport.native_arbitration import NativeReply, valid_generation
+
+if TYPE_CHECKING:
+    from transport.legacy.unity_connection import UnityConnectionPool
 
 CAPABILITY: Final = "command_resume_v1"
 ORIGIN_CAPABILITY: Final = "command_resume_origin_v1"
@@ -373,6 +376,8 @@ class CommandResumeOwner:
     instance_id: str | None = None
     # A pooled stdio connection can be retargeted while a sender awaits admission.
     stdio_project: tuple[str, str] | None = field(default=None, repr=False)
+    # Retain admission across reloads, including failed physical connection attempts.
+    stdio_pool_epoch: tuple[UnityConnectionPool, int] | None = field(default=None, repr=False)
 
     def bind(
         self, generation: str | None, clock: CommandResumeClock | None = None

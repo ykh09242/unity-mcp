@@ -470,6 +470,7 @@ class UnityConnection:
         self._reload_pending = False
         self._reload_observation_time: float | None = None
         self._pool_owner: weakref.ReferenceType[UnityConnectionPool] | None = None
+        self._pool_epoch: int | None = None
         # Connection publication, liveness checks, close, and commands share one
         # lock. Lifecycle helpers are also called from a command transaction.
         self._conn_lock = self._io_lock
@@ -1163,6 +1164,8 @@ class UnityConnection:
 
         def check_retry() -> float | None:
             check_cancelled()
+            if self._retired:
+                raise ConnectionError("Unity connection was retired; select the instance again")
             if deadline is not None and time.monotonic() >= deadline:
                 raise _StdioPreDispatchTimeout("Unity command exceeded total deadline")
             return deadline
@@ -1250,6 +1253,7 @@ class UnityConnection:
                     pool = None if connected or self._pool_owner is None else self._pool_owner()
                     if (
                         pool is not None
+                        and self._pool_epoch is not None
                         and not launch_followed
                         and isinstance(self._handshake_failure, StdioLaunchMismatch)
                     ):
@@ -1257,6 +1261,8 @@ class UnityConnection:
                         # listener has since replaced. Observe the project once per command.
                         launch_followed = True
                         selection = _ConnectionSelection(deadline)
+                        # A reset may already have reopened this pool for another generation.
+                        selection.pool_epoch = (pool, self._pool_epoch)
                         if _cancelled is not None:
                             selection.cancelled = _cancelled
                         target = selection.run(pool._follow_launch, self.selected_target, selection)
@@ -2116,13 +2122,23 @@ class UnityConnectionPool:
         Raises:
             ConnectionError: If instance cannot be found or connected
         """
-        selection = _connection_selection.get() or _ConnectionSelection(None)
+        selection = _connection_selection.get()
+        if selection is None:
+            # Direct synchronous callers need the same context during nested discovery.
+            selection = _ConnectionSelection(None)
+            return selection.run(self._acquire_connection, instance_identifier, selection)
+        return self._acquire_connection(instance_identifier, selection)
+
+    def _acquire_connection(
+        self, instance_identifier: str | None, selection: _ConnectionSelection
+    ) -> UnityConnection:
         selection.check()
         with selection.lock(self._pool_lock):
             epoch = self._selection_epoch
             if selection.pool_epoch is not None and selection.pool_epoch != (self, epoch):
                 raise ConnectionError("Unity connection pool generation was retired")
             self._check_selection_epoch(epoch)
+            selection.pool_epoch = (self, epoch)
         target = self.resolve_instance(instance_identifier)
         _require_project(_public_project(), target)
         _require_project(selection.project, target)
@@ -2257,6 +2273,7 @@ class UnityConnectionPool:
                         conn.instance_id = target.id
                         self._connections[target.id] = conn
                         self._last_used[target.id] = time.monotonic()
+                        conn._pool_epoch = epoch
                         conn._pool_owner = weakref.ref(self)
                         published = True
                         return conn
@@ -2275,7 +2292,10 @@ class UnityConnectionPool:
     def _check_selection_epoch(self, epoch: int) -> None:
         """Fence selectors admitted before reset or retirement, including pending I/O."""
         if self._retired or epoch != self._selection_epoch:
-            raise ConnectionError("Unity connection pool generation was retired")
+            # Resume retries may wait for a listener, but never for a different pool lifetime.
+            raise _StdioTargetUnavailable(
+                "Unity connection pool generation was retired", "stale_connection"
+            )
 
     def _track_resync_worker(self, future):
         if not future.done():
@@ -2822,10 +2842,14 @@ def _select_stdio_sync(
     instance_id: str | None, deadline: float | None, owner: CommandResumeOwner | None
 ) -> UnityConnection:
     selection = _ConnectionSelection(deadline)
+    if owner is not None:
+        selection.pool_epoch = owner.stdio_pool_epoch
     selection.project = (owner.stdio_project if owner is not None else None) or _public_project()
     try:
         connection = selection.run(get_unity_connection, instance_id)
     finally:
+        if owner is not None:
+            owner.stdio_pool_epoch = selection.pool_epoch
         _remember_public_project(selection.project)
     if owner is not None:
         _bind_command_project(owner, connection.selected_target, selection.project)
@@ -3433,7 +3457,16 @@ async def _select_connection(
     command_owner: CommandResumeOwner | None = None,
 ) -> UnityConnection:
     """Share physical target selection while each waiter keeps its own deadline."""
-    pool = owner_pool if owner_pool is not None else get_unity_connection_pool()
+    if command_owner is not None and command_owner.stdio_pool_epoch is not None:
+        bound_pool, epoch = command_owner.stdio_pool_epoch
+        bound_pool._check_selection_epoch(epoch)
+        if owner_pool is not None and owner_pool is not bound_pool:
+            raise _StdioTargetUnavailable("Unity connection pool changed", "stale_connection")
+        pool = bound_pool
+    else:
+        pool = owner_pool if owner_pool is not None else get_unity_connection_pool()
+        if command_owner is not None:
+            command_owner.stdio_pool_epoch = (pool, pool._selection_epoch)
     getter = owner_pool.get_connection if owner_pool is not None else get_unity_connection
     return await _shared_selection(
         pool, getter, instance_id, deadline, metadata=False, command_owner=command_owner
@@ -3459,7 +3492,12 @@ async def _shared_selection(
             group = _AsyncSelectionGroup()
             pool._async_selection_groups[loop] = weakref.ref(group)
     async with asyncio.timeout_at(deadline):
-        epoch = pool._selection_epoch
+        # A reset may race the handoff from the caller to this selection group.
+        epoch = (
+            command_owner.stdio_pool_epoch[1]
+            if command_owner is not None and command_owner.stdio_pool_epoch is not None
+            else pool._selection_epoch
+        )
         # Resolution strips surrounding whitespace. Other aliases still need their own validation.
         selector = instance_id.strip() if instance_id is not None else None
         # Do not share a floating default lookup with a command that pins its first choice.
