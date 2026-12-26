@@ -526,6 +526,29 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void TruncatedAndUnmanagedOutputsReportUnknownIdentity()
+        {
+            string path = Path.GetTempFileName();
+            try
+            {
+                byte[] image = File.ReadAllBytes(typeof(SourceFreshnessTests).Assembly.Location);
+                int pe = BitConverter.ToInt32(image, 0x3c);
+                int directories = pe + 24 + (BitConverter.ToUInt16(image, pe + 24) == 0x10b ? 96 : 112);
+                using (var output = File.Create(path))
+                    output.Write(image, 0, directories);
+                Assert.IsNull(AssemblyIdentity.ReadModuleId(path));
+                Array.Clear(image, directories + 14 * 8, 8);
+                File.WriteAllBytes(path, image);
+                Assert.IsNull(AssemblyIdentity.ReadModuleId(path));
+                Assert.IsNotNull(AssemblyIdentity.ReadModuleId(typeof(SourceFreshnessTests).Assembly.Location));
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+
+        [Test]
         public void OutputIdentityReaderMatchesLoadedMetadataWithoutLoadingTheOutput()
         {
             var assembly = typeof(SourceFreshnessTests).Assembly;

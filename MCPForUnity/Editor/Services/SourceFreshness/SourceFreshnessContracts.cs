@@ -194,7 +194,12 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
                 return new Guid(reader.ReadBytes(16)).ToString("N");
             }
             catch (Exception error)
-                when (error is IOException || error is UnauthorizedAccessException || error is ArgumentException || error is OverflowException)
+                when (error is IOException
+                    || error is InvalidDataException
+                    || error is UnauthorizedAccessException
+                    || error is ArgumentException
+                    || error is OverflowException
+                )
             {
                 return null;
             }
