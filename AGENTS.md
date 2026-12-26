@@ -47,6 +47,8 @@ Use the existing Python environment and relevant checks. `tools/lint_python.py` 
 - Record a delegated finding as confirmed only after a second reader who did not write it has opened the cited code or repeated the reproduction. Keep the candidates that this check narrowed, lowered or refuted, with the reason.
 - Keep five classes apart: confirmed defects, likely defects that need native or platform evidence, contract questions that a test or document pins and a maintainer has to decide, unconfirmed candidates, and optional improvements. Besides the fields named above, give each defect its cause, impact and completion condition.
 - Record one item per mechanism that a single change with its tests can close at every listed site. Split a finding whose parts need separate changes, and say in each part where the others are.
+- Compare the commit that added the latest entry with its stated review target. Account for fixes made inside that documentation commit and for later product commits with no ledger edit. Map each intervening change to its affected IDs, including tests and consumers outside the normal source inventory.
+- Mark a disposition carried from an earlier entry with its evidence date and next check. Keep it out of the current reproduction count. When a local pass and a hosted failure coexist, record the exact revisions, jobs, environments and failing cases before attributing a cause. A skipped gate supplies no passing evidence.
 
 ### Same-type completion criteria
 
@@ -57,6 +59,8 @@ These criteria extend the same-type completion check above.
 - Before closing an item, run its recorded search expressions again at the fixing revision and after integration, and compare the result with the recorded scan. Classify every new site. An item with a site still unknown stays open and names that site with its next check.
 - Search for hand-kept lists, copied constants, documents, tool descriptions and generated references that state the changed behavior, and update or regenerate them in the same change.
 - Close the item in its own dated row and in the ledger snapshot, with the fixing revision, the rerun scan and the evidence label of each check.
+- Exercise combinations of changes that meet at the same consumer. Include a new alias alongside the old spelling in both orders, an interrupted operation followed by reuse of the same ID, or a replacement with the same revision when relevant. Compare the accepted request with the final object, saved bytes or report. Check that a refusal leaves unrelated work untouched.
+- Reconcile the scan with the test selectors that run those cases. Include callers outside the usual directory roots and both sides of file comparisons. Record which cases a changed path actually selects and name any remaining gap between a local regression test and the receiving branch's checks.
 
 ## Tool guidance
 
