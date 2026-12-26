@@ -26,6 +26,14 @@ from services.custom_tool_service import CustomToolService
         {"type": "number", "default_value": "-inf"},
         {"type": "array", "default_value": "{}"},
         {"type": "object", "default_value": "[]"},
+        {"type": "object", "default_value": '{"entry":undefined}'},
+        {"type": "object", "default_value": '{"entry":[NaN]}'},
+        {"type": "dict", "default_value": '{"entry":0,"entry":1}'},
+        {"type": "array", "default_value": "[new Date(1)]"},
+        {"type": "list", "default_value": '[{"entry":Infinity}]'},
+        {"type": "json", "default_value": "undefined"},
+        {"type": "json", "default_value": "[/*comment*/true]"},
+        {"type": "json", "default_value": '{"entry":[1e400]}'},
     ],
 )
 def test_malformed_parameter_descriptors_are_rejected(payload):
@@ -60,6 +68,11 @@ def test_malformed_tool_metadata_is_rejected(payload):
         ("array", "[1,2]", [1, 2]),
         ("object", '{"flag":false}', {"flag": False}),
         ("json", "false", False),
+        (
+            "json",
+            '{"entry":[false,null,"undefined",-1.5]}',
+            {"entry": [False, None, "undefined", -1.5]},
+        ),
     ],
 )
 def test_valid_legacy_defaults_remain_supported(ptype, value, expected):
@@ -198,6 +211,40 @@ async def test_legacy_clr_parameters_are_typed_before_transport(custom_server, m
             await service.execute_tool("typed-project", "typed", "A@typed-project", args)
         ).success
         assert send.await_args.args[3] == args
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+@pytest.mark.parametrize("name", ["token_fixture", "execute_custom_tool"])
+async def test_required_json_null_survives_global_and_scoped_sdk_calls(custom_server, mode, name):
+    server, service, send = custom_server
+    tool = ToolDefinitionModel(
+        name="token_fixture",
+        parameters=[
+            ToolParameterModel(name="token", type="json"),
+            ToolParameterModel(name="optional", type="integer", required=False),
+        ],
+    )
+    service._register_tool("project", tool)
+    service.register_global_tools([tool])
+    async with Client(server, mode=mode) as client:
+
+        async def call(arguments):
+            return await client.call_tool(
+                name,
+                arguments
+                if name == "token_fixture"
+                else {"tool_name": "token_fixture", "parameters": arguments},
+                raise_on_error=False,
+            )
+
+        missing = await call({})
+        assert missing.is_error or not missing.data.success
+        send.assert_not_awaited()
+        for token in (None, False, {"entry": None}):
+            result = await call({"token": token})
+            assert not result.is_error
+            assert send.await_args.args[3] == {"token": token}
 
 
 @pytest.mark.asyncio

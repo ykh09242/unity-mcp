@@ -48,6 +48,9 @@ namespace MCPForUnity.Editor.Services
                 try
                 {
                     string raw = parameter.DefaultValue;
+                    // CLR number parsers tolerate trailing NULs that the server rejects.
+                    if ((parameter.Type == "integer" || parameter.Type == "number") && raw.IndexOf('\0') >= 0)
+                        throw new FormatException();
                     switch (parameter.Type)
                     {
                         case "integer":
@@ -91,14 +94,20 @@ namespace MCPForUnity.Editor.Services
 
         private static JToken ReadDefault(string raw)
         {
-            if (raw.Length > MaxBytes)
+            // Json.NET accepts JavaScript extensions and discards comments. Check
+            // the original spelling before either publisher loses that evidence.
+            if (raw.Length > MaxBytes || !StrictJson.IsSingleValue(raw))
                 throw new FormatException();
             using var reader = new JsonTextReader(new StringReader(raw)) { DateParseHandling = DateParseHandling.None, MaxDepth = 32 };
             var value = JToken.ReadFrom(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
-            if (reader.Read())
+            // A valid exponent can overflow the reader's floating point representation.
+            if (reader.Read() || NonFinite(value) || value is JContainer container && container.Descendants().Any(NonFinite))
                 throw new FormatException();
             return value;
         }
+
+        private static bool NonFinite(JToken token) =>
+            token.Type == JTokenType.Float && (double.IsNaN(token.Value<double>()) || double.IsInfinity(token.Value<double>()));
 
         public static void Build(Type toolType, McpForUnityToolAttribute attribute, ToolMetadata metadata)
         {
@@ -498,25 +507,27 @@ namespace MCPForUnity.Editor.Services
                 )
                     throw new InvalidOperationException("Custom string default violates its declared bounds.");
             }
-            if (value.Type == JTokenType.Integer || value.Type == JTokenType.Float)
+            if ((string)kind == "integer")
             {
-                double number = value.Value<double>();
+                // Json.NET stores integer literals above Int64.MaxValue as BigInteger.
+                // Read the digits directly so UInt64.MaxValue and its successor stay distinct.
+                decimal integer = decimal.Parse(value.ToString(Formatting.None), NumberStyles.Integer, CultureInfo.InvariantCulture);
+                if (
+                    schema["minimum"] != null && integer < schema["minimum"].Value<decimal>()
+                    || schema["maximum"] != null && integer > schema["maximum"].Value<decimal>()
+                )
+                    throw new InvalidOperationException("Custom integer default violates its exact bounds.");
+            }
+            else if ((string)kind == "number")
+            {
+                double number = double.Parse(value.ToString(Formatting.None), NumberStyles.Float, CultureInfo.InvariantCulture);
                 if (
                     double.IsNaN(number)
                     || double.IsInfinity(number)
                     || schema["minimum"] != null && number < schema["minimum"].Value<double>()
                     || schema["maximum"] != null && number > schema["maximum"].Value<double>()
-                    || (string)kind == "integer" && value.Type != JTokenType.Integer
                 )
                     throw new InvalidOperationException("Custom scalar default violates its declared bounds.");
-                if (
-                    (string)kind == "integer"
-                    && (
-                        schema["minimum"] != null && value.Value<decimal>() < schema["minimum"].Value<decimal>()
-                        || schema["maximum"] != null && value.Value<decimal>() > schema["maximum"].Value<decimal>()
-                    )
-                )
-                    throw new InvalidOperationException("Custom integer default violates its exact bounds.");
             }
         }
 

@@ -461,12 +461,18 @@ class CustomToolService:
                 params = schema.validate_input(params)
             else:
                 inputs = self._get_input_model(definition)
-                supplied_names = set(params)
                 validated = inputs.model_validate(params)
+                # Global SDK calls omit optional nulls, including injected defaults.
+                # A required JSON value can itself be null and must stay on the wire.
+                preserve_nulls = (
+                    {field.name for field in definition.parameters if field.required}
+                    if omit_nulls
+                    else params.keys()
+                )
                 params = {
                     name: value
                     for name, value in validated.model_dump(by_alias=True).items()
-                    if value is not None or (not omit_nulls and name in supplied_names)
+                    if value is not None or name in preserve_nulls
                 }
         except (ValidationError, ValueError) as exc:
             from models.custom_tool_schema import scalar_validation_details

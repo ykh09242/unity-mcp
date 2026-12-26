@@ -1,4 +1,5 @@
 import json
+import math
 from typing import Annotated, Any
 from datetime import datetime
 from pydantic import (
@@ -18,6 +19,32 @@ from pydantic import (
 from models.custom_tool_schema import prepare_descriptor
 
 
+def _default_json(value: str) -> object:
+    """Older publishers may include non-finite or ambiguous nested defaults."""
+
+    def finite_number(raw: str) -> float:
+        number = float(raw)
+        if not math.isfinite(number):
+            raise ValueError("JSON defaults require finite numbers")
+        return number
+
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("JSON defaults require unique fields")
+        return fields
+
+    try:
+        return json.loads(
+            value,
+            parse_constant=finite_number,
+            parse_float=finite_number,
+            object_pairs_hook=unique_fields,
+        )
+    except RecursionError:
+        raise ValueError("JSON default exceeds the nesting limit") from None
+
+
 def parse_tool_parameter_default(value: str | None, param_type: str | None) -> object:
     """Parse legacy descriptor strings without accepting malformed scalar defaults."""
     if value is None:
@@ -35,11 +62,11 @@ def parse_tool_parameter_default(value: str | None, param_type: str | None) -> o
                 raise ValueError("Boolean defaults must be 'true' or 'false'")
             return value.lower() == "true"
         case "array" | "list":
-            return TypeAdapter(list).validate_python(json.loads(value), strict=True)
+            return TypeAdapter(list).validate_python(_default_json(value), strict=True)
         case "object" | "dict":
-            return TypeAdapter(dict).validate_python(json.loads(value), strict=True)
+            return TypeAdapter(dict).validate_python(_default_json(value), strict=True)
         case "json":
-            return json.loads(value)
+            return _default_json(value)
         case _:
             return value
 

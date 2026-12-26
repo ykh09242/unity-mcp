@@ -95,7 +95,7 @@ Keep top-level names unique and reserve `ctx` and `unity_instance`. Legacy param
 
 Unity excludes declarations with invalid polling limits, reserved names or invalid defaults from both publication paths. Check the Tools tab and Editor warning for the tool and field. A successful refresh withdraws any previous registration of the excluded declaration. Unsupported rich schema contracts still stop publication. If the server rejects an incoming snapshot, the previous catalog remains active. Check tool diagnostics for a bounded tool name when available.
 
-Local MCP batches preserve the exact parameter keys of registered project tools. Pass `unity_instance` only on the outer batch. Hosted batches accept native commands only. Validate batch arguments in the handler. The local REST wrapper for `execute_custom_tool` takes one `tool_name` (or `name`) and optionally one `parameters` object (or `params`). Repeated wrapper keys and mixed spellings of the same field are rejected before dispatch.
+Local MCP batches preserve the exact parameter keys of registered project tools. Pass `unity_instance` only on the outer batch. Hosted batches with explicit permission scopes accept native commands only. Validate batch arguments in the handler. The local REST wrapper for `execute_custom_tool` takes one `tool_name` (or `name`) and optionally one `parameters` object (or `params`). Repeated wrapper keys and mixed spellings of the same field are rejected before dispatch.
 
 ## Step 2: Refresh Your MCP Client
 

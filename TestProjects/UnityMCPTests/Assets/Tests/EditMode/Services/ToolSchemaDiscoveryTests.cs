@@ -100,6 +100,78 @@ namespace MCPForUnity.Editor.Tests.EditMode.Services
             }
         }
 
+        private class UndefinedDefaultTool
+        {
+            public class Parameters
+            {
+                [ToolParameter("Nested value", DefaultValue = "{\"entry\":undefined}")]
+                public object table = null;
+            }
+        }
+
+        private class OverflowDefaultTool
+        {
+            public class Parameters
+            {
+                [ToolParameter("Nested overflow", DefaultValue = "{\"entry\":[1e400]}")]
+                public object table = null;
+            }
+        }
+
+        private class NonFiniteDefaultTool
+        {
+            public class Parameters
+            {
+                [ToolParameter("Nonfinite data", DefaultValue = "{\"entry\":[NaN,Infinity]}")]
+                public object table = null;
+            }
+        }
+
+        private class NestedJsonTool
+        {
+            public class Parameters
+            {
+                [ToolParameter("JSON text", DefaultValue = "{\"entry\":[false,null,\"undefined\",-1.5]}")]
+                public object table = null;
+            }
+        }
+
+        private class CommentDefaultTool
+        {
+            public class Parameters
+            {
+                [ToolParameter("JSON token", DefaultValue = "[/*comment*/true]")]
+                public JToken token = null;
+            }
+        }
+
+        private class UInt64DefaultTool
+        {
+            public class Parameters
+            {
+                [ToolParameter("Maximum", DefaultValue = "18446744073709551615")]
+                public ulong wide = 0;
+            }
+        }
+
+        private class UInt64OverflowTool
+        {
+            public class Parameters
+            {
+                [ToolParameter("Overflow", DefaultValue = "18446744073709551616")]
+                public ulong wide = 0;
+            }
+        }
+
+        private class NumberDefaultTool
+        {
+            public class Parameters
+            {
+                [ToolParameter("Legacy numeric text", DefaultValue = "1\0")]
+                public int amount = 0;
+            }
+        }
+
         private class NestedDefaultTool
         {
             public class Parameters
@@ -511,10 +583,44 @@ namespace MCPForUnity.Editor.Tests.EditMode.Services
             Assert.IsNotNull(Outbound(metadata)["tools"][0]["input_schema"]["properties"]["from"]);
         }
 
+        [TestCase(0)]
+        [TestCase(1)]
+        public void Wire_QuotedJsonTextAndFiniteDefaultsSurviveBothPublishers(int version)
+        {
+            var valid = Extract(typeof(NestedJsonTool), new McpForUnityToolAttribute("nested_json") { SchemaVersion = version });
+            Assert.IsNull(valid.SchemaError);
+            var outbound = Outbound(valid)["tools"][0];
+            var states = States(valid)["data"]["tools"][0];
+            const string expected = "{\"entry\":[false,null,\"undefined\",-1.5]}";
+            Assert.AreEqual(expected, (string)outbound["parameters"][0]["default_value"]);
+            Assert.IsTrue(JToken.DeepEquals(outbound["parameters"], states["parameters"]));
+        }
+
+        [Test]
+        public void RichWire_UInt64MaximumDefaultStaysExact()
+        {
+            var valid = Extract(typeof(UInt64DefaultTool), RichAttribute());
+            Assert.IsNull(valid.SchemaError);
+            foreach (var row in new[] { Outbound(valid)["tools"][0], States(valid)["data"]["tools"][0] })
+            {
+                Assert.AreEqual("18446744073709551615", row["input_schema"]["properties"]["wide"]["default"].ToString(Formatting.None));
+                Assert.AreEqual("18446744073709551615", (string)row["parameters"][0]["default_value"]);
+            }
+        }
+
         [TestCase(typeof(KeywordTool), 0, 0, "from")]
         [TestCase(typeof(ReservedTool), 0, 0, "unity_instance")]
         [TestCase(typeof(ReservedTool), 1, 0, "unity_instance")]
         [TestCase(typeof(BadDefaultTool), 0, 0, "table")]
+        [TestCase(typeof(UndefinedDefaultTool), 0, 0, "table")]
+        [TestCase(typeof(UndefinedDefaultTool), 1, 0, "table")]
+        [TestCase(typeof(OverflowDefaultTool), 0, 0, "table")]
+        [TestCase(typeof(OverflowDefaultTool), 1, 0, "table")]
+        [TestCase(typeof(NonFiniteDefaultTool), 0, 0, "table")]
+        [TestCase(typeof(NonFiniteDefaultTool), 1, 0, "table")]
+        [TestCase(typeof(CommentDefaultTool), 0, 0, "token")]
+        [TestCase(typeof(NumberDefaultTool), 0, 0, "amount")]
+        [TestCase(typeof(UInt64OverflowTool), 1, 0, "wide")]
         [TestCase(typeof(NestedDefaultTool), 1, 0, "nodes")]
         [TestCase(typeof(KeywordTool), 1, -1, "MaxPollSeconds")]
         [TestCase(typeof(NestedTool), 0, 601, "MaxPollSeconds")]
