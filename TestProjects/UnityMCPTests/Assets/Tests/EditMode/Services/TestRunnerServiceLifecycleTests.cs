@@ -556,6 +556,64 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
+        [TestCase("queued")]
+        [TestCase("after_first_save")]
+        [TestCase("within_budget")]
+        public async Task ExpiredInitializationCannotSaveScenesWithoutSourceChecks(string expiry)
+        {
+            const string prefix = "TestRunSaveDeadline";
+            var firstFixture = new PrefabTestSceneFixture();
+            var secondFixture = new PrefabTestSceneFixture();
+            string firstPath = AssetDatabase.GenerateUniqueAssetPath("Assets/" + prefix + "A.unity");
+            string secondPath = AssetDatabase.GenerateUniqueAssetPath("Assets/" + prefix + "B.unity");
+            firstFixture.PrepareRunnerBootstrap();
+            try
+            {
+                var first = firstFixture.Create(prefix, "A");
+                Assert.IsTrue(EditorSceneManager.SaveScene(first, firstPath));
+                var second = secondFixture.Create(prefix, "B");
+                Assert.IsTrue(EditorSceneManager.SaveScene(second, secondPath));
+                Assert.IsTrue(EditorSceneManager.MarkSceneDirty(first));
+                Assert.IsTrue(EditorSceneManager.MarkSceneDirty(second));
+
+                var gate = (SemaphoreSlim)
+                    typeof(TestRunnerService).GetField("_operationLock", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(_service);
+                Assert.IsTrue(gate.Wait(0));
+                string id = TestJobManager.StartJob(TestMode.EditMode, new TestFilterOptions { SceneSavePolicy = "save" }, initTimeoutMs: 60000);
+                void Expire() => Jobs[id].StartedUnixMs -= 120000;
+                if (expiry == "queued")
+                    Expire();
+                int executions = 0;
+                SetSchedule(_ =>
+                {
+                    executions++;
+                    throw new InvalidOperationException("native-execution-witness");
+                });
+                _service.SaveSceneForTests = scene =>
+                {
+                    if (scene != first && scene != second)
+                        throw new AssertionException("Unexpected dirty scene.");
+                    bool saved = EditorSceneManager.SaveScene(scene);
+                    if (expiry == "after_first_save" && scene == first)
+                        Expire();
+                    return saved;
+                };
+                gate.Release();
+                await ExpectFailure(_runner.LastRun, expiry == "within_budget" ? "native-execution-witness" : "Test job failed to initialize");
+                Assert.AreEqual(expiry == "queued", first.isDirty, "A job that expired in the queue cannot save any scene.");
+                Assert.AreEqual(expiry != "within_budget", second.isDirty, "Every save needs a fresh admission check.");
+                Assert.AreEqual(expiry == "within_budget" ? 1 : 0, executions);
+            }
+            finally
+            {
+                secondFixture.Close();
+                firstFixture.Close();
+                AssetDatabase.DeleteAsset(firstPath);
+                AssetDatabase.DeleteAsset(secondPath);
+                firstFixture.RestoreRunnerBootstrap();
+            }
+        }
+
         [Test]
         public async Task ExplicitSaveReportsTheFirstSavedSceneWhenTheSecondSaveFails()
         {
@@ -665,6 +723,78 @@ namespace MCPForUnityTests.Editor.Services
             finally
             {
                 pending.TrySetResult(false);
+                NativeTestRunControl.FactoryOverride = original;
+            }
+        }
+
+        [TestCase("initialization")]
+        [TestCase("initialization_with_control")]
+        [TestCase("run")]
+        public void PersistenceCannotExtendNativeStartDeadline(string deadline)
+        {
+            var write = TestJobManager.WriteHistory;
+            var original = NativeTestRunControl.FactoryOverride;
+            double clock = 10;
+            bool injected = false;
+            int executions = 0;
+            bool controlled = deadline != "initialization";
+            var idle = new JObject
+            {
+                ["global_active"] = false,
+                ["registered"] = new JArray(),
+                ["active"] = new JArray(),
+                ["serialized_active"] = new JArray(),
+            };
+            try
+            {
+                NativeTestRunControl.DisableForTests = !controlled;
+                NativeTestRunControl.FactoryOverride = (id, timeout) => new NativeTestRunControl(id, timeout, () => clock, () => idle, _ => true);
+                SetSchedule(_ =>
+                {
+                    executions++;
+                    throw new InvalidOperationException("unexpected native execution");
+                });
+                TestJobManager.WriteHistory = (key, json) =>
+                {
+                    write(key, json);
+                    var job = JObject.Parse(json)["jobs"].Single();
+                    if (
+                        injected
+                        || (string)job["run_admission"]?["phase"] != "executing"
+                        || controlled && (bool?)job["native_control"]?["native_invoked"] != true
+                    )
+                        return;
+                    injected = true;
+                    if (deadline == "run")
+                        clock += 2;
+                    else
+                        Jobs[(string)job["job_id"]].StartedUnixMs -= 120000;
+                };
+                string id = TestJobManager.StartJob(TestMode.EditMode, initTimeoutMs: 60000, runTimeoutMs: controlled ? 1000 : 0);
+                Assert.IsTrue(injected);
+                Assert.Zero(executions, "A persistence fence cannot authorize dispatch after expiry.");
+                StringAssert.Contains(deadline == "run" ? "deadline" : "failed to initialize", ObserveFailure(_runner.LastRun).Message);
+                // No Editor update or delayed task finalizer before recovering the saved record.
+                Jobs.Clear();
+                SetCurrent(null);
+                InvokeJobManager("TryRestoreFromSessionState");
+                InvokeJobManager("RestoreRunningJobCallbacks");
+                Assert.IsNull(TestJobManager.CurrentJobId);
+                Assert.AreEqual(TestJobStatus.Failed, Jobs[id].Status);
+                if (controlled)
+                {
+                    InvokeJobManager("OnNativeControlEditorUpdate");
+                    Assert.IsFalse(TestJobManager.NativeAdmissionBlocked);
+                    Assert.IsFalse((bool)Jobs[id].NativeControl["native_invoked"]);
+                    if (deadline == "run")
+                        Assert.AreEqual("deadline_exceeded", Jobs[id].CompletionKind);
+                }
+                Assert.IsFalse(TestRunnerService.HasRetiredRun);
+                Assert.IsFalse(TestRunStatus.IsRunning);
+            }
+            finally
+            {
+                TestJobManager.WriteHistory = write;
                 NativeTestRunControl.FactoryOverride = original;
             }
         }

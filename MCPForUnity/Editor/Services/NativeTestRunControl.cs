@@ -330,11 +330,25 @@ namespace MCPForUnity.Editor.Services
         internal void MarkExecuting()
         {
             State["native_invoked"] = true;
-            if (!Save())
+            try
+            {
+                if (!Save())
+                    throw new InvalidOperationException("Native ownership could not be persisted before execution.");
+                // The ownership write is the last synchronous step before Execute. It may
+                // consume either budget, even when the previous admission check passed.
+                if (RemainingRunMs <= 0)
+                {
+                    State["native_invoked"] = false;
+                    Request("deadline");
+                    throw new InvalidOperationException("Native test job deadline exceeded before execution.");
+                }
+                TestJobManager.CheckInitializationDeadline((string)State["job_id"]);
+            }
+            catch
             {
                 // Execute has not been called. The caller retires this control on failure.
                 State["native_invoked"] = false;
-                throw new InvalidOperationException("Native ownership could not be persisted before execution.");
+                throw;
             }
         }
 

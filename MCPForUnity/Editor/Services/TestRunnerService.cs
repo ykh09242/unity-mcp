@@ -457,6 +457,8 @@ namespace MCPForUnity.Editor.Services
                         throw new InvalidOperationException(admission.RetirementError ?? "Test job was retired before execution started.");
                     if (freshnessDeadline != null && (freshnessDeadline.IsCancellationRequested || TestJobManager.InitializationRemainingMs(jobId, out _) <= 0))
                         throw SourceTimeout();
+                    if (freshnessDeadline == null)
+                        TestJobManager.CheckInitializationDeadline(jobId);
                     if (EditorApplication.isPlaying || EditorApplication.isPlayingOrWillChangePlaymode)
                         throw new InvalidOperationException(
                             "Cannot start a test run while the Editor is in or entering Play Mode. Stop Play Mode and try again."
@@ -536,7 +538,7 @@ namespace MCPForUnity.Editor.Services
                 string nativeGuid = ExecuteForTests != null ? ExecuteForTests(settings) : _testRunnerApi.Execute(settings);
                 nativeControl?.BindGuid(nativeGuid);
             }
-            catch
+            catch (Exception error)
             {
                 if (!nativeInvoked)
                     nativeControl?.RetireQueued();
@@ -562,6 +564,8 @@ namespace MCPForUnity.Editor.Services
                 }
                 if (completionSource != null)
                     TestRunStatus.MarkFinished();
+                if (!nativeInvoked)
+                    TestJobManager.FailUninvokedExecution(jobId, error.Message);
 
                 if (!_disposed)
                     _operationLock.Release();

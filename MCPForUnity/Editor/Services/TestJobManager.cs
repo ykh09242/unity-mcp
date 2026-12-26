@@ -869,6 +869,28 @@ namespace MCPForUnity.Editor.Services
             return timeout - Math.Max(0L, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - job.StartedUnixMs);
         }
 
+        internal static void CheckInitializationDeadline(string id)
+        {
+            // Direct service callers and older integrations may have no queued admission.
+            if (id != null && Jobs.TryGetValue(id, out var job) && job.RunAdmission != null && InitializationRemainingMs(id, out _) <= 0)
+                throw new InvalidOperationException("Test job failed to initialize (tests did not start within timeout)");
+        }
+
+        internal static void FailUninvokedExecution(string id, string message)
+        {
+            if (id == null || id != CurrentJobId || !Jobs.TryGetValue(id, out var job) || (string)job.RunAdmission?["phase"] != "executing")
+                return;
+            // A reload can discard the task finalizer. Persist the known failure before an
+            // executing record can be mistaken for a live runner awaiting a terminal callback.
+            if (job.Control?.Requested == true)
+            {
+                if (job.Control.Released)
+                    TickNativeControls();
+                return;
+            }
+            FinalizeCurrentJobFromRunError(message);
+        }
+
         internal static void CheckingSource(string id, bool checking)
         {
             if (id != null && Jobs.TryGetValue(id, out var job))
@@ -1132,7 +1154,7 @@ namespace MCPForUnity.Editor.Services
                 throw new InvalidOperationException("A Unity test run or native cleanup is already in progress.");
             }
             TestRunnerService.ThrowIfRetiredRunPending();
-            // Clamp to valid range: non-positive values mean "use default", cap at 10 minutes
+            // Non-positive values mean "use default". Keep initialization separate from the run deadline.
             if (initTimeoutMs < 0)
                 initTimeoutMs = 0;
             if (initTimeoutMs > MaxInitializationTimeoutMs)
@@ -1345,11 +1367,7 @@ namespace MCPForUnity.Editor.Services
                 return;
             if ((string)job.RunAdmission["phase"] != "queued")
                 throw new InvalidOperationException("Test job admission is no longer queued.");
-            if (
-                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - job.StartedUnixMs
-                > (job.InitTimeoutMs > 0 ? job.InitTimeoutMs : DefaultInitializationTimeoutMs)
-            )
-                throw new InvalidOperationException("Test job failed to initialize (tests did not start within timeout)");
+            CheckInitializationDeadline(id);
             job.RunAdmission["phase"] = "executing";
             // The local ExecutionSettings now own the filters. An executing job must never replay them.
             job.RunAdmission["filters"] = JValue.CreateNull();
@@ -1362,6 +1380,8 @@ namespace MCPForUnity.Editor.Services
                 PersistAdmissionTransition(id, retryUninvokedWrite: true);
                 throw error;
             }
+            // Serializing and verifying the execution fence can itself consume the remaining budget.
+            CheckInitializationDeadline(id);
         }
 
         private static void ResumeQueuedJobsAfterReload()
@@ -1388,10 +1408,7 @@ namespace MCPForUnity.Editor.Services
                 return;
             if (ResumingJobs.Contains(id))
                 return;
-            if (
-                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - job.StartedUnixMs
-                > (job.InitTimeoutMs > 0 ? job.InitTimeoutMs : DefaultInitializationTimeoutMs)
-            )
+            if (InitializationRemainingMs(id, out _) <= 0)
             {
                 TestRunnerService.RetireJob(id, "Test job failed to initialize (tests did not start within timeout)");
                 FinalizeFromTask(
@@ -1866,8 +1883,11 @@ namespace MCPForUnity.Editor.Services
                 if (job.Status == TestJobStatus.Running && !HasExecutionStarted(job) && job.Control?.Requested != true)
                 {
                     long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                    long initTimeout = job.InitTimeoutMs > 0 ? job.InitTimeoutMs : DefaultInitializationTimeoutMs;
-                    if (!EditorStateCache.GetActualIsCompiling() && !EditorApplication.isUpdating && now - job.StartedUnixMs > initTimeout)
+                    if (
+                        !EditorStateCache.GetActualIsCompiling()
+                        && !EditorApplication.isUpdating
+                        && InitializationRemainingMs(jobId, out long initTimeout) <= 0
+                    )
                     {
                         McpLog.Warn($"[TestJobManager] Job {jobId} failed to initialize within {initTimeout}ms, auto-failing");
                         job.Status = TestJobStatus.Failed;

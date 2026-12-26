@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using MCPForUnity.Editor.Services;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -110,6 +111,13 @@ namespace MCPForUnityTests.Editor.Services
         [Parallelizable(ParallelScope.None)]
         public void QueuedAdmissionAndJobHistorySurviveProjectJsonSettings()
         {
+            // An uncontended run can reach Execute synchronously. Hold the new service's
+            // admission lock until teardown cancels the waiter, without starting a nested run.
+            var service = new TestRunnerService();
+            ServiceField.SetValue(null, service);
+            var gate = (SemaphoreSlim)typeof(TestRunnerService).GetField("_operationLock", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(service);
+            Assert.IsTrue(gate.Wait(0));
+            string id = null;
             var previous = JsonConvert.DefaultSettings;
             try
             {
@@ -121,7 +129,8 @@ namespace MCPForUnityTests.Editor.Services
                         TypeNameHandling = TypeNameHandling.All,
                         PreserveReferencesHandling = PreserveReferencesHandling.Objects,
                     };
-                string id = TestJobManager.StartJob(TestMode.EditMode, new TestFilterOptions { TestNames = new[] { "Fixture.Test" } });
+                id = TestJobManager.StartJob(TestMode.EditMode, new TestFilterOptions { TestNames = new[] { "Fixture.Test" } });
+                Assert.IsFalse(TestRunnerService.HasOwnedNativeRun);
                 _jobs.Clear();
                 ManagerField("_currentJobId").SetValue(null, null);
                 InvokeManager("TryRestoreFromSessionState");
@@ -135,6 +144,8 @@ namespace MCPForUnityTests.Editor.Services
             finally
             {
                 JsonConvert.DefaultSettings = previous;
+                if (id != null)
+                    ((HashSet<string>)ManagerField("ResumingJobs").GetValue(null)).Remove(id);
             }
         }
 
