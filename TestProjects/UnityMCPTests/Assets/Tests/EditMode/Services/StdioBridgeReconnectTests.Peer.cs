@@ -1,8 +1,11 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using MCPForUnity.Editor.Services.Transport.Transports;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -15,7 +18,41 @@ namespace MCPForUnityTests.Editor.Services
         private const int ConnectTimeoutMs = 5000;
         private const int ReadTimeoutMs = 10000;
 
-        internal static TcpClient ConnectProgressPeer(int port, string token, JToken offered, out JObject reply, bool expectAdmitted = true)
+        [Test]
+        public void ReplacedLaunchRefusesAnAuthenticatedPeerWithoutReportingCapacity()
+        {
+            string token = new string('a', 64);
+            using var launch = new StdioBridgeAuthentication(token, publish: false);
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            try
+            {
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                var server = Task.Run(async () =>
+                {
+                    using var peer = await listener.AcceptTcpClientAsync().ConfigureAwait(false);
+                    return await launch
+                        .AuthenticateSessionAsync(peer.GetStream(), CancellationToken.None, _ => StdioClientAdmission.LaunchUnavailable)
+                        .ConfigureAwait(false);
+                });
+                using var client = ConnectProgressPeer(port, token, null, out _, false, "launch_unavailable");
+                Assert.IsTrue(server.Wait(ReadTimeoutMs));
+                Assert.IsNull(server.Result);
+            }
+            finally
+            {
+                listener.Stop();
+            }
+        }
+
+        internal static TcpClient ConnectProgressPeer(
+            int port,
+            string token,
+            JToken offered,
+            out JObject reply,
+            bool expectAdmitted = true,
+            string refusalCode = "client_admission_refused"
+        )
         {
             var client = new TcpClient();
             try
@@ -40,7 +77,10 @@ namespace MCPForUnityTests.Editor.Services
                 if (!expectAdmitted)
                 {
                     Assert.AreEqual("authentication_refused", reply.Value<string>("type"));
-                    Assert.AreEqual("client_admission_refused", reply.Value<string>("code"));
+                    Assert.AreEqual(2, reply.Value<int>("version"));
+                    Assert.AreEqual(refusalCode, reply.Value<string>("code"));
+                    Assert.IsNull(reply["session_id"]);
+                    Assert.IsNull(reply["proof"]);
                     return client;
                 }
                 Assert.AreEqual("authenticated", reply.Value<string>("type"));

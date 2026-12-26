@@ -6,10 +6,16 @@ import json
 import math
 import os
 import struct
+import re
+import socket
+from dataclasses import dataclass
 import time
 from pathlib import Path
 import random
 import sys
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Server" / "src"))
 
 
 def positive_seconds(value: str) -> float:
@@ -29,36 +35,105 @@ def dlog(*args):
         print(*args, file=sys.stderr)
 
 
-def find_status_files() -> list[Path]:
-    home = Path.home()
-    status_dir = Path(os.environ.get("UNITY_MCP_STATUS_DIR", home / ".unity-mcp"))
-    if not status_dir.exists():
-        return []
-    return sorted(
-        status_dir.glob("unity-mcp-status-*.json"), key=lambda p: p.stat().st_mtime, reverse=True
+DEFAULT_PROJECT = Path(__file__).resolve().parents[1] / "TestProjects" / "UnityMCPTests"
+
+
+@dataclass(frozen=True)
+class Target:
+    project: str
+    port: int
+    generation: str
+
+
+def discover_target(project_path: str) -> Target:
+    if not project_path:
+        raise ValueError("An exact project root is required")
+    project = Path(project_path.replace("\\", "/")).resolve()
+    matches = []
+    status_dir = Path(os.environ.get("UNITY_MCP_STATUS_DIR", Path.home() / ".unity-mcp"))
+    for path in status_dir.glob("unity-mcp-status-*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (ValueError, OSError):
+            continue
+        raw = data.get("project_path") if isinstance(data, dict) else None
+        if not isinstance(raw, str) or not raw:
+            continue
+        root = Path(raw.replace("\\", "/"))
+        if not root.is_absolute():
+            continue
+        if root.name.lower() == "assets":
+            root = root.parent
+        if root.resolve() == project:
+            matches.append(data)
+    if len(matches) != 1:
+        raise ValueError(f"Expected exactly one Editor status for {project}, found {len(matches)}")
+    port = matches[0].get("unity_port")
+    generation = matches[0].get("listener_generation")
+    if (
+        type(port) is not int
+        or not 0 < port < 65536
+        or not isinstance(generation, str)
+        or not re.fullmatch("[0-9a-f]{32}", generation)
+    ):
+        raise ValueError("Selected Editor has no authenticated listener")
+    return Target(str(project), port, generation)
+
+
+def authenticate(sock, host, port, generation):
+    from transport.legacy.stdio_auth import StdioAuthentication, authenticate_stdio_session
+    from transport.legacy.stdio_credentials import read_stdio_token
+
+    deadline = time.monotonic() + TIMEOUT
+    sock.settimeout(TIMEOUT)
+    sock.connect((host, port))
+    banner = bytearray()
+    while len(banner) < 512:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Greeting deadline expired")
+        sock.settimeout(remaining)
+        chunk = sock.recv(1)
+        if not chunk:
+            raise ConnectionError("Missing Unity greeting")
+        if chunk == b"\n":
+            break
+        banner.extend(chunk)
+    else:
+        raise ConnectionError("Oversized Unity greeting")
+    authenticate_stdio_session(
+        sock,
+        banner.decode("ascii").rstrip("\r"),
+        StdioAuthentication(read_stdio_token, deadline, expected_generation=generation),
     )
 
 
-def discover_port(project_path: str | None) -> int:
-    # Default bridge port if nothing found
-    default_port = 6400
-    files = find_status_files()
-    for f in files:
-        try:
-            data = json.loads(f.read_text())
-            port = int(data.get("unity_port", 0) or 0)
-            proj = data.get("project_path") or ""
-            if project_path:
-                # Match status for the given project if possible
-                if proj and project_path in proj:
-                    if 0 < port < 65536:
-                        return port
-            else:
-                if 0 < port < 65536:
-                    return port
-        except Exception:
-            pass
-    return default_port
+async def connect(host: str, target: Target):
+    if host not in ("127.0.0.1", "localhost"):
+        raise ValueError("Stdio stress requires a local listener")
+    # A script edit may trigger a domain reload. Re-read the exact project's
+    # generation on each connection, then verify it before sending any command.
+    current = discover_target(target.project) if target.project else target
+    sock = socket.socket()
+    try:
+        await asyncio.to_thread(
+            authenticate, sock, "127.0.0.1", current.port, current.generation or None
+        )
+        sock.setblocking(False)
+        return await asyncio.open_connection(sock=sock)
+    except BaseException:
+        sock.close()
+        raise
+
+
+def successful_reply(response: bytes) -> dict:
+    reply = json.loads(response)
+    if not isinstance(reply, dict) or reply.get("status") != "success":
+        raise ConnectionError("Unity rejected the request")
+    result = reply.get("result")
+    if not isinstance(result, dict) or result.get("success") is False:
+        raise ConnectionError("Unity command failed")
+    return result
 
 
 async def read_exact(reader: asyncio.StreamReader, n: int) -> bytes:
@@ -84,13 +159,6 @@ async def write_frame(writer: asyncio.StreamWriter, payload: bytes) -> None:
     writer.write(header)
     writer.write(payload)
     await asyncio.wait_for(writer.drain(), timeout=TIMEOUT)
-
-
-async def do_handshake(reader: asyncio.StreamReader) -> None:
-    # Server sends a single line handshake: "WELCOME UNITY-MCP 1 FRAMING=1\n"
-    line = await reader.readline()
-    if not line or b"WELCOME UNITY-MCP" not in line:
-        raise ConnectionError(f"Unexpected handshake from server: {line!r}")
 
 
 def make_ping_frame() -> bytes:
@@ -148,27 +216,21 @@ async def close_writer(writer: asyncio.StreamWriter, stats: dict) -> None:
             closed.cancel()
 
 
-async def client_loop(idx: int, host: str, port: int, stop_time: float, stats: dict):
+async def client_loop(idx: int, host: str, target: Target, stop_time: float, stats: dict):
     reconnect_delay = 0.2
     while time.time() < stop_time:
         writer = None
         try:
             # slight stagger to prevent burst synchronization across clients
             await asyncio.sleep(0.003 * (idx % 11))
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(host, port), timeout=TIMEOUT
-            )
-            await asyncio.wait_for(do_handshake(reader), timeout=TIMEOUT)
-            # Send a quick ping first
-            await write_frame(writer, make_ping_frame())
-            # ignore content
-            _ = await asyncio.wait_for(read_frame(reader), timeout=TIMEOUT)
-
+            reader, writer = await connect(host, target)
             # Main activity loop (keep-alive + light load). Edit spam handled by reload_churn_task.
             while time.time() < stop_time:
                 # Ping-only; edits are sent via reload_churn_task to avoid console spam
                 await write_frame(writer, make_ping_frame())
-                _ = await asyncio.wait_for(read_frame(reader), timeout=TIMEOUT)
+                reply = await asyncio.wait_for(read_frame(reader), timeout=TIMEOUT)
+                if successful_reply(reply).get("message") != "pong":
+                    raise ConnectionError("Expected pong")
                 stats["pings"] += 1
                 await asyncio.sleep(0.02 + random.uniform(-0.003, 0.003))
 
@@ -193,7 +255,7 @@ async def reload_churn_task(
     stop_time: float,
     unity_file: str | None,
     host: str,
-    port: int,
+    target: Target,
     stats: dict,
     storm_count: int = 1,
 ):
@@ -226,23 +288,11 @@ async def reload_churn_task(
 
                 for tpath in targets:
                     # Build a tiny ApplyTextEdits request that toggles a trailing comment
-                    relative = None
-                    try:
-                        # Derive Unity-relative path under Assets/ (cross-platform)
-                        resolved = tpath.resolve()
-                        parts = list(resolved.parts)
-                        if "Assets" in parts:
-                            i = parts.index("Assets")
-                            relative = Path(*parts[i:]).as_posix()
-                        elif proj_root and str(resolved).startswith(str(proj_root)):
-                            rel = resolved.relative_to(proj_root)
-                            parts2 = list(rel.parts)
-                            if "Assets" in parts2:
-                                i2 = parts2.index("Assets")
-                                relative = Path(*parts2[i2:]).as_posix()
-                    except Exception:
-                        relative = None
-
+                    resolved = tpath.resolve()
+                    if not resolved.is_relative_to(proj_root / "Assets"):
+                        stats["apply_errors"] = stats.get("apply_errors", 0) + 1
+                        continue
+                    relative = resolved.relative_to(proj_root).as_posix()
                     if relative:
                         # Derive name and directory for ManageScript and compute precondition SHA + EOF position
                         name_base = Path(relative).stem
@@ -254,10 +304,7 @@ async def reload_churn_task(
                         for attempt in range(3):
                             writer = None
                             try:
-                                reader, writer = await asyncio.wait_for(
-                                    asyncio.open_connection(host, port), timeout=TIMEOUT
-                                )
-                                await asyncio.wait_for(do_handshake(reader), timeout=TIMEOUT)
+                                reader, writer = await connect(host, target)
                                 read_payload = {
                                     "type": "manage_script",
                                     "params": {
@@ -269,13 +316,8 @@ async def reload_churn_task(
                                 await write_frame(writer, json.dumps(read_payload).encode("utf-8"))
                                 resp = await asyncio.wait_for(read_frame(reader), timeout=TIMEOUT)
 
-                                read_obj = json.loads(resp.decode("utf-8", errors="ignore"))
-                                result = (
-                                    read_obj.get("result", read_obj)
-                                    if isinstance(read_obj, dict)
-                                    else {}
-                                )
-                                if result.get("success"):
+                                result = successful_reply(resp)
+                                if result.get("success") is True:
                                     data_obj = result.get("data", {})
                                     contents = data_obj.get("contents") or ""
                                     read_success = True
@@ -331,19 +373,12 @@ async def reload_churn_task(
                         for attempt in range(3):
                             writer = None
                             try:
-                                reader, writer = await asyncio.wait_for(
-                                    asyncio.open_connection(host, port), timeout=TIMEOUT
-                                )
-                                await asyncio.wait_for(do_handshake(reader), timeout=TIMEOUT)
+                                reader, writer = await connect(host, target)
                                 await write_frame(writer, json.dumps(apply_payload).encode("utf-8"))
                                 resp = await asyncio.wait_for(read_frame(reader), timeout=TIMEOUT)
                                 try:
-                                    data = json.loads(resp.decode("utf-8", errors="ignore"))
-                                    result = (
-                                        data.get("result", data) if isinstance(data, dict) else {}
-                                    )
-                                    ok = bool(result.get("success", False))
-                                    if ok:
+                                    result = successful_reply(resp)
+                                    if result.get("success") is True:
                                         stats["applies"] = stats.get("applies", 0) + 1
                                         apply_success = True
                                         break
@@ -369,37 +404,29 @@ async def main():
         description="Stress test MCP for Unity with concurrent clients and reload churn"
     )
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument(
-        "--project",
-        default=str(Path(__file__).resolve().parents[1] / "TestProjects" / "UnityMCPTests"),
-    )
-    ap.add_argument(
-        "--unity-file",
-        default=str(
-            Path(__file__).resolve().parents[1]
-            / "TestProjects"
-            / "UnityMCPTests"
-            / "Assets"
-            / "Scripts"
-            / "LongUnityScriptClaudeTest.cs"
-        ),
-    )
+    ap.add_argument("--project", default=str(DEFAULT_PROJECT))
+    ap.add_argument("--unity-file")
     ap.add_argument("--clients", type=int, default=10)
-    ap.add_argument("--duration", type=int, default=60)
+    ap.add_argument("--duration", type=positive_seconds, default=60)
     ap.add_argument(
         "--storm-count", type=int, default=1, help="Number of scripts to touch each cycle"
     )
     args = ap.parse_args()
 
-    port = discover_port(args.project)
-    stop_time = time.time() + max(10, args.duration)
+    try:
+        target = discover_target(args.project)
+    except ValueError as error:
+        ap.error(str(error))
+    if args.unity_file is None:
+        args.unity_file = str(Path(target.project) / "Assets/Scripts/LongUnityScriptClaudeTest.cs")
+    stop_time = time.time() + args.duration
 
     stats = {"pings": 0, "menus": 0, "mods": 0, "disconnects": 0, "errors": 0}
     tasks = []
 
     # Spawn clients
     for i in range(max(1, args.clients)):
-        tasks.append(asyncio.create_task(client_loop(i, args.host, port, stop_time, stats)))
+        tasks.append(asyncio.create_task(client_loop(i, args.host, target, stop_time, stats)))
 
     # Spawn reload churn task
     tasks.append(
@@ -409,19 +436,20 @@ async def main():
                 stop_time,
                 args.unity_file,
                 args.host,
-                port,
+                target,
                 stats,
                 storm_count=args.storm_count,
             )
         )
     )
 
-    await asyncio.gather(*tasks, return_exceptions=True)
-    print(json.dumps({"port": port, "stats": stats}, indent=2))
+    await asyncio.gather(*tasks)
+    print(json.dumps({"port": target.port, "stats": stats}, indent=2))
+    return 0 if stats["pings"] or stats.get("applies") else 1
 
 
 if __name__ == "__main__":
     try:
-        asyncio.run(main())
+        raise SystemExit(asyncio.run(main()))
     except KeyboardInterrupt:
-        pass
+        raise SystemExit(130)

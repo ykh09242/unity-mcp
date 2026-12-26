@@ -263,12 +263,23 @@ def test_asset_store_missing_source_is_rejected_before_destination_changes(asset
 
 def test_stress_discovery_reads_only_disposable_status_files(tmp_path, monkeypatch):
     monkeypatch.setenv("UNITY_MCP_STATUS_DIR", str(tmp_path))
-    assert stress.discover_port(None) == 6400
-    (tmp_path / "unity-mcp-status-fixture.json").write_text(
-        json.dumps({"unity_port": 6421, "project_path": "/owned/project"}), encoding="utf-8"
-    )
-    assert stress.discover_port("/owned/project") == 6421
-    assert stress.discover_port("/other/project") == 6400
+    project = tmp_path / "project"
+    with pytest.raises(ValueError):
+        stress.discover_target(str(project))
+
+    def write(key, path, port):
+        (tmp_path / f"unity-mcp-status-{key}.json").write_text(
+            json.dumps({"unity_port": port, "listener_generation": "a" * 32, "project_path": path}),
+            encoding="utf-8",
+        )
+
+    write("exact", (project / "Assets").as_posix(), 6421)
+    write("sibling", (tmp_path / "project-copy/Assets").as_posix(), 6422)
+    assert stress.discover_target(str(project)).port == 6421
+    assert stress.discover_target(project.as_posix().replace("/", "\\")).port == 6421
+    write("duplicate", str(project), 6423)
+    with pytest.raises(ValueError):
+        stress.discover_target(str(project))
 
 
 @pytest.mark.asyncio
@@ -302,14 +313,12 @@ async def test_stress_rejects_invalid_frame_length(length):
         await stress.read_frame(reader)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("valid", [False, True])
-async def test_stress_handshake_validates_actual_wire_line(valid):
-    reader = asyncio.StreamReader()
-    reader.feed_data(b"WELCOME UNITY-MCP 1 FRAMING=1\n" if valid else b"invalid\n")
-    reader.feed_eof()
-    if valid:
-        await stress.do_handshake(reader)
-    else:
-        with pytest.raises(ConnectionError, match="Unexpected handshake"):
-            await stress.do_handshake(reader)
+def test_stress_rejects_legacy_greeting_before_any_command():
+    from transport.legacy.stdio_auth import StdioAuthenticationError
+    from unittest.mock import Mock
+
+    sock = Mock()
+    sock.recv.side_effect = [bytes([byte]) for byte in b"WELCOME UNITY-MCP 1 FRAMING=1\n"]
+    with pytest.raises(StdioAuthenticationError, match="Unsupported"):
+        stress.authenticate(sock, "127.0.0.1", 6421, None)
+    sock.sendall.assert_not_called()

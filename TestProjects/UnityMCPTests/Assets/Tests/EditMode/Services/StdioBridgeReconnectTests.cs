@@ -1208,135 +1208,55 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
-        [UnityTest]
-        public IEnumerator NewClient_AfterAbruptDisconnect_CanSendAndReceiveCommands()
+        private static async Task<TcpClient> ConnectAndPing(TimingHostScope host)
         {
-            if (!StdioBridgeHost.IsRunning)
+            var connecting = host.Track(Task.Run(() => ConnectTimingPeer(host.Port, host.Token)));
+            await NativeProgressProbe.AwaitOwned(connecting);
+            var client = await connecting;
+            try
             {
-                Assert.Ignore("StdioBridgeHost is not running; skipping reconnect test.");
-                yield break;
+                await PingClient(host, client);
+                return client;
             }
-
-            int port = StdioBridgeHost.GetCurrentPort();
-
-            // --- First client: connect, verify ping/pong, then abruptly close ---
-            using (var client1 = new TcpClient())
+            catch
             {
-                Assert.IsTrue(client1.ConnectAsync("127.0.0.1", port).Wait(ConnectTimeoutMs), "First client connect timed out");
-                client1.ReceiveTimeout = ReadTimeoutMs;
-                var stream1 = client1.GetStream();
-
-                string handshake1 = ReadLine(stream1, ReadTimeoutMs);
-                Assert.That(handshake1, Does.Contain("FRAMING=1"), "First client should receive handshake");
-
-                // Send a framed ping
-                SendFrame(stream1, Encoding.UTF8.GetBytes("ping"));
-                byte[] pongBytes = ReadFrame(stream1, ReadTimeoutMs);
-                string pong1 = Encoding.UTF8.GetString(pongBytes);
-                Assert.That(pong1, Does.Contain("pong"), "First client should get pong response");
-
-                // Abrupt close — simulates server crash / domain reload disconnect
-                client1.Client.LingerState = new LingerOption(true, 0);
-                client1.Close();
-            }
-
-            // Wait a few frames for cleanup
-            for (int i = 0; i < 10; i++)
-                yield return null;
-
-            // --- Second client: connect and verify commands still work ---
-            using (var client2 = new TcpClient())
-            {
-                Assert.IsTrue(client2.ConnectAsync("127.0.0.1", port).Wait(ConnectTimeoutMs), "Second client connect timed out");
-                client2.ReceiveTimeout = ReadTimeoutMs;
-                var stream2 = client2.GetStream();
-
-                string handshake2 = ReadLine(stream2, ReadTimeoutMs);
-                Assert.That(handshake2, Does.Contain("FRAMING=1"), "Second client should receive handshake");
-
-                // Send a framed ping — this is the critical check that would fail
-                // if the bridge is in zombie state.
-                SendFrame(stream2, Encoding.UTF8.GetBytes("ping"));
-                byte[] pongBytes2 = ReadFrame(stream2, ReadTimeoutMs);
-                string pong2 = Encoding.UTF8.GetString(pongBytes2);
-                Assert.That(pong2, Does.Contain("pong"), "Second client should get pong response after reconnect");
-
-                client2.Close();
+                client.Dispose();
+                throw;
             }
         }
 
-        [UnityTest]
-        public IEnumerator NewClient_WhileOldClientStillConnected_ClosesStaleClient()
+        private static async Task PingClient(TimingHostScope host, TcpClient client)
         {
-            if (!StdioBridgeHost.IsRunning)
-            {
-                Assert.Ignore("StdioBridgeHost is not running; skipping reconnect test.");
-                yield break;
-            }
-
-            int port = StdioBridgeHost.GetCurrentPort();
-
-            // --- First client: connect and verify handshake (but don't close) ---
-            var client1 = new TcpClient();
-            try
-            {
-                Assert.IsTrue(client1.ConnectAsync("127.0.0.1", port).Wait(ConnectTimeoutMs), "First client connect timed out");
-                client1.ReceiveTimeout = ReadTimeoutMs;
-                var stream1 = client1.GetStream();
-
-                string handshake1 = ReadLine(stream1, ReadTimeoutMs);
-                Assert.That(handshake1, Does.Contain("FRAMING=1"), "First client should receive handshake");
-
-                // Verify ping works on first client
-                SendFrame(stream1, Encoding.UTF8.GetBytes("ping"));
-                byte[] pong1Bytes = ReadFrame(stream1, ReadTimeoutMs);
-                Assert.That(Encoding.UTF8.GetString(pong1Bytes), Does.Contain("pong"));
-
-                // --- Second client: connect while first is still open ---
-                using (var client2 = new TcpClient())
+            var reading = host.Track(
+                Task.Run(() =>
                 {
-                    Assert.IsTrue(client2.ConnectAsync("127.0.0.1", port).Wait(ConnectTimeoutMs), "Second client connect timed out");
-                    client2.ReceiveTimeout = ReadTimeoutMs;
-                    var stream2 = client2.GetStream();
+                    NetworkStream stream = client.GetStream();
+                    SendFrame(stream, Encoding.UTF8.GetBytes("ping"));
+                    return JObject.Parse(Encoding.UTF8.GetString(ReadFrame(stream, ReadTimeoutMs)));
+                })
+            );
+            await NativeProgressProbe.AwaitOwned(reading);
+            var reply = await reading;
+            Assert.AreEqual("success", reply.Value<string>("status"));
+            Assert.AreEqual("pong", reply["result"]?.Value<string>("message"));
+        }
 
-                    string handshake2 = ReadLine(stream2, ReadTimeoutMs);
-                    Assert.That(handshake2, Does.Contain("FRAMING=1"), "Second client should receive handshake");
+        [Test]
+        public async Task NewClient_AfterAbruptDisconnect_CanSendAndReceiveCommands()
+        {
+            using var host = new TimingHostScope(_ => Task.FromResult<object>(new { done = true }));
+            using (var first = await ConnectAndPing(host))
+                first.Client.LingerState = new LingerOption(true, 0);
+            using var second = await ConnectAndPing(host);
+        }
 
-                    // Stale-client cleanup runs synchronously in HandleClientAsync before
-                    // the read loop, so by the time we read the handshake it's already done.
-                    // No yield needed — yielding here creates a window for the MCP Python
-                    // server to reconnect and close our test client as stale.
-                    SendFrame(stream2, Encoding.UTF8.GetBytes("ping"));
-                    byte[] pong2Bytes = ReadFrame(stream2, ReadTimeoutMs);
-                    Assert.That(Encoding.UTF8.GetString(pong2Bytes), Does.Contain("pong"), "Second client should get pong after stale client cleanup");
-
-                    client2.Close();
-                }
-
-                // First client should now be disconnected by the bridge.
-                // A read attempt should throw or return 0 bytes.
-                yield return null;
-                bool firstClientDisconnected = false;
-                try
-                {
-                    SendFrame(stream1, Encoding.UTF8.GetBytes("ping"));
-                    ReadFrame(stream1, 2000);
-                }
-                catch
-                {
-                    firstClientDisconnected = true;
-                }
-
-                Assert.IsTrue(firstClientDisconnected, "First client should be disconnected after second client connects");
-            }
-            finally
-            {
-                try
-                {
-                    client1.Close();
-                }
-                catch { }
-            }
+        [Test]
+        public async Task NewClient_WhileOldClientStillConnected_BothCanPing()
+        {
+            using var host = new TimingHostScope(_ => Task.FromResult<object>(new { done = true }));
+            using var first = await ConnectAndPing(host);
+            using var second = await ConnectAndPing(host);
+            await PingClient(host, first);
         }
 
         [Test, Explicit("Requires a fresh admitted CORE12 disposable project and the existing owned loopback lane.")]

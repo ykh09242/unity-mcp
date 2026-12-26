@@ -524,33 +524,6 @@ jobs:
             export UNITY_MCP_DEFAULT_INSTANCE
           fi
 
-          # Debug: probe Unity's actual ping/pong response
-          echo "--- Unity ping/pong probe ---"
-          python3 <<'PY'
-          import socket, struct, sys
-          port = 6400
-          try:
-              s = socket.create_connection(("127.0.0.1", port), timeout=2)
-              s.settimeout(2)
-              hs = s.recv(512)
-              print(f"handshake: {hs!r}")
-              hs_ok = b"FRAMING=1" in hs
-              print(f"FRAMING=1 present: {hs_ok}")
-              if hs_ok:
-                  s.sendall(struct.pack(">Q", 4) + b"ping")
-                  hdr = s.recv(8)
-                  print(f"response header len: {len(hdr)}")
-                  if len(hdr) == 8:
-                      length = struct.unpack(">Q", hdr)[0]
-                      resp = s.recv(length)
-                      print(f"response payload: {resp!r}")
-                      pong_check = b'"message":"pong"'
-                      print(f"contains pong_check: {pong_check in resp}")
-              s.close()
-          except Exception as e:
-              print(f"probe error: {e}")
-          PY
-
           attempt=0
           while true; do
             attempt=$((attempt+1))
@@ -1349,7 +1322,11 @@ jobs:
               md_out.write_text("# Unity NL/T Editing Suite Test Results\n\n(No JUnit found)\n", encoding='utf-8')
               raise SystemExit(0)
 
-          tree = ET.parse(src)
+          try:
+              tree = ET.parse(src)
+          except Exception as error:
+              md_out.write_text(f"# Unity NL/T Editing Suite Test Results\n\nJUnit read failed ({type(error).__name__}): {html.escape(str(error)[:1000])}\n", encoding='utf-8')
+              raise SystemExit(1)
           root = tree.getroot()
           suite = root.find('./*') if localname(root.tag) == 'testsuites' else root
           cases = list(root.findall('.//testcase'))
