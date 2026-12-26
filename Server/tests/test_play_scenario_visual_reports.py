@@ -93,6 +93,38 @@ def png(path, color=(0, 0, 0, 255), size=(2, 2)):
     return path
 
 
+@pytest.mark.parametrize("color_type,channels", [(0, 1), (2, 3), (4, 2), (6, 4)])
+def test_compare_visual_refuses_silent_16_bit_loss(tmp_path, command_group, color_type, channels):
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return (
+            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    def write(name, value):
+        path = tmp_path / name
+        header = struct.pack(">IIBBBBB", 2, 2, 16, color_type, 0, 0, 0)
+        rows = (b"\0" + struct.pack(">H", value) * channels * 2) * 2
+        path.write_bytes(
+            b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(rows))
+            + chunk(b"IEND", b"")
+        )
+        return path
+
+    a, b = write("a.png", 0x1000), write("b.png", 0x10FF)
+    config = write_json(tmp_path / "policy.json", policy())
+    result = CliRunner().invoke(
+        command_group, ["compare-visual", str(a), str(b), "--policy", str(config)]
+    )
+    assert result.exit_code == 2
+    assert json.loads(result.output)["status"] == "not_comparable"
+    assert "16-bit" in result.output
+
+
 def checkpoint_report(image, step_index=0, iteration=1):
     value = report(states=("passed",) * iteration)
     value["steps"] = [

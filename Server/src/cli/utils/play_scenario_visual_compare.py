@@ -113,6 +113,10 @@ def _load_png(source: Path, expected_hash: str | None) -> tuple[Image.Image, str
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with closing(Image.open(BytesIO(content), formats=("PNG",))) as image:
+                # The PNG IHDR bit depth precedes color type. Inspect it before
+                # conversion, since the decoded mode can already have lost low bits.
+                if content[24] == 16:
+                    raise AnalysisError("16-bit PNG cannot be compared without precision loss")
                 width, height = image.size
                 if (
                     not 1 <= width <= 8192
