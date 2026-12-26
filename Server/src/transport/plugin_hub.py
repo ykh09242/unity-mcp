@@ -2575,7 +2575,7 @@ class PluginHub(WebSocketEndpoint):
         if requester is not None and requester.user_id != user_id:
             raise CredentialLeaseError()
         unity_timeout_s, _ = cls._command_timeouts(command_type, params)
-        if budget.admission is not None:
+        if budget.admission is not None and command_type.casefold() == "refresh_unity":
             # Preserve the submitted parameters for receipts and resume identity.
             # Only the transport envelope carries the remaining native allowance.
             unity_timeout_s = budget.dispatch_deadline - asyncio.get_running_loop().time()

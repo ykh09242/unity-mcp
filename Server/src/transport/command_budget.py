@@ -111,8 +111,8 @@ class _CommandBudget:
     status_read: dict | None = None
 
     cleanup_deadline: float | None = None
-    # REST refresh starts its request timer at admission, then allows the
-    # response grace only once a write can reach the socket.
+    # REST admission may be shorter than the response window. Open the
+    # latter only once a write can reach the socket.
     admission: tuple[float, asyncio.Timeout] | None = None
 
     @property

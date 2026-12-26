@@ -23,6 +23,7 @@ from services.addressable_prefab import prefab_parameters
 from services.addressable_snapshot import SNAPSHOT_ACTIONS, rest_snapshot_parameters
 from services.custom_command_input import custom_call
 from services.custom_tool_service import run_project_discovery
+from services.execution_receipt_context import execution_owner
 from services.execution_receipt_identity import ReceiptConflict, ReceiptInvalid
 from services.test_selectors import (
     TestCapabilityUnavailable,
@@ -69,12 +70,24 @@ from transport.rest_command_input import (
 logger = logging.getLogger("mcp-for-unity-server")
 
 
-def _rest_budget(started_at, command, params, *, custom):
+def _rest_budget(started_at, command, params, *, custom, admission_timeout=None):
     if not custom and command.casefold() == "refresh_unity":
         deadline = started_at + (requested_command_timeout(params) or PluginHub.COMMAND_TIMEOUT)
         scope = asyncio.timeout_at(deadline)
         budget = _CommandBudget(
             deadline + SERVER_RESPONSE_GRACE, command=command, admission=(deadline, scope)
+        )
+    elif admission_timeout is not None:
+        native, response = PluginHub._command_timeouts(command, params)
+        deadline = started_at + min(
+            admission_timeout, native, requested_command_timeout(params) or native
+        )
+        scope = asyncio.timeout_at(deadline)
+        budget = _CommandBudget(
+            started_at + response,
+            command=command,
+            admission=(deadline, scope),
+            test_start=command.casefold() == "run_tests",
         )
     else:
         budget = _CommandBudget(started_at + PluginHub._command_timeouts(command, params)[1])
@@ -273,6 +286,22 @@ def install_http_routes(
                     return await rest_receipt_control(runtime.execution_receipts, request, body)
                 except ReceiptInvalid:
                     return InputFailure.INVALID.response()
+            # The unsigned CLI can have less than the default native allowance
+            # left after preparing source. Never alter a receipt's contract.
+            if execution_owner.get() is None and (
+                command.casefold() == "get_compile_job"
+                or command.casefold() == "run_tests"
+                and not is_test_cleanup(params)
+            ):
+                values = request.headers.getlist("X-Unity-MCP-Admission-Timeout")
+                if values:
+                    try:
+                        seconds = float(values[0])
+                    except ValueError:
+                        return InputFailure.INVALID.response()
+                    if len(values) != 1 or not 0 < seconds < float("inf"):
+                        return InputFailure.INVALID.response()
+                    return await execute(body, admission_timeout=seconds)
             if command.casefold() == "manage_addressables":
                 from services.tools.manage_addressables import PREFAB_ACTIONS
 
@@ -318,7 +347,9 @@ def install_http_routes(
                 logger.error("CLI command failed (%s)", type(e).__name__)
                 return JSONResponse({"success": False, "error": str(e)}, status_code=500)
 
-        async def cli_command(body: dict, *, started_at: float) -> JSONResponse:
+        async def cli_command(
+            body: dict, *, started_at: float, admission_timeout=None
+        ) -> JSONResponse:
             command_type = body["type"]
             params = body.get("params", {})
             unity_instance = body.get("unity_instance")
@@ -327,9 +358,15 @@ def install_http_routes(
             policy_command, policy_params = (
                 custom_call(params) if custom else (command_type, params)
             )
-            if command_type.casefold() != "refresh_unity":
+            if admission_timeout is None and command_type.casefold() != "refresh_unity":
                 started_at = asyncio.get_running_loop().time()
-            request = _rest_budget(started_at, policy_command, policy_params, custom=custom)
+            request = _rest_budget(
+                started_at,
+                policy_command,
+                policy_params,
+                custom=custom,
+                admission_timeout=admission_timeout,
+            )
             token = http_request_budget.set(request)
             try:
                 async with request.scope:
@@ -371,13 +408,21 @@ def install_http_routes(
                 return None
             return selected
 
-        async def context_command(body: ContextCommand, *, started_at: float) -> JSONResponse:
+        async def context_command(
+            body: ContextCommand, *, started_at: float, admission_timeout=None
+        ) -> JSONResponse:
             context = LocalProjectContext()
             custom = body.type == "execute_custom_tool"
             policy_command, policy_params = (
                 custom_call(body.params) if custom else (body.type, body.params)
             )
-            request = _rest_budget(started_at, policy_command, policy_params, custom=custom)
+            request = _rest_budget(
+                started_at,
+                policy_command,
+                policy_params,
+                custom=custom,
+                admission_timeout=admission_timeout,
+            )
             budget, scope = request.budget, request.scope
             budget_token = http_request_budget.set(request)
             context_token = local_project_context.set(context)
@@ -550,14 +595,17 @@ def install_http_routes(
                 async def read_capability(command, arguments):
                     # An unbound start may need this extra probe. Share the
                     # start deadline while keeping its dispatch evidence separate.
-                    remaining = budget.remaining() - SERVER_RESPONSE_GRACE
+                    remaining = min(
+                        budget.remaining() - SERVER_RESPONSE_GRACE,
+                        budget.dispatch_deadline - asyncio.get_running_loop().time(),
+                    )
                     if remaining > PluginHub.COMMAND_TIMEOUT:
                         arguments = {**arguments, "timeout_seconds": remaining}
                     reply = await PluginHub.send_command(
                         session_id,
                         command,
                         arguments,
-                        _budget=_CommandBudget(budget.expires_at, command=command),
+                        _budget=_CommandBudget(budget.dispatch_deadline, command=command),
                     )
                     data = reply.get("data") if isinstance(reply, dict) else None
                     if (
