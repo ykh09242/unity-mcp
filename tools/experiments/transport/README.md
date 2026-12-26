@@ -1,14 +1,22 @@
 # Experimental transport probes (roadmap 9–11)
 
-These are owned, synthetic experiments. They never connect to a Unity Editor, read project scenes, import product startup, or replace a product transport. Run from the repository root on Windows with its existing Python environment and .NET 10 SDK:
+These are owned, synthetic experiments. They never connect to a Unity Editor, read project scenes, import product startup, or replace a product transport. Run from the repository root on Windows with its existing Python environment, .NET 10 runtime and a .NET 10 or 11 SDK:
 
 ```powershell
 tools/experiments/transport/RunProbes.ps1
+tools/experiments/transport/RunProbes.ps1 -CurrentSdk
 ```
 
 Use `-OutputDirectory reports/my-run` to preserve a separate run. The runner namespaces fixtures and diagnostic files with random run IDs. Build output, NuGet cache, generated fixtures, and stderr are ignored beneath this directory. Evidence JSON is written to the chosen report directory (repository-wide reports are ignored). The default evidence location is `reports/CS-20261006-mcp-usability/phase7/prototypes/`.
 
-First restore requires network access to NuGet. Dependencies are isolated under `.artifacts/nuget`. `packages.lock.json` records exact resolved versions; subsequent restores use `--locked-mode`. No global toolchain or product dependency changes are made. The tested toolchain is Python 3.14.6, FastMCP 4.0.11, Python MCP 2.3.0, Pydantic 2.13.5, .NET SDK 10.0.401/runtime 10.0.12, and official C# ModelContextProtocol 2.2.0.
+Both commands use `--locked-mode` and the same four C# sources in `dotnet/`. The first restore downloads packages from NuGet into `.artifacts/nuget`. Each project has its own build outputs. The stdio and startup reports identify the selected project in `csharp_project`. Keep the Python environment fixed across both commands.
+
+| Selection | Lock | MCP SDK / Hosting | Default report location |
+| --- | --- | --- | --- |
+| Original | [dotnet](dotnet/packages.lock.json) | 2.2.0 / 10.0.1 | `reports/CS-20261006-mcp-usability/phase7/prototypes/` |
+| `-CurrentSdk` | [current](current/packages.lock.json) | 2.5.0 / 11.0.1 | `reports/transport/current/` |
+
+The [original measurements](RESULTS.md) used Python 3.14.6, FastMCP 4.0.11, Python MCP 2.3.0, Pydantic 2.13.5 and .NET SDK 10.0.401/runtime 10.0.12. See the [December 26 comparison](../../../docs/development/dependency-refresh-2026-12-26-dotnet.md) for the SDK migration and test scope.
 
 ## What each result measures
 
@@ -58,4 +66,4 @@ Context7 lookup was attempted outside the sandbox and returned a monthly quota e
 - [Microsoft PipeOptions / CurrentUserOnly](https://learn.microsoft.com/en-us/dotnet/api/system.io.pipes.pipeoptions?view=net-10.0)
 - [Microsoft UnixDomainSocketEndPoint](https://learn.microsoft.com/en-us/dotnet/api/system.net.sockets.unixdomainsocketendpoint?view=net-10.0)
 
-Context7 access can be expanded through `npx ctx7@latest login` or `CONTEXT7_API_KEY`. Package versions used by this probe are in the tracked lockfile.
+Context7 access can be expanded through `npx ctx7@latest login` or `CONTEXT7_API_KEY`. Each project records its own package versions in its tracked lockfile.

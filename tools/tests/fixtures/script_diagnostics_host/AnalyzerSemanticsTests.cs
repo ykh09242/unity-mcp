@@ -25,7 +25,7 @@ public class AnalyzerSemanticsTests
         }
         """;
 
-    private static AnalysisRequest Request(string code, string config = "") =>
+    internal static AnalysisRequest Request(string code, string config = "") =>
         new()
         {
             ProjectRoot = Root,

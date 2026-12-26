@@ -56,7 +56,7 @@ require their own compile evidence.
 
 ## Run locally
 
-Use the same .NET SDK as the compile workflow (11.0.100). From the repository root,
+Use the same .NET SDK as the compile workflow (11.0.101). From the repository root,
 prepare a **new** output directory. This extracts the two package source trees from
 the pinned Git object and builds the checker using the installed SDK. A shallow
 checkout fetches the named commit from `origin` when necessary.

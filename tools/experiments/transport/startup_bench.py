@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 from tools.experiments.transport.mcp_bench import (
     Child,
     ChildExitedError,
-    HERE,
+    csharp_command,
     quantile,
     stop_child,
     python_command,
@@ -61,9 +61,10 @@ def trial(command: list[str]) -> float:
 
 
 def main() -> None:
-    fixtures = sys.argv[2]
-    python = python_command(Path(fixtures))
-    csharp = [str(HERE / "dotnet/bin/Release/net10.0/TransportProbe.exe"), "mcp", fixtures]
+    fixtures = Path(sys.argv[2])
+    profile = sys.argv[3] if len(sys.argv) > 3 else "dotnet"
+    python = python_command(fixtures)
+    csharp = csharp_command(fixtures, profile)
     samples: dict[str, list[float]] = {"python": [], "csharp_apphost": []}
     for _ in range(TRIALS):
         samples["python"].append(trial(python))
@@ -72,6 +73,7 @@ def main() -> None:
         "scope": "Fresh process spawn through MCP initialize; includes fixture loading. Cached files, alternating trials.",
         "csharp_launch": "Framework-dependent Windows apphost executable; Release net10.0, not dotnet run, not NativeAOT",
         "trials": TRIALS,
+        "csharp_project": profile,
         "samples_ms": samples,
         "p50_ms": {key: quantile(value, 0.50) for key, value in samples.items()},
         "p95_ms": {key: quantile(value, 0.95) for key, value in samples.items()},

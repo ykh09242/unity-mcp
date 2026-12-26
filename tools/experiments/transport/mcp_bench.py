@@ -262,14 +262,21 @@ def measure(case: Case) -> SDKResult:
                 _ = process.wait(timeout=5)
 
 
+def csharp_command(fixtures: Path, profile: str = "dotnet") -> list[str]:
+    """Choose only one of the two locked projects, never an arbitrary executable."""
+    if profile not in ("dotnet", "current"):
+        raise ValueError(f"Unknown transport probe profile: {profile}")
+    return [str(HERE / profile / "bin/Release/net10.0/TransportProbe.exe"), "mcp", str(fixtures)]
+
+
 def main() -> None:
     fixture_path = Path(sys.argv[2]) if len(sys.argv) > 2 else HERE / ".artifacts/fixtures"
-    fixtures = str(fixture_path)
+    profile = sys.argv[3] if len(sys.argv) > 3 else "dotnet"
     artifacts = HERE / ".artifacts" / uuid.uuid4().hex
     artifacts.mkdir(parents=True)
     commands = [
         ("python", python_command(fixture_path)),
-        ("csharp", [str(HERE / "dotnet/bin/Release/net10.0/TransportProbe.exe"), "mcp", fixtures]),
+        ("csharp", csharp_command(fixture_path, profile)),
     ]
     results = [
         measure(Case(command, label, fixture_path, artifacts)) for label, command in commands
@@ -280,6 +287,7 @@ def main() -> None:
         raise AssertionError("Advertised subset schemas differ")
     report = {
         "schema_id": "unity-mcp-sdk-stdio-probe-v1",
+        "csharp_project": profile,
         "os": platform.platform(),
         "python_client": platform.python_version(),
         "tool_schema_equal": True,

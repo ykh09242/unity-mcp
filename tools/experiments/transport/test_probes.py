@@ -18,7 +18,18 @@ import pytest
 
 ROOT: Final = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
-from tools.experiments.transport.mcp_bench import stop_child, Pipe  # noqa: E402
+from tools.experiments.transport.mcp_bench import HERE, Pipe, csharp_command, stop_child  # noqa: E402
+
+
+def test_csharp_probe_selection_keeps_historical_default(tmp_path: Path) -> None:
+    assert csharp_command(tmp_path) == csharp_command(tmp_path, "dotnet")
+    for profile in ("dotnet", "current"):
+        command = csharp_command(tmp_path, profile)
+        assert Path(command[0]) == HERE / profile / "bin/Release/net10.0/TransportProbe.exe"
+        assert command[1:] == ["mcp", str(tmp_path)]
+        assert (HERE / profile / "packages.lock.json").is_file()
+    with pytest.raises(ValueError, match="Unknown transport probe profile"):
+        _ = csharp_command(tmp_path, "../dotnet")
 
 
 def parse_owned_pid(stdout: Pipe) -> int:
@@ -65,9 +76,15 @@ def test_control_disconnect_includes_data_cancellation(tmp_path: Path) -> None:
         pytest.skip("Requires a .NET 10 or newer SDK")
     project = tmp_path / "Probe.csproj"
     _ = project.write_text(
-        f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net{major}.0</TargetFramework>'
-        "<OutputType>Exe</OutputType><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>"
-        "<NuGetAudit>false</NuGetAudit></PropertyGroup></Project>",
+        f"""<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net{major}.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+</Project>""",
         encoding="utf-8",
     )
     for name in ("RawBench.cs", "Streams.cs", "SessionBinding.cs"):
