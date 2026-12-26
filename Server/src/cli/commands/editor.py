@@ -50,7 +50,13 @@ def editor():
     default=None,
     help="Wait for loaded active scene or subsequent simulation frame (not app async initialization).",
 )
-@click.option("--timeout-seconds", type=click.IntRange(1, 86400), default=300, show_default=True)
+@click.option(
+    "--timeout-seconds",
+    type=click.IntRange(1, 86400),
+    default=300,
+    show_default=True,
+    help="Readiness deadline. Requires --wait-until.",
+)
 @handle_unity_errors
 def play(wait_until: str | None, timeout_seconds: int):
     """Request play mode; default success may be pending.
@@ -60,6 +66,11 @@ def play(wait_until: str | None, timeout_seconds: int):
     config = get_config()
     params = {"action": "play"}
     if wait_until is None:
+        if (
+            click.get_current_context().get_parameter_source("timeout_seconds")
+            != click.core.ParameterSource.DEFAULT
+        ):
+            raise click.UsageError("--timeout-seconds requires --wait-until.")
         result = run_command("manage_editor", params, config)
     else:
         job_id = uuid4().hex

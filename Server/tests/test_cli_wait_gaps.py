@@ -455,6 +455,15 @@ def test_suite_run_names_the_refusal_when_its_cancel_was_never_dispatched(
     )
 
 
+@pytest.mark.parametrize("value", ["5", "300"])
+def test_explicit_play_timeout_requires_wait_before_dispatch(wire, value):
+    calls, _ = wire
+    result = invoke("editor", "play", "--timeout-seconds", value)
+    assert result.exit_code == 2, result.output
+    assert "--wait-until" in result.output
+    assert not calls
+
+
 def play_wait():
     return invoke("editor", "play", "--wait-until", "first_frame")
 
