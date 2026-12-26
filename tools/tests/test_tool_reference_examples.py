@@ -80,12 +80,38 @@ def test_examples_survive_regeneration(tmp_path):
     docs.generate(tools_root, tmp_path / "resources", examples_source=docs.TOOLS_OUT)
     paths = {docs.TOOLS_OUT / group / f"{name}.md" for group, name, _ in EDITING_PAGES}
     paths.update(path for path in docs.TOOLS_OUT.glob("*/*.md") if _arguments(path))
+    paths.add(docs.TOOLS_OUT / "testing/run_tests.md")
     for path in sorted(paths):
         relative = path.relative_to(docs.TOOLS_OUT)
         original = docs._read_existing_examples(path)
         generated = docs._read_existing_examples(tools_root / relative)
         assert "No examples yet" not in original
         assert generated == original, relative
+
+    # Regeneration preserves authored prose even when a native default has changed.
+    _check_initialization_timeout(tools_root / "testing/run_tests.md")
+
+
+def _check_initialization_timeout(path: Path) -> None:
+    manager = docs.REPO_ROOT / "MCPForUnity/Editor/Services/TestJobManager.cs"
+    limits = dict(
+        re.findall(
+            r"const long (Default|Max)InitializationTimeoutMs\s*=\s*([\d_]+);",
+            manager.read_text(encoding="utf-8"),
+        )
+    )
+    default, maximum = int(limits["Default"]), int(limits["Max"])
+    page = path.read_text(encoding="utf-8")
+    row = next(line for line in page.splitlines() if line.startswith("| `init_timeout` |"))
+    assert f"default: {default}; native maximum: {maximum}" in row
+    examples = docs._read_existing_examples(path)
+    calls = [
+        json.loads(block) for block in re.findall(r"^```json\n(.*?)^```", examples, re.M | re.S)
+    ]
+    play = [call for call in calls if call.get("mode") == "PlayMode" and "init_timeout" in call]
+    assert play and play[0]["init_timeout"] == default
+    assert f"Editor default of {default} ms" in examples
+    assert f"maximum of {maximum} ms" in examples
 
 
 def test_marked_arguments_validate_against_observed_sdk_schemas(public_contracts):

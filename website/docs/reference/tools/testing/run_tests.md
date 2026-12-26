@@ -97,7 +97,7 @@ Each `group_names` entry is a regular expression matched against the full test n
 }
 ```
 
-PlayMode runs start with a domain reload, so the default 15 s `init_timeout` is often too short. 120000 ms is the recommended value.
+This example sets `init_timeout` to the Editor default of 120000 ms. Omit it to use that default. If a domain reload delays PlayMode startup, increase the initialization allowance up to the native maximum of 3600000 ms. This setting covers startup only. `wait_timeout` controls how long the caller waits and does not cancel the test job.
 
 ### Unblock a run lost to a domain reload
 
