@@ -43,7 +43,12 @@ from cli.utils.play_scenario_player_payload import (
     verify_player_payload,
 )
 from cli.utils.play_scenario_player_platform import Backend, BuildTarget, EXECUTABLES
-from cli.utils.play_scenario_reports import write_player_artifacts, write_suite_artifacts
+from cli.utils.play_scenario_reports import (
+    ReportEvidence,
+    normalize_suite_report,
+    write_player_artifacts,
+    write_suite_artifacts,
+)
 
 
 def canonical(value: JsonValue) -> str:
@@ -293,7 +298,11 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
                 report=outcome.report,
                 report_directory=outcome.directory.name,
             )
-            infrastructure_error = outcome.client_error or outcome.report.get("report_error")
+            evidence = ReportEvidence.model_validate(outcome.report)
+            report_errors = evidence.infrastructure_errors(
+                check_exit=evidence.status == "succeeded"
+            )
+            infrastructure_error = outcome.client_error or next(iter(report_errors), None)
             write_player_artifacts(outcome.report, outcome.directory, infrastructure_error)
             if infrastructure_error:
                 entry["client_error"] = infrastructure_error
@@ -354,6 +363,7 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
         else "succeeded"
     )
     report["finished_unix_ms"] = scenario_unix_ms()
+    report = normalize_suite_report(report)
     write_suite_artifacts(report, directory)
     return PlayerSuiteOutcome(
         report, directory, 130 if interrupted else 0 if report["status"] == "succeeded" else 1

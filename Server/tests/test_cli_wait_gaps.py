@@ -133,7 +133,9 @@ def receipt(status, **fields):
                 **fields,
                 "suite_id": call["params"]["suite_id"],
                 "status": status,
-                "scenarios": [{"name": "menu-start", "status": status, "report": {}}],
+                "scenarios": [
+                    {"name": "menu-start", "status": status, "report": {"status": status}}
+                ],
             },
         }
 

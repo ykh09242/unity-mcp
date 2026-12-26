@@ -92,7 +92,7 @@ manifest=json.loads(pathlib.Path(sys.argv[2]).read_text()); modes=json.loads(sys
 index=next(i for i,c in enumerate(manifest['children']) if c['scenario_name']==request['scenario_name'])
 child=manifest['children'][index]; mode=modes.get(child['scenario_name'],'succeeded')
 wrong_suite=mode=='wrong-suite'
-evidence_mode=mode if mode in ('progress-error','missing-heartbeat','invalid-heartbeat','report-error') else None
+evidence_mode=mode if mode in ('progress-error','missing-heartbeat','invalid-heartbeat','report-error','persistence-error') else None
 if evidence_mode: mode='failed' if evidence_mode=='report-error' else 'succeeded'
 if wrong_suite: mode='succeeded'
 progress={'schema_version':1,'job_id':request['job_id'],'definition_hash':request['definition_hash'],'build_id':request['build_id'],'payload_hash':request['payload_hash'],'build_source_revision':request['build_source_revision'],'process_id':os.getpid(),'sequence':1,'main_loop_sequence':1,'heartbeat_unix_ms':int(time.time()*1000),'elapsed_ms':1,'phase':'running','iteration':1,'stage':'steps','step_index':0,'status':'running'}
@@ -106,6 +106,7 @@ report={'job_id':request['job_id'],'scenario':child['definition'],'status':mode,
 if wrong_suite: report['player_suite']['child_index']=(index+1)%3
 if evidence_mode=='progress-error': report['progress_error']='controlled progress publication failure'
 if evidence_mode=='report-error': report['report_error']='Failure diagnostics unavailable: IOException: controlled capture failure'
+if evidence_mode=='persistence-error': report['persistence_error']={'stage':'final','error':'controlled finalization write failure'}
 publish(request_path.parent/'run.json', report); sys.exit(code)
 """,
         encoding="utf-8",
@@ -272,6 +273,40 @@ def test_cli_suite_run_reaches_real_owned_child_launcher(suite_bundle, owned_chi
     assert result.exit_code == 0, result.output
     assert len(owned_children[1]) == 3
     assert json.loads(result.stdout)["data"]["status"] == "succeeded"
+
+
+def test_cli_player_suite_rejects_success_with_a_persistence_diagnostic(
+    suite_bundle, owned_children
+):
+    build, output, _manifest = suite_bundle
+    # The inconsistent fixture exits zero while retaining a structured persistence failure.
+    owned_children[0]["first"] = "persistence-error"
+    result = CliRunner().invoke(
+        cli,
+        [
+            "--format",
+            "json",
+            "play-scenario",
+            "player-suite-run",
+            str(build),
+            "--output-dir",
+            str(output),
+        ],
+    )
+    assert result.exit_code == 1, result.output
+    (directory,) = output.iterdir()
+    saved = json.loads((directory / "suite.json").read_bytes())
+    assert json.loads(result.stdout)["data"] == saved
+    assert saved["status"] == "failed"
+    assert [entry["status"] for entry in saved["scenarios"]] == ["succeeded", "skipped", "skipped"]
+    first = saved["scenarios"][0]
+    assert first["report"] == json.loads(
+        (directory / first["report_directory"] / "run.json").read_bytes()
+    )
+    assert "controlled finalization write failure" in saved["client_error"]
+    assert len(owned_children[1]) == 1 and owned_children[1][0].poll() == 0
+    xml = ElementTree.parse(directory / "junit.xml").getroot()
+    assert xml.get("errors") == "1" and xml.get("skipped") == "2"
 
 
 def test_ctrl_c_requests_owned_child_cleanup_and_never_launches_remaining_children(

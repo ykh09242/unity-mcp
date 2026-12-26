@@ -183,11 +183,8 @@ def _run(
     run = (_RetainedRunReport if retained else _RunReport).model_validate(raw)
     soak = raw.get("soak")
     outcome = soak.get("status") if isinstance(soak, dict) else run.status
-    infrastructure = [
-        raw.get(key)
-        for key in ("persistence_error", "progress_error", "report_error", "client_error")
-    ]
-    if outcome == "succeeded" and (any(infrastructure) or raw.get("exit_code", 0) not in (0, None)):
+    infrastructure = run.infrastructure_errors(check_exit=outcome == "succeeded")
+    if outcome == "succeeded" and infrastructure:
         outcome = "failed"
     result = f"<h2>{escape(name)}</h2>{_status(outcome)}"
     if isinstance(soak, dict):
@@ -349,7 +346,12 @@ def render_html(
                     except ValueError as exc:
                         raise HtmlReportError(str(exc)) from exc
                 detail = source.get("report") if isinstance(source, dict) else None
-                body = f"<h2>{_text(case.name)}</h2>{_status(case.status)}"
+                case_status = (
+                    "failed"
+                    if case.status == "succeeded" and case.infrastructure_errors
+                    else case.status
+                )
+                body = f"<h2>{_text(case.name)}</h2>{_status(case_status)}"
                 if case.status == "skipped":
                     body += f"<p>{_text(case.skip_detail())}</p>"
                 elif case.client_error:

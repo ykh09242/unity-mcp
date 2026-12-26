@@ -39,6 +39,10 @@ class ReportEvidence(BaseModel):
     finished_unix_ms: int | None = None
     error: str | None = None
     report_error: str | None = None
+    persistence_error: dict[str, JsonValue] | str | None = None
+    progress_error: str | None = None
+    client_error: str | None = None
+    exit_code: Annotated[int, Field(strict=True)] | None = None
     report_path: str | None = None
     logs: list[dict[str, JsonValue]] = Field(default_factory=list, max_length=128)
     metadata: dict[str, JsonValue] = Field(default_factory=dict)
@@ -53,6 +57,37 @@ class ReportEvidence(BaseModel):
     )
     steps: list[dict[str, JsonValue]] = Field(default_factory=list, max_length=MAX_STEP_RESULTS)
     omitted_passed_step_details: Annotated[int, Field(strict=True, ge=0, le=MAX_STEP_RESULTS)] = 0
+
+    def infrastructure_errors(self, *, check_exit: bool = False) -> tuple[str, ...]:
+        """Use the same report signals for live suite decisions and offline exports."""
+        persistence = self.persistence_error
+        if isinstance(persistence, dict):
+            persistence = json.dumps(persistence, sort_keys=True)[:4096] if persistence else None
+        exit_error = (
+            f"Player exit code: {self.exit_code}" if check_exit and self.exit_code else None
+        )
+        return tuple(
+            error
+            for error in (
+                self.report_error,
+                persistence,
+                self.progress_error,
+                self.client_error,
+                exit_error,
+            )
+            if error
+        )
+
+    @property
+    def has_completion_evidence(self) -> bool:
+        """Admit a completed legacy receipt even when its status is only in the suite row."""
+        return (
+            self.status == "succeeded"
+            or self.finished_unix_ms is not None
+            or bool(self.steps)
+            or bool(self.iteration_results)
+            or (bool(self.job_id) and "error" in self.model_fields_set and self.error is None)
+        )
 
     @model_validator(mode="after")
     def check_omitted_details(self) -> Self:
@@ -96,8 +131,14 @@ class SuiteCase(BaseModel):
         return self.report or self.report_summary
 
     @property
-    def persistence_error(self) -> str | None:
-        return (self.evidence.report_error if self.evidence else None) or self.client_error
+    def infrastructure_errors(self) -> tuple[str, ...]:
+        evidence = self.evidence
+        errors = (
+            evidence.infrastructure_errors(check_exit=self.status == "succeeded")
+            if evidence
+            else ()
+        )
+        return tuple(dict.fromkeys((*errors, self.client_error))) if self.client_error else errors
 
     def skip_detail(self) -> str:
         reason = (self.skip_reason or "Skipped")[:2048]
@@ -168,9 +209,11 @@ class SuiteChildren:
         if self.success_error is None:
             if entry.status != "succeeded":
                 self.success_error = f"Child {entry.name[:128]!r} reported {entry.status[:64]!r}."
-            elif entry.persistence_error:
-                self.success_error = f"Child {entry.name[:128]!r} has a persistence error."
-            elif entry.evidence is None:
+            elif entry.infrastructure_errors:
+                self.success_error = (
+                    f"Child {entry.name[:128]!r} has a report or observation error."
+                )
+            elif entry.evidence is None or not entry.evidence.has_completion_evidence:
                 self.success_error = f"Child {entry.name[:128]!r} has no report evidence."
 
 
@@ -473,10 +516,16 @@ def _junit_xml(report: SuiteReport) -> bytes:
     counts = {"failures": 0, "errors": 0, "skipped": 0}
     for entry in report.scenarios:
         evidence = entry.evidence or ReportEvidence()
-        # Player suites already report child observation and publication failures once
-        # in the suite finalization testcase. Keep the local diagnostic on its child.
-        persistence_error = evidence.report_error or (
-            entry.client_error if not report.client_error else None
+        errors = entry.infrastructure_errors
+        # Player suites copy the same observation failure to the suite testcase.
+        # Preserve additional diagnostics and keep the local copy next to the child.
+        reported_by_parent = (
+            (report.client_error, entry.client_error) if report.client_error else ()
+        )
+        case_errors = tuple(
+            error
+            for error in errors
+            if error == evidence.report_error or error not in reported_by_parent
         )
         case = ElementTree.SubElement(
             suite,
@@ -525,15 +574,18 @@ def _junit_xml(report: SuiteReport) -> bytes:
             ElementTree.SubElement(case, "error", type=_xml_text(entry.status)).text = _xml_text(
                 (evidence.error or entry.skip_reason or entry.status)[:4096]
             )
-        elif persistence_error:
+        elif case_errors:
             counts["errors"] += 1
-            ElementTree.SubElement(case, "error", type="report_persist_failed").text = _xml_text(
-                persistence_error[:4096]
+            error_type = (
+                "report_persist_failed"
+                if evidence.report_error or evidence.persistence_error or entry.client_error
+                else "scenario_evidence_error"
             )
-        if entry.persistence_error and (entry.status != "succeeded" or not persistence_error):
-            ElementTree.SubElement(case, "system-err").text = _xml_text(
-                entry.persistence_error[:4096]
+            ElementTree.SubElement(case, "error", type=error_type).text = _xml_text(
+                "\n".join(case_errors)[:4096]
             )
+        if errors and (entry.status != "succeeded" or errors != case_errors):
+            ElementTree.SubElement(case, "system-err").text = _xml_text("\n".join(errors)[:4096])
         if evidence.logs:
             bounded_logs = [
                 {
