@@ -84,7 +84,7 @@ def read_shader(path: str, offset: int, limit: int, encoding: str):
         config.format != "json"
         and result.get("success")
         and isinstance(data, dict)
-        and data.get("contents")
+        and isinstance(data.get("contents"), str)
     ):
         # UTF-8 bytes: a Windows text stream would expand each LF and use its own code page.
         click.echo(result["data"]["contents"].encode("utf-8"))
@@ -112,7 +112,7 @@ def read_shader(path: str, offset: int, limit: int, encoding: str):
     default=None,
     type=click.Path(dir_okay=False, readable=False),
     callback=refuse_blank,
-    help="Read shader code from file.",
+    help="Read shader code from file. Mutually exclusive with --contents.",
 )
 @handle_unity_errors
 def create_shader(name: str, path: str, contents: Optional[str], file_path: Optional[str]):
@@ -127,6 +127,8 @@ def create_shader(name: str, path: str, contents: Optional[str], file_path: Opti
     config = get_config()
 
     # Get contents from file, option, or stdin
+    if file_path is not None and contents is not None:
+        raise click.UsageError("Use only one of --contents and --file.")
     if file_path is not None:
         shader_contents = read_source_input(file_path)
     elif contents is not None:
@@ -200,7 +202,7 @@ def create_shader(name: str, path: str, contents: Optional[str], file_path: Opti
     default=None,
     type=click.Path(dir_okay=False, readable=False),
     callback=refuse_blank,
-    help="Read shader code from file.",
+    help="Read shader code from file. Mutually exclusive with --contents.",
 )
 @click.option(
     "--expected-sha256",
@@ -224,6 +226,8 @@ def update_shader(
     name, directory = _shader_file_parts(path)
 
     # Get contents from file, option, or stdin
+    if file_path is not None and contents is not None:
+        raise click.UsageError("Use only one of --contents and --file.")
     if file_path is not None:
         shader_contents = read_source_input(file_path)
     elif contents is not None:
