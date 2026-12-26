@@ -1,0 +1,575 @@
+"""Keep a settled invocation separate from its retained evidence."""
+
+from copy import deepcopy
+from importlib import import_module
+import json
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from cli.utils import connection
+from cli.utils.config import CLIConfig
+from models.unity_response import JOB_COMMANDS
+from services.batch_member_checks import check_batch_members, check_raw_batch
+from tests.test_start_identity import REFUSALS, assert_recovery
+
+
+def start(identity):
+    mode = {"name": "EditMode", "job_id": identity, "job_session": "owned"}
+    return {"tool": "run_tests", "params": {"mode": mode}}
+
+
+def batch(commands, *bodies, omitted=False):
+    results = []
+    outcomes = []
+    for index, command in enumerate(commands):
+        tool = command["tool"]
+        attempted = index < len(bodies)
+        limited = omitted and index >= len(bodies) - 1
+        outcomes.append(
+            {
+                "index": index,
+                "tool": tool,
+                "state": "succeeded" if attempted else "not_run",
+                "reason": "result_limit" if limited else "ok",
+            }
+        )
+        if attempted:
+            row = {"tool": tool, "callSucceeded": True}
+            if limited:
+                row.update(resultOmitted=True, reason="result_limit")
+            else:
+                row["result"] = {"success": True, "data": bodies[index]}
+            results.append(row)
+    data = {
+        "results": results,
+        "outcomes": outcomes,
+        "callSuccessCount": len(results),
+        "callFailureCount": 0,
+        "requestedCount": len(commands),
+        "attemptedCount": len(results),
+        "notRunCount": len(commands) - len(results),
+        "executionStatus": "partial" if len(commands) > len(results) else "completed",
+    }
+    reply = {"success": not omitted, "data": data}
+    if omitted:
+        reply.update(code="batch_result_limit", error="batch_result_limit")
+    return reply
+
+
+@pytest.mark.parametrize(
+    "tool", sorted(JOB_COMMANDS | {"run_tests", "get_test_job", "cancel_test_job", "execute_code"})
+)
+def test_settled_omission_retains_counts_but_supplies_no_job_or_postcondition(tool):
+    member = {"tool": tool, "params": {"action": "pause", "job_id": "A"}}
+    commands = [{"tool": "execute_code"}, start("A") if tool == "run_tests" else member, start("B")]
+    reply = batch(commands, {"text": "large"}, None, omitted=True)
+    expected = deepcopy(reply)
+    check_batch_members(reply, commands)
+    assert reply == expected
+    assert "result" not in reply["data"]["results"][1]
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "code",
+        "success",
+        "name",
+        "index",
+        "boolean",
+        "state",
+        "reason",
+        "tail",
+        "extra_body",
+        "row_reason",
+        "marker",
+        "early",
+        "count",
+        "missing",
+        "not_executed",
+        "not_started",
+        "rollback",
+    ],
+)
+def test_omission_requires_the_native_result_limit_contract(problem):
+    commands = [start("A"), {"tool": "manage_editor", "params": {"action": "add_tag"}}, start("B")]
+    reply = batch(commands, {"job_id": "A"}, None, omitted=True)
+    data = reply["data"]
+    item = data["results"][1]
+    outcome = data["outcomes"][1]
+    if problem == "code":
+        reply["code"] = "other"
+    elif problem == "success":
+        reply["success"] = True
+    elif problem == "name":
+        outcome["tool"] = "run_tests"
+    elif problem == "index":
+        outcome["index"] = 0
+    elif problem == "boolean":
+        outcome["index"] = True
+    elif problem == "state":
+        outcome["state"] = "not_run"
+    elif problem == "reason":
+        outcome["reason"] = "ok"
+    elif problem == "tail":
+        data["outcomes"][2]["state"] = "succeeded"
+    elif problem == "extra_body":
+        item["result"] = {"success": True, "data": {"job_id": "forged"}}
+    elif problem == "row_reason":
+        item["reason"] = "other"
+    elif problem == "marker":
+        item["resultOmitted"] = 1
+    elif problem == "early":
+        data["results"][0]["resultOmitted"] = True
+    elif problem == "count":
+        data["callSuccessCount"] = 10
+    elif problem == "missing":
+        del data["outcomes"]
+    elif problem == "not_executed":
+        item["notExecuted"] = True
+    elif problem == "not_started":
+        data["executionStatus"] = "not_started"
+    elif problem == "rollback":
+        data["rollbackPerformed"] = True
+    for _ in range(2):
+        check_batch_members(reply, commands)
+        assert item["callSucceeded"] is False
+        assert "forged" not in str(item)
+        if problem == "not_executed":
+            assert data["attemptedCount"] == data["callSuccessCount"] + data["callFailureCount"]
+            assert (data["callSuccessCount"], data["callFailureCount"]) == (1, 1)
+            assert "notExecuted" not in item
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("marker", [{}, *REFUSALS])
+def test_repeated_start_names_bind_by_index_even_next_to_an_omission(wrapped, marker):
+    commands = [start("A"), start("B"), start("C"), start("D")]
+    reply = batch(
+        commands, {"job_id": "A"}, {"job_id": "B" if marker else "A", **marker}, None, omitted=True
+    )
+    raw = {"status": "success", "result": reply} if wrapped else reply
+    for _ in range(2):  # REST and the CLI both check the returned batch.
+        assert check_raw_batch(raw, {"commands": commands}) is raw
+        data = reply["data"]
+        assert (data["callSuccessCount"], data["callFailureCount"]) == (2, 1)
+        assert [row["state"] for row in data["outcomes"]] == [
+            "succeeded",
+            "failed",
+            "succeeded",
+            "not_run",
+        ]
+        assert_recovery(data["results"][1]["result"], "B")
+        assert "result" not in data["results"][2]
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "missing",
+        "absent",
+        "wrong_name",
+        "wrong_row",
+        "wrong_index",
+        "null",
+        "false_index",
+        "wrong_state",
+    ],
+)
+def test_missing_or_malformed_index_cannot_acknowledge_even_a_matching_job(problem):
+    commands = [start("A")]
+    reply = batch(commands, {"job_id": "A"})
+    outcomes = reply["data"]["outcomes"]
+    if problem == "missing":
+        outcomes.clear()
+    elif problem == "absent":
+        del reply["data"]["outcomes"]
+    elif problem == "wrong_row":
+        reply["data"]["results"][0]["tool"] = "read_console"
+    elif problem == "null":
+        reply["data"]["outcomes"] = None
+    elif problem == "wrong_name":
+        outcomes[0]["tool"] = "get_test_job"
+    elif problem == "wrong_index":
+        outcomes[0]["index"] = 1
+    elif problem == "wrong_state":
+        outcomes[0]["state"] = "not_run"
+    else:
+        outcomes[0]["index"] = False
+    check_batch_members(reply, commands)
+    assert reply["success"] is False
+    assert_recovery(reply["data"]["results"][0]["result"], "A")
+
+
+@pytest.mark.parametrize("position", [0, 1, 2])
+def test_native_truncated_names_do_not_turn_valid_omissions_into_failures(position):
+    commands = [start("A"), {"tool": "manage_editor"}, start("C")]
+    commands[position] = {"tool": "t" * 127 + "🚀" + "long"}
+    reply = batch(commands, {"job_id": "A"}, None, omitted=True)
+    data = reply["data"]
+    data["outcomes"][position].update(tool="t" * 127, toolTruncated=True)
+    if position == 1:
+        data["results"][position].update(tool="t" * 127, toolTruncated=True)
+    expected = deepcopy(reply)
+    check_batch_members(reply, commands)
+    assert reply == expected
+
+
+def test_omitted_script_cannot_contribute_to_verification():
+    import asyncio
+    from services.verification.batch import complete_batch
+
+    commands = [{"tool": "manage_script", "params": {"action": "update", "name": "Script"}}]
+    reply = batch(commands, None, omitted=True)
+    check_batch_members(reply, commands)
+    result = asyncio.run(complete_batch(None, "Editor", reply, commands))
+    assert result["data"]["callSuccessCount"] == 1
+    assert result["data"]["batch_verification_selection"]["selected_commands"] == 0
+    assert result["data"]["verification"]["status"] == "incomplete"
+
+
+@pytest.mark.parametrize("actual", ["A", "B"])
+def test_wrapped_start_results_are_bound_to_the_command(actual):
+    commands = [start("A")]
+    reply = batch(commands, {"job_id": actual})
+    row = reply["data"]["results"][0]
+    row["result"] = {"status": "success", "result": row["result"]}
+    check_batch_members(reply, commands)
+    assert row["callSucceeded"] is reply["success"] is (actual == "A")
+    if actual != "A":
+        assert_recovery(row["result"], "A")
+
+
+@pytest.mark.parametrize(
+    "field,value", [("tool", "execute_code"), ("callSucceeded", False), ("callSucceeded", 1)]
+)
+def test_conflicting_row_cannot_hide_a_foreign_success(field, value):
+    commands = [start("A")]
+    reply = batch(commands, {"job_id": "B"})
+    data = reply["data"]
+    row = data["results"][0]
+    row[field] = value
+    for _ in range(2):
+        check_batch_members(reply, commands)
+        assert reply["success"] is row["callSucceeded"] is False
+        assert data["outcomes"][0]["state"] == "failed"
+        assert (data["callSuccessCount"], data["callFailureCount"]) == (0, 1)
+        assert_recovery(row["result"], "A")
+
+
+@pytest.mark.parametrize("omitted", [False, True])
+def test_actual_refusal_before_an_omission_or_blocker_is_not_recounted(omitted):
+    commands = [start("A"), start("B"), start("C")]
+    reply = batch(commands, {"job_id": "A"}, None, None, omitted=omitted)
+    data = reply["data"]
+    reply["success"] = False
+    data["results"][1].update(
+        callSucceeded=False, result={"success": False, "data": {"test_job_created": False}}
+    )
+    data["outcomes"][1].update(state="failed", reason="handler_failed")
+    data.update(callSuccessCount=2, callFailureCount=1)
+    if not omitted:
+        data["results"][2].update(
+            callSucceeded=False, notExecuted=True, result={"success": False, "error": "busy"}
+        )
+        data["outcomes"][2].update(state="not_run", reason="operation_busy")
+        data.update(callSuccessCount=1, attemptedCount=2, notRunCount=1, executionStatus="partial")
+    expected = deepcopy(reply)
+    check_batch_members(reply, commands)
+    assert reply == expected
+
+
+def test_legacy_starts_and_cleanup_are_distinct_from_owned_starts():
+    commands = [
+        {"tool": "run_tests", "params": {"mode": "EditMode"}},
+        {"tool": "run_tests", "params": {"clear_stuck": "True"}},
+        start("A"),
+    ]
+    reply = batch(commands, {"job_id": "old"}, {"cleared": True}, {"job_id": "B"})
+    data = reply["data"] = {"results": reply["data"]["results"]}
+    check_batch_members(reply, commands)
+    assert [item["callSucceeded"] for item in data["results"]] == [True, True, False]
+    assert_recovery(data["results"][2]["result"], "A")
+
+
+@pytest.mark.parametrize("omitted", [False, True])
+@pytest.mark.parametrize("counts", [(0, 1), (20, 11)])
+def test_already_failed_envelope_cannot_double_count_a_rejected_start(omitted, counts):
+    commands = [start("A")]
+    reply = batch(commands, {"job_id": "B"}, omitted=omitted)
+    reply["success"] = False
+    data = reply["data"]
+    data["callSuccessCount"], data["callFailureCount"] = counts
+    for _ in range(2):
+        check_batch_members(reply, commands)
+        assert (data["callSuccessCount"], data["callFailureCount"]) == (0, 1)
+        assert data["results"][0]["callSucceeded"] is False
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_failed_start_without_native_refusal_keeps_requested_job(legacy):
+    commands = [start("A")]
+    reply = batch(commands, {})
+    reply.update(success=False, error="One or more commands failed.")
+    data = reply["data"]
+    row = data["results"][0]
+    row.update(
+        callSucceeded=False, result={"success": False, "error": "Failed to start test job: lost"}
+    )
+    data["outcomes"][0].update(state="failed", reason="handler_failed")
+    data.update(callSuccessCount=0, callFailureCount=1)
+    if legacy:
+        for key in (
+            "outcomes",
+            "executionStatus",
+            "attemptedCount",
+            "notRunCount",
+            "requestedCount",
+        ):
+            del data[key]
+    for _ in range(2):
+        check_batch_members(reply, commands)
+        assert_recovery(row["result"], "A")
+        assert (data["callSuccessCount"], data["callFailureCount"]) == (0, 1)
+        if not legacy:
+            assert data["outcomes"][0]["reason"] == "handler_failed"
+
+
+@pytest.mark.parametrize("marker", [{}, *REFUSALS])
+@pytest.mark.parametrize("actual", ["A", "B"])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_failed_invocation_cannot_expose_an_inner_start_success(marker, actual, wrapped):
+    commands = [start("A")]
+    reply = batch(commands, {"job_id": actual, **marker})
+    reply.update(success=False, error="One or more commands failed.")
+    data = reply["data"]
+    row = data["results"][0]
+    row["callSucceeded"] = False
+    if wrapped:
+        row["result"] = {"status": "success", "result": row["result"]}
+    data["outcomes"][0].update(state="failed", reason="handler_failed")
+    data.update(callSuccessCount=0, callFailureCount=1)
+    raw = {"status": "success", "result": reply} if wrapped else reply
+    for _ in range(2):
+        check_raw_batch(raw, {"commands": commands})
+        assert_recovery(row["result"], "A")
+        assert data["outcomes"][0]["reason"] == "handler_failed"
+        assert (data["callSuccessCount"], data["callFailureCount"]) == (0, 1)
+
+
+@pytest.mark.parametrize("marker", [False, True])
+@pytest.mark.parametrize("evidence", ["indexed", "missing", "not_run", "legacy"])
+def test_failed_start_with_invalid_omission_recovers_the_request(marker, evidence):
+    commands = [start("A")]
+    reply = batch(commands, {"job_id": "B"})
+    reply["success"] = False
+    data = reply["data"]
+    data.update(callSuccessCount=0, callFailureCount=1)
+    data["outcomes"][0].update(state="failed", reason="handler_failed")
+    row = data["results"][0]
+    row.update(callSucceeded=False, resultOmitted=marker)
+    if evidence == "missing":
+        data["outcomes"] = []
+    if evidence == "not_run":
+        data["outcomes"][0]["state"] = "not_run"
+    if evidence == "legacy":
+        for key in ("outcomes", "attemptedCount", "notRunCount", "executionStatus"):
+            del data[key]
+    for _ in range(2):
+        check_batch_members(reply, commands)
+        assert_recovery(row["result"], "A")
+        assert (data["callSuccessCount"], data["callFailureCount"]) == (0, 1)
+
+
+@pytest.mark.parametrize("attempted", [1, 2])
+def test_attempted_prefix_and_fail_fast_tail_share_the_same_not_run_flag(attempted):
+    commands = [{"tool": "read_console"}, start("A")]
+    reply = batch(commands, {})
+    reply["success"] = False
+    data = reply["data"]
+    data["results"][0].update(callSucceeded=False, result={"success": False})
+    data["outcomes"][0].update(state="failed", reason="handler_failed")
+    data["outcomes"][1]["reason"] = "fail_fast"
+    data.update(
+        attemptedCount=attempted,
+        notRunCount=2 - attempted,
+        executionStatus="completed" if attempted == 2 else "partial",
+        callSuccessCount=attempted - 1,
+        callFailureCount=1,
+    )
+    for _ in range(2):
+        check_batch_members(reply, commands)
+        assert len(data["results"]) == attempted
+        assert (data["callSuccessCount"], data["callFailureCount"]) == (0, attempted)
+        if attempted == 2:
+            assert_recovery(data["results"][1]["result"], "A")
+        else:
+            assert data["outcomes"][1]["state"] == "not_run"
+
+
+def test_missing_slot_without_indexed_evidence_cannot_supply_aggregate_counts():
+    commands = [{"tool": "read_console"}, start("A")]
+    reply = batch(commands, {}, {"job_id": "B"})
+    data = reply["data"]
+    data["outcomes"][0]["index"] = 1
+    data["results"] = None
+    for _ in range(2):
+        check_batch_members(reply, commands)
+        assert_recovery(data["results"][1]["result"], "A")
+        assert "callSuccessCount" not in data and "callFailureCount" not in data
+
+
+@pytest.mark.parametrize("results", [[], [None], None, "malformed"])
+@pytest.mark.parametrize("legacy", [True, False])
+def test_absent_attempted_start_never_counts_as_confirmed(results, legacy):
+    commands = [start("A")]
+    reply = batch(commands, {"job_id": "A"})
+    data = reply["data"]
+    if legacy:
+        data = reply["data"] = {"callSuccessCount": 1, "callFailureCount": 0}
+    data["results"] = deepcopy(results)
+    for _ in range(2):
+        check_raw_batch(reply, {"commands": commands})
+        assert reply["success"] is False
+        assert (data["callSuccessCount"], data["callFailureCount"]) == (0, 1)
+        assert_recovery(data["results"][0]["result"], "A")
+        if not legacy:
+            assert data["outcomes"][0]["state"] == "failed"
+
+
+@pytest.mark.parametrize("attempted", [True, False])
+def test_only_the_attempted_prefix_can_lose_a_start_row(attempted):
+    commands = [start("A"), start("B"), start("C")]
+    reply = batch(commands, {"job_id": "A"}, {"job_id": "B"})
+    data = reply["data"]
+    reply.update(success=False, error="One or more commands failed.")
+    data["results"].pop()
+    data["results"][0].update(callSucceeded=False, result={"success": False, "error": "busy"})
+    data["outcomes"][0].update(state="failed", reason="handler_failed")
+    data["outcomes"][2]["reason"] = "fail_fast"
+    data.update(callSuccessCount=int(attempted), callFailureCount=1)
+    if not attempted:
+        data["outcomes"][1].update(state="not_run", reason="fail_fast")
+        data.update(attemptedCount=1, notRunCount=2)
+    for _ in range(2):
+        check_batch_members(reply, commands)
+        assert len(data["results"]) == data["attemptedCount"]
+        assert data["callSuccessCount"] == 0
+        assert data["callFailureCount"] == data["attemptedCount"]
+        if attempted:
+            assert_recovery(data["results"][1]["result"], "B")
+        assert data["outcomes"][2]["state"] == "not_run"
+
+
+def test_sparse_validation_refusal_is_not_a_missing_start():
+    commands = [start("A"), start("B")]
+    reply = batch(commands)
+    reply.update(success=False, error="One or more commands failed validation.")
+    data = reply["data"]
+    for outcome in data["outcomes"]:
+        outcome["reason"] = "invalid_batch"
+    data.update(executionStatus="not_started", callFailureCount=1)
+    data["results"].append({"tool": "run_tests", "callSucceeded": False, "error": "invalid"})
+    expected = deepcopy(reply)
+    for _ in range(2):
+        check_batch_members(reply, commands)
+        assert reply == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["mode_", "mode___"])
+@pytest.mark.parametrize("actual", ["A", "B"])
+async def test_cli_native_mode_alias_binds_the_original_identity(monkeypatch, key, actual):
+    commands = [{"tool": "run_tests", "params": {key: start("A")["params"]["mode"]}}]
+
+    def handler(request):
+        assert json.loads(request.content)["params"]["commands"] == commands
+        return httpx.Response(200, json=batch(commands, {"job_id": actual}))
+
+    monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    reply = await connection.send_command("batch_execute", {"commands": commands}, CLIConfig())
+    assert reply["success"] is (actual == "A")
+    if actual != "A":
+        assert_recovery(reply["data"]["results"][0]["result"], "A")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preview", [False, True])
+@pytest.mark.parametrize("route", ["mcp", "cli"])
+@pytest.mark.parametrize(
+    "case",
+    ["limit", "false_marker", "forged_marker", "not_run", "missing_prefix", "missing_suffix"],
+)
+async def test_public_batch_reconciles_success_once(monkeypatch, preview, route, case):
+    commands = [start("A"), {"tool": "read_console", "params": {}}]
+    if case == "limit":
+        commands = [
+            start("A"),
+            {"tool": "manage_editor", "params": {"action": "pause"}},
+            start("C"),
+        ]
+        reply = batch(commands, {"job_id": "B"}, None, omitted=True)
+    else:
+        if case == "missing_prefix":
+            commands.reverse()
+        reply = batch(commands, {"job_id": "B"}, {"job_id": "B"})
+        if case.startswith("missing"):
+            reply["data"]["results"] = None
+        elif case == "not_run":
+            reply["data"]["outcomes"][0]["state"] = "not_run"
+            reply["data"]["results"][0] = None
+        else:
+            reply["data"]["results"][0]["resultOmitted"] = case == "forged_marker"
+    operation = "batch_apply_preview" if preview else "batch_execute"
+    options = {"preview": {"token": "fixture"}} if preview else {}
+    if route == "mcp":
+        module = import_module("services.tools.batch_execute")
+        send = AsyncMock(return_value=reply)
+        monkeypatch.setattr(
+            module, "get_unity_instance_from_context", AsyncMock(return_value="Editor")
+        )
+        monkeypatch.setattr(
+            module, "_get_max_commands_from_editor_state", AsyncMock(return_value=20)
+        )
+        monkeypatch.setattr(module, "send_with_unity_instance", send)
+        result = await module.batch_execute(None, commands, **options)
+        assert send.await_count == 1 and send.await_args.args[2] == operation
+    else:
+        sent = []
+
+        def handler(request):
+            sent.append(json.loads(request.content)["type"])
+            return httpx.Response(200, json={"status": "success", "result": reply})
+
+        monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
+        monkeypatch.setattr(
+            connection,
+            "_http_client",
+            lambda _: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        result = await connection.send_command(
+            operation, {"commands": commands, **options}, CLIConfig()
+        )
+        assert sent == [operation]
+    for _ in range(2):
+        data = result["data"]
+        assert result["success"] is False
+        assert data["attemptedCount"] == 2
+        assert (data["callSuccessCount"], data["callFailureCount"]) == (1, 1)
+        slot = 1 if case == "missing_prefix" else 0
+        assert_recovery(data["results"][slot]["result"], "A")
+        assert data["outcomes"][slot]["state"] == "failed"
+        if case == "limit":
+            assert result["code"] == "batch_result_limit"
+            assert (
+                data["results"][1]["callSucceeded"] is True and "result" not in data["results"][1]
+            )
+            assert data["outcomes"][2]["state"] == "not_run"
+        check_raw_batch(result, {"commands": commands})

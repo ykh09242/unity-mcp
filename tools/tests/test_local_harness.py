@@ -1668,6 +1668,31 @@ def test_utf_source_keeps_owned_and_observed_ids_separate(monkeypatch, terminal,
         assert freshness["last_observed_reason"] == "inputs_changed"
 
 
+@pytest.mark.parametrize(
+    "marker",
+    [
+        {"test_job_created": False},
+        {"dispatch": "not_dispatched"},
+        {"reason": "command_not_dispatched"},
+    ],
+)
+@pytest.mark.parametrize("owned", [False, True])
+def test_contradictory_start_cannot_grant_harness_ownership(monkeypatch, marker, owned):
+    source = {"status": "observed_current", "source_token": "token", "session_id": "owned"}
+    monkeypatch.setattr(lh, "_utf_source", lambda *args: {**source, "test_job_identity": owned})
+    sent = []
+
+    def send(command, params, **kwargs):
+        assert command == "run_tests"
+        sent.append(params["mode"]["job_id"] if owned else None)
+        return {"success": True, "data": {"job_id": sent[0] or "foreign", **marker}}
+
+    actual, reply = lh._start_utf(send, "EditMode", "owned", None, 0, 0)
+    assert len(sent) == 1 and actual == sent[0]
+    assert reply["error"] == "test_start_not_confirmed"
+    assert "foreign" not in str(reply)
+
+
 @pytest.mark.parametrize("wrapped", [False, True])
 @pytest.mark.parametrize("refused", [False, True])
 def test_synchronous_native_start_error_keeps_only_reserved_job(monkeypatch, wrapped, refused):

@@ -116,6 +116,48 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.AreEqual("not_run", (string)data["outcomes"][2]["state"]);
         }
 
+        [Test]
+        public async Task OmittedEditorToggleRunsOnceAndStopsBeforeTheNextCommand()
+        {
+            // Substitute only the toggle so this EditMode test never changes the user's play state.
+            using var consent = new MCPForUnityTests.Editor.Services.ScopedConsentTestState("batch_execute", "manage_editor");
+            using var handlers = new MCPForUnityTests.Editor.Services.ProgressHandlerScope();
+            bool paused = false;
+            int calls = 0;
+            object Toggle(JObject parameters)
+            {
+                Assert.AreEqual("pause", (string)parameters["action"]);
+                calls++;
+                paused = !paused;
+                return new SuccessResponse(paused ? "Game paused." : "Game resumed.");
+            }
+            handlers.Set("manage_editor", new HandlerInfo("manage_editor", Toggle, null));
+            JObject Row() =>
+                new JObject
+                {
+                    ["tool"] = "manage_editor",
+                    ["params"] = new JObject { ["action"] = "pause" },
+                };
+            var request = new JObject { ["commands"] = new JArray(Row(), Row()), ["failFast"] = false };
+            var result = await BatchExecute.ExecuteBatchAsync(request, System.Threading.CancellationToken.None, null, 1);
+            var wire = MCPForUnity.Editor.Services.Transport.BoundedResponseJson.SerializeAdmitted(new { status = "success", result });
+            var response = JObject.Parse(wire)["result"];
+            Assert.AreEqual(1, calls);
+            Assert.IsTrue(paused);
+            Assert.AreEqual("batch_result_limit", (string)response["code"]);
+            var data = response["data"];
+            Assert.AreEqual(1, (int)data["callSuccessCount"]);
+            Assert.AreEqual(0, (int)data["callFailureCount"]);
+            var row = data["results"].Single();
+            Assert.IsTrue((bool)row["callSucceeded"]);
+            Assert.IsTrue((bool)row["resultOmitted"]);
+            Assert.IsNull(row["result"]);
+            Assert.AreEqual("result_limit", (string)row["reason"]);
+            Assert.AreEqual("succeeded", (string)data["outcomes"][0]["state"]);
+            Assert.AreEqual("not_run", (string)data["outcomes"][1]["state"]);
+            Assert.AreEqual("result_limit", (string)data["outcomes"][1]["reason"]);
+        }
+
         [TestCase("error", false)]
         [TestCase("error", true)]
         [TestCase("throw", false)]

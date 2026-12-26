@@ -500,23 +500,20 @@ class VerificationRunner:
         ):
             if values := getattr(self.profile, field):
                 parameters[native] = values
+        from services.test_selectors import bind_test_start, project_test_start
+
         requested_id = None
         if session_id:
-            from services.test_selectors import bind_test_start
-
             parameters = bind_test_start(parameters, session_id)
             requested_id = parameters["mode"]["job_id"]
         child = {"kind": "tests", "job_id": requested_id, "settled": False, "dispatch": "unknown"}
         self.report["children"].append(child)
         self.publish()
         response = await self.io.native("run_tests", parameters, deadline)
-        data = response.get("data") or {}
+        data = response.get("data")
+        data = data if isinstance(data, dict) else {}
         # A negative response may identify someone else's busy job. Never poll or cancel it.
-        acknowledged = (
-            response.get("success") is True
-            and data.get("job_id")
-            and (not requested_id or data["job_id"] == requested_id)
-        )
+        acknowledged = project_test_start(response, requested_id).get("success") is True
         if acknowledged:
             child["job_id"] = data["job_id"]
         else:

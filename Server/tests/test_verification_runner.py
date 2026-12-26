@@ -440,6 +440,37 @@ async def test_unrecognized_start_failure_keeps_uncertain_native_ownership(reply
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "marker",
+    [
+        {"test_job_created": False},
+        {"dispatch": "not_dispatched"},
+        {"reason": "command_not_dispatched"},
+    ],
+)
+@pytest.mark.parametrize("owned", [False, True])
+async def test_contradictory_success_does_not_authorize_test_observation(marker, owned):
+    io = IO()
+    for observation in io.observations:
+        observation["test_job_identity"] = owned
+    native = io.native
+    submitted = []
+
+    async def contradict(command, params, deadline):
+        if command == "run_tests":
+            submitted.append(params["mode"]["job_id"] if owned else None)
+            return {"success": True, "data": {"job_id": submitted[0] or "foreign", **marker}}
+        return await native(command, params, deadline)
+
+    io.native = contradict
+    report = await run(io, test_mode="EditMode")
+    child = next(child for child in report["children"] if child["kind"] == "tests")
+    assert len(submitted) == 1 and child["job_id"] == submitted[0]
+    assert child["dispatch"] == "unknown" and not report["native_settled"]
+    assert not any(command in {"get_test_job", "cancel_test_job"} for command, _ in io.calls)
+
+
+@pytest.mark.asyncio
 async def test_permission_revocation_before_analysis_blocks_all_dependent_dispatch():
     io = IO()
     original = io.freshness

@@ -207,19 +207,23 @@ async def bind_supported_test_start(params, dispatch):
     raise TestCapabilityUnavailable()
 
 
+def has_test_start_refusal(data):
+    return isinstance(data, dict) and (
+        data.get("test_job_created") is False
+        or data.get("dispatch") == "not_dispatched"
+        or data.get("reason") == "command_not_dispatched"
+    )
+
+
 def project_test_start(reply, job_id, instance=None):
     """Keep a bound request observable through an uncertain or contradictory response."""
     if not isinstance(reply, dict) or type(reply.get("success")) is not bool:
         return test_start_recovery(job_id, instance)
     data = reply.get("data")
     data = data if isinstance(data, dict) else {}
-    refused = (
-        data.get("test_job_created") is False
-        or data.get("dispatch") == "not_dispatched"
-        or data.get("reason") == "command_not_dispatched"
-    )
-    if refused:
-        return reply
+    if has_test_start_refusal(data):
+        # A contradictory success is neither an acknowledgement nor proof of non-dispatch.
+        return test_start_recovery(job_id, instance) if reply["success"] else reply
     if (
         reply["success"]
         and (

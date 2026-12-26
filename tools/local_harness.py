@@ -1878,6 +1878,8 @@ def _start_utf(
                 "job_id": identity,
                 "job_session": freshness["session_id"],
             }
+    # Load the checkout's stdlib-only policy without importing an installed server.
+    contract = runpy.run_path(str(SERVER_SRC / "services" / "test_selectors.py"))
     # tests_running back-off: a "tests already running" reply is an ErrorResponse
     # (success:false), so it must be detected BEFORE the _ok() gate, not after.
     for _ in range(5):
@@ -1927,9 +1929,7 @@ def _start_utf(
             time.sleep(max(0.0, min(float(back) / 1000.0, 5.0, deadline - time.monotonic())))
             continue
         if not _ok(start) or not _completed_probe_envelope(start):
-            refused = (
-                data.get("test_job_created") is False or data.get("dispatch") == "not_dispatched"
-            )
+            refused = contract["has_test_start_refusal"](data)
             uncertain = (
                 not isinstance(start, dict)
                 or not start
@@ -1952,6 +1952,10 @@ def _start_utf(
         job_id = (
             data.get("job_id") if isinstance(data, dict) and start.get("success") is True else None
         )
+        if contract["has_test_start_refusal"](data):
+            if not identity:
+                return None, {"error": "test_start_not_confirmed"}
+            job_id = None
         if identity and job_id != identity:
             return identity, {
                 "error": "test_start_not_confirmed",
