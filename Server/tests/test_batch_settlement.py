@@ -11,7 +11,7 @@ import pytest
 from cli.utils import connection
 from cli.utils.config import CLIConfig
 from models.unity_response import JOB_COMMANDS
-from services.batch_member_checks import check_batch_members, check_raw_batch
+from services.batch_member_checks import check_batch_members, check_raw_batch, requested_test_job_id
 from tests.test_cli_batch_file_contracts import batch_transport  # noqa: F401
 from tests.test_start_identity import REFUSALS, TRANSPORT_CONFLICTS, assert_recovery
 from tests.test_stdio_json_codec import reply_connection  # noqa: F401
@@ -20,6 +20,30 @@ from tests.test_stdio_json_codec import reply_connection  # noqa: F401
 def start(identity):
     mode = {"name": "EditMode", "job_id": identity, "job_session": "owned"}
     return {"tool": "run_tests", "params": {"mode": mode}}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_lost_batch_can_recover_only_unambiguous_submitted_test_ids(reverse):
+    identity = "d" * 32
+    request = start(identity)
+    mode = request["params"]["mode"]
+    other = {**mode, "job_id": "e" * 32}
+    for params, expected in (
+        ({"mode___": mode}, identity),
+        ({"mode_": mode, "mode": dict(mode)}, identity),
+        ({"mode_": other, "mode": mode}, None),
+        ({"mode": mode, "clear_stuck": " True "}, None),
+        ({"mode": mode, "clear_stuck": False}, identity),
+        ({"mode": {**mode, "job_id": "x" * 32}}, None),
+        ({"mode": {**mode, "job_id": None}}, None),
+        ({"mode": {**mode, "job_session": " "}}, None),
+        ({"mode": {"job_id": identity}}, None),
+        ({"mode": "EditMode"}, None),
+    ):
+        if reverse:
+            params = dict(reversed(params.items()))
+        assert requested_test_job_id({**request, "params": params}) == expected
+        assert requested_test_job_id({"tool": "other", "params": params}) is None
 
 
 def batch(commands, *bodies, omitted=False):
@@ -58,6 +82,101 @@ def batch(commands, *bodies, omitted=False):
     if omitted:
         reply.update(code="batch_result_limit", error="batch_result_limit")
     return reply
+
+
+def unaddressed_batch(case, target):
+    """Legacy rows can be absent. Native compilation IDs can be absent from the request."""
+    from services.tools.get_compile_job import unknown_compile_job
+    from tests.test_compile_job_contracts import native_job
+
+    if case in {"implicit", "implicit_clean"}:
+        data = {"callSuccessCount": 2, "callFailureCount": 0, "results": []}
+        return [start("A"), start("B")], {
+            "status": "success",
+            **({"isError": True} if case == "implicit" else {}),
+            "result": {"data": data},
+        }
+    commands = [{"tool": "refresh_unity", "params": {"compile": "request"}}]
+    job = native_job("a" * 32, "success")
+    if case == "requested":
+        job = unknown_compile_job(job["compile_id"], "")
+        job.update(state="requested", session_id="b" * 32, requested_at_unix_ms=1)
+    detail = {
+        "editor_target": {"instance": "Fixture@" + target, "generation": "3" * 32},
+        "compile_requested": True,
+        "compilation": job,
+    }
+    return commands, batch(commands, detail)
+
+
+def assert_batch_addresses(reply, commands, case, target):
+    for _ in range(2):
+        assert reply["success"] is (not case.startswith("implicit"))
+        data = reply["data"]
+        if case.startswith("implicit"):
+            assert (data["callSuccessCount"], data["callFailureCount"]) == (0, 2)
+            assert "attemptedCount" not in data
+            for index, requested in enumerate(("A", "B")):
+                result = data["results"][index]["result"]
+                assert_recovery(result, requested)
+                assert result["data"]["unity_instance"] == target
+        else:
+            detail = data["results"][0]["result"]["data"]
+            assert detail["compilation"]["compile_id"] == "a" * 32
+            assert detail["compilation_goal_satisfied"] is (case == "success")
+            assert detail["source_revision_confirmed"] is False
+            arguments = {"compile_id": "a" * 32, "unity_instance": target}
+            if case == "success":
+                arguments["observe_source"] = True
+            assert detail["follow_up"]["next_call"] == {
+                "tool": "get_compile_job",
+                "arguments": arguments,
+            }
+        saved = deepcopy(reply)
+        reply = check_raw_batch(reply, {"commands": commands}, target)
+        assert reply == saved
+
+
+@pytest.mark.parametrize("case", ["implicit", "requested", "success"])
+@pytest.mark.parametrize("route", ["inline", "batch_execute", "batch_apply_preview"])
+def test_click_batch_addresses_survive_reprojection(batch_transport, route, case):
+    from click.testing import CliRunner
+    from tests.test_batch_target_preview import receipt
+
+    target = "a" * 16
+    cli, sent, response = batch_transport
+    commands, raw = unaddressed_batch(case, target)
+    response.clear()
+    response.update(raw)
+    if route == "inline":
+        args = ["batch", route, json.dumps(commands)]
+    else:
+        params = {"commands": commands}
+        if route == "batch_apply_preview":
+            params["preview"] = receipt(commands)["data"]["preview"]
+        args = ["raw", route, json.dumps(params)]
+    options = ["--format", "json", "--no-project-context", "--instance", target]
+    result = CliRunner().invoke(cli, [*options, *args])
+    assert result.exit_code == int(case == "implicit"), result.output
+    assert len(sent) == 1 and sent[0]["params"]["commands"] == commands
+    assert_batch_addresses(json.loads(result.output), commands, case, target)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["implicit", "implicit_clean", "requested", "success"])
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("route", ["http", "stdio"])
+async def test_mcp_batch_addresses_survive_reprojection(
+    monkeypatch, reply_connection, case, operation, route
+):
+    target = "a" * 16
+    commands, raw = unaddressed_batch(case, target)
+    if "status" not in raw:
+        raw = {"status": "success", "result": raw}
+    reply = await send_mcp_batch(
+        monkeypatch, reply_connection, operation, route, target, commands, raw
+    )
+    assert_batch_addresses(reply, commands, case, target)
 
 
 def failed_start_batch(commands, case):
@@ -308,6 +427,82 @@ def test_batch_compile_requires_aligned_successful_invocation(case, wrapped):
             assert reply["success"] is False
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "request",
+        "alias",
+        "adopted",
+        "none",
+        "missing",
+        "invalid",
+        "conflict",
+        "null_id",
+        "invalid_id",
+        "invalid_native_id",
+        "invalid_evidence",
+        "not_requested",
+        "skipped",
+        "failed",
+        "unaligned",
+        "foreign",
+        "uncertain",
+        "not_attempted",
+    ],
+)
+def test_implicit_compile_id_requires_a_confirmed_request(case, wrapped):
+    target = "b" * 16
+    commands, reply = unaddressed_batch("success", target)
+    params = commands[0]["params"]
+    row = reply["data"]["results"][0]
+    result = row["result"]
+    detail = result["data"]
+    if case == "alias":
+        params.clear()
+        params["compile___"] = "Request"
+    elif case == "adopted":
+        detail.update(compile_requested=False, compilation_trigger="refresh", compile_started=True)
+    elif case == "missing":
+        params.clear()
+    elif case in {"none", "invalid"}:
+        params["compile"] = case
+    elif case == "conflict":
+        params["compile_"] = "none"
+    elif case in {"null_id", "invalid_id"}:
+        params["compile_id"] = None if case == "null_id" else "bad"
+    elif case == "invalid_native_id":
+        detail["compilation"]["compile_id"] = "bad"
+    elif case == "invalid_evidence":
+        detail["compilation"]["schema_version"] = "invalid"
+    elif case == "not_requested":
+        detail["compile_requested"] = False
+    elif case == "skipped":
+        row["notExecuted"] = True
+    elif case == "failed":
+        result.update(success=False, error="rejected")
+    elif case == "unaligned":
+        reply["data"]["outcomes"][0]["index"] = 1
+    elif case == "foreign":
+        detail["editor_target"]["instance"] = "Fixture@" + "f" * 16
+    elif case == "uncertain":
+        detail.update(reason="response_payload_limit", execution="unknown", retry_safe=False)
+    elif case == "not_attempted":
+        reply["data"]["attemptedCount"] = 0
+    if wrapped:
+        row["result"] = {"status": "success", "result": result}
+    if case in {"request", "alias", "adopted"}:
+        assert_batch_addresses(
+            check_batch_members(reply, commands, target), commands, "success", target
+        )
+        return
+    for _ in range(2):
+        reply = check_batch_members(reply, commands, target)
+        checked = row["result"]["data"]
+        assert checked["compilation_goal_satisfied"] is False
+        assert "compilation" not in checked and "follow_up" not in checked
+
+
 def check_wrapped_decision(reply, commands, marker, target):
     for _ in range(2):
         assert reply["success"] is (not marker)
@@ -356,12 +551,19 @@ def test_click_batch_checks_outer_transport(batch_transport, operation, marker):
 async def test_mcp_batch_checks_outer_transport(
     monkeypatch, reply_connection, operation, marker, route
 ):
+    commands = [start("A")]
+    raw = wrapped_batch(commands, marker)
+    result = await send_mcp_batch(
+        monkeypatch, reply_connection, operation, route, "Editor", commands, raw
+    )
+    check_wrapped_decision(result, commands, marker, "Editor")
+
+
+async def send_mcp_batch(monkeypatch, reply_connection, operation, route, target, commands, raw):
     from transport import unity_transport
 
     module = import_module("services.tools.batch_execute")
-    commands = [start("A")]
-    raw = wrapped_batch(commands, marker)
-    monkeypatch.setattr(module, "get_unity_instance_from_context", AsyncMock(return_value="Editor"))
+    monkeypatch.setattr(module, "get_unity_instance_from_context", AsyncMock(return_value=target))
     monkeypatch.setattr(module, "_get_max_commands_from_editor_state", AsyncMock(return_value=20))
     monkeypatch.setattr(unity_transport, "_is_http_transport", lambda: route == "http")
     if route == "stdio":
@@ -382,7 +584,7 @@ async def test_mcp_batch_checks_outer_transport(
         assert len(sock.sent) == 2
     else:
         assert send.await_count == 1 and send.await_args.args[1] == operation
-    check_wrapped_decision(result, commands, marker, "Editor")
+    return result
 
 
 @pytest.mark.parametrize("omission", ["settled", "malformed", "none"])
@@ -858,10 +1060,13 @@ def test_uncertain_failed_batch_compile_keeps_original_lookup(native):
 
 
 @pytest.mark.parametrize("marker", [{}, {"isError": True}])
-def test_missing_legacy_results_with_wrapped_success_keep_requested_ids(marker):
+@pytest.mark.parametrize("explicit", [True, False])
+def test_missing_legacy_results_with_wrapped_success_keep_requested_ids(marker, explicit):
     commands = [start("A"), start("B")]
     data = {"callSuccessCount": 2, "callFailureCount": 0, "results": []}
     reply = {"status": "success", "result": {"success": True, "data": data}, **marker}
+    if not explicit:
+        del reply["result"]["success"]
     for _ in range(2):
         reply = check_raw_batch(reply, {"commands": commands}, "Editor")
         result = reply.get("result", reply)
@@ -869,6 +1074,28 @@ def test_missing_legacy_results_with_wrapped_success_keep_requested_ids(marker):
         assert (data["callSuccessCount"], data["callFailureCount"]) == (0, 2)
         assert_recovery(data["results"][0]["result"], "A")
         assert_recovery(data["results"][1]["result"], "B")
+
+
+@pytest.mark.parametrize("attempts", [0, 1])
+@pytest.mark.parametrize("outer", [{}, {"isError": True}])
+def test_implicit_status_does_not_invent_attempts_for_validation_or_a_tail(attempts, outer):
+    commands = [start("A"), start("B")]
+    reply = batch(commands, *([{"job_id": "A"}] * attempts))
+    del reply["success"]
+    data = reply["data"]
+    if not attempts:
+        data.update(executionStatus="not_started", callFailureCount=1)
+        data["results"].append({"tool": "run_tests", "callSucceeded": False, "error": "invalid"})
+    reply = {"status": "success", "result": reply, **outer}
+    for _ in range(2):
+        reply = check_raw_batch(reply, {"commands": commands}, "Editor")
+        assert len(data["results"]) == 1 and data["attemptedCount"] == attempts
+        assert data["outcomes"][1]["state"] == "not_run"
+        if not attempts:
+            assert "result" not in data["results"][0]
+            assert (data["callSuccessCount"], data["callFailureCount"]) == (0, 1)
+        elif outer:
+            assert_recovery(data["results"][0]["result"], "A")
 
 
 @pytest.mark.parametrize("wrapped", [False, True])

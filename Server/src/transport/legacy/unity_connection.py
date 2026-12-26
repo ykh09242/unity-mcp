@@ -1533,10 +1533,15 @@ class UnityConnection:
                     if (
                         command_type in {"batch_execute", "batch_apply_preview"}
                         and isinstance(resp.get("result"), dict)
-                        and (resp.get("status") != "success" or resp.keys() - {"status", "result"})
+                        and (
+                            resp.get("status") != "success"
+                            or resp.keys() - {"status", "result"}
+                            or "data" in resp["result"]
+                            and "success" not in resp["result"]
+                        )
                     ):
-                        # Keep extra status and target evidence for indexed checks.
-                        # A plain successful frame retains its legacy unwrapped shape.
+                        # A legacy handler may rely on this status for its only success
+                        # claim. Unrelated plain result objects still unwrap below.
                         return resp
                     if resp.get("status") == "error":
                         err = resp.get("error") or resp.get("message", "Unknown Unity error")

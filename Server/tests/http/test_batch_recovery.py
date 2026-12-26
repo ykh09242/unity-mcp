@@ -5,9 +5,11 @@ import pytest
 from services import batch_member_checks
 from tests.http.test_local_project_context import environment, hub_environment, payload  # noqa: F401
 from tests.test_batch_settlement import (
+    assert_batch_addresses,
     check_wrapped_decision,
     failed_start_batch,
     start,
+    unaddressed_batch,
     wrapped_batch,
 )
 from tests.test_execution_receipt_integration import options
@@ -70,7 +72,21 @@ def test_batch_result_callers_forward_the_original_target():
 @pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
 @pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
 @pytest.mark.parametrize(
-    "case", ["exception", "projected", "conflict", "historical", "outer", "historical_outer"]
+    "case",
+    [
+        "exception",
+        "projected",
+        "conflict",
+        "historical",
+        "outer",
+        "historical_outer",
+        "implicit",
+        "success",
+        "requested",
+        "historical_implicit",
+        "historical_success",
+        "historical_requested",
+    ],
 )
 async def test_batch_recovery_survives_receipt_replay_and_lookup(
     environment, tmp_path, monkeypatch, route, operation, case
@@ -91,9 +107,17 @@ async def test_batch_recovery_survives_receipt_replay_and_lookup(
     monkeypatch.setattr(http_routes, "rest_receipt_control", lookup)
     try:
         outer = case.endswith("outer")
-        commands = [start("A")]
-        if not outer:
-            commands.extend([{"tool": "read_console", "params": {}}, start("C")])
+        address_case = case.removeprefix("historical_")
+        marker = {"_mcp_status": "pending"}
+        if address_case in {"implicit", "success", "requested"}:
+            commands, a.reply = unaddressed_batch(address_case, a.project_hash)
+        elif outer:
+            commands = [start("A")]
+            a.reply = wrapped_batch(commands, marker)
+        else:
+            commands = [start("A"), {"tool": "read_console", "params": {}}, start("C")]
+            variant = {"conflict": "foreign", "historical": "projected"}.get(case, case)
+            a.reply = failed_start_batch(commands, variant)
         params = {"commands": commands}
         if operation == "batch_apply_preview":
             params["preview"] = {"token": "fixture"}
@@ -101,11 +125,6 @@ async def test_batch_recovery_survives_receipt_replay_and_lookup(
         if route == "/api/command":
             request.pop("expected_project")
         request["execution"] = options(runtime, project=a.project_hash)
-        variant = {"conflict": "foreign", "historical": "projected"}.get(case, case)
-        marker = {"_mcp_status": "pending"}
-        a.reply = (
-            wrapped_batch(commands, marker) if outer else failed_start_batch(commands, variant)
-        )
         if case == "conflict":
             a.reply["data"]["outcomes"][1]["state"] = "failed"
         with monkeypatch.context() as issued:
@@ -113,6 +132,8 @@ async def test_batch_recovery_survives_receipt_replay_and_lookup(
                 # Simulate a receipt already stored by a peer that trusted a projected failure.
                 issued.setattr(batch_member_checks, "check_raw_batch", lambda reply, *_: reply)
             first = (await client.post(route, json=request)).json()
+        receipt_id = first["execution_receipt"]["receipt_id"]
+        original_bytes = runtime.store._files.read_result(receipt_id)
         second = (await client.post(route, json=request)).json()
         assert second["execution_receipt"]["replayed"] is True
         read = {
@@ -121,13 +142,22 @@ async def test_batch_recovery_survives_receipt_replay_and_lookup(
                 "action": "get",
                 "store_id": runtime.store.store_id,
                 "project_hash": a.project_hash,
-                "receipt_id": first["execution_receipt"]["receipt_id"],
+                "receipt_id": receipt_id,
                 "include_result": True,
             },
         }
         stored = (await client.post("/api/command", json=read)).json()["structuredContent"]
         retained = stored["result"]["structuredContent"]["body"]
+        assert runtime.store._files.read_result(receipt_id) == original_bytes
         assert [frame["name"] for frame in a.executes] == [operation] and not b.executes
+        if address_case in {"implicit", "success", "requested"}:
+            assert_batch_addresses(second, commands, address_case, a.project_hash)
+            if case.startswith("historical"):
+                assert retained == a.reply
+            else:
+                assert_batch_addresses(first, commands, address_case, a.project_hash)
+                assert first["data"] == second["data"] == retained["data"]
+            return
         if outer:
             check_wrapped_decision(second, commands, marker, a.project_hash)
             if case == "historical_outer":

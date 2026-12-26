@@ -62,6 +62,18 @@ def extract_unity_result(response: Any, *, command: tuple[str, dict] | None = No
     return normalize_unity_response(response)
 
 
+def batch_claimed_success(reply: dict) -> bool:
+    """A legacy status can claim execution even when the transport cannot confirm it."""
+    from services.test_selectors import confirmed_test_dispatch
+
+    handler = reply.get("result")
+    if not isinstance(handler, dict):
+        return reply.get("success") is True
+    if "success" in handler:
+        return handler["success"] is True
+    return reply.get("status") == "success" and confirmed_test_dispatch(handler)
+
+
 def normalize_batch_envelope(reply: dict) -> dict:
     """Keep a transport conflict visible until the original commands can be rebound."""
     from services.test_selectors import confirmed_test_dispatch
@@ -86,7 +98,7 @@ def normalize_batch_envelope(reply: dict) -> dict:
             "error": "batch_result_not_confirmed",
             "data": handler.get("data"),
         }
-    if wrapped and "success" not in handler and reply.get("status") == "success":
+    if wrapped and "success" not in handler and batch_claimed_success(reply):
         return {**handler, "success": True}
     return handler
 

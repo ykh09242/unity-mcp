@@ -476,6 +476,35 @@ def _settled_omission(reply, commands, results, outcomes):
     return last
 
 
+def _batch_option(params, name):
+    # Raw batches preserve the caller's spelling for preview signatures. Unity's
+    # ToCamelCase drops trailing empty segments (mode_ and mode__ both read as mode).
+    values = [v for k, v in params.items() if isinstance(k, str) and k.rstrip("_") == name]
+    if not values:
+        return None, True
+    first = values[0]
+    return first, first is not None and all(_same_alias_value(first, v) for v in values[1:])
+
+
+def requested_test_job_id(command: object) -> str | None:
+    """A missing batch response can recover only a submitted, unambiguous test address."""
+    from services.execution_receipt_identity import HEX_ID
+    from services.test_selectors import is_test_cleanup
+
+    if not isinstance(command, dict) or str(command.get("tool")).lower() != "run_tests":
+        return None
+    params = command.get("params")
+    if not isinstance(params, dict) or is_test_cleanup(params):
+        return None
+    mode, valid = _batch_option(params, "mode")
+    if not valid or not isinstance(mode, dict):
+        return None
+    requested, session = mode.get("job_id"), mode.get("job_session")
+    if not isinstance(session, str) or not session.strip():
+        return None
+    return requested if isinstance(requested, str) and HEX_ID.fullmatch(requested) else None
+
+
 def _check_test_start(
     command, item, outcome, aligned, counted_success, instance, *, requires_result
 ):
@@ -491,11 +520,8 @@ def _check_test_start(
     )
     if attempted and is_test_cleanup(params):
         return False
-    # Raw batches preserve the caller's spelling for preview signatures. Unity's
-    # ToCamelCase drops trailing empty segments (mode_ and mode__ both read as mode).
-    modes = [v for k, v in params.items() if isinstance(k, str) and k.rstrip("_") == "mode"]
-    mode = modes[0] if modes and all(_same_alias_value(modes[0], v) for v in modes[1:]) else None
-    requested = mode.get("job_id") if isinstance(mode, dict) else None
+    mode, valid_mode = _batch_option(params, "mode")
+    requested = mode.get("job_id") if valid_mode and isinstance(mode, dict) else None
     result = item.get("result")
     if not attempted and not counted_success and not requires_result:
         if isinstance(result, dict) and result.get("success") is True:
@@ -515,8 +541,7 @@ def _check_test_start(
         or not confirmed_test_dispatch(item)
         or outcome is not None
         and outcome.get("state") != "succeeded"
-        or modes
-        and mode is None
+        or not valid_mode
     ):
         result = None
     checked = project_test_start(result, requested, instance)
@@ -547,11 +572,36 @@ def _start_requires_result(command, index, outcome, data, native_success):
     )
 
 
+def _native_compile_request(params, result):
+    """Only a confirmed request may adopt an ID the Editor issued on the caller's behalf."""
+    from models.unity_response import result_delivery_uncertain
+
+    if not isinstance(params, dict) or "compile_id" in params:
+        return False
+    option, valid = _batch_option(params, "compile")
+    if not valid or not isinstance(option, str) or option.lower() != "request":
+        return False
+    nested = result.get("result")
+    handler = nested if isinstance(nested, dict) and "data" not in result else result
+    data = handler.get("data")
+    if not isinstance(data, dict) or result_delivery_uncertain(data) or data.get("no_op"):
+        return False
+    # RefreshUnity can also adopt a compile cycle observed during its own refresh.
+    return data.get("compile_requested") is True or (
+        data.get("compilation_trigger") == "refresh" and data.get("compile_started") is True
+    )
+
+
 def check_batch_members(
     reply: Any, commands: list[dict[str, Any]], instance=None, *, original_envelope=None
 ) -> Any:
     """Bind native job and UI evidence to the original indexed batch member."""
-    from models.unity_response import JOB_COMMANDS, checked_job_receipt, normalize_batch_envelope
+    from models.unity_response import (
+        JOB_COMMANDS,
+        batch_claimed_success,
+        checked_job_receipt,
+        normalize_batch_envelope,
+    )
 
     if not isinstance(reply, dict):
         return reply
@@ -598,8 +648,7 @@ def check_batch_members(
     if unconfirmed and isinstance(original_envelope, dict):
         # Preserve the claimed attempted scope, never the claimed success. Older
         # Editors can omit all result rows and have no indexed attempt count.
-        original = original_envelope.get("result", original_envelope)
-        native_success = isinstance(original, dict) and original.get("success") is True
+        native_success = batch_claimed_success(original_envelope)
     for index in range(max(len(commands), len(results))):
         if index == omitted:
             # The invocation settled, but there is no receipt or postcondition to project.
@@ -614,7 +663,14 @@ def check_batch_members(
             recount = True
         item = results[index] if index < len(results) else None
         missing = not isinstance(item, dict)
-        requires_result = _start_requires_result(command, index, outcome, data, native_success)
+        # A whole-batch claim cannot extend the Editor's attempted prefix.
+        in_scope = (
+            data.get("executionStatus") != "not_started"
+            and ("attemptedCount" not in data or type(attempted) is int and index < attempted)
+            and (outcome is None or outcome.get("state") != "not_run")
+        )
+        claimed = native_success and in_scope
+        requires_result = _start_requires_result(command, index, outcome, data, claimed)
         if missing:
             if not requires_result:
                 continue
@@ -629,7 +685,7 @@ def check_batch_members(
         counted_success = (
             missing
             or item.get("callSucceeded") is True
-            or native_success
+            or claimed
             or outcome is not None
             and outcome.get("state") == "succeeded"
         )
@@ -732,15 +788,19 @@ def check_batch_members(
                         "data": {"compilation": None},
                     }
                 if counted_success:
-                    attempted = outcome is not None and outcome.get("state") in (
+                    attempted_member = outcome is not None and outcome.get("state") in (
                         "succeeded",
                         "failed",
                     )
-                    _fail_member(reply, item, outcome if attempted else None)
+                    _fail_member(reply, item, outcome if attempted_member else None)
                     recount = True
+            # An explicit null must suppress fallback for unconfirmed or invalid rows.
+            projection_params = {"compile_id": requested}
+            if confirmed and in_scope and _native_compile_request(params, result):
+                projection_params = {}
             projected = project_compile_response(
                 candidate,
-                {"compile_id": requested},
+                projection_params,
                 instance,
                 original_envelope,
                 reply,
