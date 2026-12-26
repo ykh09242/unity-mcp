@@ -1,12 +1,73 @@
 """The displayed compile verdict and recovery must describe the same job."""
 
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from tests.test_cli_refresh_readiness import TARGET, ready_state, refresh_cli  # noqa: F401
 from tests.test_compile_job_contracts import native_job
+from transport.local_http_target import select_local_session
+
+
+@pytest.mark.parametrize("header", [None, "Fixture@0123456789abcdef", "01234567", "x" * 16])
+def test_unconfirmed_compile_does_not_publish_a_movable_address(refresh_cli, header):
+    invoke, requests, _ = refresh_cli
+
+    def send(payload):
+        return httpx.Response(
+            200,
+            headers={"X-Unity-MCP-Accepting-Instance": header} if header else {},
+            json={"success": False, "data": {"editor_target": TARGET, "reason": "outcome_unknown"}},
+        )
+
+    result = invoke(send, ["--compile"], selector="Fixture")
+    assert result.exit_code == 1 and len(requests) == 1
+    data = json.loads(result.stdout)["data"]
+    assert data["compilation"]["compile_id"] == requests[0][0]["params"]["compile_id"]
+    assert data["follow_up"] == {"action": "inspect_original_editor"}
+
+
+@pytest.mark.parametrize("wait", [False, True])
+@pytest.mark.parametrize("selector", [None, "Fixture", TARGET["instance"]])
+@pytest.mark.parametrize("case", ["legacy", "accepted", "lost", "invalid", "foreign"])
+def test_replay_compile_follow_up_on_accepting_project_only(refresh_cli, wait, selector, case):
+    invoke, requests, _ = refresh_cli
+    owner = TARGET["instance"].split("@")[1]
+    other = "b" * 16
+    header = {"X-Unity-MCP-Accepting-Instance": owner} if case != "legacy" else {}
+
+    def send(payload):
+        if payload["type"] == "get_editor_state":
+            return httpx.Response(200, json=ready_state())
+        if case == "lost":
+            return httpx.Response(502, json={"success": False}, headers=header)
+        if case == "invalid":
+            return httpx.Response(200, content=b"{", headers=header)
+        data = {
+            "editor_target": {**TARGET, "instance": "Fixture@" + other}
+            if case == "foreign"
+            else TARGET,
+            "compilation": native_job(payload["params"]["compile_id"], "success"),
+        }
+        return httpx.Response(200, json={"success": True, "data": data}, headers=header)
+
+    result = invoke(send, ["--compile"] + ([] if wait else ["--no-wait"]), selector=selector)
+    assert result.exit_code == int(case in ("lost", "invalid") or (case == "foreign" and wait))
+    data = json.loads(result.stdout)["data"]
+    if case == "foreign" and wait:
+        data = data["refresh_response"]["data"]
+    assert data["compilation_goal_satisfied"] is (case in ("legacy", "accepted"))
+    read = data["follow_up"]["next_call"]["arguments"]
+    assert read["compile_id"] == requests[0][0]["params"]["compile_id"]
+    assert len(requests) == 1 + int(wait and case in ("legacy", "accepted"))
+    for digest in (other, owner):
+        sessions = SimpleNamespace(
+            sessions={"one": SimpleNamespace(project="Fixture", hash=digest)}
+        )
+        match, _ = select_local_session(sessions, read.get("unity_instance"), job_target=True)
+        assert match == ("one" if digest == owner else None)
 
 
 @pytest.mark.parametrize("wait", [False, True])

@@ -576,7 +576,7 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
             else {"reason": "outcome_unknown"},
         }
         if starting_compile and execution is None and not observing_source and not refused:
-            failure = project_compile_response(failure, params, cfg.unity_instance, uncertain=True)
+            failure = project_compile_response(failure, params, recovery_instance, uncertain=True)
         return UnityCommandError(failure)
 
     recovery_instance = cfg.unity_instance
@@ -708,7 +708,11 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                 accepting = None
             if (
                 accepting
-                and (starting_tests or native_command in {"batch_execute", "batch_apply_preview"})
+                and (
+                    starting_tests
+                    or starting_compile
+                    or native_command in {"batch_execute", "batch_apply_preview"}
+                )
                 and exact_hash(recovery_instance) is None
             ):
                 recovery_instance = accepting
@@ -781,7 +785,7 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                     raise compile_transport_failure()
                 result = bind_compile_target(result, raw_result, cfg.unity_instance)
                 if execution is None:
-                    result = project_compile_response(result, params, cfg.unity_instance)
+                    result = project_compile_response(result, params, recovery_instance)
             if starting_tests and (execution is None or has_job_identity or result["success"]):
                 from services.test_selectors import project_test_start
 

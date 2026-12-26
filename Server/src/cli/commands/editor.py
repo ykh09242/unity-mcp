@@ -870,14 +870,19 @@ def _poll_test_job(
 
 def _display_refresh_compilation(data, job, instance):
     """Replace the displayed observation and every decision derived from it together."""
+    from cli.utils.compile_projection import displayed_compile_target
     from services.tools.get_compile_job import compile_follow_up, observed_compile_cycle
 
+    target = displayed_compile_target(data, job["compile_id"], instance)
+    follow_up = compile_follow_up(job, target)
+    if target is None and "next_call" in follow_up:
+        follow_up = {"action": "inspect_original_editor"}
     data.update(
         compilation=job,
         last_successful_compilation=job["last_successful_compilation"],
         compilation_goal_satisfied=observed_compile_cycle(job),
         source_revision_confirmed=False,
-        follow_up=compile_follow_up(job, instance),
+        follow_up=follow_up,
     )
 
 
