@@ -161,6 +161,20 @@ namespace MCPForUnity.Editor.Tools.Blender
                 cancellationToken.ThrowIfCancellationRequested();
                 return new ErrorResponse(e.Message);
             }
+            catch (BlenderReplyTimeoutException e) when (action is "run_python" or "import_model" or "screenshot" or "compare_screenshot")
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return new ErrorResponse(
+                    $"{e.Message} The addon may still be running the command. Inspect Blender state before retrying.",
+                    new
+                    {
+                        reason = "outcome_unknown",
+                        command = "blender_bridge",
+                        action,
+                        retry_safe = false,
+                    }
+                );
+            }
             catch (Exception e)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -465,7 +479,7 @@ namespace MCPForUnity.Editor.Tools.Blender
         /// parameters, no code execution); addons that predate it answer "Unknown command type", in
         /// which case the equivalent Python is sent through <c>execute_code</c>.
         /// </summary>
-        private static async Task<string> ExportFromBlenderAsync(
+        internal static async Task<string> ExportFromBlenderAsync(
             BlenderEndpoint endpoint,
             string exportPath,
             string[] names,
@@ -476,6 +490,7 @@ namespace MCPForUnity.Editor.Tools.Blender
             CancellationToken cancellationToken
         )
         {
+            var elapsed = Stopwatch.StartNew();
             var args = new JObject
             {
                 ["filepath"] = exportPath,
@@ -486,7 +501,7 @@ namespace MCPForUnity.Editor.Tools.Blender
             };
             try
             {
-                JToken result = await BlenderSocketClient.SendAsync(endpoint, "export_scene", args, timeout, cancellationToken);
+                JToken result = await BlenderSocketClient.SendAsync(endpoint, "export_scene", args, timeout, cancellationToken, elapsed);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (result?["error"] != null)
                     throw new BlenderCommandException($"Blender export_scene failed: {result["error"]}");
@@ -496,7 +511,7 @@ namespace MCPForUnity.Editor.Tools.Blender
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 string script = BuildExportScript(exportPath, names, selectionOnly, applyModifiers, fmt);
-                string output = await BlenderSocketClient.RunPythonAsync(endpoint, script, timeout, cancellationToken);
+                string output = await BlenderSocketClient.RunPythonAsync(endpoint, script, timeout, cancellationToken, elapsed);
                 cancellationToken.ThrowIfCancellationRequested();
                 return output;
             }

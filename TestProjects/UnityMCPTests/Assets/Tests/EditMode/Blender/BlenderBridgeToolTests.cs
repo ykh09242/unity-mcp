@@ -149,7 +149,7 @@ namespace MCPForUnityTests.Editor.Blender
             }
         }
 
-        private static JObject ReadAddonRequest(NetworkStream stream)
+        internal static JObject ReadAddonRequest(NetworkStream stream)
         {
             const int requestLimit = 4096;
             using var bytes = new MemoryStream();
@@ -1021,6 +1021,81 @@ namespace MCPForUnityTests.Editor.Blender
             string serialized = JsonConvert.SerializeObject(BlenderBridgeTool.CheckUpdatesBlocking(Path.Combine(root, Canary), addon, addon));
             StringAssert.DoesNotContain(Canary, serialized);
             Assert.IsFalse((bool)JObject.Parse(serialized)["success"]);
+        }
+    }
+
+    // Uses only an owned loopback socket and never touches Editor preferences.
+    public class BlenderExportDeadlineTests
+    {
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task LegacyExportFallbackUsesTheOriginalBlenderDeadline(bool delayModernReply)
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            listener.Start();
+            try
+            {
+                var endpoint = new BlenderEndpoint(IPAddress.Loopback.ToString(), ((IPEndPoint)listener.LocalEndpoint).Port);
+                var accept = listener.AcceptTcpClientAsync();
+                var command = BlenderBridgeTool.ExportFromBlenderAsync(endpoint, "test.fbx", null, false, false, "fbx", 2, cancellation.Token);
+                Assert.AreSame(accept, await Task.WhenAny(accept, command));
+                using (TcpClient peer = await accept)
+                {
+                    peer.ReceiveTimeout = 5000;
+                    using NetworkStream stream = peer.GetStream();
+                    JObject request = await Task.Run(() => BlenderBridgeToolTests.ReadAddonRequest(stream));
+                    Assert.AreEqual("export_scene", request.Value<string>("type"));
+                    if (delayModernReply)
+                        await Task.Delay(1250, cancellation.Token);
+                    byte[] unsupported = Encoding.UTF8.GetBytes("{\"status\":\"error\",\"message\":\"Unknown command type: export_scene\"}");
+                    await stream.WriteAsync(unsupported, 0, unsupported.Length, cancellation.Token);
+                }
+
+                accept = listener.AcceptTcpClientAsync();
+                Assert.AreSame(accept, await Task.WhenAny(accept, command));
+                using TcpClient legacyPeer = await accept;
+                legacyPeer.ReceiveTimeout = 5000;
+                using NetworkStream legacyStream = legacyPeer.GetStream();
+                JObject fallback = await Task.Run(() => BlenderBridgeToolTests.ReadAddonRequest(legacyStream));
+                Assert.AreEqual("execute_code", fallback.Value<string>("type"));
+                if (delayModernReply)
+                {
+                    Assert.AreSame(command, await Task.WhenAny(command, Task.Delay(1250, cancellation.Token)));
+                    Assert.ThrowsAsync<BlenderReplyTimeoutException>(() => command);
+                }
+                else
+                {
+                    byte[] success = Encoding.UTF8.GetBytes("{\"status\":\"success\",\"result\":{\"result\":\"exported\"}}");
+                    await legacyStream.WriteAsync(success, 0, success.Length, cancellation.Token);
+                    Assert.AreEqual("exported", await command);
+                }
+            }
+            finally
+            {
+                cancellation.Cancel();
+                listener.Stop();
+            }
+        }
+
+        [Test]
+        public async Task ExpiredBudgetIsRefusedBeforeConnectingForFallback()
+        {
+            var elapsed = Stopwatch.StartNew();
+            await Task.Delay(1050);
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            try
+            {
+                var endpoint = new BlenderEndpoint(IPAddress.Loopback.ToString(), ((IPEndPoint)listener.LocalEndpoint).Port);
+                var command = BlenderSocketClient.RunPythonAsync(endpoint, "pass", 1, CancellationToken.None, elapsed);
+                Assert.ThrowsAsync<TimeoutException>(() => command);
+                Assert.IsFalse(listener.Pending());
+            }
+            finally
+            {
+                listener.Stop();
+            }
         }
     }
 }

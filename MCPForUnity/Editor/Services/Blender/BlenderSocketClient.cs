@@ -48,6 +48,15 @@ namespace MCPForUnity.Editor.Services.Blender
             JObject @params = null,
             int timeoutSeconds = 60,
             CancellationToken cancellationToken = default
+        ) => Send(endpoint, type, @params, timeoutSeconds, cancellationToken, Stopwatch.StartNew());
+
+        private static JToken Send(
+            BlenderEndpoint endpoint,
+            string type,
+            JObject @params,
+            int timeoutSeconds,
+            CancellationToken cancellationToken,
+            Stopwatch elapsed
         )
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -59,12 +68,14 @@ namespace MCPForUnity.Editor.Services.Blender
             using var cancellation = cancellationToken.Register(() => client.Close());
             try
             {
+                int connectTimeout = Math.Min(ConnectTimeoutSeconds * 1000, RemainingMilliseconds(timeoutSeconds, elapsed, type));
                 IAsyncResult connect = client.BeginConnect(endpoint.Host, endpoint.Port, null, null);
                 using var connectWait = connect.AsyncWaitHandle;
                 bool connected = cancellationToken.CanBeCanceled
-                    ? WaitHandle.WaitAny(new[] { connectWait, cancellationToken.WaitHandle }, TimeSpan.FromSeconds(ConnectTimeoutSeconds)) == 0
-                    : connectWait.WaitOne(TimeSpan.FromSeconds(ConnectTimeoutSeconds));
+                    ? WaitHandle.WaitAny(new[] { connectWait, cancellationToken.WaitHandle }, connectTimeout) == 0
+                    : connectWait.WaitOne(connectTimeout);
                 cancellationToken.ThrowIfCancellationRequested();
+                RemainingMilliseconds(timeoutSeconds, elapsed, type);
                 if (!connected || !client.Connected)
                 {
                     throw new BlenderUnavailableException(
@@ -74,13 +85,19 @@ namespace MCPForUnity.Editor.Services.Blender
                 client.EndConnect(connect);
 
                 using NetworkStream stream = client.GetStream();
-                var elapsed = Stopwatch.StartNew();
-                stream.WriteTimeout = timeoutSeconds * 1000;
+                stream.WriteTimeout = RemainingMilliseconds(timeoutSeconds, elapsed, type);
                 cancellationToken.ThrowIfCancellationRequested();
-                stream.Write(payload, 0, payload.Length);
-                stream.Flush();
-                cancellationToken.ThrowIfCancellationRequested();
-                return ReadResponse(stream, type, timeoutSeconds, cancellationToken, elapsed);
+                try
+                {
+                    stream.Write(payload, 0, payload.Length);
+                    stream.Flush();
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return ReadResponse(stream, type, timeoutSeconds, cancellationToken, elapsed);
+                }
+                catch (Exception error) when (error is TimeoutException || error is IOException io && IsSocketTimeout(io))
+                {
+                    throw new BlenderReplyTimeoutException(type, timeoutSeconds, error);
+                }
             }
             catch (Exception) when (cancellationToken.IsCancellationRequested)
             {
@@ -90,6 +107,17 @@ namespace MCPForUnity.Editor.Services.Blender
                 throw;
             }
         }
+
+        private static int RemainingMilliseconds(int timeoutSeconds, Stopwatch elapsed, string type)
+        {
+            long remaining = timeoutSeconds * 1000L - elapsed.ElapsedMilliseconds;
+            if (remaining <= 0)
+                throw new TimeoutException($"Timed out after {timeoutSeconds}s waiting for Blender to answer '{type}'.");
+            return (int)remaining;
+        }
+
+        private static bool IsSocketTimeout(IOException error) =>
+            error.InnerException is SocketException socket && socket.SocketErrorCode is SocketError.TimedOut or SocketError.WouldBlock;
 
         internal static JToken ReadResponse(
             Stream stream,
@@ -107,10 +135,7 @@ namespace MCPForUnity.Editor.Services.Blender
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                int remainingMs = timeoutSeconds * 1000 - (int)elapsed.ElapsedMilliseconds;
-                if (remainingMs <= 0)
-                    throw new TimeoutException($"Timed out after {timeoutSeconds}s waiting for Blender to answer '{type}'.");
-                stream.ReadTimeout = remainingMs;
+                stream.ReadTimeout = RemainingMilliseconds(timeoutSeconds, elapsed, type);
                 int n;
                 try
                 {
@@ -119,7 +144,7 @@ namespace MCPForUnity.Editor.Services.Blender
                 catch (IOException e)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (!(e.InnerException is SocketException socket) || socket.SocketErrorCode != SocketError.TimedOut)
+                    if (!IsSocketTimeout(e))
                         throw;
                     throw new TimeoutException($"Timed out after {timeoutSeconds}s waiting for Blender to answer '{type}'.", e);
                 }
@@ -130,6 +155,7 @@ namespace MCPForUnity.Editor.Services.Blender
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
+                RemainingMilliseconds(timeoutSeconds, elapsed, type);
                 if (n <= 0)
                     break;
                 if (buffer.Length + n > MaxResponseBytes)
@@ -249,10 +275,16 @@ namespace MCPForUnity.Editor.Services.Blender
             JObject @params = null,
             int timeoutSeconds = 60,
             CancellationToken cancellationToken = default
-        )
-        {
-            return Task.Run(() => Send(endpoint, type, @params, timeoutSeconds, cancellationToken), cancellationToken);
-        }
+        ) => SendAsync(endpoint, type, @params, timeoutSeconds, cancellationToken, Stopwatch.StartNew());
+
+        internal static Task<JToken> SendAsync(
+            BlenderEndpoint endpoint,
+            string type,
+            JObject @params,
+            int timeoutSeconds,
+            CancellationToken cancellationToken,
+            Stopwatch elapsed
+        ) => Task.Run(() => Send(endpoint, type, @params, timeoutSeconds, cancellationToken, elapsed), cancellationToken);
 
         /// <summary>Runs Python inside Blender (blocking) and returns its captured stdout.</summary>
         public static string RunPython(BlenderEndpoint endpoint, string code, int timeoutSeconds = 120, CancellationToken cancellationToken = default)
@@ -267,9 +299,19 @@ namespace MCPForUnity.Editor.Services.Blender
             string code,
             int timeoutSeconds = 120,
             CancellationToken cancellationToken = default
+        ) => RunPythonAsync(endpoint, code, timeoutSeconds, cancellationToken, Stopwatch.StartNew());
+
+        internal static async Task<string> RunPythonAsync(
+            BlenderEndpoint endpoint,
+            string code,
+            int timeoutSeconds,
+            CancellationToken cancellationToken,
+            Stopwatch elapsed
         )
         {
-            return Task.Run(() => RunPython(endpoint, code, timeoutSeconds, cancellationToken), cancellationToken);
+            JToken result = await SendAsync(endpoint, "execute_code", new JObject { ["code"] = code }, timeoutSeconds, cancellationToken, elapsed)
+                .ConfigureAwait(false);
+            return result?["result"]?.ToString() ?? string.Empty;
         }
 
         /// <summary>Probes the addon with get_scene_info; returns whether it answered and the error text if not.</summary>
@@ -343,5 +385,12 @@ namespace MCPForUnity.Editor.Services.Blender
     {
         public BlenderCommandException(string message)
             : base(message) { }
+    }
+
+    /// <summary>The deadline expired after a request may have reached the addon.</summary>
+    internal sealed class BlenderReplyTimeoutException : TimeoutException
+    {
+        internal BlenderReplyTimeoutException(string command, int timeoutSeconds, Exception inner)
+            : base($"Timed out after {timeoutSeconds}s waiting for Blender to answer '{command}'.", inner) { }
     }
 }
