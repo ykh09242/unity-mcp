@@ -18,7 +18,7 @@ from models import MCPResponse
 from models.unity_response import parse_editor_target, start_was_refused, result_delivery_uncertain
 from models.response_lifetime import ResponsePollLifetime
 from models.source_freshness import parse_freshness
-from services.compile_projection import compile_targets_agree
+from services.compile_projection import bind_refresh_dispatch, compile_targets_agree
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
 import transport.unity_transport as unity_transport
@@ -644,6 +644,7 @@ async def refresh_unity(
         if isinstance(response, dict)
         else (response.model_dump() if hasattr(response, "model_dump") else response.__dict__)
     )
+    response_dict = bind_refresh_dispatch(response_dict, response_dict)
     native_data = response_dict.get("data")
     target = parse_editor_target(native_data)
     if compile_id and target is None:

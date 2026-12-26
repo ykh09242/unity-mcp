@@ -130,10 +130,67 @@ _ADDRESS_FIELDS = {
 }
 
 
+def bind_refresh_dispatch(result, raw_result):
+    """A successful handler cannot override transport refusal or uncertain delivery."""
+    from services.test_selectors import completed_envelope
+
+    if not isinstance(result, dict) or not isinstance(raw_result, dict):
+        return result
+    # Either protocol envelope may carry dispatch metadata directly or under data.
+    layers = tuple(_target_layers(raw_result))
+    refused = next((layer for layer in layers if start_was_refused({"data": layer})), None)
+    nested = raw_result.get("result")
+    if (
+        result.get("success") is False
+        and (refused is None or start_was_refused({"data": result.get("data")}))
+        and not (isinstance(nested, dict) and nested.get("success") is True)
+    ):
+        # Ordinary failures can carry useful native diagnostics or retained observations.
+        return result
+    if (
+        refused is None
+        and all(
+            completed_envelope(frame)
+            for frame in (raw_result, nested, result)
+            if isinstance(frame, dict)
+        )
+        and not any(
+            layer.get("dispatch") == "unknown" or result_delivery_uncertain(layer)
+            for layer in layers
+        )
+    ):
+        return result
+
+    # Copy only the bounded response. Never reintroduce a discarded handler's job.
+    data = result.get("data")
+    data = dict(data) if isinstance(data, dict) else {}
+    for key in _ADDRESS_FIELDS:
+        data.pop(key, None)
+    if refused is not None:
+        data["dispatch"] = "not_dispatched"
+        reason = refused.get("reason")
+        if isinstance(reason, str) and reason:
+            data["reason"] = reason
+        error = "refresh_not_dispatched"
+    else:
+        data["reason"] = "outcome_unknown"
+        error = "refresh_outcome_unknown"
+    if any("compilation" in layer or "compilation_goal_satisfied" in layer for layer in layers):
+        data.update(compilation_goal_satisfied=False, source_revision_confirmed=False)
+    existing_error = result.get("error")
+    return {
+        **{k: v for k, v in result.items() if k not in _ADDRESS_FIELDS and k != "result"},
+        "success": False,
+        "error": existing_error if isinstance(existing_error, str) and existing_error else error,
+        "data": data,
+    }
+
+
 def project_compile_response(result, params, instance, *envelopes, uncertain=False):
     """Project only the live acknowledgement. Retained receipt bytes stay untouched."""
     if not isinstance(result, dict):
         return result
+    result = bind_refresh_dispatch(result, result)
     if not compile_targets_agree(instance, result, *envelopes):
         # Retain dispatch status but never use another Editor's cycle or readiness target.
         data = result.get("data")

@@ -277,8 +277,13 @@ async def send_with_unity_instance(
                 else:
                     result = _response_adapter(raw)
                 if command_type in {"refresh_unity", "get_compile_job"}:
-                    from services.compile_projection import bind_compile_envelope
+                    from services.compile_projection import (
+                        bind_compile_envelope,
+                        bind_refresh_dispatch,
+                    )
 
+                    if command_type == "refresh_unity":
+                        result = bind_refresh_dispatch(result, raw)
                     return bind_compile_envelope(result, raw, unity_instance)
                 return result
 

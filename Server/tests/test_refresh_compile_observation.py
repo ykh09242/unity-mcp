@@ -1,6 +1,7 @@
 """A finished compile remains visible when an independent readiness barrier times out."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock
 
@@ -9,6 +10,7 @@ import pytest
 from services.tools import refresh_unity as refresh
 from tests.test_compile_job_contracts import native_job
 from tests.test_refresh_selection_budget import routed_refresh  # noqa: F401
+from tests.test_stdio_json_codec import reply_connection  # noqa: F401
 
 
 @pytest.mark.asyncio
@@ -648,6 +650,125 @@ async def test_mcp_dispatch_refusal_cannot_return_a_successful_compilation(
     assert payload["data"]["compilation_goal_satisfied"] is False
     assert "follow_up" not in payload["data"]
     routed_refresh.send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["http", "stdio"])
+@pytest.mark.parametrize("wait", [False, True])
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "outer",
+        "outer_data",
+        "inner",
+        "inner_data",
+        "error",
+        "unknown",
+        "confirmed",
+        "error_refusal",
+        "negative_outer",
+        "unknown_dispatch",
+    ],
+)
+async def test_refresh_dispatch_survives_transport_unwrap(
+    monkeypatch, reply_connection, transport, wait, marker
+):
+    from transport.native_arbitration import claim_dispatch
+
+    compile_id = "c" * 32
+    data = {"compilation": native_job(compile_id, "success")}
+    handler = {"success": True, "data": data}
+    raw = {"status": "success", "result": handler}
+    if marker == "error":
+        raw["isError"] = True
+    elif marker == "error_refusal":
+        raw.update(status="error", dispatch="not_dispatched", reason="refused_at_source")
+    elif marker == "negative_outer":
+        raw["success"] = False
+    elif marker == "unknown_dispatch":
+        raw["dispatch"] = "unknown"
+    elif marker == "unknown":
+        data["reason"] = "outcome_unknown"
+    elif marker != "confirmed":
+        frame = raw if marker.startswith("outer") else handler
+        if marker.endswith("_data"):
+            frame = frame.setdefault("data", {})
+        frame.update(dispatch="not_dispatched", reason="refused_at_source")
+    saved = json.dumps(raw)
+    monkeypatch.setattr(
+        refresh, "uuid", SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=compile_id))
+    )
+    monkeypatch.setattr(
+        refresh, "get_unity_instance_from_context", AsyncMock(return_value=INSTANCE)
+    )
+    monkeypatch.setattr(refresh.unity_transport, "_is_http_transport", lambda: transport == "http")
+    ready = AsyncMock(return_value=(True, None))
+    poll = AsyncMock(return_value=native_job(compile_id, "success"))
+    monkeypatch.setattr(refresh, "wait_for_editor_ready", ready)
+    monkeypatch.setattr(refresh, "read_compile_job", poll)
+    if transport == "http":
+
+        async def peer(instance, command, params, **kwargs):
+            assert instance == INSTANCE and command == "refresh_unity"
+            assert claim_dispatch(command)
+            return raw
+
+        send = AsyncMock(side_effect=peer)
+        monkeypatch.setattr(refresh.unity_transport.PluginHub, "send_command_for_instance", send)
+    else:
+        conn, sock = reply_connection(saved.encode())
+        conn.instance_id = INSTANCE
+        monkeypatch.setattr(refresh._legacy_conn, "_unity_connection_pool", None)
+        monkeypatch.setattr(
+            refresh._legacy_conn, "_select_connection", AsyncMock(return_value=conn)
+        )
+    result = await refresh.refresh_unity(
+        None, compile="request", wait_for_ready=wait, timeout_seconds=5
+    )
+    if transport == "http":
+        send.assert_awaited_once()
+        assert json.dumps(raw) == saved
+    else:
+        assert len(sock.sent) == 2, result
+    confirmed = marker == "confirmed"
+    assert result.success is confirmed
+    assert result.data["compilation_goal_satisfied"] is confirmed
+    assert result.data["compilation"]["compile_id"] == compile_id
+    assert ready.await_count == poll.await_count == int(wait and confirmed)
+    if confirmed:
+        assert result.data["follow_up"]["action"] == "verify_source_freshness"
+    elif marker in {"error", "unknown", "negative_outer", "unknown_dispatch"}:
+        assert result.data["reason"] == "outcome_unknown"
+        assert result.data["follow_up"]["action"] == "poll_same_job"
+    else:
+        assert result.data["reason"] == "refused_at_source"
+        assert result.data["dispatch"] == "not_dispatched"
+        assert "follow_up" not in result.data
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_compile_projection_cannot_revive_unknown_delivery_on_replay(wrapped):
+    from services.compile_projection import project_compile_response
+
+    params = {"compile": "request", "compile_id": "c" * 32}
+    reply = {
+        "success": True,
+        "data": {"compilation": native_job(params["compile_id"], "success")},
+    }
+    if wrapped:
+        reply = {"status": "success", "result": reply, "data": {}}
+    reply["data"]["reason"] = "outcome_unknown"
+    for _ in range(2):
+        reply = project_compile_response(reply, params, INSTANCE)
+        assert reply["success"] is False
+        data = reply["data"]
+        assert data["reason"] == "outcome_unknown"
+        assert data["compilation_goal_satisfied"] is False
+        assert data["compilation"]["outcome"] == "unknown"
+        assert data["follow_up"]["next_call"]["arguments"] == {
+            "compile_id": params["compile_id"],
+            "unity_instance": INSTANCE,
+        }
 
 
 @pytest.mark.asyncio

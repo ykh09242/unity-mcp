@@ -1543,11 +1543,25 @@ class UnityConnection:
                         # A legacy handler may rely on this status for its only success
                         # claim. Unrelated plain result objects still unwrap below.
                         return resp
+                    if command_type == "refresh_unity":
+                        from services.compile_projection import (
+                            bind_compile_envelope,
+                            bind_refresh_dispatch,
+                        )
+
+                        # Preserve a refusal on the outer frame before generic error handling.
+                        result = (
+                            {**resp, "success": False}
+                            if resp.get("status") == "error"
+                            else resp.get("result", {})
+                        )
+                        result = bind_refresh_dispatch(result, resp)
+                        return bind_compile_envelope(result, resp, self.instance_id)
                     if resp.get("status") == "error":
                         err = resp.get("error") or resp.get("message", "Unknown Unity error")
                         raise Exception(err)
                     result = resp.get("result", {})
-                    if command_type in {"refresh_unity", "get_compile_job"}:
+                    if command_type == "get_compile_job":
                         from services.compile_projection import bind_compile_envelope
 
                         return bind_compile_envelope(result, resp, self.instance_id)

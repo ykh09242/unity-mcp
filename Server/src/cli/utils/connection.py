@@ -452,6 +452,7 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
         project_compile_response,
     )
     from services.batch_member_checks import prepare_raw_command
+    from services.compile_projection import bind_refresh_dispatch
 
     try:
         params = prepare_raw_command(native_command, params)
@@ -759,6 +760,8 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                     if native_command == "get_compile_job"
                     else normalize_unity_response(raw_result, command=(native_command, params))
                 )
+                if native_command == "refresh_unity":
+                    result = bind_refresh_dispatch(result, raw_result)
                 result = bind_compile_target(
                     result, raw_result, cfg.unity_instance, observation=True
                 )
@@ -768,6 +771,8 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                 result = normalize_requested_job(raw_result, params, command=native_command)
             else:
                 result = normalize_unity_response(raw_result, command=(native_command, params))
+                if native_command == "refresh_unity":
+                    result = bind_refresh_dispatch(result, raw_result)
                 if native_command == "get_compile_job":
                     result = bind_compile_target(
                         result, raw_result, cfg.unity_instance, observation=True

@@ -11,6 +11,37 @@ from tests.test_compile_job_contracts import native_job
 from transport.local_http_target import select_local_session
 
 
+@pytest.mark.parametrize("position", ["outer", "outer_data", "handler", "handler_data"])
+@pytest.mark.parametrize("refused", [False, True])
+def test_refresh_cannot_confirm_a_contradicted_cycle(refresh_cli, position, refused):
+    invoke, requests, _ = refresh_cli
+
+    def send(payload):
+        data = {
+            "editor_target": TARGET,
+            "compilation": native_job(payload["params"]["compile_id"], "success"),
+        }
+        handler = {"success": True, "data": data}
+        outer = {"status": "success", "result": handler}
+        layer = outer if position.startswith("outer") else handler
+        if position.endswith("_data"):
+            layer = layer.setdefault("data", {})
+        layer.update({"dispatch": "not_dispatched"} if refused else {"reason": "outcome_unknown"})
+        return httpx.Response(200, json=outer)
+
+    result = invoke(send, ["--compile"])
+    assert result.exit_code == 1 and len(requests) == 1
+    detail = json.loads(result.stdout)["data"]
+    assert detail.get("compilation_goal_satisfied") is not True
+    if refused:
+        assert detail["dispatch"] == "not_dispatched"
+        assert "follow_up" not in detail and "compilation" not in detail
+    else:
+        read = detail["follow_up"]["next_call"]["arguments"]
+        assert read["compile_id"] == requests[0][0]["params"]["compile_id"]
+        assert read["unity_instance"] == TARGET["instance"]
+
+
 @pytest.mark.parametrize("header", [None, "Fixture@0123456789abcdef", "01234567", "x" * 16])
 def test_unconfirmed_compile_does_not_publish_a_movable_address(refresh_cli, header):
     invoke, requests, _ = refresh_cli
