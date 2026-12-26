@@ -1015,6 +1015,8 @@ def refresh(mode: str, scope: str, compile: bool, no_wait: bool):
             )
 
         target = parse_editor_target(result.get("data"))
+        if compile and target is None:
+            target = parse_editor_target(result)
         if target is None:
             raise unverified()
         instance, generation = target

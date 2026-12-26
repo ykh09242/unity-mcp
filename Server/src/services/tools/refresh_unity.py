@@ -643,6 +643,8 @@ async def refresh_unity(
     )
     native_data = response_dict.get("data")
     target = parse_editor_target(native_data)
+    if compile_id and target is None:
+        target = parse_editor_target(response_dict)
 
     def identity_error():
         nonlocal compilation, compilation_observed_at

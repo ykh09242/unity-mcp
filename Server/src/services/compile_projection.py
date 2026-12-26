@@ -4,6 +4,15 @@ from models.unity_response import parse_editor_target, result_delivery_uncertain
 from services.execution_receipt_identity import HEX_ID, PROJECT_HASH
 
 
+def _target_layers(envelope):
+    if isinstance(envelope, dict):
+        for layer in (envelope, envelope.get("result")):
+            if isinstance(layer, dict):
+                yield layer
+                if isinstance(layer.get("data"), dict):
+                    yield layer["data"]
+
+
 def compile_targets_agree(instance, *envelopes):
     """Allow absent legacy targets, but require all supplied identities to agree."""
     names, projects, generations = set(), set(), set()
@@ -27,27 +36,31 @@ def compile_targets_agree(instance, *envelopes):
         return False
     requested_project = bool(projects)
     for envelope in envelopes:
-        if not isinstance(envelope, dict):
-            continue
-        for layer in (envelope, envelope.get("result")):
-            if not isinstance(layer, dict):
-                continue
-            for value in (layer, layer.get("data")):
-                if not isinstance(value, dict):
-                    continue
-                if "unity_instance" in value and not accept(value["unity_instance"]):
+        for value in _target_layers(envelope):
+            if "unity_instance" in value and not accept(value["unity_instance"]):
+                return False
+            if "editor_target" in value:
+                target = parse_editor_target(value)
+                if target is None or not accept(target[0]):
                     return False
-                if "editor_target" in value:
-                    target = parse_editor_target(value)
-                    if target is None or not accept(target[0]):
-                        return False
-                    generations.add(target[1])
+                generations.add(target[1])
     return len(generations) <= 1
 
 
 def bind_compile_envelope(result, raw_result, instance, *, observation=False):
     """Keep an explicit identity failure if transport normalization hid a conflict."""
-    if not isinstance(result, dict) or compile_targets_agree(instance, raw_result, result):
+    if not isinstance(result, dict):
+        return result
+    if compile_targets_agree(instance, raw_result, result):
+        # The next read compares generations across replies. Preserve a target
+        # carried only by the discarded wrapper, outside the strict job schema.
+        if "editor_target" not in result and not parse_editor_target(result.get("data")):
+            for layer in _target_layers(raw_result):
+                if target := parse_editor_target(layer):
+                    return {
+                        **result,
+                        "editor_target": {"instance": target[0], "generation": target[1]},
+                    }
         return result
     if observation:
         return {"success": False, "error": "compile_editor_identity_unverified"}
