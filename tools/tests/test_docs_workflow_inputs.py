@@ -1,15 +1,19 @@
-"""Every CLI reference source or checked example must select the drift workflow."""
+"""Reference inputs must select both regeneration and authored example checks."""
 
 import ast
 import fnmatch
 from pathlib import Path
+import re
 import runpy
+import shlex
 
 import pytest
 import yaml
 
 from tools.cli_reference import EXAMPLE_PAGES
+from tools.tests import test_tool_reference_examples as examples
 from tools.tests.test_ci_trigger_policy import selected
+from tools.tests.test_skill_documentation import SKILLS
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -44,6 +48,63 @@ def test_cli_inputs_select_canonical_reference_and_example_check(event):
     assert all(any(fnmatch.fnmatchcase(path, pattern) for pattern in paths) for path in inputs)
     checks = "\n".join(step.get("run", "") for step in workflow["jobs"]["check"]["steps"])
     assert "generate_docs_reference.py --check" in checks
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+def test_authored_example_inputs_select_the_semantic_check(event):
+    config = yaml.safe_load((ROOT / ".github/workflows/docs-generate.yml").read_text())
+    trigger = config[True][event]
+    assert set(trigger["branches"]) == ({"main", "beta"} if event == "pull_request" else {"beta"})
+    target = Path(examples.__file__)
+    tools_root = examples.docs.TOOLS_OUT
+    arguments = examples._arguments(tools_root / "testing/manage_verification.md")
+    (script,) = arguments[0]["options"]["paths"]
+    inputs = {
+        target,
+        target.with_name("conftest.py"),
+        target.with_name("test_skill_documentation.py"),
+        examples.TEST_JOB_MANAGER,
+        examples.PLAY_SCENARIO_FIXTURE,
+        examples.SHARED_REPORT_FIXTURE,
+        examples.VERIFICATION_FIXTURE_ROOT / script,
+        (tools_root / "core" / examples.EDITING_GUIDE_LINK).resolve(),
+        *tools_root.glob("*/*.md"),
+        *(page for skill in SKILLS for page in skill.rglob("*.md")),
+    }
+    paths = {source.relative_to(ROOT).as_posix() for source in inputs}
+    missing = {
+        path for path in paths if not any(fnmatch.fnmatchcase(path, p) for p in trigger["paths"])
+    }
+    assert not missing, sorted(missing)
+    assert not any(fnmatch.fnmatchcase("MCPForUnity/Editor/Tool.cs", p) for p in trigger["paths"])
+
+    job = config["jobs"]["check"]
+    assert "if" not in job and "needs" not in job and not job.get("continue-on-error")
+    reader = target.relative_to(ROOT).as_posix()
+    step = next(step for step in job["steps"] if reader in step.get("run", ""))
+    assert "working-directory" not in step
+    assert "if" not in step and not step.get("continue-on-error")
+    command = (
+        f"uv run --project Server --locked --extra dev --python 3.14 python -m pytest {reader}"
+    )
+    assert shlex.split(step["run"])[:13] == shlex.split(command)
+
+
+def test_stale_initialization_timeout_prose_fails_the_selected_reader(tmp_path, monkeypatch):
+    examples.test_examples_survive_regeneration(tmp_path / "valid")
+    page = examples.docs.TOOLS_OUT / "testing/run_tests.md"
+    read_examples = examples.docs._read_existing_examples
+
+    def stale_timeout(path):
+        text = read_examples(path)
+        if path == page:
+            text, edits = re.subn(r"Editor default of \d+ ms", "Editor default of 15000 ms", text)
+            assert edits == 1
+        return text
+
+    monkeypatch.setattr(examples.docs, "_read_existing_examples", stale_timeout)
+    with pytest.raises(AssertionError, match="Editor default of"):
+        examples.test_examples_survive_regeneration(tmp_path / "stale")
 
 
 @pytest.mark.parametrize("event", ["pull_request", "push"])

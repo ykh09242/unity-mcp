@@ -6,6 +6,18 @@ from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[2]
 EDITOR = ROOT / "MCPForUnity/Editor"
+SETUP_GUIDES = (
+    "MCPForUnity/README.md",
+    "docs/development/README-DEV-zh.md",
+    "website/docs/contributing/dev-setup.md",
+    "website/docs/getting-started/install.md",
+    "website/docs/guides/troubleshooting.md",
+)
+SCENARIO_GUIDES = (
+    "docs/play-scenarios.md",
+    "docs/verification-report-navigation.md",
+    "tools/fixtures/play_scenario_lifecycle/README.md",
+)
 
 
 def label(template, name):
@@ -39,21 +51,15 @@ def test_editor_directions_use_current_window_and_toggle_names():
 
 
 def test_current_setup_guides_use_editor_labels():
-    for relative in (
-        "MCPForUnity/README.md",
-        "docs/development/README-DEV-zh.md",
-        "website/docs/contributing/dev-setup.md",
-        "website/docs/getting-started/install.md",
-        "website/docs/guides/troubleshooting.md",
-    ):
-        text = (ROOT / relative).read_text(encoding="utf-8")
+    for relative in SETUP_GUIDES:
+        text = _read_guide(relative)
         assert "Server Source Override" not in text, relative
         assert "**Dev Mode" not in text, relative
-    for relative in (
-        "docs/play-scenarios.md",
-        "docs/verification-report-navigation.md",
-        "tools/fixtures/play_scenario_lifecycle/README.md",
-    ):
-        text = (ROOT / relative).read_text(encoding="utf-8")
+    for relative in SCENARIO_GUIDES:
+        text = _read_guide(relative)
         assert "Window > MCP for Unity" not in text, relative
         assert "Window -> MCP for Unity" not in text, relative
+
+
+def _read_guide(relative):
+    return (ROOT / relative).read_text(encoding="utf-8")

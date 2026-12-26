@@ -10,7 +10,9 @@ import pytest
 import yaml
 
 from tools.tests import test_asset_search_guide
+from tools.tests import test_documented_contracts as documented
 from tools.tests import test_fork_documentation as contracts
+from tools.tests import test_setup_labels
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -68,11 +70,18 @@ def test_contract_only_changes_select_their_reader(workflow, event):
         test_asset_search_guide.GUIDE.relative_to(ROOT).as_posix(): (
             "tools/tests/test_asset_search_guide.py"
         ),
+        test_asset_search_guide.SOURCE.relative_to(ROOT).as_posix(): (
+            "tools/tests/test_asset_search_guide.py"
+        ),
         "docs/execution-receipts-ledger.md": "tools/tests/test_execution_receipt_limits.py",
         "website/docs/guides/cli.md": (
             "tools/tests/test_cli_reference.py::test_cli_guide_matches_the_timeout_option_default"
         ),
         "website/docs/getting-started/install.md": (
+            "tools/tests/test_editor_window_ui_contracts.py"
+            "::test_setup_is_manual_and_documentation_preserves_windowless_operation"
+        ),
+        "MCPForUnity/Editor/Setup/SetupWindowService.cs": (
             "tools/tests/test_editor_window_ui_contracts.py"
             "::test_setup_is_manual_and_documentation_preserves_windowless_operation"
         ),
@@ -89,6 +98,86 @@ def test_contract_only_changes_select_their_reader(workflow, event):
     for path, reader in readers.items():
         assert any(fnmatchcase(path, pattern) for pattern in paths), path
         assert reader in command, reader
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+def test_each_setup_guide_selects_the_editor_label_assertion(workflow, event):
+    paths = workflow.get("on", workflow.get(True))[event]["paths"]
+    reader = "tools/tests/test_setup_labels.py"
+    for path in (*test_setup_labels.SETUP_GUIDES, *test_setup_labels.SCENARIO_GUIDES, reader):
+        assert any(fnmatchcase(path, pattern) for pattern in paths), path
+    check = workflow["jobs"]["contracts"]["steps"][-1]
+    assert "if" not in check and not check.get("continue-on-error")
+    assert f"{reader}::test_current_setup_guides_use_editor_labels" in shlex.split(check["run"])
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+def test_standalone_limits_and_upm_license_select_their_semantic_checks(workflow, event):
+    paths = workflow.get("on", workflow.get(True))[event]["paths"]
+    check = workflow["jobs"]["contracts"]["steps"][-1]
+    assert "if" not in check and not check.get("continue-on-error")
+    command = shlex.split(check["run"])
+    upm_reader = (
+        "tools/tests/test_fork_distribution.py"
+        "::test_git_upm_subfolder_carries_the_original_mit_notice"
+    )
+    readers = {
+        "tools/tests/test_documented_contracts.py": (
+            documented.SCENARIO_GUIDE,
+            "docs/play-scenario-workflows.md",
+            "docs/development/resource-limits.md",
+            "website/docs/architecture/remote-auth.md",
+            "website/docs/guides/remote-server-auth.md",
+            "unity-mcp-skill/references/scripts.md",
+            ".claude/skills/unity-mcp-skill/references/scripts.md",
+        ),
+        upm_reader: ("LICENSE", "MCPForUnity/Documentation~/LICENSE.md"),
+    }
+    for reader, inputs in readers.items():
+        for path in (*inputs, reader.partition("::")[0]):
+            assert any(fnmatchcase(path, pattern) for pattern in paths), path
+        assert reader in command, reader
+
+
+def test_wrong_remote_result_limit_fails_the_selected_reader(monkeypatch):
+    assert_limits = documented.test_remote_result_limits_are_documented_at_the_correct_boundaries
+    assert_limits()
+    read = documented.source
+
+    def stale_limit(relative):
+        text = read(relative)
+        if relative == "website/docs/guides/remote-server-auth.md":
+            text, edits = re.subn(
+                r"responses have a separate [0-9]+ MiB", "responses are unlimited", text
+            )
+            assert edits == 1
+        return text
+
+    monkeypatch.setattr(documented, "source", stale_limit)
+    with pytest.raises(AssertionError, match="separate"):
+        assert_limits()
+
+
+@pytest.mark.parametrize(
+    ("relative", "obsolete_label"),
+    [
+        *((path, "**Dev Mode**") for path in test_setup_labels.SETUP_GUIDES),
+        *((path, "Window > MCP for Unity") for path in test_setup_labels.SCENARIO_GUIDES),
+    ],
+)
+def test_obsolete_editor_label_fails_the_selected_reader(monkeypatch, relative, obsolete_label):
+    test_setup_labels.test_current_setup_guides_use_editor_labels()
+    read_guide = test_setup_labels._read_guide
+
+    def outdated(guide):
+        text = read_guide(guide)
+        if guide == relative:
+            return f"{text}\nLast check: {obsolete_label}\n"
+        return text
+
+    monkeypatch.setattr(test_setup_labels, "_read_guide", outdated)
+    with pytest.raises(AssertionError, match=re.escape(relative)):
+        test_setup_labels.test_current_setup_guides_use_editor_labels()
 
 
 def test_wrong_asset_search_limit_fails_the_selected_reader(tmp_path, monkeypatch):

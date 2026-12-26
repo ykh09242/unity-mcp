@@ -31,6 +31,16 @@ WORKFLOW_PAGES = (
     ("testing", "manage_play_scenario", ("save", "run", "status")),
 )
 ARGUMENT_BLOCKS = re.compile(r'^```json title="MCP arguments"\n(.*?)^```', re.M | re.S)
+EDITING_GUIDE_LINK = "../../../guides/scene-and-prefab-edits.md"
+TEST_JOB_MANAGER = docs.REPO_ROOT / "MCPForUnity/Editor/Services/TestJobManager.cs"
+VERIFICATION_FIXTURE_ROOT = docs.REPO_ROOT / "TestProjects/VerificationProjects/Harbor"
+PLAY_SCENARIO_FIXTURE = (
+    VERIFICATION_FIXTURE_ROOT / "ProjectSettings/MCPForUnity/PlayScenarios/berth-number.json"
+)
+SHARED_REPORT_FIXTURE = docs.REPO_ROOT / (
+    "TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/PlayScenarios/"
+    "Fixtures/shared-report-contract.json"
+)
 
 
 def _arguments(path: Path) -> list[dict]:
@@ -65,8 +75,8 @@ def test_editing_examples_validate_against_observed_sdk_schema(
 ):
     path = docs.TOOLS_OUT / group / f"{name}.md"
     examples = docs._read_existing_examples(path)
-    assert "../../../guides/scene-and-prefab-edits.md" in examples
-    assert (path.parent / "../../../guides/scene-and-prefab-edits.md").resolve().is_file()
+    assert EDITING_GUIDE_LINK in examples
+    assert (path.parent / EDITING_GUIDE_LINK).resolve().is_file()
     blocks = re.findall(r"^```json\n(.*?)^```", examples, re.MULTILINE | re.DOTALL)
     assert len(blocks) == count
     for protocol in public_contracts["protocols"].values():
@@ -93,11 +103,10 @@ def test_examples_survive_regeneration(tmp_path):
 
 
 def _check_initialization_timeout(path: Path) -> None:
-    manager = docs.REPO_ROOT / "MCPForUnity/Editor/Services/TestJobManager.cs"
     limits = dict(
         re.findall(
             r"const long (Default|Max)InitializationTimeoutMs\s*=\s*([\d_]+);",
-            manager.read_text(encoding="utf-8"),
+            TEST_JOB_MANAGER.read_text(encoding="utf-8"),
         )
     )
     default, maximum = int(limits["Default"]), int(limits["Max"])
@@ -146,8 +155,7 @@ def test_verification_example_follows_returned_handles_to_settled_report(monkeyp
 
     prepare, run, status, report = _arguments(docs.TOOLS_OUT / "testing/manage_verification.md")
     (script,) = prepare["options"]["paths"]
-    fixture_root = docs.REPO_ROOT / "TestProjects/VerificationProjects/Harbor"
-    assert (fixture_root / script).is_file()
+    assert (VERIFICATION_FIXTURE_ROOT / script).is_file()
     target = SimpleNamespace(
         scope=SimpleNamespace(key=("user", "project"), generation="session"),
         resume_generation="editor-process",
@@ -211,11 +219,7 @@ def test_play_scenario_example_reuses_job_id_and_matches_native_fixture(monkeypa
     import services.tools.manage_play_scenario as scenarios
 
     save, run, status = _arguments(docs.TOOLS_OUT / "testing/manage_play_scenario.md")
-    fixture = docs.REPO_ROOT / (
-        "TestProjects/VerificationProjects/Harbor/ProjectSettings/MCPForUnity/"
-        "PlayScenarios/berth-number.json"
-    )
-    saved = json.loads(fixture.read_text(encoding="utf-8"))
+    saved = json.loads(PLAY_SCENARIO_FIXTURE.read_text(encoding="utf-8"))
     assert save["scenario"]["steps"] == saved["steps"]
     assert run["name"] == save["scenario"]["name"]
     assert status["job_id"] == run["job_id"]
@@ -223,11 +227,7 @@ def test_play_scenario_example_reuses_job_id_and_matches_native_fixture(monkeypa
         assert required_permissions("manage_play_scenario", step) == {permission}
 
     # Replay the example with a report shape shared by the native and Python contract suites.
-    fixture = docs.REPO_ROOT / (
-        "TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/PlayScenarios/"
-        "Fixtures/shared-report-contract.json"
-    )
-    recorded = json.loads(fixture.read_text(encoding="utf-8"))["native_cases"]
+    recorded = json.loads(SHARED_REPORT_FIXTURE.read_text(encoding="utf-8"))["native_cases"]
     terminal = next(
         case["report"] for case in recorded if case["name"] == "native_success_equal_boundary"
     )

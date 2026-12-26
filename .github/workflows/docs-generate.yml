@@ -13,7 +13,7 @@ name: Docs — Reference Drift Check
 on:
   pull_request:
     branches: [beta, main]
-    paths:
+    paths: &reference_inputs
       - Server/src/services/tools/**
       - Server/src/services/resources/**
       - Server/src/services/registry/**
@@ -34,46 +34,27 @@ on:
       - website/docs/guides/cli.md
       - website/docs/guides/cli-examples.md
       - website/docs/guides/multi-instance.md
+      - website/docs/guides/scene-and-prefab-edits.md
       - website/docs/reference/**
+      - unity-mcp-skill/**
+      - .claude/skills/**
+      - MCPForUnity/Editor/Services/TestJobManager.cs
+      - TestProjects/VerificationProjects/Harbor/**
+      - TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/PlayScenarios/Fixtures/shared-report-contract.json
       - tools/generate_docs_reference.py
       - tools/public_contracts.py
       - Server/tests/fixtures/public_mcp_contracts.json
       - tools/generate_tool_capabilities.py
       - tools/generate_declared_action_contracts.py
+      - tools/tests/conftest.py
+      - tools/tests/test_skill_documentation.py
+      - tools/tests/test_tool_reference_examples.py
       - MCPForUnity/Editor/Tools/ToolCapabilities.generated.cs
       - MCPForUnity/Editor/Tools/DeclaredActionContracts.generated.cs
       - .github/workflows/docs-generate.yml
   push:
     branches: [beta]
-    paths:
-      - Server/src/services/tools/**
-      - Server/src/services/resources/**
-      - Server/src/services/registry/**
-      - Server/src/services/declared_action_contracts.py
-      - Server/src/services/addressable_prefab.py
-      - Server/src/services/operation_permissions.py
-      - Server/src/services/texture_actions.py
-      - Server/src/cli/**
-      # Keep shared CLI metadata inputs aligned with the PR trigger above.
-      - Server/src/models/**
-      - Server/src/core/batch_limits.py
-      - Server/src/core/telemetry.py
-      - Server/pyproject.toml
-      - Server/uv.lock
-      - tools/cli_reference.py
-      - tools/cli_example_validation.py
-      - website/docs/guides/cli.md
-      - website/docs/guides/cli-examples.md
-      - website/docs/guides/multi-instance.md
-      - website/docs/reference/**
-      - tools/generate_docs_reference.py
-      - tools/public_contracts.py
-      - Server/tests/fixtures/public_mcp_contracts.json
-      - tools/generate_tool_capabilities.py
-      - tools/generate_declared_action_contracts.py
-      - MCPForUnity/Editor/Tools/ToolCapabilities.generated.cs
-      - MCPForUnity/Editor/Tools/DeclaredActionContracts.generated.cs
-      - .github/workflows/docs-generate.yml
+    paths: *reference_inputs
   workflow_dispatch: {}
 
 permissions:
@@ -119,4 +100,12 @@ jobs:
         run: >-
           uv run --locked --extra dev --python 3.14 python -m pytest
           tests/test_resource_uri_references.py
+          -q -W error -p no:cacheprovider -o asyncio_default_fixture_loop_scope=function
+
+      - name: Check authored tool and skill examples
+        env:
+          UNITY_MCP_DISABLE_TELEMETRY: "1"
+        run: >-
+          uv run --project Server --locked --extra dev --python 3.14 python -m pytest
+          tools/tests/test_tool_reference_examples.py
           -q -W error -p no:cacheprovider -o asyncio_default_fixture_loop_scope=function
