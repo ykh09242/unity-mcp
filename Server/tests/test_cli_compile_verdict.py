@@ -10,7 +10,7 @@ from tests.test_compile_job_contracts import native_job
 
 
 @pytest.mark.parametrize("wait", [False, True])
-@pytest.mark.parametrize("output", ["json", "text"])
+@pytest.mark.parametrize("output", ["json", "text", "table"])
 @pytest.mark.parametrize("case", ["confirmed", "unknown", "refused"])
 def test_final_displayed_cycle_decides_goal_and_follow_up(refresh_cli, wait, output, case):
     invoke_editor, requests, _ = refresh_cli
@@ -52,3 +52,5 @@ def test_final_displayed_cycle_decides_goal_and_follow_up(refresh_cli, wait, out
         assert (compile_id in result.output) is (case != "refused")
         assert ("poll_same_job" in result.output) is (case == "unknown")
         assert ("compilation_goal_satisfied: True" in result.output) is (case == "confirmed")
+        if output == "table" and case == "confirmed":
+            assert "next_call" in result.output and TARGET["instance"] in result.output

@@ -58,6 +58,15 @@ def format_output(
         for key in ("next_cursor", "revision"):
             if payload.get(key) is not None:
                 lines.append(f"{key}: {payload[key]}")
+    # A refresh table abbreviates the entire data object to a single cell.
+    # Keep the final job and the validated next call usable outside that cell.
+    if format_type == "table" and isinstance(payload.get("compilation"), dict):
+        job = payload["compilation"]
+        if job.get("compile_id") and isinstance(payload.get("compilation_goal_satisfied"), bool):
+            lines.append(f"compile_id: {job['compile_id']}")
+            lines.append(f"compilation_goal_satisfied: {payload['compilation_goal_satisfied']}")
+            if isinstance(payload.get("follow_up"), dict):
+                lines.append(f"follow_up: {format_as_json(payload['follow_up'])}")
     return "\n".join([summary, *lines])
 
 
