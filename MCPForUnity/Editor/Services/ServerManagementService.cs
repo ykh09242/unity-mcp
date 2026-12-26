@@ -1424,7 +1424,7 @@ namespace MCPForUnity.Editor.Services
         {
             try
             {
-                return LaunchLogCredential.Replace(HttpEndpointUtility.RedactUrls(SecretRedactor.Scrub(text, launchToken)), "$1$2***REDACTED***");
+                return LaunchLogCredential.Replace(HttpEndpointUtility.RedactUrls(SecretRedactor.ScrubLaunchLog(text, launchToken)), "$1$2***REDACTED***");
             }
             catch (RegexMatchTimeoutException)
             {

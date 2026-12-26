@@ -7,6 +7,9 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Services;
+using MCPForUnity.Editor.Services.AssetGen;
+using MCPForUnity.Editor.Services.PlayScenarios;
+using MCPForUnity.Editor.Tools.Build;
 using MCPForUnity.Editor.Windows;
 using MCPForUnity.Editor.Windows.Components.Activity;
 using MCPForUnity.Editor.Windows.Components.ReferenceGraph;
@@ -29,7 +32,7 @@ namespace MCPForUnityTests.EditMode.Windows
           'connection':{'selected_transport':'http','selected_scope':'remote','existing_client_connected':true,'endpoint':'https://sk-synthetic-secret.invalid/?key=sk-synthetic-secret'},
           'capabilities':{'tools':{'known':100000,'enabled':80000,'application':{'stage':'applied','desired_revision':7,'confirmed_revision':7,'message':'sk-synthetic-secret','epoch':'sk-synthetic-secret'}},'resources':{'known':50000,'enabled':40000,'configuration':{'key':'sk-synthetic-secret'}}},
           'graph':{'revision':8,'ready':1000000,'pending':45,'errors':1,'native_current':false,'coverage':'partial_static','worker_error':'sk-synthetic-secret','providers':{'external:sk-synthetic-secret':{'state':'failed','error':'sk-synthetic-secret','root':'C:/sk-synthetic-secret','last_verified_at':1792627200}}},
-          'operation':{'owner':'build','job_id':'11111111111111111111111111111111','state':'failed','active':false,'can_cancel':false,'evidence_available':true,'phase':'sk-synthetic-secret','detail':'sk-synthetic-secret','result':{'key':'sk-synthetic-secret'}},
+          'operation':{'owner':'build','job_id':'build-1111111111','state':'failed','active':false,'can_cancel':false,'evidence_available':true,'phase':'sk-synthetic-secret','detail':'sk-synthetic-secret','result':{'key':'sk-synthetic-secret'}},
           'api_key':'sk-synthetic-secret'
         }"
             );
@@ -48,12 +51,81 @@ namespace MCPForUnityTests.EditMode.Windows
             Assert.AreEqual("unavailable", all["capabilities"]["resources"].Value<string>("server_confirmation"));
             Assert.AreEqual("editor_access_enforced_locally", all["capabilities"]["resources"].Value<string>("server_confirmation_reason"));
             Assert.AreEqual("build", all["operation"].Value<string>("owner"));
+            Assert.AreEqual("build-1111111111", all["operation"].Value<string>("job_id"));
             var versionOnly = Build(Sample(), 1);
             Assert.IsNotNull(versionOnly["versions"]);
             Assert.IsNull(versionOnly["connection"]);
             Assert.IsNull(versionOnly["graph"]);
             Assert.IsNull(versionOnly["operation"]);
             Assert.IsNull(Build(Sample(), 0)["versions"]);
+        }
+
+        private static void AssertActivityExport(OperationActivityRow row)
+        {
+            var snapshot = new JObject { ["operation"] = McpDiagnosticBundle.OperationSummary(row) };
+            var operation = Build(snapshot, McpDiagnosticBundle.Operation)["operation"];
+            Assert.AreEqual(row.Owner, operation.Value<string>("owner"));
+            Assert.AreEqual(row.Id, operation.Value<string>("job_id"), row.Owner);
+            Assert.AreEqual(row.State, operation.Value<string>("state"), row.Owner);
+        }
+
+        private static void AssertActivityExport(string owner, string id, string state) =>
+            AssertActivityExport(
+                new OperationActivityRow
+                {
+                    Owner = owner,
+                    Id = id,
+                    State = state,
+                }
+            );
+
+        [Test]
+        public void SelectedOperationRetainsOwnerIdsAndStatesThroughPreview()
+        {
+            string id = Guid.NewGuid().ToString("N");
+            foreach (TestJobStatus state in Enum.GetValues(typeof(TestJobStatus)))
+                AssertActivityExport(OperationActivity.TestRow(new TestJob { JobId = id, Status = state }));
+            foreach (PackageJobStatus state in Enum.GetValues(typeof(PackageJobStatus)))
+            {
+                AssertActivityExport(OperationActivity.PackageRow(new PackageJob { JobId = "package-" + id, Status = state }));
+                AssertActivityExport(OperationActivity.PackageRow(new PackageJob { JobId = id, Status = state }));
+            }
+            foreach (string state in new[] { "running", "succeeded", "failed", "cancelled", "interrupted", "timed_out" })
+                AssertActivityExport(OperationActivity.ScenarioRow(new PlayScenarioRun { JobId = id, Status = state }, true));
+
+            // These stores only expose global capture. Exercise their row formats without starting or restoring jobs.
+            foreach (AssetGenJobState state in Enum.GetValues(typeof(AssetGenJobState)))
+                AssertActivityExport("generation", id, state.ToString().ToLowerInvariant());
+            AssertActivityExport("generation", id, "unknown");
+            foreach (BuildJobState state in Enum.GetValues(typeof(BuildJobState)))
+            {
+                string value = state.ToString().ToLowerInvariant();
+                AssertActivityExport("build", BuildJobStore.CreateJobId(), value);
+                AssertActivityExport("build", "build-" + id, value);
+                AssertActivityExport("batch", BuildJobStore.CreateBatchId(), value);
+                AssertActivityExport("batch", "batch-" + id, value);
+            }
+            AssertActivityExport("batch", BuildJobStore.CreateBatchId(), "cancelling");
+        }
+
+        [TestCase("build", "batch-1234567890")]
+        [TestCase("build", "build-1234567890\n")]
+        [TestCase("build", "build-123456789A")]
+        [TestCase("batch", "batch-12345678901")]
+        [TestCase("package", "package-1234567890")]
+        [TestCase("test", "11111111-1111-1111-1111-111111111111")]
+        [TestCase("generation", "11111111111111111111111111111111-synthetic")]
+        public void SelectedOperationRejectsUnrecognizedIdsAndStates(string owner, string id)
+        {
+            var row = new OperationActivityRow
+            {
+                Owner = owner,
+                Id = id,
+                State = "done-synthetic",
+            };
+            var operation = McpDiagnosticBundle.OperationSummary(row);
+            Assert.AreEqual(JTokenType.Null, operation["job_id"].Type);
+            Assert.AreEqual("unknown", operation.Value<string>("state"));
         }
 
         [Test]
@@ -718,7 +790,7 @@ namespace MCPForUnityTests.EditMode.Windows
             Assert.AreEqual("succeeded", activity.CaptureDiagnosticSelection().Value<string>("state"));
             rows[0] = new OperationActivityRow
             {
-                Owner = "build",
+                Owner = "generation",
                 Id = id,
                 State = "running",
             };

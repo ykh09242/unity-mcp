@@ -2,6 +2,8 @@ using System;
 using System.Linq;
 using System.Text.RegularExpressions;
 using MCPForUnity.Editor.Services;
+using MCPForUnity.Editor.Services.AssetGen;
+using MCPForUnity.Editor.Tools.Build;
 using Newtonsoft.Json.Linq;
 
 namespace MCPForUnity.Editor.Windows
@@ -225,38 +227,55 @@ namespace MCPForUnity.Editor.Windows
             return result;
         }
 
+        private static string OperationId(string owner, string value)
+        {
+            if (value == null || value.Length > 40)
+                return null;
+            // BuildJobStore creates short IDs locally. Mutation requests carry full IDs.
+            string pattern = owner switch
+            {
+                "build" => @"\Abuild-(?:[0-9a-f]{10}|[0-9a-f]{32})\z",
+                "batch" => @"\Abatch-(?:[0-9a-f]{10}|[0-9a-f]{32})\z",
+                "package" => @"\A(?:package-)?[0-9a-f]{32}\z",
+                "test" or "scenario" or "generation" => @"\A[0-9a-f]{32}\z",
+                _ => null,
+            };
+            return pattern != null && Regex.IsMatch(value, pattern) ? value : null;
+        }
+
+        private static string[] ActivityStates<T>() => Enum.GetNames(typeof(T)).Select(name => name.ToLowerInvariant()).ToArray();
+
+        private static readonly string[] BuildStates = ActivityStates<BuildJobState>();
+        private static readonly string[] BatchStates = BuildStates.Append("cancelling").ToArray();
+        private static readonly string[] PackageStates = ActivityStates<PackageJobStatus>();
+        private static readonly string[] TestStates = ActivityStates<TestJobStatus>();
+        private static readonly string[] GenerationStates = ActivityStates<AssetGenJobState>();
+
+        private static string OperationState(string owner, JToken state) =>
+            owner switch
+            {
+                "build" => Allowed(state, BuildStates),
+                "batch" => Allowed(state, BatchStates),
+                "package" => Allowed(state, PackageStates),
+                "test" => Allowed(state, TestStates),
+                "generation" => Allowed(state, GenerationStates),
+                "scenario" => Allowed(state, "running", "succeeded", "failed", "cancelled", "interrupted", "timed_out"),
+                _ => "unknown",
+            };
+
         private static JObject OperationSummary(JObject row)
         {
             if (row == null)
                 return null;
             string rawId = row["job_id"]?.Type == JTokenType.String ? row.Value<string>("job_id") : null;
+            string owner = Allowed(row["owner"], "test", "build", "batch", "scenario", "package", "generation");
             return new JObject
             {
                 ["available"] = true,
                 ["observation"] = "selected_activity_row",
-                ["owner"] = Allowed(row["owner"], "test", "build", "batch", "scenario", "package", "generation"),
-                ["job_id"] = Guid.TryParse(rawId, out var id) ? id.ToString("N") : null,
-                ["state"] = Allowed(
-                    row["state"],
-                    "queued",
-                    "pending",
-                    "running",
-                    "starting",
-                    "preparing",
-                    "importing",
-                    "cancelling",
-                    "succeeded",
-                    "failed",
-                    "error",
-                    "cancelled",
-                    "canceled",
-                    "unknown",
-                    "interrupted",
-                    "timed_out",
-                    "completed",
-                    "rejected",
-                    "aborted"
-                ),
+                ["owner"] = owner,
+                ["job_id"] = OperationId(owner, rawId),
+                ["state"] = OperationState(owner, row["state"]),
                 ["active"] = Boolean(row["active"]),
                 ["can_cancel"] = Boolean(row["can_cancel"]),
                 ["evidence_available"] = Boolean(row["evidence_available"]),
