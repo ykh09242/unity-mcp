@@ -125,11 +125,34 @@ namespace MCPForUnityTests.Editor.Tools
             };
             var result = Send(request);
             Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            CollectionAssert.Contains(AssetDatabase.GetDependencies(path, false), style);
             byte[] saved = File.ReadAllBytes(FullPath(path));
             string text = Encoding.UTF8.GetString(saved);
             Assert.That(text, Does.StartWith((bom ? "\uFEFF" : "") + root + newline + "    <").And.EndWith(tail).And.Contain("Linked.uss"));
             Assert.IsTrue(Send(request).Value<bool>("success"));
             CollectionAssert.AreEqual(saved, File.ReadAllBytes(FullPath(path)));
+        }
+
+        [Test]
+        public void MissingStylesheetLeavesUxmlUnchanged()
+        {
+            Directory.CreateDirectory(FullPath(Folder));
+            string path = Folder + "/Owned.uxml";
+            string missing = Folder + "/Missing.uss";
+            File.WriteAllText(FullPath(path), "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\"></ui:UXML>", new UTF8Encoding(true));
+            var original = File.ReadAllBytes(FullPath(path));
+            var response = Send(
+                new JObject
+                {
+                    ["action"] = "link_stylesheet",
+                    ["path"] = path,
+                    ["stylesheet"] = missing,
+                }
+            );
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            StringAssert.Contains(missing, response.Value<string>("error"));
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(FullPath(path)));
+            Assert.IsFalse(File.Exists(FullPath(missing) + ".meta"));
         }
 
         [TestCase("create")]

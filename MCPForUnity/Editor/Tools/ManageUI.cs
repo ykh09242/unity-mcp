@@ -2378,6 +2378,17 @@ namespace MCPForUnity.Editor.Tools
             if (insertIdx < 0)
                 return new ErrorResponse("Could not find insertion point. Ensure UXML has a root <ui:UXML> or <UXML> element.");
 
+            // A USS written outside Unity may not have a GUID yet. Register that dependency
+            // before publishing the UXML, without reimporting an already loaded stylesheet.
+            if (!File.Exists(AssetPathUtility.GetFullAssetPath(stylesheetPath)))
+                return new ErrorResponse($"Stylesheet file not found: {stylesheetPath}");
+            if (AssetDatabase.LoadAssetAtPath<StyleSheet>(stylesheetPath) == null)
+            {
+                AssetDatabase.ImportAsset(stylesheetPath, ImportAssetOptions.ForceSynchronousImport);
+                if (AssetDatabase.LoadAssetAtPath<StyleSheet>(stylesheetPath) == null)
+                    return new ErrorResponse($"Could not import stylesheet: {stylesheetPath}");
+            }
+
             string styleTag = SourceTextFormat.NewLine(content) + CreateStylesheetTag(stylesheetPath, document.StyleTagName);
             content = content.Insert(insertIdx, styleTag);
 
