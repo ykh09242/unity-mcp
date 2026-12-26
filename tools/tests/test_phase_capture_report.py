@@ -74,6 +74,49 @@ def test_unordered_rotations_repeated_checkpoints_and_complete_closed_window(tmp
     assert capture["complete"]
 
 
+def test_test_start_and_sample_share_a_capture_window_without_forming_a_pair(tmp_path):
+    phases = dict.fromkeys(
+        ("selection", "scan", "source", "import", "pre_send", "handoff", "acknowledgement", "wait")
+    )
+    phases["selection"] = {"elapsed_ms": 5, "remaining_ms": 299995}
+    phases["scan"] = {"elapsed_ms": 31650, "remaining_ms": 268345}
+    phases["wait"] = {"elapsed_ms": 1000, "remaining_ms": None}
+    start = {
+        "event": "test_start_timing",
+        "capture_session": "a" * 32,
+        "capture_sequence": 2,
+        "phases": phases,
+        "outcome": "acknowledged",
+        "limiting_phase": None,
+    }
+    closed = checkpoint(offered=2, dropped=0, drop_queue=0)
+    result = report(tmp_path, [sample(1), start, closed])
+    assert result["ignored_lines"] == 0
+    assert result["capture_coverage"]["complete"]
+    assert result["capture_coverage"]["selected_log_fraction"] == 1
+    assert result["server_only"] == 1 and result["paired"] == result["native_only"] == 0
+    assert result["test_start_outcomes"]["acknowledged"] == 1
+    assert result["phase_ms"]["test_start.scan_ms"]["p50"] == 31650
+    assert result["phase_ms"]["test_start.scan_remaining_ms"]["p50"] == 268345
+    assert result["phase_ms"]["test_start.wait_ms"]["samples"] == 1
+    assert "test_start.wait_remaining_ms" not in result["phase_ms"]
+    assert "a" * 32 not in str(result)
+    duplicate = report(tmp_path, [sample(1), dict(start, capture_sequence=1), closed])
+    assert duplicate["capture_coverage"]["duplicate_sample_sequences"] == 1
+    assert not duplicate["capture_coverage"]["complete"]
+    for invalid in (
+        dict(start, phases={**phases, "private": None}),
+        dict(start, phases={**phases, "source": {"elapsed_ms": -1}}),
+        dict(start, outcome=["private"]),
+        dict(start, capture_sequence=True),
+    ):
+        result = report(tmp_path, [sample(1), invalid, closed])
+        assert result["ignored_lines"] == 1
+        assert result["capture_coverage"]["selected_log_fraction"] == 0.5
+        assert not result["capture_coverage"]["complete"]
+        assert "private" not in str(result)
+
+
 def test_missing_checkpoint_and_records_after_last_checkpoint_remain_unknown(tmp_path):
     result = report(
         tmp_path,

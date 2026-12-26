@@ -22,6 +22,7 @@ from cli.utils.config import get_config, CLIConfig
 from cli.utils.input_errors import CLIInputError
 from cli.utils.project_context import exact_hash, is_loopback
 from core.local_auth import LOCAL_AUTH_HEADER, read_local_auth_token
+from services import test_start_timing as timing
 from services.animator_actions import guarded_animator_batch_member, guarded_animator_parameters
 from services.execution_receipt_identity import ReceiptOptions
 from services.test_selectors import is_test_cleanup, validate_test_selectors
@@ -313,6 +314,54 @@ def _validate_finite_numbers(value: object, path: str = "params") -> None:
             _validate_finite_numbers(item, f"{path}[{index}]")
 
 
+def _protected_refusal():
+    return UnityCommandError(
+        {
+            "success": False,
+            "error": "Protected request was not dispatched.",
+            "data": {"reason": "command_not_dispatched", "dispatch": "not_dispatched"},
+        }
+    )
+
+
+def _contradictory_receipt_envelope(reply):
+    """A nested handler cannot override a failed transport or supply its own receipt."""
+    if not isinstance(reply, dict):
+        return True
+
+    def denies_success(envelope):
+        return (
+            envelope.get("status", "success") != "success"
+            or envelope.get("isError", False) is not False
+            or envelope.get("_mcp_status", "complete") != "complete"
+            or envelope.get("error") not in (None, "")
+        )
+
+    nested = reply.get("result")
+    if isinstance(nested, dict):
+        if "execution_receipt" in nested:
+            return True
+        if "success" in reply and "success" in nested and reply["success"] is not nested["success"]:
+            return True
+        if nested.get("success") is True:
+            return denies_success(reply) or denies_success(nested)
+    # A legacy wrapper can imply success without either side saying success=True.
+    # Validate both envelopes before normalization discards the original error.
+    if "success" not in reply and reply.get("status") == "success":
+        if isinstance(nested, dict) and "success" in nested:
+            return False  # A normally wrapped handler failure stays a failure.
+        return denies_success(reply) or isinstance(nested, dict) and denies_success(nested)
+    return reply.get("success") is True and denies_success(reply)
+
+
+def _verbose_output(message):
+    try:
+        click.echo(message, err=True)
+    except (OSError, ValueError):
+        # A failed diagnostic stream cannot settle or invalidate a command.
+        pass
+
+
 def require_valid_test_selectors(params: dict[str, Any]) -> None:
     """Give every first-party CLI test start the same local input error."""
     if error := validate_test_selectors(params):
@@ -326,7 +375,7 @@ async def send_command(
     timeout: Optional[float] = None,
     *,
     execution: ReceiptOptions | None = None,
-    _test_source_admission: bool = False,
+    _deadline: float | None = None,
 ) -> Dict[str, Any]:
     """Send a command to Unity via the MCP HTTP server.
 
@@ -342,6 +391,26 @@ async def send_command(
     Raises:
         UnityConnectionError: If connection fails
     """
+    cfg = config or get_config()
+    if cfg.verbose and command_type.lower() == "run_tests" and not is_test_cleanup(params):
+        from cli.utils.source_freshness import start_diagnostics
+        from models.unity_response import start_was_refused
+
+        with start_diagnostics(cfg):
+            try:
+                return await _send_command(
+                    command_type, params, cfg, timeout, execution=execution, deadline=_deadline
+                )
+            except UnityCommandError as error:
+                if start_was_refused(error.response):
+                    timing.answer("not_dispatched")
+                raise
+    return await _send_command(
+        command_type, params, cfg, timeout, execution=execution, deadline=_deadline
+    )
+
+
+async def _send_command(command_type, params, cfg, timeout=None, *, execution=None, deadline=None):
     _validate_finite_numbers(params)
     native_command = command_type.lower()
     from services.batch_member_checks import prepare_raw_command
@@ -350,17 +419,21 @@ async def send_command(
         params = prepare_raw_command(native_command, params)
     except ValueError as error:
         raise click.UsageError(str(error)) from error
-    suite_request = native_command == "manage_play_scenario" and params.get("action") in (
-        "suite_run",
-        "suite_status",
-        "suite_cancel",
+    suite_request = (
+        execution is None
+        and native_command == "manage_play_scenario"
+        and params.get("action")
+        in (
+            "suite_run",
+            "suite_status",
+            "suite_cancel",
+        )
     )
     starting_compile = native_command == "refresh_unity" and params.get("compile") == "request"
     starting_tests = native_command == "run_tests" and not is_test_cleanup(params)
     if starting_tests:
         require_valid_test_selectors(params)
 
-    cfg = config or get_config()
     guarded = cfg.expected_project_root is not None
     url = _server_url(cfg, "/api/context-command" if guarded else "/api/command")
 
@@ -419,46 +492,39 @@ async def send_command(
             )
         payload["expected_project"] = {"root": cfg.expected_project_root}
 
-    source_admitted = False
+    observing_source = (
+        deadline is not None
+        and execution is None
+        and native_command in ("get_compile_job", "refresh_unity")
+    )
     supplied_mode = params.get("mode")
     has_job_identity = isinstance(supplied_mode, dict) and (
         "job_id" in supplied_mode or "job_session" in supplied_mode
     )
-    if (
+    source_admitted = (
         starting_tests
         and execution is None
         and ("source_token" not in params or not has_job_identity)
-    ):
-        from time import monotonic
-        from cli.utils.source_freshness import prepare_test_start
+    )
+    if starting_tests:
+        from cli.utils import source_freshness
 
-        params, cfg, remaining = await prepare_test_start(
-            params,
-            cfg,
-            deadline=monotonic() + min(timeout or cfg.timeout, MAX_COMMAND_TIMEOUT),
-            send=functools.partial(send_command, _test_source_admission=True),
-            inventory=list_unity_instances,
-        )
-        if remaining <= 0:
-            raise UnityConnectionError("Source admission deadline expired; no tests were started.")
-        timeout = remaining
-        payload["params"] = params
-        payload["unity_instance"] = cfg.unity_instance
-        source_admitted = True
-
-    # REST derives its own command and Editor timeouts from params, independently
-    # of the HTTP client's timeout. Only forward a longer borrowed allowance for
-    # compilation observations and the single test start they admitted.
-    if (
-        (source_admitted or native_command == "get_compile_job")
-        and execution is None
-        and timeout is not None
-        and timeout > CLIConfig.timeout
-        and "timeout_seconds" not in params
-        and "timeoutSeconds" not in params
-    ):
-        params = {**params, "timeout_seconds": min(timeout, MAX_COMMAND_TIMEOUT)}
-        payload["params"] = params
+        started = source_freshness.monotonic()
+        # A protected command already spent part of its budget on store discovery.
+        if deadline is None:
+            deadline = started + min(timeout or cfg.timeout, MAX_COMMAND_TIMEOUT)
+        timing.begin(started, deadline)
+        if source_admitted:
+            params, cfg = await source_freshness.prepare_test_start(
+                params,
+                cfg,
+                deadline=deadline,
+                send=functools.partial(_send_command, deadline=deadline),
+                inventory=list_unity_instances,
+            )
+            payload["params"] = params
+            payload["unity_instance"] = cfg.unity_instance
+        timing.step("pre_send")
 
     def compile_transport_failure(refused=False):
         # Preserve classification without exposing a guarded response body.
@@ -499,9 +565,18 @@ async def send_command(
             recovery["data"]["http_status"] = http_status
         return UnityCommandError(recovery)
 
-    if cfg.verbose:
+    private_request = (
+        execution is not None
+        or observing_source
+        or starting_tests
+        or native_command in {"get_execution_receipt", "get_test_job"}
+    )
+    verbose = cfg.verbose and not (observing_source or native_command == "get_test_job")
+    if verbose and private_request:
+        _verbose_output("> POST <redacted>")
+    elif verbose:
         visible = {**payload, "expected_project": "<redacted>"} if guarded else payload
-        click.echo(f"> POST {url} {json.dumps(visible)}", err=True)
+        _verbose_output(f"> POST {url} {json.dumps(visible)}")
 
     from models.unity_response import normalize_unity_response, start_was_refused
     import httpx
@@ -510,6 +585,51 @@ async def send_command(
     try:
         async with _http_client(cfg) as client:
             headers = _auth_headers(cfg)
+            # Verbose output, client startup and credentials can all block. Spend
+            # the same absolute deadline here, before transport takes ownership.
+            if deadline is not None:
+                from cli.utils.source_freshness import monotonic
+
+                now = monotonic()
+                timeout = deadline - now
+                if timeout <= 0:
+                    if execution is not None:
+                        raise _protected_refusal()
+                    if native_command == "get_execution_receipt":
+                        raise UnityCommandTimeoutError("Receipt discovery deadline expired.")
+                    if native_command == "refresh_unity":
+                        raise compile_transport_failure(refused=True)
+                    if observing_source:
+                        raise UnityCommandTimeoutError("Source observation deadline expired.")
+                    raise UnityCommandError(
+                        {
+                            "success": False,
+                            "code": "test_admission_deadline",
+                            "error": "Test admission expired before dispatch. No tests were started.",
+                            "data": {
+                                "dispatch": "not_dispatched",
+                                "reason": "command_deadline_exceeded",
+                                "test_job_created": False,
+                            },
+                        }
+                    )
+                if observing_source and native_command == "refresh_unity":
+                    # This value was generated by the observer, never by a user.
+                    payload["params"] = {**params, "timeout_seconds": timeout}
+
+            # REST owns a separate native timeout. Borrow a longer allowance
+            # only for source reads and their admitted start, never a receipt.
+            if (
+                (source_admitted or native_command == "get_compile_job")
+                and execution is None
+                and timeout is not None
+                and timeout > CLIConfig.timeout
+                and "timeout_seconds" not in params
+                and "timeoutSeconds" not in params
+            ):
+                payload["params"] = {**params, "timeout_seconds": min(timeout, MAX_COMMAND_TIMEOUT)}
+            if starting_tests:
+                timing.step("handoff", now)
             entered_post = True
             response = await client.post(
                 url,
@@ -517,14 +637,14 @@ async def send_command(
                 headers=headers,
                 timeout=timeout or cfg.timeout,
             )
-            if cfg.verbose:
-                click.echo(
+            if verbose:
+                _verbose_output(
                     f"< {response.status_code}"
                     if guarded
+                    or private_request
                     or suite_request
                     or (cfg.format == "json" and not 200 <= response.status_code < 300)
-                    else f"< {response.status_code} {response.text}",
-                    err=True,
+                    else f"< {response.status_code} {response.text}"
                 )
             response.raise_for_status()
             try:
@@ -540,7 +660,18 @@ async def send_command(
                     raise uncertain_test_start("invalid_start_response")
                 if starting_compile:
                     raise compile_transport_failure()
-            if _test_source_admission and native_command == "get_compile_job":
+            if native_command == "get_execution_receipt":
+                # Control validation needs the original outer flags and identity.
+                from models.response_limits import bound_response
+
+                return bound_response(raw_result, command=(native_command, params))
+            if execution is not None and _contradictory_receipt_envelope(raw_result):
+                if starting_tests:
+                    raise uncertain_test_start("invalid_start_response")
+                if starting_compile:
+                    raise compile_transport_failure()
+                raise UnityConnectionError("Protected request outcome unknown.")
+            if observing_source and native_command == "get_compile_job":
                 from services.test_selectors import normalize_capability_probe
 
                 result = normalize_capability_probe(raw_result)
@@ -585,6 +716,15 @@ async def send_command(
                     result = {**result, "execution_receipt": raw_result["execution_receipt"]}
             if source_admitted and isinstance(result, dict):
                 result["unity_instance"] = cfg.unity_instance
+            # Protected acknowledgements require the matching, completed receipt.
+            # The receipt owner has the final say after validating its metadata.
+            if starting_tests and execution is None:
+                if result.get("success") is True:
+                    timing.answer("acknowledged")
+                elif not_dispatched(result):
+                    timing.answer("not_dispatched")
+                elif result.get("error") != "test_start_not_confirmed":
+                    timing.answer("refused")
             if (
                 native_command == "manage_packages"
                 and params.get("action") in ("list_packages", "search_packages")
@@ -595,13 +735,17 @@ async def send_command(
             ):
                 result = {**result, "unity_instance": accepting}
             return result
-    except UnityCommandError:
+    except (UnityCommandError, UnityCommandTimeoutError):
         raise
     except httpx.ConnectError as e:
         if suite_request:
             raise SuiteTransportError(unsent=True) from None
         if starting_compile:
             raise compile_transport_failure(refused=True) from None
+        if starting_tests:
+            timing.answer("not_dispatched")
+        if execution is not None:
+            raise _protected_refusal() from None
         raise UnityConnectionError(
             f"Cannot connect to Unity MCP server at {cfg.host}:{cfg.port}. "
             f"Make sure the server is running and Unity is connected.\n"
@@ -609,20 +753,35 @@ async def send_command(
         )
     except httpx.HTTPStatusError as e:
         _raise_known_no_editor(e.response)
-        if (starting_tests or starting_compile) and e.response.status_code in {500, 502, 503, 504}:
+        if execution is not None or (
+            (starting_tests or starting_compile) and e.response.status_code in {500, 502, 503, 504}
+        ):
             try:
                 rejected = e.response.json()
             except (ValueError, RecursionError):
                 rejected = None
+            if (
+                execution is not None
+                and isinstance(rejected, dict)
+                and rejected.get("success") is False
+                and start_was_refused(rejected)
+            ):
+                if starting_tests:
+                    timing.answer("not_dispatched")
+                raise _protected_refusal() from None
             if starting_compile:
                 raise compile_transport_failure(
                     isinstance(rejected, dict) and start_was_refused(rejected)
                 ) from None
+            if not starting_tests:
+                raise UnityConnectionError("Protected request outcome unknown.") from None
             if (
-                isinstance(rejected, dict)
+                execution is None
+                and isinstance(rejected, dict)
                 and isinstance(rejected.get("data"), dict)
                 and rejected["data"].get("dispatch") == "not_dispatched"
             ):
+                timing.answer("not_dispatched")
                 raise UnityCommandError(rejected) from e
             raise uncertain_test_start(type(e).__name__, e.response.status_code) from e
         _raise_known_not_dispatched(e.response)
@@ -658,6 +817,12 @@ async def send_command(
             not entered_post or isinstance(error, (httpx.ConnectTimeout, httpx.PoolTimeout))
         ):
             raise compile_transport_failure(refused=True) from None
+        if execution is not None and (
+            not entered_post or isinstance(error, (httpx.ConnectTimeout, httpx.PoolTimeout))
+        ):
+            if starting_tests:
+                timing.answer("not_dispatched")
+            raise _protected_refusal() from None
         if (starting_tests or starting_compile) and isinstance(
             error,
             (

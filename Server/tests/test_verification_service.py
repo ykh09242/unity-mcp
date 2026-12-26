@@ -253,7 +253,7 @@ async def test_bound_queue_refusal_settles_only_the_current_native_child(
             target.is_current = lambda: False
         return receipt
 
-    monkeypatch.setattr(source_freshness.unity_transport, "send_with_unity_instance", route)
+    monkeypatch.setattr("transport.unity_transport.send_with_unity_instance", route)
     monkeypatch.setattr(source_freshness, "remote_operation_allowed", AsyncMock(return_value=True))
     monkeypatch.setattr("services.verification.service.send_with_unity_instance", route)
     with resume_peer("queue_capacity", reloads=0) as (port, commands, _, _):
@@ -1008,7 +1008,6 @@ async def test_source_preflight_accounts_for_each_child_using_its_own_response(
     service, monkeypatch, last_owner
 ):
     from models.verification import VerificationProfile
-    from services import source_freshness
     from services.verification.runner import VerificationRunner
     from services.verification.service import BoundContext, VerificationIO
     from tests.test_compile_coordination_contract import NATIVE_IDLE, native_evidence
@@ -1044,7 +1043,7 @@ async def test_source_preflight_accounts_for_each_child_using_its_own_response(
             )
         return reply
 
-    monkeypatch.setattr(source_freshness.unity_transport, "send_with_unity_instance", send)
+    monkeypatch.setattr("transport.unity_transport.send_with_unity_instance", send)
     actual = await io.freshness("if_needed", monotonic() + 5)
     assert actual["status"] == "observed_current"
     children = runner.report["children"]

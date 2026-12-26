@@ -1,0 +1,285 @@
+"""Exercise final CLI setup using a displaced clock, including the nested source writes."""
+
+import json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from click.testing import CliRunner
+
+from cli.main import cli
+from cli.utils import connection, source_freshness
+from cli.utils.config import CLIConfig
+from tests.test_source_freshness_contracts import current
+
+
+@pytest.mark.parametrize("failure", ["outer", "inner", "status_only", None])
+def test_protected_legacy_reply_must_not_erase_handler_errors(monkeypatch, failure):
+    from tests.test_cli_execution_receipts import PROJECT, RECEIPT, STORE, execute_args
+
+    commands = []
+
+    def respond(request):
+        name = json.loads(request.content)["type"]
+        commands.append(name)
+        if name == "get_execution_receipt":
+            description = {"version": 1, "available": True, "store_id": STORE}
+            return httpx.Response(
+                200, json={"content": [], "isError": False, "structuredContent": description}
+            )
+        result = {"message": "ok", "data": {"changed": False}}
+        reply = {
+            "status": "success",
+            "result": result,
+            "execution_receipt": {
+                "version": 1,
+                "store_id": STORE,
+                "project_hash": PROJECT,
+                "receipt_id": RECEIPT,
+                "status": "completed",
+            },
+        }
+        if failure == "outer":
+            reply["error"] = "private native failure"
+        elif failure == "inner":
+            result.update(status="error", error="private native failure")
+        elif failure == "status_only":
+            result.update(status="error")
+        return httpx.Response(200, json=reply)
+
+    monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+    result = CliRunner().invoke(cli, execute_args())
+    assert commands == ["get_execution_receipt", "manage_scene"]
+    assert result.exit_code == int(failure is not None), result.output
+    assert json.loads(result.stdout)["success"] == (failure is None)
+    assert "private native failure" not in result.output
+
+
+@pytest.fixture
+def peer(monkeypatch):
+    state = SimpleNamespace(
+        elapsed=0, requests=[], step="auth", delay=0, after=1, legacy=False, fail=False, dirty=0
+    )
+    offset = int(source_freshness.monotonic()) + 1
+    monkeypatch.setattr(source_freshness, "monotonic", lambda: offset + state.elapsed)
+
+    def advance(step):
+        if len(state.requests) == state.after and step == state.step:
+            state.elapsed += state.delay
+
+    def handle(request):
+        body = json.loads(request.content)
+        state.requests.append((request.url.path, body, request.extensions["timeout"]["read"]))
+        if body["type"] == "get_compile_job":
+            if state.legacy:
+                return httpx.Response(200, json={"success": True, "data": {}})
+            proof = current()
+            if state.dirty:
+                proof.update(status="changed")
+                state.dirty -= 1
+            return httpx.Response(200, json={"success": True, "source_freshness": proof})
+        if body["type"] == "refresh_unity":
+            return httpx.Response(200, json={"success": True})
+        if state.fail == "no_editor":
+            from models.connection_diagnosis import no_unity_instances_response
+
+            return httpx.Response(503, json=no_unity_instances_response())
+        if state.fail == "conflict":
+            return httpx.Response(
+                409, json={"success": False, "data": {"dispatch": "not_dispatched"}}
+            )
+        if state.fail:
+            raise httpx.ReadTimeout("private body", request=request)
+        if body["type"] == "get_test_job":
+            state.elapsed += 2
+        return httpx.Response(
+            200, json={"success": True, "data": {"job_id": "private-id", "status": "succeeded"}}
+        )
+
+    def make_client(_):
+        advance("client")
+        return httpx.AsyncClient(transport=httpx.MockTransport(handle))
+
+    def headers(_):
+        advance("auth")
+        return {"Authorization": "private-auth"}
+
+    echo = connection.click.echo
+
+    def verbose(message, **kwargs):
+        if str(message).startswith("> POST"):
+            advance("verbose")
+        return echo(message, **kwargs)
+
+    monkeypatch.setattr(connection.click, "echo", verbose)
+    monkeypatch.setattr(connection, "_http_client", make_client)
+    monkeypatch.setattr(connection, "_auth_headers", headers)
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guarded", [False, True])
+@pytest.mark.parametrize("token,legacy", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize("step", ["verbose", "client", "auth"])
+@pytest.mark.parametrize("delay", [599.875, 600, 601, 21, 300])
+async def test_budget_at_final_post(peer, guarded, token, legacy, step, delay):
+    peer.step, peer.delay, peer.legacy = step, delay, legacy
+    cfg = CLIConfig(
+        timeout=600,
+        verbose=True,
+        unity_instance="a" * 16,
+        expected_project_root="/Owned" if guarded else None,
+    )
+    params = {"mode": "EditMode"}
+    if token:
+        params["source_token"] = current()["source_token"]
+    if delay >= 600:
+        with pytest.raises(connection.UnityCommandError) as exc:
+            await connection.send_command("run_tests", params, cfg)
+        data = exc.value.response["data"]
+        assert data["dispatch"] == "not_dispatched" and data["test_job_created"] is False
+        assert len(peer.requests) == 1
+    else:
+        result = await connection.send_command("run_tests", params, cfg)
+        assert result["success"] and len(peer.requests) == 2
+        path, body, timeout = peer.requests[-1]
+        assert path == ("/api/context-command" if guarded else "/api/command")
+        assert timeout == pytest.approx(600 - delay)
+        assert body["params"].get("timeout_seconds") == (timeout if delay < 300 else None)
+    assert "timeout_seconds" not in params
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after", [0, 1, 3])
+@pytest.mark.parametrize("delay", [4.875, 5, 6])
+async def test_budget_at_source_post(peer, after, delay):
+    peer.dirty, peer.after, peer.delay = 2, after, delay
+    cfg = CLIConfig(timeout=5, unity_instance="a" * 16)
+    if delay >= 5:
+        with pytest.raises(connection.UnityCommandError) as exc:
+            await connection.send_command("run_tests", {}, cfg)
+        proof = exc.value.response["data"]["source_freshness"]
+        assert len(peer.requests) == after
+        assert proof["reason"] == ("refresh_not_dispatched" if after else "observation_deadline")
+        assert proof.get("requested_compile_id") is None and proof.get("compile_id") is None
+    else:
+        result = await connection.send_command("run_tests", {}, cfg)
+        assert result["success"]
+        _, body, timeout = peer.requests[after]
+        assert timeout == pytest.approx(5 - delay)
+        if after:
+            assert body["params"]["timeout_seconds"] == timeout
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_cli_test_start_does_not_import_the_mcp_transport(bound):
+    from tests.test_cli_lazy_loading import run_probe
+
+    probe = run_probe(
+        f"bound = {bound}\nproof = {current()!r}\n"
+        + """
+import httpx
+from cli.utils import connection
+from cli.utils.config import CLIConfig
+
+commands = []
+
+def respond(request):
+    command = json.loads(request.content)["type"]
+    commands.append(command)
+    if command == "get_compile_job":
+        return httpx.Response(200, json={"success": True, "source_freshness": proof})
+    return httpx.Response(200, json={"success": True, "data": {"job_id": "x" * 32}})
+
+connection._auth_headers = lambda cfg: {}
+connection._http_client = lambda cfg: httpx.AsyncClient(transport=httpx.MockTransport(respond))
+params = {"mode": "EditMode"}
+if bound:
+    params = {"mode": {"name": "EditMode", "job_id": "x" * 32, "job_session": "owned"}, "source_token": "c" * 64}
+result = connection.run_command("run_tests", params, CLIConfig(unity_instance="a" * 16))
+assert result["success"]
+assert commands == (["run_tests"] if bound else ["get_compile_job", "run_tests"])
+assert ("services.source_freshness" not in sys.modules) == bound
+assert "transport.unity_transport" not in sys.modules
+assert "fastmcp" not in sys.modules
+"""
+    )
+    assert probe.returncode == 0, probe.stderr
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["no_editor", "conflict", "stream", "closed"])
+async def test_verbose_diagnostics_preserve_acknowledgement_and_refusal(
+    peer, capsys, monkeypatch, failure
+):
+    config = CLIConfig(verbose=True, timeout=5, unity_instance="a" * 16)
+    if failure in ("stream", "closed"):
+        echo = connection.click.echo
+
+        def broken_status(message, **kwargs):
+            if message.startswith("< 200"):
+                if failure == "closed":
+                    raise ValueError("closed stream")
+                raise OSError("unavailable stream")
+            echo(message, **kwargs)
+
+        monkeypatch.setattr(connection.click, "echo", broken_status)
+        assert (await connection.send_command("run_tests", {}, config))["success"]
+    else:
+        peer.fail = failure
+        with pytest.raises(connection.UnityCommandError) as exc:
+            await connection.send_command("run_tests", {}, config)
+        assert connection.not_dispatched(exc.value.response)
+    assert len(peer.requests) == 2
+    report = json.loads(capsys.readouterr().err.split("test_start_timing ")[1])
+    assert report["outcome"] == (
+        "acknowledged" if failure in ("stream", "closed") else "not_dispatched"
+    )
+
+
+@pytest.mark.parametrize("case", ["expired", "lost", "wait", "quiet"])
+def test_cli_start_summary_is_local_and_bounded(peer, case):
+    peer.fail = case == "lost"
+    peer.delay = 5 if case == "expired" else 1
+    result = CliRunner().invoke(
+        cli,
+        [
+            *(["--verbose"] if case != "quiet" else []),
+            "--format",
+            "json",
+            "--instance",
+            "a" * 16,
+            "--timeout",
+            "5",
+            "editor",
+            "tests",
+            "--wait",
+            "4",
+        ],
+    )
+    assert result.exit_code == (1 if case in ("expired", "lost") else 0), result.output
+    assert json.loads(result.stdout)["success"] == (case in ("wait", "quiet"))
+    assert len(peer.requests) == {"expired": 1, "lost": 2, "wait": 3, "quiet": 3}[case]
+    if case == "quiet":
+        assert not result.stderr
+        return
+    assert "private" not in result.stderr and current()["source_token"] not in result.stderr
+    lines = [line for line in result.stderr.splitlines() if line.startswith("test_start_timing ")]
+    assert len(lines) == 1 and len(lines[0]) < 1500
+    row = json.loads(lines[0].split(" ", 1)[1])
+    assert (
+        row["outcome"]
+        == {"expired": "not_dispatched", "lost": "unknown", "wait": "acknowledged"}[case]
+    )
+    assert row["phases"]["import"] is None
+    assert row["phases"]["pre_send"]["elapsed_ms"] == peer.delay * 1000
+    if case == "wait":
+        assert row["phases"]["wait"]["elapsed_ms"] == 2000
+    else:
+        assert row["phases"]["wait"] is None
+        assert row["limiting_phase"] == ("pre_send" if case == "expired" else "handoff")

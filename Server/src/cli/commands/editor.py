@@ -627,6 +627,13 @@ def run_tests(
     if failed_only:
         params["includeFailedTests"] = True
 
+    from cli.utils.source_freshness import start_diagnostics
+
+    with start_diagnostics(config):
+        _start_and_observe_tests(params, config, async_mode, wait, details, failed_only)
+
+
+def _start_and_observe_tests(params, config, async_mode, wait, details, failed_only):
     result = _run_test_job_command("run_tests", params, config)
     if isinstance(result.get("unity_instance"), str):
         config = replace(config, unity_instance=result["unity_instance"])
@@ -656,6 +663,9 @@ def run_tests(
                     "hint": "Check existing test jobs before starting another run.",
                 }
             )
+        from services import test_start_timing
+
+        test_start_timing.step("wait")
         _poll_test_job(job_id, wait, details, failed_only, config)
         return
 

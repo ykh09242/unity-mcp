@@ -8,9 +8,8 @@ from typing import Literal
 from models.unity_response import start_was_refused
 from models.source_freshness import SourceFreshness, parse_freshness
 from services.operation_permissions import remote_operation_allowed
+from services import test_start_timing as timing
 from services.test_selectors import legacy_test_capability, normalize_capability_probe
-from transport import unity_transport
-from transport.legacy.unity_connection import async_send_command_with_retry
 from transport.native_arbitration import VerifiedNotDispatched, wait_for_dispatch
 
 
@@ -28,6 +27,10 @@ async def ensure_source_freshness(
     dispatch_generation=None,
     imported_by: tuple[str, str] | None = None,
 ) -> SourceFreshness:
+    # CLI observation uses its own HTTP adapter. Keep MCP/Editor startup off that clock.
+    from transport import unity_transport
+    from transport.legacy.unity_connection import async_send_command_with_retry
+
     if refresh_policy not in ("never", "if_needed"):
         raise ValueError("refresh_policy must be never or if_needed")
     if not instance:
@@ -230,6 +233,7 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy,
         }
         if imported:
             params.update(force_recompile=True, compile_id=compile_id)
+        timing.step("import")
         permission = await permitted("refresh_unity", params)
         if permission is None:
             return unavailable("observation_deadline")
@@ -259,4 +263,5 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy,
             compiled = True
         else:
             imported = True
+        timing.step("source")
     return unavailable("observation_deadline")

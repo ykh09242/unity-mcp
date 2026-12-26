@@ -12,7 +12,7 @@ from tests.timing import watchdog_timeout
 @pytest.fixture
 def transport(monkeypatch):
     send = AsyncMock()
-    monkeypatch.setattr(service.unity_transport, "send_with_unity_instance", send)
+    monkeypatch.setattr("transport.unity_transport.send_with_unity_instance", send)
     monkeypatch.setattr(service, "remote_operation_allowed", AsyncMock(return_value=True))
     return send
 

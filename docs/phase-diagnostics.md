@@ -16,6 +16,42 @@ The report joins matching tokens and emits counts and p50/p95/max per measured p
 
 Clocks are independent: compare durations, not absolute cross-process timestamps. Native import is nested in handler and server response wait overlaps native work, so do not sum all columns into a total. `returned` describes Python response availability, not tool success. Delivery and actual late execution settlement remain separate. Sampling and optional record loss make this an observation aid, not an authoritative job history or a profiler for every import.
 
+## Diagnosing a slow test start
+
+For an MCP `run_tests` request, set `UNITY_MCP_PHASE_DIAGNOSTICS=1` before
+starting the server. Look for `"event":"test_start_timing"` in the local
+`phase-timing-<pid>-<session>.log`. The server offers one summary per
+admission to the same bounded background queue, including refusals and
+interrupted requests. This summary needs no Editor recording. The existing
+one-in-64 sampling of individual WebSocket commands is independent.
+
+For the local CLI, use `unity-mcp --verbose --timeout 600 editor tests --wait 5`.
+Look for one `test_start_timing ` line on stderr. The CLI keeps its own clock
+and does not send the summary to the server. Verbose output for these requests
+omits the source proof, selectors, project, job IDs and individual poll bodies.
+
+Each measured phase has `elapsed_ms` and `remaining_ms`. Repeated observations
+accumulate elapsed time and keep the remaining admission budget at the most
+recent exit. A skipped phase is `null`. The phases cover Editor selection,
+the MCP readiness and scan gate (`scan`), source or capability observations
+(`source`), import and compile requests (`import`), final preparation through
+the send check (`pre_send`), transport through the validated reply (`handoff`),
+acknowledgement processing and the optional subsequent `wait`. The latter has
+no admission budget. Its `remaining_ms` is always `null`. The admission clock
+does not replace the native initialization, job, cleanup or observation clocks.
+
+`limiting_phase` identifies the first phase that exhausted admission or the
+phase where admission stopped. A confirmed job has `outcome=acknowledged` even
+when observation later times out. A known pre-dispatch refusal has
+`outcome=not_dispatched`. A returned failure can be `refused`. If a reply is
+lost after handoff, `unknown` means to inspect the existing job before deciding
+whether to retry. These records contain no request arguments or identifiers.
+
+The report counts these server records toward capture coverage and reports
+`test_start_outcomes` and separate `test_start.*` durations when present.
+The records have their own writer sequence and do not create Editor pairs.
+The CLI stderr lines are for direct inspection.
+
 ## Tracing a verification run
 
 With phase diagnostics enabled, a terminal `manage_verification` report includes a

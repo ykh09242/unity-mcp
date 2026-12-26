@@ -83,7 +83,7 @@ async def test_start_shares_the_configured_deadline_with_source_admission(monkey
     )
     config = CLIConfig(unity_instance="Fixture@" + "a" * 16, timeout=timeout)
     if timeout == 300:
-        with pytest.raises(connection.UnityConnectionError, match="no tests were started"):
+        with pytest.raises(connection.UnityCommandError, match="No tests were started"):
             await connection.send_command("run_tests", {"mode": "EditMode"}, config)
         assert [name for name, _ in reads] == ["get_compile_job"]
     else:
@@ -110,7 +110,7 @@ async def test_cli_start_imports_compiles_and_keeps_exact_target_and_project_gua
         ]
     )
     inventory = AsyncMock()
-    params, selected, remaining = await prepare_test_start(
+    params, selected = await prepare_test_start(
         {"mode": "EditMode"},
         config,
         deadline=time.monotonic() + watchdog_timeout(),
@@ -118,7 +118,7 @@ async def test_cli_start_imports_compiles_and_keeps_exact_target_and_project_gua
         inventory=inventory,
     )
     assert params["source_token"] == current()["source_token"]
-    assert params["require_source_freshness"] is True and remaining > 0
+    assert params["require_source_freshness"] is True
     assert selected is config
     inventory.assert_not_awaited()
     assert [c.args[0] for c in send.await_args_list] == [
@@ -138,7 +138,7 @@ async def test_cli_auto_target_is_frozen_before_source_observation():
 
     inventory = AsyncMock(return_value={"instances": [{"project": "Fixture", "hash": "a" * 16}]})
     send = AsyncMock(return_value={"success": True, "source_freshness": current()})
-    _, selected, _ = await prepare_test_start(
+    _, selected = await prepare_test_start(
         {},
         CLIConfig(),
         deadline=time.monotonic() + watchdog_timeout(),

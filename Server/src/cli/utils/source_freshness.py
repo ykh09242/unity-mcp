@@ -1,13 +1,26 @@
 """Bind native CLI test starts to the same source protocol as MCP verification."""
 
 import asyncio
+from contextlib import nullcontext
 from dataclasses import replace
+import json
 from time import monotonic
 
+import click
+
 from cli.utils.connection import UnityCommandError, UnityCommandTimeoutError
-from models.unity_response import start_was_refused
 from cli.utils.project_context import exact_hash
-from services.source_freshness import observe_source_freshness
+from services import test_start_timing as timing
+
+
+def start_diagnostics(config):
+    if config.verbose and not timing.active():
+
+        def emit(row):
+            click.echo("test_start_timing " + json.dumps(row, separators=(",", ":")), err=True)
+
+        return timing.capture(lambda: monotonic(), emit)
+    return nullcontext()
 
 
 async def prepare_test_start(params, config, *, deadline, send, inventory):
@@ -56,10 +69,13 @@ async def prepare_test_start(params, config, *, deadline, send, inventory):
                 raise TimeoutError from error
             raise
         except UnityCommandError as error:
+            from models.unity_response import start_was_refused
+
             if command == "refresh_unity" and start_was_refused(error.response):
                 return error.response
             raise
 
+    timing.step("source")
     if "source_token" in params:
         from services.test_selectors import bind_supported_test_start, TestCapabilityUnavailable
 
@@ -67,12 +83,14 @@ async def prepare_test_start(params, config, *, deadline, send, inventory):
             params = await bind_supported_test_start(params, dispatch)
         except TestCapabilityUnavailable as error:
             raise UnityCommandError(error.refusal()) from error
-        return params, selected, max(0, deadline - monotonic())
+        return params, selected
 
     async def permitted(_command, _arguments):
         # The HTTP server checks the live grants and optional project-root guard
         # independently on every native command; the CLI cannot confer authority.
         return True
+
+    from services.source_freshness import observe_source_freshness
 
     evidence = await observe_source_freshness(
         dispatch, permitted, deadline=deadline, refresh_policy="if_needed"
@@ -94,5 +112,4 @@ async def prepare_test_start(params, config, *, deadline, send, inventory):
     return (
         {**params, "source_token": evidence.source_token, "require_source_freshness": True},
         selected,
-        max(0, deadline - monotonic()),
     )

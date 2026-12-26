@@ -7,6 +7,7 @@ import contextvars
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import wraps
 from itertools import count
 import logging
 import ntpath
@@ -23,6 +24,7 @@ from core.config import config
 from models import MCPResponse
 from models.native_recovery import NativeRecovery, RecoveryAction, parse_recovery, recovery_action
 from services.registry import mcp_for_unity_tool
+from services import test_start_timing as timing
 from services.tools import get_unity_instance_from_context
 from services.tools.preflight import RefreshIfDirty, TestImport, preflight
 from services.tools.immutable_json import prepare_json_copy
@@ -750,6 +752,19 @@ def test_job_response(response: dict[str, Any]) -> GetTestJobResponse:
     return GetTestJobResponse(**payload)
 
 
+def _trace_start(function):
+    @wraps(function)
+    async def wrapped(*args, **kwargs):
+        if not config.phase_diagnostics:
+            return await function(*args, **kwargs)
+        from core import phase_diagnostics
+
+        with timing.capture(time.monotonic, phase_diagnostics.offer):
+            return await function(*args, **kwargs)
+
+    return wrapped
+
+
 @mcp_for_unity_tool(
     group="testing",
     description="Checks project changes and loaded sources before starting a Unity test job. "
@@ -760,6 +775,7 @@ def test_job_response(response: dict[str, Any]) -> GetTestJobResponse:
         destructiveHint=True,
     ),
 )
+@_trace_start
 async def run_tests(
     ctx: Context,
     mode: Annotated[Literal["EditMode", "PlayMode"], "Unity test mode to run"] = "EditMode",
@@ -832,7 +848,10 @@ async def run_tests(
     observation_target = await prepare_wait(ctx, wait_timeout)
     if clear_stuck and wait_timeout:
         return MCPResponse(success=False, error="wait_timeout requires starting a test job")
-    admission_deadline = time.monotonic() + 300.0
+    started = time.monotonic()
+    admission_deadline = started + 300.0
+    if not clear_stuck:
+        timing.begin(started, admission_deadline)
     unity_instance = await get_unity_instance_from_context(ctx)
 
     # Runs before both the init_timeout check and preflight on purpose: neither is relevant to
@@ -883,6 +902,7 @@ async def run_tests(
     from services.source_freshness import ensure_source_freshness, target_changed
     from transport.native_arbitration import VerifiedNotDispatched, wait_for_dispatch
 
+    timing.step("source")
     freshness = await ensure_source_freshness(
         ctx,
         instance=unity_instance,
@@ -927,6 +947,7 @@ async def run_tests(
             },
         )
 
+    timing.step("pre_send")
     if freshness.status == "observed_current":
         params["source_token"] = freshness.source_token
         params["require_source_freshness"] = True
@@ -960,9 +981,11 @@ async def run_tests(
 
     # Binding the job identity and waiting for transport admission both spend
     # the same budget as the source observation. Never replay a lost start.
-    remaining = admission_deadline - time.monotonic()
+    now = time.monotonic()
+    remaining = admission_deadline - now
     if remaining <= 0:
         return admission_expired()
+    timing.step("handoff", now)
     try:
         response = await wait_for_dispatch(
             unity_transport.send_with_unity_instance(
@@ -984,6 +1007,7 @@ async def run_tests(
         return MCPResponse(**test_start_recovery(requested_id, unity_instance))
     reply = response.model_dump() if isinstance(response, MCPResponse) else response
     if isinstance(response, VerifiedNotDispatched):
+        timing.answer("not_dispatched")
         if target_changed(reply):
             return target_refusal()
         detail = reply.get("data")
@@ -994,6 +1018,13 @@ async def run_tests(
     projected = project_test_start(reply, requested_id, unity_instance)
     if projected is not reply:
         return MCPResponse(**projected)
+
+    if reply.get("success") is True:
+        timing.answer("acknowledged")
+        if wait_timeout:
+            timing.step("wait")
+    elif not isinstance(response, VerifiedNotDispatched):
+        timing.answer("refused")
 
     if isinstance(response, MCPResponse):
         return await complete_job(ctx, observation_target, "test", response, wait_timeout)

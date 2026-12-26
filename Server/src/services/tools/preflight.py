@@ -12,6 +12,7 @@ from core.config import config
 from models import MCPResponse
 from models.native_recovery import parse_coordination
 from models.response_lifetime import ResponsePollLifetime
+from services import test_start_timing as timing
 from services.operation_permissions import remote_operation_allowed
 
 
@@ -261,6 +262,7 @@ async def _preflight_test_run(
     """Require a fresh, stable native-ready window before admitting a new test run."""
     from services.resources.editor_state import get_editor_state_authoritative
 
+    timing.step("scan")
     deadline = time.monotonic() + max_wait_s
     if scan_deadline is not None:
         deadline = min(deadline, scan_deadline)
@@ -415,6 +417,7 @@ async def _preflight_test_run(
                     return _busy("external_changes_dirty", 500)
                 token = refresh_request_deadline.set(import_deadline)
                 try:
+                    timing.step("import")
                     result = await refresh_unity(
                         ctx,
                         mode="if_dirty",
@@ -438,6 +441,7 @@ async def _preflight_test_run(
                     return MCPResponse(success=False, error="refresh_failed", message=str(exc))
                 finally:
                     refresh_request_deadline.reset(token)
+                timing.step("scan")
                 if test_import is not None and isinstance(result.get("data"), dict):
                     outcome = result["data"]
                     if outcome.get("recovered_from_disconnect") is True:

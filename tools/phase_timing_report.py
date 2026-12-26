@@ -8,6 +8,17 @@ import re
 
 SERVER = ("admission", "preflight", "send", "response", "return", "total")
 NATIVE = ("queue", "handler", "import", "prepare", "serialization", "send", "total")
+TEST_START = (
+    "selection",
+    "scan",
+    "source",
+    "import",
+    "pre_send",
+    "handoff",
+    "acknowledgement",
+    "wait",
+)
+START_OUTCOMES = ("acknowledged", "not_dispatched", "refused", "unknown")
 LINE_BYTES = 16384
 
 
@@ -132,7 +143,7 @@ class CaptureCoverage:
         selected = after = unknown = duplicate = 0
         seen = set()
         for trace in traces.values():
-            row = trace.get("server")
+            row = trace.get("server") or trace.get("test_start")
             if row is None or trace.get("ambiguous"):
                 continue
             session, sequence = row.get("capture_session"), row.get("capture_sequence")
@@ -266,6 +277,36 @@ def normalized(row, *, include_local=False):
     return row["correlation"], side, {**detail, **values}
 
 
+def _start_record(row):
+    """A local start uses a writer sequence, independent of sampled WebSocket pairs."""
+    session, sequence = row.get("capture_session"), row.get("capture_sequence")
+    phases = row.get("phases")
+    if (
+        not isinstance(session, str)
+        or not re.fullmatch("[a-f0-9]{32}", session)
+        or type(sequence) is not int
+        or sequence <= 0
+        or row.get("outcome") not in START_OUTCOMES
+        or row.get("limiting_phase") not in (*TEST_START, None)
+        or not isinstance(phases, dict)
+        or phases.keys() != set(TEST_START)
+        or phases["selection"] is None
+    ):
+        return None
+    detail = {"capture_session": session, "capture_sequence": sequence, "outcome": row["outcome"]}
+    for name, phase in phases.items():
+        if phase is None:
+            continue
+        if not isinstance(phase, dict) or not _finite_nonnegative(phase.get("elapsed_ms")):
+            return None
+        detail[name + "_ms"] = phase["elapsed_ms"]
+        if name != "wait":
+            if not _finite_nonnegative(phase.get("remaining_ms")):
+                return None
+            detail[name + "_remaining_ms"] = phase["remaining_ms"]
+    return ("start", session, sequence), "test_start", detail
+
+
 def percentile(values, fraction):
     position = (len(values) - 1) * fraction
     lower = int(position)
@@ -302,7 +343,11 @@ def summarize(paths, max_traces=10000):
                 else:
                     capture.add(checkpoint)
                 continue
-            parsed = normalized(row)
+            parsed = (
+                _start_record(row)
+                if isinstance(row, dict) and row.get("event") == "test_start_timing"
+                else normalized(row)
+            )
             if parsed is None:
                 if _editor_background(row):
                     background += 1
@@ -322,10 +367,18 @@ def summarize(paths, max_traces=10000):
     paired = server_only = native_only = late = ambiguous = 0
     metrics = {}
     outcomes = {"returned": 0, "raised": 0, "canceled": 0}
+    starts = dict.fromkeys(START_OUTCOMES, 0)
     deliveries = {"sent": 0, "canceled": 0, "failed": 0, "unobserved": 0}
     for trace in traces.values():
         if trace.get("ambiguous"):
             ambiguous += 1
+            continue
+        if "test_start" in trace:
+            start = trace["test_start"]
+            starts[start["outcome"]] += 1
+            for name, value in start.items():
+                if name.endswith("_ms"):
+                    metrics.setdefault("test_start." + name, []).append(value)
             continue
         server, native = trace.get("server"), trace.get("native")
         if server is not None and native is not None and server["native_requested"]:
@@ -365,6 +418,7 @@ def summarize(paths, max_traces=10000):
         "editor_background_lines": background,
         "overflow_records": overflow,
         "server_outcomes": outcomes,
+        **({"test_start_outcomes": starts} if any(starts.values()) else {}),
         "native_deliveries": deliveries,
         "phase_ms": summary,
         "capture_coverage": capture.summarize(traces, bool(overflow or ambiguous or ignored)),

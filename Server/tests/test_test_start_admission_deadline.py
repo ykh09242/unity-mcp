@@ -1,6 +1,7 @@
 """A late observation or queued admission cannot create a new test job."""
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -26,6 +27,108 @@ def clock(monkeypatch):
     monkeypatch.setattr(starts, "preflight", AsyncMock(return_value=None))
     monkeypatch.setattr(source_freshness, "remote_operation_allowed", AsyncMock(return_value=True))
     return clock
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["disabled", "cancel", "lost", "wait", "sink"])
+async def test_start_timing_keeps_one_bounded_local_record(clock, monkeypatch, case):
+    from core import phase_diagnostics
+    from services import job_completion
+
+    records = []
+
+    def log(line):
+        records.append(line)
+        if case == "sink":
+            raise OSError("diagnostic log unavailable")
+
+    async def send(_, target, command, params, **kwargs):
+        assert kwargs["_deadline"] == 400
+        clock.now += 12
+        if case == "cancel":
+            raise asyncio.CancelledError
+        if case == "lost":
+            raise TimeoutError("private message")
+        return {"success": True, "data": {"job_id": "private-job", "status": "running"}}
+
+    async def wait(ctx, target, kind, response, timeout):
+        assert timeout == 15
+        clock.now += 3
+        return response
+
+    dispatch = AsyncMock(side_effect=send)
+    complete = AsyncMock(side_effect=wait)
+    monkeypatch.setattr(config, "phase_diagnostics", case != "disabled")
+    monkeypatch.setattr(phase_diagnostics, "offer", log)
+    monkeypatch.setattr(starts.unity_transport, "send_with_unity_instance", dispatch)
+    monkeypatch.setattr(
+        source_freshness,
+        "ensure_source_freshness",
+        AsyncMock(return_value=parse_freshness(current())),
+    )
+    monkeypatch.setattr(job_completion, "prepare_wait", AsyncMock(return_value=object()))
+    monkeypatch.setattr(job_completion, "complete_job", complete)
+    task = starts.run_tests(object(), test_names=["private-selector"], wait_timeout=15)
+    if case == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        response = await task
+        assert response.success == (case != "lost")
+    dispatch.assert_awaited_once()
+    assert complete.await_count == int(case not in ("lost", "cancel"))
+    if case == "disabled":
+        assert not records
+        return
+    assert len(records) == 1
+    row = records[0]
+    assert row["event"] == "test_start_timing"
+    line = json.dumps(row)
+    assert len(line) < 1500 and "private" not in line and A_HASH not in line
+    assert row["phases"]["handoff"] == {"elapsed_ms": 12000, "remaining_ms": 288000}
+    if case in ("lost", "cancel"):
+        assert row["outcome"] == "unknown" and row["limiting_phase"] == "handoff"
+        assert row["phases"]["acknowledgement"] is None and row["phases"]["wait"] is None
+    else:
+        assert row["outcome"] == "acknowledged"
+        assert row["phases"]["wait"] == {"elapsed_ms": 3000, "remaining_ms": None}
+
+
+@pytest.mark.asyncio
+async def test_start_does_not_wait_for_diagnostic_io(clock, monkeypatch):
+    from threading import Event
+    from core import phase_diagnostics
+    from tests.timing import watchdog_timeout
+
+    entered, release, blocked = Event(), Event(), Event()
+
+    def write(_):
+        entered.set()
+        if not release.wait(watchdog_timeout()):
+            blocked.set()
+
+    sink = phase_diagnostics.BufferedSink(write)
+    monkeypatch.setattr(config, "phase_diagnostics", True)
+    monkeypatch.setattr(phase_diagnostics, "offer", sink.offer)
+    monkeypatch.setattr(
+        source_freshness,
+        "ensure_source_freshness",
+        AsyncMock(return_value=parse_freshness(current())),
+    )
+    send = AsyncMock(return_value={"success": True, "data": {"job_id": "one", "status": "running"}})
+    monkeypatch.setattr(starts.unity_transport, "send_with_unity_instance", send)
+    try:
+        assert (await starts.run_tests(object())).success
+        assert await asyncio.to_thread(entered.wait, watchdog_timeout())
+        assert (await starts.run_tests(object())).success
+        assert send.await_count == 2 and sink.capture_snapshot()["pending"] == 2
+        assert not blocked.is_set()
+    finally:
+        release.set()
+        sink.close()
+        if sink.worker is not None:
+            sink.worker.join(watchdog_timeout())
+            assert not sink.worker.is_alive()
 
 
 @pytest.mark.asyncio
@@ -166,7 +269,9 @@ async def test_pending_identity_follows_the_stdio_observation_deadline(clock, mo
         return result
 
     monkeypatch.setattr(config, "transport_mode", "stdio")
-    monkeypatch.setattr(source_freshness, "async_send_command_with_retry", transport)
+    monkeypatch.setattr(
+        "transport.legacy.unity_connection.async_send_command_with_retry", transport
+    )
     result = await source_freshness.ensure_source_freshness(
         object(), instance=A_HASH, deadline=400, refresh_policy="if_needed"
     )

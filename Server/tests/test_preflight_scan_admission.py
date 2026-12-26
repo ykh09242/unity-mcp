@@ -13,6 +13,16 @@ from services.tools import preflight
 
 
 @pytest.fixture
+def admission_records(monkeypatch):
+    from core import phase_diagnostics
+
+    records = []
+    monkeypatch.setattr(config, "phase_diagnostics", True)
+    monkeypatch.setattr(phase_diagnostics, "offer", records.append)
+    return records
+
+
+@pytest.fixture
 def local_scanner(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "http_remote_hosted", False)
     monkeypatch.setattr(scanner_module, "_in_pytest", lambda: False)
@@ -80,7 +90,7 @@ def pending_scan(entries, size, started=1000):
 @pytest.mark.parametrize("refresh", [False, True])
 @pytest.mark.parametrize("pass_seconds", [21, 31.65, 35, 38.49])
 async def test_large_project_test_start_keeps_progress_and_checks_sources(
-    admission, monkeypatch, fresh, refresh, pass_seconds
+    admission, admission_records, monkeypatch, fresh, refresh, pass_seconds
 ):
     from services import source_freshness
     from services.tools import run_tests as starts
@@ -114,6 +124,12 @@ async def test_large_project_test_start_keeps_progress_and_checks_sources(
 
     assert finished + 0.75 <= admission.now < finished + 3
     assert admission.observations < 60
+    (record,) = admission_records
+    assert record["phases"]["scan"]["elapsed_ms"] == round(admission.now * 1000, 3)
+    assert record["phases"]["scan"]["remaining_ms"] == round((300 - admission.now) * 1000, 3)
+    assert record["phases"]["import"] is None and record["phases"]["wait"] is None
+    assert record["limiting_phase"] == (None if fresh else "source")
+    assert record["outcome"] == ("acknowledged" if fresh else "not_dispatched")
     assert check.await_args.kwargs["deadline"] == 300
     assert check.await_args.kwargs["refresh_policy"] == ("if_needed" if refresh else "never")
     if fresh:
@@ -419,7 +435,7 @@ def slow_import(local_scanner, admission, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("duration", [29, 35])
 async def test_slow_automatic_import_is_acknowledged_once_across_test_starts(
-    slow_import, admission, duration
+    slow_import, admission, admission_records, duration
 ):
     from services.tools import run_tests as starts
     from tests.test_source_freshness_contracts import current
@@ -437,6 +453,10 @@ async def test_slow_automatic_import_is_acknowledged_once_across_test_starts(
         "run_tests",
     ]
     assert all(reply.success and reply.data.job_id == "one" for reply in replies)
+    first, second = admission_records
+    assert first["phases"]["import"]["elapsed_ms"] == duration * 1000
+    assert first["phases"]["scan"]["elapsed_ms"] == 1250
+    assert second["phases"]["import"] is None
     assert not slow_import.scanner.update_and_get("owned")["external_changes_dirty"]
     assert all(call.target == "owned" for call in slow_import.calls)
     refresh, proof, start, *_ = slow_import.calls
@@ -451,13 +471,16 @@ async def test_slow_automatic_import_is_acknowledged_once_across_test_starts(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("duration", [299, 301])
 async def test_slow_import_and_stabilization_share_the_original_deadline(
-    slow_import, admission, duration
+    slow_import, admission, admission_records, duration
 ):
     from services.tools import run_tests as starts
 
     slow_import.duration = duration
     reply = await starts.run_tests(object())
     assert not reply.success and admission.now == 300
+    (record,) = admission_records
+    assert record["limiting_phase"] == ("import" if duration == 301 else "scan")
+    assert record["phases"]["handoff"] is None
     assert [call.command for call in slow_import.calls] == ["refresh_unity"]
     dirty = slow_import.scanner.update_and_get("owned")["external_changes_dirty"]
     if duration == 301:

@@ -162,6 +162,8 @@ def test_new_sink_has_a_new_capture_window_and_detached_snapshot():
 
 
 def test_file_checkpoints_bound_actual_report_coverage(tmp_path, monkeypatch):
+    from services import test_start_timing
+
     path = tmp_path / f"phase-timing-1234-{uuid.uuid4().hex}.log"
     monkeypatch.setattr(diag, "_log_path", path)
     sink = diag.BufferedSink()
@@ -176,6 +178,13 @@ def test_file_checkpoints_bound_actual_report_coverage(tmp_path, monkeypatch):
                     "native_requested": False,
                 }
             )
+        with test_start_timing.capture(time.monotonic, sink.offer):
+            now = time.monotonic()
+            test_start_timing.begin(now, now + 300)
+            test_start_timing.step("source")
+            test_start_timing.step("pre_send")
+            test_start_timing.step("handoff")
+            test_start_timing.answer("acknowledged")
         settled(sink)
     finally:
         finish(sink)
@@ -183,7 +192,7 @@ def test_file_checkpoints_bound_actual_report_coverage(tmp_path, monkeypatch):
     captures = [row for row in rows if row["event"] == "phase_capture_coverage"]
     samples = [row for row in rows if row["event"] == "server_phase_timing"]
     assert captures and captures[-1]["closed"]
-    assert captures[-1]["offered"] == captures[-1]["written"] == 2
+    assert captures[-1]["offered"] == captures[-1]["written"] == 3
     assert captures[-1]["pending"] == 0
     assert [row["capture_sequence"] for row in samples] == [1, 2]
     assert {row["capture_session"] for row in samples} == {captures[-1]["session"]}
@@ -199,8 +208,11 @@ def test_file_checkpoints_bound_actual_report_coverage(tmp_path, monkeypatch):
         timeout=10,
         check=True,
     )
-    coverage = json.loads(report.stdout)["capture_coverage"]
-    assert coverage["complete"] and coverage["offered"] == coverage["written"] == 2
+    summary = json.loads(report.stdout)
+    assert summary["test_start_outcomes"]["acknowledged"] == 1
+    assert summary["server_only"] == 2 and summary["ignored_lines"] == 0
+    coverage = summary["capture_coverage"]
+    assert coverage["complete"] and coverage["offered"] == coverage["written"] == 3
     assert coverage["capture_fraction"] == coverage["selected_log_fraction"] == 1
 
 
