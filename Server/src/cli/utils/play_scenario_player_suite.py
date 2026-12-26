@@ -303,6 +303,8 @@ def run_player_suite(options: PlayerSuiteOptions) -> PlayerSuiteOutcome:
                 check_exit=evidence.status == "succeeded"
             )
             infrastructure_error = outcome.client_error or next(iter(report_errors), None)
+            if not infrastructure_error and evidence.status == "succeeded":
+                infrastructure_error = evidence.success_conflict(1)
             write_player_artifacts(outcome.report, outcome.directory, infrastructure_error)
             if infrastructure_error:
                 entry["client_error"] = infrastructure_error

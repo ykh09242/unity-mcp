@@ -178,13 +178,18 @@ def _chart(
 
 
 def _run(
-    raw: dict[str, JsonValue], name: str, attachments: _Attachments, *, retained: bool = False
+    raw: dict[str, JsonValue],
+    name: str,
+    attachments: _Attachments,
+    *,
+    retained: bool = False,
+    suite_conflict: str | None = None,
 ) -> str:
     run = (_RetainedRunReport if retained else _RunReport).model_validate(raw)
     soak = raw.get("soak")
     outcome = soak.get("status") if isinstance(soak, dict) else run.status
     infrastructure = run.infrastructure_errors(check_exit=outcome == "succeeded")
-    if outcome == "succeeded" and infrastructure:
+    if suite_conflict or (outcome == "succeeded" and infrastructure):
         outcome = "failed"
     result = f"<h2>{escape(name)}</h2>{_status(outcome)}"
     if isinstance(soak, dict):
@@ -332,7 +337,9 @@ def render_html(
             content = ""
             # Leave space for all remaining case names, outcomes and the document shell.
             remaining_detail = OUTPUT_LIMIT - 2 * 1024 * 1024
-            streamed_children = SuiteChildren() if streamed_cases is not None else None
+            streamed_children = (
+                SuiteChildren(suite.repeat_count) if streamed_cases is not None else None
+            )
             cases = (
                 ((SuiteCase.model_validate(source), source) for source in streamed_cases)
                 if streamed_cases is not None
@@ -346,9 +353,10 @@ def render_html(
                     except ValueError as exc:
                         raise HtmlReportError(str(exc)) from exc
                 detail = source.get("report") if isinstance(source, dict) else None
+                conflict = suite.child_conflict(case, streamed_children)
                 case_status = (
                     "failed"
-                    if case.status == "succeeded" and case.infrastructure_errors
+                    if case.status == "succeeded" and (case.infrastructure_errors or conflict)
                     else case.status
                 )
                 body = f"<h2>{_text(case.name)}</h2>{_status(case_status)}"
@@ -356,6 +364,8 @@ def render_html(
                     body += f"<p>{_text(case.skip_detail())}</p>"
                 elif case.client_error:
                     body += f'<p class="error">{_text(case.client_error)}</p>'
+                if conflict and conflict != case.client_error:
+                    body += f'<p class="error">{_text(conflict)}</p>'
                 if isinstance(source.get("report_ref"), str) and detail is None:
                     body += f"<p>Retained Editor child report: {_text(source['report_ref'])}</p>"
                     detail = source.get("report_summary")
@@ -366,6 +376,7 @@ def render_html(
                         "Execution details",
                         attachments,
                         retained=case.report_summary is not None,
+                        suite_conflict=conflict,
                     )
                     size = len(rendered.encode("utf-8"))
                     if size <= remaining_detail:

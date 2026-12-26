@@ -6,6 +6,7 @@ from models.play_scenario_limits import (
     MAX_SUITE_SCENARIOS,
     REPORT_BYTES,
 )
+from models.play_scenarios import RepeatCount
 
 import json
 import re
@@ -14,10 +15,15 @@ from typing import Annotated, Final, Self
 from xml.etree import ElementTree
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, model_validator
+from unity_mcp_evidence.play_scenario_report_json import publication_errors
 from cli.utils.play_scenario_suite_json import encode_suite
 from cli.utils.play_scenario_player import PlayerFinalReport
 from cli.utils.play_scenario_soak import parse_soak_json, read_soak_bytes
-from cli.utils.play_scenario_iterations import iteration_counts
+from cli.utils.play_scenario_iterations import (
+    IterationResultsError,
+    iteration_counts,
+    validate_iteration_results,
+)
 from cli.utils.play_scenario_artifact_io import publish_reports, preflight_report_output
 
 LOG_LIMIT: Final = 16384
@@ -30,7 +36,8 @@ class ReportEvidence(BaseModel):
     job_id: str = ""
     scenario: dict[str, JsonValue] = Field(default_factory=dict)
     status: str | None = None
-    repeat_count: Annotated[int, Field(strict=True, ge=1, le=MAX_REPEATS)] | None = None
+    repeat_count: RepeatCount | None = None
+    runner_resources_released: Annotated[bool, Field(strict=True)] | None = None
     iteration_results_version: Annotated[int, Field(strict=True, ge=1, le=1)] | None = None
     iteration_results: list[dict[str, JsonValue]] | None = Field(
         default=None, max_length=MAX_REPEATS
@@ -60,18 +67,13 @@ class ReportEvidence(BaseModel):
 
     def infrastructure_errors(self, *, check_exit: bool = False) -> tuple[str, ...]:
         """Use the same report signals for live suite decisions and offline exports."""
-        persistence = self.persistence_error
-        if isinstance(persistence, dict):
-            persistence = json.dumps(persistence, sort_keys=True)[:4096] if persistence else None
         exit_error = (
             f"Player exit code: {self.exit_code}" if check_exit and self.exit_code else None
         )
         return tuple(
             error
             for error in (
-                self.report_error,
-                persistence,
-                self.progress_error,
+                *publication_errors(self.report_error, self.persistence_error, self.progress_error),
                 self.client_error,
                 exit_error,
             )
@@ -88,6 +90,49 @@ class ReportEvidence(BaseModel):
             or bool(self.iteration_results)
             or (bool(self.job_id) and "error" in self.model_fields_set and self.error is None)
         )
+
+    @property
+    def has_ledger(self) -> bool:
+        return bool({"iteration_results_version", "iteration_results"} & self.model_fields_set)
+
+    def success_conflict(self, expected_repeats: int | None) -> str | None:
+        """Check positive suite rows, including legacy children with no embedded status."""
+        if self.runner_resources_released is False:
+            return "The runner did not release its resources."
+        if expected_repeats is not None and self.repeat_count not in (None, expected_repeats):
+            return f"Child repeat_count {self.repeat_count} differs from suite repeat_count {expected_repeats}."
+        repeats = expected_repeats or self.repeat_count
+        if self.has_ledger:
+            if repeats is None:
+                return "Iteration ledger has no planned repeat_count."
+            ledger = self.model_dump(
+                mode="json",
+                exclude_unset=True,
+                include={
+                    "iteration_results_version",
+                    "iteration_results",
+                    "started_unix_ms",
+                    "finished_unix_ms",
+                },
+            )
+            try:
+                validate_iteration_results({**ledger, "status": "succeeded"}, repeats)
+            except IterationResultsError as exc:
+                return str(exc)
+        # Older receipts may omit all step details or positions. Present states and
+        # numbered iterations must still agree with the claimed complete success.
+        iterations: set[int] = set()
+        for step in self.steps:
+            if "status" in step and step["status"] != "passed":
+                return "Successful report contains a non-passed step."
+            if "iteration" in step:
+                iteration = step["iteration"]
+                if type(iteration) is not int or not 1 <= iteration <= (repeats or MAX_REPEATS):
+                    return "Step iteration is outside the planned repetitions."
+                iterations.add(iteration)
+        if iterations and repeats is not None and len(iterations) != repeats:
+            return "Step results do not cover every planned repetition."
+        return None
 
     @model_validator(mode="after")
     def check_omitted_details(self) -> Self:
@@ -193,9 +238,11 @@ class SuiteCase(BaseModel):
 class SuiteChildren:
     """Check identity and remember the first obstacle to success, even across chunks."""
 
-    def __init__(self) -> None:
+    def __init__(self, repeat_count: int | None) -> None:
+        self.repeat_count = repeat_count
         self.names: set[str] = set()
         self.jobs: set[str] = set()
+        self.conflicts: dict[str, str] = {}
         self.success_error: str | None = None
 
     def check(self, entry: SuiteCase, suite_id: str) -> None:
@@ -206,9 +253,15 @@ class SuiteChildren:
         self.names.add(entry.name)
         if job:
             self.jobs.add(job)
+        if entry.status == "succeeded" and entry.evidence is not None:
+            conflict = entry.evidence.success_conflict(self.repeat_count)
+            if conflict:
+                self.conflicts[entry.name] = conflict
         if self.success_error is None:
             if entry.status != "succeeded":
                 self.success_error = f"Child {entry.name[:128]!r} reported {entry.status[:64]!r}."
+            elif entry.name in self.conflicts:
+                self.success_error = f"Child {entry.name[:128]!r}: {self.conflicts[entry.name]}"
             elif entry.infrastructure_errors:
                 self.success_error = (
                     f"Child {entry.name[:128]!r} has a report or observation error."
@@ -234,7 +287,7 @@ class SuiteReport(BaseModel):
     client_error: str | None = None
     artifact_error: str | None = None
     report_path: str | None = None
-    repeat_count: int | None = None
+    repeat_count: RepeatCount | None = None
     timeout_seconds: int | None = None
     _children: SuiteChildren = PrivateAttr()
 
@@ -242,10 +295,14 @@ class SuiteReport(BaseModel):
     def validate_children(self) -> Self:
         if "scenarios" not in self.model_fields_set and not (self.suite_id or self.suite):
             raise ValueError("Suite report has no child result list")
-        self._children = SuiteChildren()
+        self._children = SuiteChildren(self.repeat_count)
         for entry in self.scenarios:
             self._children.check(entry, self.suite_id)
         return self
+
+    def child_conflict(self, entry: SuiteCase, children: SuiteChildren | None = None) -> str | None:
+        checked = self._children if children is None else children
+        return checked.conflicts.get(entry.name)
 
     def success_conflict(self, children: SuiteChildren | None = None) -> str | None:
         """A native success claim needs finalized evidence for each known required child."""
@@ -517,6 +574,9 @@ def _junit_xml(report: SuiteReport) -> bytes:
     for entry in report.scenarios:
         evidence = entry.evidence or ReportEvidence()
         errors = entry.infrastructure_errors
+        conflict = report.child_conflict(entry)
+        if conflict and conflict not in errors:
+            errors = (*errors, conflict)
         # Player suites copy the same observation failure to the suite testcase.
         # Preserve additional diagnostics and keep the local copy next to the child.
         reported_by_parent = (
@@ -542,10 +602,21 @@ def _junit_xml(report: SuiteReport) -> bytes:
         }
         if entry.report_ref is not None:
             properties["report_ref"] = entry.report_ref
-        if evidence.repeat_count is not None:
-            counted = iteration_counts(
-                evidence.model_dump(mode="json", exclude_unset=True), evidence.repeat_count
-            )
+        repeats = evidence.repeat_count
+        if repeats is None and (evidence.has_ledger or evidence.steps):
+            repeats = report.repeat_count
+        # Keep the original step evidence even when the suite claimed success.
+        # Bare single-run adapters still reject invalid native ledgers.
+        strict_single_run = report.status is None and not report.infrastructure_error
+        legacy_steps = bool(evidence.steps) and not evidence.has_ledger
+        if repeats is not None and (not conflict or legacy_steps or strict_single_run):
+            raw = evidence.model_dump(mode="json", exclude_unset=True)
+            if conflict and legacy_steps:
+                # A successful status short-circuits legacy inference to all passed.
+                raw.pop("status", None)
+            elif evidence.has_ledger or legacy_steps:
+                raw.setdefault("status", entry.status)
+            counted = iteration_counts(raw, repeats)
             properties.update({f"iteration.{key}": value for key, value in counted.items()})
         if evidence.report_path:
             properties["report_path"] = evidence.report_path

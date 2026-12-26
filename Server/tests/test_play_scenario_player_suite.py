@@ -309,6 +309,55 @@ def test_cli_player_suite_rejects_success_with_a_persistence_diagnostic(
     assert xml.get("errors") == "1" and xml.get("skipped") == "2"
 
 
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        {"repeat_count": 2},
+        {"runner_resources_released": False},
+        {
+            "steps": [
+                {"iteration": 1, "status": "failed", "started_unix_ms": 1, "finished_unix_ms": 2}
+            ]
+        },
+        {
+            "iteration_results_version": 1,
+            "iteration_results": [
+                {"iteration": 1, "status": "failed", "started_unix_ms": 1, "finished_unix_ms": 2}
+            ],
+        },
+    ],
+)
+def test_player_suite_rechecks_child_evidence_before_continuing(
+    suite_bundle, owned_children, monkeypatch, conflict
+):
+    build, output, _manifest = suite_bundle
+    module = api()
+    real_run = module.run_player
+
+    def contradictory_success(options):
+        # Inject drift at the suite boundary after standalone admission has completed.
+        outcome = real_run(options)
+        outcome.report.update(conflict)
+        (outcome.directory / "run.json").write_text(json.dumps(outcome.report), encoding="utf-8")
+        return outcome
+
+    monkeypatch.setattr(module, "run_player", contradictory_success)
+    result = module.run_player_suite(
+        module.PlayerSuiteOptions(
+            build_directory=build, output_directory=output, failure_policy="continue"
+        )
+    )
+    saved = json.loads((result.directory / "suite.json").read_bytes())
+    assert result.exit_code == 1 and saved == result.report and saved["status"] == "failed"
+    assert len(owned_children[1]) == 1
+    first, *remaining = saved["scenarios"]
+    assert all(entry["status"] == "skipped" for entry in remaining)
+    child = result.directory / first["report_directory"]
+    assert first["report"] == json.loads((child / "run.json").read_bytes())
+    for directory in (child, result.directory):
+        assert ElementTree.parse(directory / "junit.xml").getroot().get("errors") == "1"
+
+
 def test_ctrl_c_requests_owned_child_cleanup_and_never_launches_remaining_children(
     suite_bundle, owned_children, monkeypatch
 ):

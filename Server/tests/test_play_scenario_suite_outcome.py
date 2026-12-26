@@ -106,6 +106,197 @@ def _assert_html_status(path, outcome):
     assert f'<h2>Suite outcome</h2><span class="status {badge}">{outcome}</span>' in html
 
 
+def _repeated_report(evidence, requested, declared, states, released):
+    raw = _report("success", repeat_count=requested)
+    row = raw["scenarios"][0]
+    child = row["report"]
+    if declared is not None:
+        child["repeat_count"] = declared
+    if states:
+        child["iteration_results_version"] = 1
+        child["iteration_results"] = [
+            {
+                "iteration": i,
+                "status": state,
+                "started_unix_ms": 2 * i - 1,
+                "finished_unix_ms": 2 * i,
+            }
+            for i, state in enumerate(states, 1)
+        ]
+    child["runner_resources_released"] = released
+    if evidence == "statusless":
+        child.pop("status")
+        child["error"] = None
+    elif evidence == "retained":
+        row["report_summary"] = row.pop("report")
+        row["report_ref"] = f"Library/MCPForUnity/PlayScenarioSuiteRuns/{SUITE_ID}/{JOB_ID}.json"
+    return raw
+
+
+@pytest.mark.parametrize("evidence", ["embedded", "statusless", "retained"])
+@pytest.mark.parametrize(
+    "requested,declared,states,released,ok",
+    [
+        (1, 1, ["passed"], True, True),
+        (2, 2, ["passed", "passed"], True, True),
+        (2, None, ["passed", "passed"], True, True),
+        (2, 1, ["passed"], True, False),
+        (2, 2, ["passed"], True, False),
+        (2, None, ["passed"], True, False),
+        (2, 1, [], True, False),
+        (1, 1, ["failed"], True, False),
+        (1, None, ["failed"], True, False),
+        (1, 1, ["passed"], False, False),
+        (1, None, [], False, False),
+    ],
+)
+def test_repetitions_and_release_agree_across_live_and_saved_suites(
+    tmp_path, monkeypatch, evidence, requested, declared, states, released, ok
+):
+    raw = _repeated_report(evidence, requested, declared, states, released)
+    _assert_suite_outcome(tmp_path, monkeypatch, raw, ok)
+
+
+def _assert_suite_outcome(tmp_path, monkeypatch, raw, ok):
+    requested = raw["repeat_count"]
+    monkeypatch.setattr(
+        commands, "run_command", lambda *_args, **_options: {"success": True, "data": raw}
+    )
+    direct = _invoke("suite-status", SUITE_ID)
+    completed = _invoke(
+        "suite-run",
+        "smoke",
+        "--suite-id",
+        SUITE_ID,
+        "--repeat-count",
+        str(requested),
+        "--output-dir",
+        str(tmp_path),
+    )
+    expected = "succeeded" if ok else "failed"
+    for result in (direct, completed):
+        assert result.exit_code == int(not ok), result.output
+        assert json.loads(result.output)["data"]["status"] == expected
+    source = tmp_path / "suite.json"
+    saved = json.loads(source.read_bytes())
+    assert saved == json.loads(completed.output)["data"]
+    assert saved["scenarios"] == raw["scenarios"]
+    assert raw["status"] == "succeeded"
+    xml = (tmp_path / "junit.xml").read_bytes()
+    assert xml == junit_xml(saved) == junit_xml(raw)
+    root = ElementTree.fromstring(xml)
+    assert root.get("errors") == str(int(not ok))
+    if ok:
+        assert root.find(".//property[@name='iteration.passed']").get("value") == str(requested)
+    for name, original in (("saved", saved), ("original", raw)):
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(original), encoding="utf-8")
+        output = path.with_suffix(".html")
+        play_scenario_html.export_html(path, output)
+        _assert_html_status(output, expected)
+        if not ok:
+            assert 'class="status good">succeeded' not in output.read_text(encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("evidence", ["statusless", "embedded"])
+@pytest.mark.parametrize("declared", [2, None])
+@pytest.mark.parametrize(
+    "last", ["passed", "failed", "timed_out", "cancelled", "skipped", "running", "missing"]
+)
+def test_legacy_suite_steps_cannot_be_overridden_by_success(
+    tmp_path, monkeypatch, evidence, declared, last
+):
+    raw = _repeated_report(evidence, 2, declared, [], True)
+    child = raw["scenarios"][0]["report"]
+    child["steps"] = [
+        {"iteration": 1, "status": "passed", "started_unix_ms": 1, "finished_unix_ms": 2}
+    ]
+    if last != "missing":
+        child["steps"].append(
+            {
+                "iteration": 2,
+                "status": last,
+                "started_unix_ms": None if last == "skipped" else 3,
+                "finished_unix_ms": None if last == "running" else 4,
+            }
+        )
+    root = _assert_suite_outcome(tmp_path, monkeypatch, raw, last == "passed")
+    if last in ("failed", "cancelled", "timed_out"):
+        assert root.find(".//property[@name='iteration.passed']").get("value") == "1"
+        assert root.find(f".//property[@name='iteration.{last}']").get("value") == "1"
+    if last == "failed":
+        monkeypatch.setattr(play_scenario_html, "INPUT_LIMIT", 16)
+        for name, data in (
+            ("framed", encode_suite(raw)),
+            ("pretty", (json.dumps(raw, indent=2) + "\n").encode()),
+        ):
+            source, output = tmp_path / f"{name}.json", tmp_path / f"{name}.html"
+            source.write_bytes(data)
+            play_scenario_html.export_html(source, output)
+            _assert_html_status(output, "failed")
+
+
+@pytest.mark.parametrize("states", [[], ["passed"]])
+def test_failed_legacy_step_without_iteration_cannot_be_overridden_by_success(
+    tmp_path, monkeypatch, states
+):
+    raw = _repeated_report("statusless", 1, 1, states, True)
+    raw["scenarios"][0]["report"]["steps"] = [{"status": "failed"}]
+    _assert_suite_outcome(tmp_path, monkeypatch, raw, False)
+
+
+@pytest.mark.parametrize("layout", ["framed", "legacy"])
+@pytest.mark.parametrize("evidence", ["embedded", "statusless", "retained"])
+@pytest.mark.parametrize(
+    "states,released,ok",
+    [
+        (["passed", "passed"], True, True),
+        (["passed"], True, False),
+        (["passed", "failed"], True, False),
+        (["passed", "passed"], False, False),
+    ],
+)
+def test_streamed_suite_checks_later_child_against_header(
+    tmp_path, monkeypatch, layout, evidence, states, released, ok
+):
+    raw = _repeated_report(evidence, 2, len(states), states, released)
+    earlier = _repeated_report("embedded", 2, 2, ["passed", "passed"], True)["scenarios"][0]
+    earlier["name"] = earlier["report"]["scenario"]["name"] = "earlier"
+    earlier["job_id"] = earlier["report"]["job_id"] = "d" * 32
+    raw["scenarios"].insert(0, earlier)
+    raw["repeat_count"] = raw.pop("repeat_count")  # Legacy headers can follow the child array.
+    monkeypatch.setattr(play_scenario_html, "INPUT_LIMIT", 16)
+    source, output = tmp_path / "old.json", tmp_path / "view.html"
+    source.write_bytes(
+        encode_suite(raw) if layout == "framed" else (json.dumps(raw, indent=2) + "\n").encode()
+    )
+    play_scenario_html.export_html(source, output)
+    _assert_html_status(output, "succeeded" if ok else "failed")
+    html = output.read_text(encoding="utf-8")
+    assert '<h2>earlier</h2><span class="status good">succeeded' in html
+    if not ok:
+        assert '<h2>menu</h2><span class="status bad">failed' in html
+
+
+@pytest.mark.parametrize("evidence", ["embedded", "statusless", "retained"])
+def test_failed_repetition_preserves_original_child_diagnostics(tmp_path, evidence):
+    raw = _repeated_report(evidence, 2, 2, ["passed", "failed"], False)
+    case = raw["scenarios"][0]
+    case["status"] = "failed"
+    child = case.get("report") or case["report_summary"]
+    if evidence != "statusless":
+        child["status"] = "failed"
+    child["error"] = "original assertion"
+    source, xml = write_suite_artifacts(raw, tmp_path)
+    saved = json.loads(source.read_bytes())
+    assert saved["status"] == "failed" and saved["scenarios"] == raw["scenarios"]
+    root = ElementTree.parse(xml).getroot()
+    assert root.get("failures") == "1" and root.get("errors") == "0"
+    assert root.find("testcase/failure").text == "original assertion"
+    assert root.find(".//property[@name='iteration.failed']").get("value") == "1"
+
+
 @pytest.mark.parametrize(
     "case,status,evidence,failures,errors,skipped",
     [
