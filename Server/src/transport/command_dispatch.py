@@ -183,8 +183,7 @@ class CommandDispatch:
         # Serialization and synchronous admission can outlast the
         # event loop's pending timeout callback. Fence the actual
         # write before publishing any dispatch evidence.
-        if self.budget.remaining() <= 0:
-            raise TimeoutError
+        self.budget.admit_write()
         if not claim_dispatch(self.payload["name"]):
             raise CommandNotDispatchedError("The parent operation ended before dispatch.")
         if self.resume is not None:

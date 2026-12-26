@@ -33,6 +33,7 @@ from services.test_selectors import (
     validate_test_selectors,
 )
 from transport.blender_timeout import SERVER_RESPONSE_GRACE
+from transport.command_timeout import requested_command_timeout
 from transport.execution_receipts import encode_command_response, rest_receipt_control
 from transport.local_http_target import (
     configured_default,
@@ -66,6 +67,19 @@ from transport.rest_command_input import (
 )
 
 logger = logging.getLogger("mcp-for-unity-server")
+
+
+def _rest_budget(started_at, command, params, *, custom):
+    if not custom and command.casefold() == "refresh_unity":
+        deadline = started_at + (requested_command_timeout(params) or PluginHub.COMMAND_TIMEOUT)
+        scope = asyncio.timeout_at(deadline)
+        budget = _CommandBudget(
+            deadline + SERVER_RESPONSE_GRACE, command=command, admission=(deadline, scope)
+        )
+    else:
+        budget = _CommandBudget(started_at + PluginHub._command_timeouts(command, params)[1])
+        scope = asyncio.timeout_at(budget.expires_at)
+    return _HttpRequestBudget(started_at, budget, scope)
 
 
 async def _command_response(result, headers=None, *, model=False, command=None):
@@ -225,6 +239,12 @@ def install_http_routes(
                     status_code=400,
                 )
             if isinstance(body, ReceiptedCommand):
+                if command.casefold() == "refresh_unity":
+                    # Revalidate the forwarded envelope with the original entry
+                    # time. Receipt preparation cannot restart refresh admission.
+                    forward = partial(
+                        parsed_rest_command, path=path, forward=forward, execute=execute
+                    )
                 return await execute_receipted_rest(
                     runtime.execution_receipts,
                     request,
@@ -271,15 +291,19 @@ def install_http_routes(
         @mcp.custom_route("/api/command", methods=["POST"])
         async def cli_command_route(request: Request) -> JSONResponse:
             """REST endpoint for CLI commands to Unity."""
+            started_at = asyncio.get_running_loop().time()
             try:
                 return await parsed_rest_command(
-                    request, "/api/command", cli_command_route, cli_command
+                    request,
+                    "/api/command",
+                    cli_command_route,
+                    partial(cli_command, started_at=started_at),
                 )
             except Exception as e:
                 logger.error("CLI command failed (%s)", type(e).__name__)
                 return JSONResponse({"success": False, "error": str(e)}, status_code=500)
 
-        async def cli_command(body: dict) -> JSONResponse:
+        async def cli_command(body: dict, *, started_at: float) -> JSONResponse:
             command_type = body["type"]
             params = body.get("params", {})
             unity_instance = body.get("unity_instance")
@@ -288,21 +312,19 @@ def install_http_routes(
             policy_command, policy_params = (
                 custom_call(params) if custom else (command_type, params)
             )
-            started_at = asyncio.get_running_loop().time()
-            budget = _CommandBudget(
-                started_at + PluginHub._command_timeouts(policy_command, policy_params)[1]
-            )
-            scope = asyncio.timeout_at(budget.expires_at)
-            token = http_request_budget.set(_HttpRequestBudget(started_at, budget, scope))
+            if command_type.casefold() != "refresh_unity":
+                started_at = asyncio.get_running_loop().time()
+            request = _rest_budget(started_at, policy_command, policy_params, custom=custom)
+            token = http_request_budget.set(request)
             try:
-                async with scope:
+                async with request.scope:
                     return await _execute_cli_command(
                         policy_command, policy_params, unity_instance, custom=custom
                     )
             except TimeoutError:
-                if not scope.expired():
+                if not request.scope.expired():
                     raise
-                return JSONResponse(bound_response(budget.timeout_response(policy_command)))
+                return JSONResponse(bound_response(request.budget.timeout_response(policy_command)))
             finally:
                 http_request_budget.reset(token)
 
@@ -340,11 +362,9 @@ def install_http_routes(
             policy_command, policy_params = (
                 custom_call(body.params) if custom else (body.type, body.params)
             )
-            budget = _CommandBudget(
-                started_at + PluginHub._command_timeouts(policy_command, policy_params)[1]
-            )
-            scope = asyncio.timeout_at(budget.expires_at)
-            budget_token = http_request_budget.set(_HttpRequestBudget(started_at, budget, scope))
+            request = _rest_budget(started_at, policy_command, policy_params, custom=custom)
+            budget, scope = request.budget, request.scope
+            budget_token = http_request_budget.set(request)
             context_token = local_project_context.set(context)
             try:
                 async with scope:
@@ -498,9 +518,11 @@ def install_http_routes(
                 )
 
             request_budget = http_request_budget.get()
-            budget = request_budget.command_budget(
-                command_type, PluginHub._command_timeouts(command_type, params)[1]
-            )
+            budget = request_budget.budget
+            if budget.admission is None:
+                budget = request_budget.command_budget(
+                    command_type, PluginHub._command_timeouts(command_type, params)[1]
+                )
             requested_test_id = None
             test_start = command_type.lower() == "run_tests" and not is_test_cleanup(params)
             if test_start:

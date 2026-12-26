@@ -19,6 +19,32 @@ from transport.command_budget import _CommandBudget, _HttpRequestBudget, http_re
 from transport.command_dispatch import CommandDispatch
 
 
+def test_direct_hub_sends_have_classified_admission_owners():
+    # These bypass the service forwards checked below. Only the REST writer
+    # can start a refresh. Classify new direct callers before adding them.
+    src = Path(__file__).resolve().parents[1] / "src"
+    owners = []
+    for path in src.rglob("*.py"):
+        source = path.read_text(encoding="utf-8-sig")
+        if "PluginHub" not in source or "send_command" not in source:
+            continue
+        tree = ast.parse(source)
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call) or ast.unparse(call.func) != "PluginHub.send_command":
+                continue
+            owner = parents[call]
+            while not isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                owner = parents[owner]
+            owners.append((path.relative_to(src).as_posix(), owner.name))
+    assert sorted(owners) == [
+        ("services/resources/gameobject.py", "_send_gameobject"),
+        ("services/tools/wait_for_operation.py", "fetch_observation"),
+        ("transport/http_routes.py", "_execute_cli_command"),
+        ("transport/http_routes.py", "read_capability"),
+    ]
+
+
 def test_service_deadlines_guard_the_same_command_at_dispatch():
     # _deadline alone only constrains stdio. HTTP needs the matching write guard.
     services = Path(__file__).resolve().parents[1] / "src" / "services"

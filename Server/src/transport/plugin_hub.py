@@ -2279,7 +2279,7 @@ class PluginHub(WebSocketEndpoint):
         resume = (
             CommandResumeInvocation.create(
                 resume_generation,
-                budget.expires_at,
+                budget.dispatch_deadline,
                 getattr(socket.state, "plugin_resume_clock", None),
             )
             if socket is not None
@@ -2575,6 +2575,12 @@ class PluginHub(WebSocketEndpoint):
         if requester is not None and requester.user_id != user_id:
             raise CredentialLeaseError()
         unity_timeout_s, _ = cls._command_timeouts(command_type, params)
+        if budget.admission is not None:
+            # Preserve the submitted parameters for receipts and resume identity.
+            # Only the transport envelope carries the remaining native allowance.
+            unity_timeout_s = budget.dispatch_deadline - asyncio.get_running_loop().time()
+            if unity_timeout_s <= 0:
+                raise TimeoutError
         lock = cls._lock
         if lock is None:
             if context is not None:

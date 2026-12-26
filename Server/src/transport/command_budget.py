@@ -111,6 +111,25 @@ class _CommandBudget:
     status_read: dict | None = None
 
     cleanup_deadline: float | None = None
+    # REST refresh starts its request timer at admission, then allows the
+    # response grace only once a write can reach the socket.
+    admission: tuple[float, asyncio.Timeout] | None = None
+
+    @property
+    def dispatch_deadline(self) -> float:
+        if self.admission is None:
+            return self.expires_at
+        return min(self.expires_at, self.admission[0])
+
+    def admit_write(self) -> None:
+        if asyncio.get_running_loop().time() >= self.dispatch_deadline:
+            raise TimeoutError
+        if self.admission is not None:
+            _, scope = self.admission
+            # Keep the original ceiling even if a prior attempt was refused.
+            if scope.expired():
+                raise TimeoutError
+            scope.reschedule(self.expires_at)
 
     def cleanup_remaining(self, allowance: float) -> float:
         """All send and cancellation stages share one grace period."""
@@ -145,6 +164,8 @@ class _CommandBudget:
             return command_outcome_unknown(
                 command, detail, **context, command_id=self.command_id, cause="timeout"
             )
+        if self.admission is not None:
+            context["dispatch"] = "not_dispatched"
         if self.test_start:
             context.update(dispatch="not_dispatched", test_job_created=False)
             if self.test_target:
