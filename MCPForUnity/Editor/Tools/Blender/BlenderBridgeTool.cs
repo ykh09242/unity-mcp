@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Security;
 using MCPForUnity.Editor.Services;
@@ -29,7 +30,7 @@ namespace MCPForUnity.Editor.Tools.Blender
     /// Lets the Unity Editor talk straight to the BlenderMCP addon socket, so a Blender → Unity
     /// handoff is one call (export → import through the shared model pipeline → place → normalize)
     /// instead of an AI-orchestrated multi-step dance. Also drives the Blender Bridge panel in the
-    /// Asset Gen tab and the Window/MCP for Unity/Blender Bridge menu. Carries no API keys.
+    /// Generation tab and the Blender Bridge menu. Carries no API keys.
     /// Socket and git work runs on the thread pool; Unity API calls happen after the await, back on
     /// the editor thread (the bridge awaits handlers on Unity's synchronization context).
     /// </summary>
@@ -67,7 +68,7 @@ namespace MCPForUnity.Editor.Tools.Blender
         };
 
         private const string NotConfiguredMessage =
-            "The blender-mcp checkout is not set. Open Window > MCP for Unity > Generative > Blender Bridge " + "and pick the folder that contains addon.py.";
+            "The blender-mcp checkout is not set. Open " + ProductInfo.BlenderSettings + " and pick the folder that contains addon.py.";
 
         /// <summary>Compatibility entry point for callers without cooperative cancellation.</summary>
         public static Task<object> HandleCommand(JObject @params) => HandleCommand(@params, CancellationToken.None);
@@ -304,7 +305,9 @@ namespace MCPForUnity.Editor.Tools.Blender
             bool place = p.GetBool("place_in_scene", true);
             Vector3 position = ParsePosition(p.GetRaw("position"));
             if (fmt == "glb" && !ModelImportPipeline.IsGltfastAvailable())
-                return new ErrorResponse("GLB import requires glTFast. Install it from the MCP for Unity → Dependencies tab, or choose FBX output.");
+                return new ErrorResponse(
+                    "GLB import requires glTFast. Install it from the " + ProductInfo.ProductName + " Dependencies tab, or choose FBX output."
+                );
             float target = Mathf.Max(0f, p.GetFloat("target_size", 0f) ?? 0f);
             string outputFolder = AssetGenPaths.ResolveOutputFolder(p.Get("output_folder"), "Imported");
             string animationType = p.Get("animation_type");
@@ -1416,7 +1419,7 @@ print(json.dumps(result))
             if (!File.Exists(src))
                 return new ErrorResponse($"addon.py not found in the checkout at {src}.");
             if (dst == null)
-                return new ErrorResponse("Could not locate Blender's user addons directory. Set it in Window > MCP for Unity > Generative > Blender Bridge.");
+                return new ErrorResponse("Could not locate Blender's user addons directory. Set it in " + ProductInfo.BlenderSettings + ".");
 
             string srcMd5 = FileMd5(src);
             string dstMd5 = File.Exists(dst) ? FileMd5(dst) : null;
@@ -1792,7 +1795,8 @@ print(json.dumps(result))
         /// Timestamp plus a random tail for temp file names, so concurrent commands (menu + MCP) started
         /// in the same second never share a screenshot or export path.
         /// </summary>
-        private static string UniqueSuffix() => $"{DateTime.Now:yyyyMMdd_HHmmss}_{Guid.NewGuid().ToString("N").Substring(0, 8)}";
+        private static string UniqueSuffix() =>
+            $"{DateTime.Now.ToString("yyyyMMdd_HHmmss", System.Globalization.CultureInfo.InvariantCulture)}_{Guid.NewGuid().ToString("N").Substring(0, 8)}";
 
         /// <summary>
         /// Strips user info, query and fragment from a remote URL so credentials embedded as

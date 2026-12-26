@@ -72,7 +72,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     + "# Cherry Studio supports STDIO and SSE transports.\n"
                     + "# \n"
                     + "# To use Cherry Studio:\n"
-                    + "# 1. Switch transport to 'Stdio' in Advanced Settings below\n"
+                    + "# 1. Switch transport to 'Stdio' on the Connect tab\n"
                     + "# 2. Return to this configuration screen\n"
                     + "# 3. Copy the STDIO configuration snippet that will appear\n"
                     + "# \n"

@@ -419,7 +419,7 @@ def deploy():
 
     Copies the configured MCPForUnity source folder into the project's
     installed package location. The source path must be set in the
-    MCP for Unity Advanced Settings first. Triggers recompilation.
+    Unity MCP (ykh09242) window under Advanced > Development and package deployment > Package Source first. Triggers recompilation.
 
     \b
     Examples:

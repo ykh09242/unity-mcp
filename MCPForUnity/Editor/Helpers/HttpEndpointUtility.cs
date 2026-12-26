@@ -488,7 +488,7 @@ namespace MCPForUnity.Editor.Helpers
 
                 error =
                     "Binding to all interfaces (0.0.0.0/::) is disabled by default. "
-                    + "Enable \"Allow LAN bind for HTTP Local\" in Advanced Settings to opt in.";
+                    + "Enable \"Allow LAN Bind (HTTP Local)\" under Advanced > Connection behavior to opt in.";
                 return false;
             }
 
@@ -541,7 +541,7 @@ namespace MCPForUnity.Editor.Helpers
                     return true;
                 }
 
-                error = "HTTP Remote requires HTTPS by default. Enable \"Allow insecure HTTP for HTTP Remote\" in Advanced Settings to opt in.";
+                error = "HTTP Remote requires HTTPS by default. Enable \"Allow Insecure Remote HTTP\" under Advanced > Connection behavior to opt in.";
                 return false;
             }
 

@@ -32,8 +32,8 @@ namespace MCPForUnity.Editor.Clients.Configurators
             new List<string>
             {
                 "Ensure Kimi Code CLI is installed (pip install kimi-cli or see https://github.com/MoonshotAI/kimi-cli)",
-                "Click 'Auto Configure' to automatically add UnityMCP to ~/.kimi/mcp.json",
-                "OR click 'Manual Setup' to copy the configuration JSON",
+                "Click 'Configure' to automatically add UnityMCP to ~/.kimi/mcp.json",
+                "Or expand 'Manual Configuration' and click 'Copy' to copy the configuration JSON",
                 "Open ~/.kimi/mcp.json and paste the configuration",
                 "Save and restart Kimi Code CLI",
                 "Use 'kimi mcp list' to verify Unity MCP is connected",

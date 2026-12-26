@@ -22,7 +22,9 @@ namespace MCPForUnity.Editor.Windows.Components.Validation
         private EnumField validationLevelField;
         private Label validationDescription;
         private Label analysisStatus;
-        private System.Threading.CancellationTokenSource setupCancellation;
+        private Label setupStatus;
+        private Button startSetup;
+        private Button cancelSetup;
 
         // Data
         private ValidationLevel currentValidationLevel = ValidationLevel.Standard;
@@ -44,7 +46,25 @@ namespace MCPForUnity.Editor.Windows.Components.Validation
             CacheUIElements();
             InitializeUI();
             RegisterCallbacks();
-            Root.RegisterCallback<AttachToPanelEvent>(_ => UpdateValidationDescription());
+            Root.RegisterCallback<AttachToPanelEvent>(_ => AttachSetup());
+            Root.RegisterCallback<DetachFromPanelEvent>(_ => ScriptAnalysisHostInstaller.StatusChanged -= RefreshSetup);
+            if (Root.panel != null)
+                AttachSetup();
+        }
+
+        private void AttachSetup()
+        {
+            UpdateValidationDescription();
+            ScriptAnalysisHostInstaller.StatusChanged -= RefreshSetup;
+            ScriptAnalysisHostInstaller.StatusChanged += RefreshSetup;
+            RefreshSetup();
+        }
+
+        private void RefreshSetup()
+        {
+            setupStatus.text = ScriptAnalysisHostInstaller.Status ?? "";
+            startSetup.SetEnabled(!ScriptAnalysisHostInstaller.Installing);
+            cancelSetup.SetEnabled(ScriptAnalysisHostInstaller.CanCancel);
         }
 
         private void CacheUIElements()
@@ -63,33 +83,28 @@ namespace MCPForUnity.Editor.Windows.Components.Validation
             analysisStatus = new Label();
             analysisStatus.style.whiteSpace = WhiteSpace.Normal;
             Root.Add(analysisStatus);
-            Root.Add(
-                new Button(async () =>
+            setupStatus = new Label { name = "analysis-setup-status", style = { whiteSpace = WhiteSpace.Normal } };
+            startSetup = new Button(async () =>
+            {
+                try
                 {
-                    if (ScriptAnalysisHostInstaller.Installing)
-                        return;
-                    setupCancellation = new System.Threading.CancellationTokenSource();
-                    analysisStatus.text = "Setting up the optional analysis host...";
-                    try
-                    {
-                        await ScriptAnalysisHostInstaller.InstallAsync(setupCancellation.Token);
-                        analysisStatus.text = "Analysis host installed. Enable analysis for this Editor session to use it.";
-                    }
-                    catch (Exception error)
-                    {
-                        analysisStatus.text = "Analysis setup: " + error.Message;
-                    }
-                    finally
-                    {
-                        setupCancellation.Dispose();
-                        setupCancellation = null;
-                    }
-                })
-                {
-                    text = "Set up / update analysis host (.NET SDK 10+ required)",
+                    await ScriptAnalysisHostInstaller.InstallAsync(System.Threading.CancellationToken.None);
                 }
-            );
-            Root.Add(new Button(() => setupCancellation?.Cancel()) { text = "Cancel analysis host setup" });
+                catch (Exception)
+                {
+                    // The installer retains the result for every current and future section.
+                    RefreshSetup();
+                }
+            })
+            {
+                name = "analysis-setup-start",
+                text = "Set up / update analysis host (.NET SDK 10+ required)",
+            };
+            cancelSetup = new Button(ScriptAnalysisHostInstaller.Cancel) { name = "analysis-setup-cancel", text = "Cancel analysis host setup" };
+            Root.Add(setupStatus);
+            Root.Add(startSetup);
+            Root.Add(cancelSetup);
+            RefreshSetup();
             Root.Add(
                 new Button(() =>
                 {

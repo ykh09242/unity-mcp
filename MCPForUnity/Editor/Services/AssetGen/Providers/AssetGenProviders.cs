@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Security;
 
 namespace MCPForUnity.Editor.Services.AssetGen.Providers
@@ -132,11 +133,11 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
         }
 
         /// <summary>
-        /// Standard "no key" message: points the user at the Asset Generation tab and the env override.
+        /// Standard "no key" message: points the user at the Generation tab and the env override.
         /// Shared by the asset-gen tools and the job manager so the wording stays in one place.
         /// </summary>
         public static string MissingKeyMessage(string provider) =>
-            $"No API key configured for '{provider}'. Add it in the MCP for Unity → Asset Generation tab "
+            $"No API key configured for '{provider}'. Add it in the {ProductInfo.ProductName} → {ProductInfo.GenerationTab} tab "
             + $"(or set MCPFORUNITY_{(provider ?? string.Empty).ToUpperInvariant()}_API_KEY).";
     }
 }

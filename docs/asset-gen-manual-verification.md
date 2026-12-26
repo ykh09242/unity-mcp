@@ -14,12 +14,12 @@ never deletes generated assets or output files.
 
 - [ ] A licensed Unity Editor with the package installed and the bridge connected.
 - [ ] Enable the group: `manage_tools` → enable `asset_gen` (it is off by default).
-- [ ] Open **Window → Unity MCP (ykh09242) → Asset Gen** tab to enter provider keys
+- [ ] Open **Window → Unity MCP (ykh09242) → Toggle MCP Window**, then the **Generation** tab to enter provider keys
       (stored in the OS secure store — Keychain / Windows Credential Manager / libsecret).
 
 ## Tripo (default 3D, text→3D)
 
-- [ ] Enter the Tripo key in the **Asset Gen** tab.
+- [ ] Enter the Tripo key in the **Generation** tab.
 - [ ] Ensure the optional GLB importer is available as described below.
 - [ ] `generate_model(provider=tripo, mode=text, prompt="a low-poly oak tree", format=glb)`.
 - [ ] Poll `generate_model(action=status, job_id=<id>)` until it reports done.
@@ -170,7 +170,7 @@ establish importer availability or usable model content.
 
 ## Automatic model discovery
 
-- [ ] Open Asset Generation: search live fal image/audio/3D and OpenRouter image choices; catalogs refresh every 24 hours while open.
+- [ ] Open **Generation** and search live fal image/audio/3D and OpenRouter image choices; catalogs refresh every 24 hours while open.
 - [ ] Run `unity-mcp asset-gen list-models --kind model --provider fal --refresh`; repeat while `catalogs[].refreshing` is true. Use `--search`, `--mode`, `--limit` and `--offset` to browse.
 - [ ] Confirm failed refreshes preserve cached choices, missing models preserve the saved ID, and background refreshes preserve unsaved key input.
 - [ ] Set `MCPFORUNITY_RUN_LIVE_CATALOG=1` and run both catalog fixtures' `LivePublicCatalog*` tests. They check public discovery and compatibility without paid generation.

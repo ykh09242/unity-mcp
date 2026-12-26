@@ -18,9 +18,9 @@ Most users don't need this. Enable it when:
 
 ## One-click installer (recommended)
 
-1. Open **Window → Unity MCP (ykh09242)**.
-2. Scroll to the **Runtime Code Execution (Roslyn)** section in the Scripts / Validation tab.
-3. Click **Install Roslyn DLLs**.
+1. Open **Window → Unity MCP (ykh09242) → Toggle MCP Window**.
+2. On the **Dependencies** tab, find **Roslyn (C# 12+ Compiler)**.
+3. Click **Install**.
 
 The installer downloads the required NuGet packages, places the DLLs in `Assets/Plugins/Roslyn/`, and adds `USE_ROSLYN` to Scripting Define Symbols.
 
@@ -30,7 +30,7 @@ Downloads show byte progress and a Cancel button. Cancellation aborts the active
 
 All downloaded DLLs are validated before the owned file set is published transactionally. A failed download or compatibility check preserves the previous installed set. Unowned or modified files are preserved and reported instead of overwritten.
 
-You can also trigger it from the menu: **Window → Unity MCP (ykh09242) → Install Roslyn DLLs**.
+If compatible assemblies are already loaded, the Dependencies tab shows their availability.
 
 ## Manual install (if the installer isn't available)
 
@@ -55,7 +55,7 @@ You can also trigger it from the menu: **Window → Unity MCP (ykh09242) → Ins
 
 ## Verifying it's active
 
-After restart, the MCP for Unity status panel shows **Roslyn: enabled** under the Scripts section. The `validate_script` tool now performs full semantic analysis rather than the structural pass.
+After restart, open **Advanced → Script Validation** and check for **Roslyn enabled**. Choose **Strict** for semantic checks and inspect the validation report for actual reference and partial-type coverage.
 
 ## Disabling
 

@@ -159,7 +159,7 @@ python tools/server_tree_launcher.py --package PACKAGE_REVISION --repository sou
 
 Use `server` in place of `cli` to launch `mcp-for-unity` with its usual arguments.
 When using the smaller ZIP, you can paste the printed URL into **Advanced
-Settings > Server Source Override** and regenerate your client configuration.
+> Paths and output > Server Source**, click **Apply source**, and regenerate your client configuration.
 Recompute the URL when updating the
 Unity package, or clear the override to resume automatic selection. If the
 server commit is missing from a shallow checkout, the launcher fetches that

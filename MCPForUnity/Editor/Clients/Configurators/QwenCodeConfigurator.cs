@@ -27,7 +27,7 @@ namespace MCPForUnity.Editor.Clients.Configurators
                     SupportsHttpTransport = true,
                     HttpUrlProperty = "httpUrl",
                     // Default to stdio transport for Qwen Code (like Cursor)
-                    // User can switch to HTTP in Unity: Window > MCP for Unity > Settings
+                    // User can switch to HTTP in Unity: the Connect tab
                 }
             ) { }
 
@@ -36,8 +36,8 @@ namespace MCPForUnity.Editor.Clients.Configurators
             {
                 "Ensure Qwen Code is installed (npm install -g @qwen-code/qwen-code or download from https://github.com/QwenLM/qwen-code)",
                 "Open Qwen Code",
-                "Click 'Auto Configure' to automatically add UnityMCP to settings.json",
-                "OR click 'Manual Setup' to copy the configuration JSON",
+                "Click 'Configure' to automatically add UnityMCP to settings.json",
+                "Or expand 'Manual Configuration' and click 'Copy' to copy the configuration JSON",
                 "Open ~/.qwen/settings.json and paste the configuration",
                 "Save and restart Qwen Code",
                 "Use /mcp command in Qwen Code to verify Unity MCP is connected",

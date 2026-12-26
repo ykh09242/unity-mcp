@@ -26,7 +26,7 @@ Menu has **Start normal session**, **Start intentional retention**, and **Releas
 
 ## Saved scenarios
 
-The builder saves these through the actual ManagePlayScenario service. Open **Window > MCP for Unity > Play Scenarios** to run them in the generated project, or use an already connected MCP/CLI instance pinned to that project.
+The builder saves these through the actual ManagePlayScenario service. Open **Window > Unity MCP (ykh09242) > Play Scenarios** to run them in the generated project, or use an already connected MCP/CLI instance pinned to that project.
 
 | Name | Expected result | Purpose |
 | --- | --- | --- |

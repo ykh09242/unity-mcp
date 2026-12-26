@@ -6,7 +6,7 @@ using UnityEditor;
 namespace MCPForUnity.Editor.Helpers
 {
     /// <summary>
-    /// Per-user, NON-SECRET configuration for the Blender Bridge (Asset Gen tab): where the
+    /// Per-user, NON-SECRET configuration for the Blender Bridge (Generation tab): where the
     /// BlenderMCP addon socket listens, where the user's blender-mcp checkout lives, and where
     /// Blender keeps its user addons. Nothing here is required for the bridge to talk to Blender;
     /// the checkout path only unlocks addon sync and update checks. EditorPrefs is main-thread

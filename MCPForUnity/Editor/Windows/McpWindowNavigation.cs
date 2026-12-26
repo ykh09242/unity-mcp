@@ -13,7 +13,7 @@ namespace MCPForUnity.Editor.Windows
             ("clients", "Connect", "Connect this Editor to your AI client and review its configuration."),
             ("tools", "Tools", "Choose the actions your AI can use in this project."),
             ("resources", "Resources", "Choose the project information your AI can read."),
-            ("assetgen", "Generation", "Set up providers, model choices and import preferences."),
+            ("assetgen", Constants.ProductInfo.GenerationTab, "Set up providers, model choices and import preferences."),
             ("graph", "References", "Inspect reference coverage, source health and graph operations."),
             ("activity", "Activity", "Follow long-running work and inspect retained results."),
             ("deps", "Dependencies", "Add optional capabilities with explicitly selected package versions."),

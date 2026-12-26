@@ -21,7 +21,7 @@ async def get_tool_diagnostics(ctx: Context) -> ToolDiagnosticsResponse:
     name="named_tool_diagnostics",
     description=(
         "Read bounded diagnostics for one tool. A native_disabled result identifies an Editor "
-        "Tools toggle. The operator can review it in the MCP for Unity window. Refresh tools/list "
+        "Tools toggle. The operator can review it in the Unity MCP (ykh09242) window. Refresh tools/list "
         "after a settings change."
     ),
 )

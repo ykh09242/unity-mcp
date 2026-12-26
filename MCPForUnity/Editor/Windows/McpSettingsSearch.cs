@@ -172,7 +172,7 @@ namespace MCPForUnity.Editor.Windows
 
         private static string PageName(string page) =>
             page == "clients" ? "Connect"
-            : page == "assetgen" ? "Generation"
+            : page == "assetgen" ? Constants.ProductInfo.GenerationTab
             : page == "graph" ? "References"
             : page == "deps" ? "Dependencies"
             : "Advanced";

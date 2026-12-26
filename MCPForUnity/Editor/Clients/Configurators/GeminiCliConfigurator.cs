@@ -25,9 +25,9 @@ namespace MCPForUnity.Editor.Clients.Configurators
             new List<string>
             {
                 "Ensure Gemini CLI is installed (see https://geminicli.com/docs/get-started/installation/)",
-                "Click Register to add UnityMCP via 'gemini mcp add'",
+                "Click 'Configure' to add UnityMCP to ~/.gemini/settings.json",
                 "The server will be automatically available in Gemini CLI",
-                "Use Unregister to remove via 'gemini mcp remove'",
+                "Use 'Unregister' to remove UnityMCP from settings.json",
             };
     }
 }

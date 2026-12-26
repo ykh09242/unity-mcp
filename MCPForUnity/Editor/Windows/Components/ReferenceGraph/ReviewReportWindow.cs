@@ -6,6 +6,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Tools;
 using Newtonsoft.Json.Linq;
@@ -27,7 +28,7 @@ namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
             selectedProperty;
         private Object reference;
 
-        [MenuItem("Window/MCP for Unity/Review Dependency Report")]
+        [MenuItem(ProductInfo.MenuRoot + "/Review Dependency Report")]
         internal static void Open() => GetWindow<ReviewReportWindow>("Dependency Report");
 
         internal void LoadReport(string filename)

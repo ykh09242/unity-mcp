@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services.PlayScenarios;
+using MCPForUnity.Editor.Services.Transport;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -165,7 +167,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
         internal PlayScenarioDefinition Draft => draft;
         private PlayScenarioStore Store => injectedStore ?? (injectedStore = new PlayScenarioStore(Path.GetDirectoryName(Application.dataPath)));
 
-        [MenuItem("Window/MCP for Unity/Play Scenarios", priority = 4)]
+        [MenuItem(ProductInfo.MenuRoot + "/Play Scenarios", priority = 4)]
         public static void Open() => GetWindow<PlayScenarioWindow>("Play Scenarios").Show();
 
         private void OnEnable()
@@ -1417,7 +1419,7 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
             bool configured = false;
             if (!string.IsNullOrEmpty(suiteDraftJson))
             {
-                JObject definition = JObject.Parse(suiteDraftJson);
+                JObject definition = TransportJson.ParseObject(suiteDraftJson);
                 configured = (definition["scenarios"] as JArray)?.Count > 0 || (definition["tags"] as JArray)?.Count > 0;
             }
             section.text =

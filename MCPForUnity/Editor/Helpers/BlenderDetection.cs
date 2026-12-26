@@ -8,7 +8,7 @@ namespace MCPForUnity.Editor.Helpers
 {
     /// <summary>
     /// Best-effort detection of a locally installed Blender application and of Blender's per-user
-    /// addons folders, for the Asset Gen tab's Blender Bridge. This finds the Blender APP and its
+    /// addons folders, for the Generation tab's Blender Bridge. This finds the Blender APP and its
     /// config folders only — whether the BlenderMCP addon is running is a socket question answered
     /// by the bridge itself.
     /// </summary>

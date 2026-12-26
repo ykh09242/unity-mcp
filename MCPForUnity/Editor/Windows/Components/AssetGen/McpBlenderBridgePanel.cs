@@ -14,7 +14,7 @@ using UnityEngine.UIElements;
 namespace MCPForUnity.Editor.Windows.Components.AssetGen
 {
     /// <summary>
-    /// Controller for the "Blender Bridge" block of the Asset Gen tab: addon socket host/port,
+    /// Controller for the "Blender Bridge" block of the Generation tab: addon socket host/port,
     /// the user's blender-mcp checkout, Blender's addons folder, plus Test Connection / Sync Addon /
     /// Check Updates / Import Selection buttons that call <see cref="BlenderBridgeTool"/>.
     /// Unlike the provider rows, nothing here is a paid API call — it is local file and socket I/O,

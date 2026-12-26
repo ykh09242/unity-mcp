@@ -121,7 +121,7 @@ before the server runs because the uv cache path plus unrelated files under
 `TestProjects/AssetStoreUploads` exceed its default path limit.
 
 Update the Unity package and use its exact `mcpServerSource`, now a full-commit
-GitHub source archive. Clear an unintended **Server Source Override**, then
+GitHub source archive. Clear an unintended **Advanced > Paths and output > Server Source**, then
 regenerate stale stdio client configurations and reconnect the client. The
 archive still downloads repository sources, but uv extracts/builds them without
 Git checkout. No global `core.longpaths`, registry change, shortened project path,

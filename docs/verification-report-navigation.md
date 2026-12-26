@@ -1,7 +1,7 @@
 # Open a PR dependency report in Unity
 
 Attach the JSON Lines comparison produced by `verification-candidate dependency-diff`
-to the PR. Download it and choose **Window > MCP for Unity > Review Dependency Report**
+to the PR. Download it and choose **Window > Unity MCP (ykh09242) > Review Dependency Report**
 in the Unity project. The **Review dependency report** button in Reference Explorer
 opens the same window. Click **Open dependency-diff JSONL** to list the report items,
 then select the baseline or candidate entry for the checkout you want to inspect.

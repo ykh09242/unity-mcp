@@ -46,7 +46,7 @@ Options 1 and 2 select upstream main and beta. Option 3 selects the current remo
 
 ## Point the Editor at your server
 
-Open **Window > Unity MCP (ykh09242)** and set **Server Source Override** to this checkout's `Server/` directory in Advanced Settings. **Dev Mode** requests fresh installs. These are development overrides, not stable-user requirements; clear them when validating the released default pin.
+Open **Window > Unity MCP (ykh09242) > Toggle MCP Window** and set **Advanced > Paths and output > Server Source** to this checkout's `Server/` directory. Click **Apply source**. **Force Fresh Install** requests fresh installs. These are development overrides, not stable-user requirements; clear them when validating the released default pin.
 
 For local HTTP, start the server before configuring clients, connect the bridge, then configure/reconnect the client. Restarts rotate the local token. Discover Editors and send explicit targets; do not use `set_active_instance` unless the connection is stateful legacy. See [Install](../getting-started/install.md), [Routing](../guides/multi-instance.md) and [Consent](../guides/security.md).
 

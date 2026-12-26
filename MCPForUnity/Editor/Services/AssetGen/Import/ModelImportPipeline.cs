@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Security;
 using MCPForUnity.Editor.Services.AssetGen.Http;
@@ -190,7 +191,9 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
                 Fail(
                     job,
                     gltf
-                        ? "Unity has no active GLB/glTF model importer for the saved file. Install glTFast from the MCP for Unity Dependencies tab or export FBX/OBJ, then reimport. A valid container alone does not make a usable model."
+                        ? "Unity has no active GLB/glTF model importer for the saved file. Install glTFast from the "
+                            + ProductInfo.ProductName
+                            + " Dependencies tab or export FBX/OBJ, then reimport. A valid container alone does not make a usable model."
                         : $"Unity has no model importer for '{ext}'. Install a compatible importer or export FBX/OBJ, then reimport the retained file.",
                     gltf ? "missing_gltf_importer" : "unsupported_model_importer"
                 );

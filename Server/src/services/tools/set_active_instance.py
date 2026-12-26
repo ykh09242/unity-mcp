@@ -99,9 +99,10 @@ async def set_active_instance(
             instances = await pool.discover_fresh_inventory()
 
     if not instances and not value.isdigit():
+        button = "Connect" if transport == "http" else "Start Session"
         return {
             "success": False,
-            "error": "No Unity instances are currently connected. Start Unity and press 'Start Session'.",
+            "error": f"No Unity instances are currently connected. Start Unity and press '{button}'.",
         }
     try:
         resolved = resolve_discovered_instance(value, instances, transport)

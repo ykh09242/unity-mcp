@@ -26,9 +26,9 @@ python mcp_source.py --manifest TestProjects/UnityMCPTests/Packages/manifest.jso
 开发 Python server 时，最快的迭代方式：
 
 1. 打开 Unity，进入 **Window > Unity MCP (ykh09242)**
-2. 打开 **Settings > Advanced Settings**
-3. 将 **Server Source Override** 设置为本地 `Server/` 目录路径
-4. 启用 **Dev Mode (Force fresh server install)** - 这会在 uvx 命令中添加 `--refresh`，确保每次启动 server 时都使用最新代码
+2. 打开 **Advanced > Paths and output**
+3. 将 **Server Source** 设置为本地 `Server/` 目录路径
+4. 启用 **Advanced > Development and package deployment > Force Fresh Install** - 这会在 uvx 命令中添加 `--refresh`，确保每次启动 server 时都使用最新代码
 
 ### 2. 切换包源
 
