@@ -343,7 +343,8 @@ def _contradictory_receipt_envelope(reply):
             return True
         if "success" in reply and "success" in nested and reply["success"] is not nested["success"]:
             return True
-        if nested.get("success") is True:
+        # Either layer can claim success, even if the other omits the flag.
+        if nested.get("success") is True or reply.get("success") is True:
             return denies_success(reply) or denies_success(nested)
     # A legacy wrapper can imply success without either side saying success=True.
     # Validate both envelopes before normalization discards the original error.
