@@ -2,6 +2,7 @@
 
 import json
 import re
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -17,6 +18,7 @@ def run_probe(operation):
     result = subprocess.run(
         [sys.executable, "-m", "tests.regex_probe", operation],
         check=True,
+        cwd=Path(__file__).resolve().parents[1],
         capture_output=True,
         text=True,
         timeout=OUTER_GUARD_SECONDS,
