@@ -15,6 +15,7 @@ from services.animator_actions import (
     animator_runtime_opt_in,
     guarded_animator_parameters,
 )
+from services.batch_member_checks import native_graphics_parameters
 from services.registry.capability_catalog import (
     CAMERA_INVENTORY_TOOL,
     MENU_DECLARATIONS_TOOL,
@@ -442,26 +443,34 @@ _RESOURCE_PATTERNS: Final = (
 _BATCH_PARAM_NAME: Final = re.compile(r"[a-z][a-zA-Z0-9]*|[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)+")
 
 
-def native_batch_parameters(params: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+def native_batch_parameters(
+    tool: str, params: dict[str, JsonValue], *, preserve_spelling: bool = False
+) -> dict[str, JsonValue]:
     """Model BatchExecute.NormalizeParameterKeys only for unambiguous top-level names."""
-    normalized: dict[str, JsonValue] = {}
-    seen: set[str] = set()
-    for key, value in params.items():
+    prepared = native_graphics_parameters(tool, params)
+    native_keys: dict[str, str] = {}
+    seen: dict[str, str] = {}
+    # Inspect original and resulting names. Only the exact aliases removed by
+    # the graphics resolver may share a folded name with one another.
+    for key in dict.fromkeys((*params, *prepared)):
         if not isinstance(key, str) or not _BATCH_PARAM_NAME.fullmatch(key):
             raise ValueError("Batch parameter names must be snake_case or camelCase")
         first, *rest = key.split("_")
         native_key = first + "".join(part.capitalize() for part in rest)
         folded = native_key.lower()
-        if folded in seen:
+        prior = seen.get(folded)
+        if prior is not None and (prior in prepared or key in prepared):
             raise ValueError("Batch parameters contain conflicting names")
         if folded == "unityinstance":
             raise ValueError(
                 "Per-command instance routing is not supported inside batch_execute. "
                 "Set unity_instance on the outer call."
             )
-        seen.add(folded)
-        normalized[native_key] = value
-    return normalized
+        seen[folded] = key
+        native_keys[key] = native_key
+    if preserve_spelling:
+        return prepared
+    return {native_keys[key]: value for key, value in prepared.items()}
 
 
 def _component_read_permissions(evaluate_getters: JsonValue) -> frozenset[Permission]:
@@ -529,7 +538,7 @@ def required_permissions(
             if not isinstance(arguments, dict):
                 raise OperationPermissionError()
             try:
-                native_arguments = native_batch_parameters(arguments)
+                native_arguments = native_batch_parameters(tool, arguments)
                 if not native and name == "batch_execute" and tool == "manage_animation":
                     native_arguments = guarded_animator_parameters(native_arguments)
                 if not native and name == "batch_execute" and tool == "manage_texture":

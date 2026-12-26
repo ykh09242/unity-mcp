@@ -129,3 +129,69 @@ def test_graphics_sdk_renderer_aliases_and_capability_routes():
         timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_graphics_batch_equal_aliases_reach_one_wire_value_through_both_protocols():
+    source = """
+        import importlib
+        import sys
+        from unittest.mock import AsyncMock
+        import anyio
+        sys.path.insert(0, "src")
+        from fastmcp import FastMCP, Client
+        import services.tools as tools
+        from services.registry import get_registered_tools
+
+        async def scenario():
+            batch = importlib.import_module("services.tools.batch_execute")
+            batch.get_unity_instance_from_context = AsyncMock(return_value="Selected@hash")
+            batch._get_max_commands_from_editor_state = AsyncMock(return_value=100)
+            captured = []
+            refusal = {"success": False, "error": "Native operation is busy", "code": "operation_busy"}
+            async def send(fn, instance, command, params, **options):
+                assert instance == "Selected@hash"
+                captured.append((command, params))
+                return refusal.copy()
+            batch.send_with_unity_instance = send
+            names = {"batch_execute"}
+            metadata = [item for item in get_registered_tools() if item["name"] in names]
+            tools.discover_modules = lambda *args: []
+            tools.get_registered_tools = lambda: metadata
+            mcp = FastMCP("graphics-batch-alias-contract")
+            tools.register_all_tools(mcp)
+            mcp.enable(names=names, components={"tool"})
+            for mode in ("2026-07-28", "legacy"):
+                async with Client(mcp, mode=mode) as client:
+                    for split, action, snake, camel, native, value, other in (
+                        ("manage_light_baking", "bake_start", "async_bake", "asyncBake", "async", False, True),
+                        ("manage_renderer_features", "feature_add", "feature_type", "featureType", "type", "A", "B"),
+                    ):
+                        for tool in ("manage_graphics", split):
+                            for route, options, extra in (
+                                ("batch_execute", {}, {}),
+                                ("batch_validate", {"validate_only": True}, {}),
+                                ("batch_validate", {"validate_only": True, "preview_scope": "targets"}, {"previewScope": "targets"}),
+                                ("batch_apply_preview", {"preview": {"signature": "unchanged"}}, {"preview": {"signature": "unchanged"}}),
+                            ):
+                                for fields in ({snake: value, camel: value}, {camel: value, snake: value}):
+                                    args = {"commands": [{"tool": tool, "params": {"action": action, **fields}}], **options}
+                                    before = len(captured)
+                                    result = await client.call_tool("batch_execute", args, raise_on_error=False)
+                                    assert len(captured) == before + 1, (mode, tool, fields, result)
+                                    assert captured[-1] == (route, {"commands": [{"tool": tool, "params": {"action": action, native: value}}], **extra})
+                                for fields in ({snake: value, camel: other}, {camel: other, snake: value}):
+                                    args = {"commands": [{"tool": tool, "params": {"action": action, **fields}}], **options}
+                                    before = len(captured)
+                                    result = await client.call_tool("batch_execute", args, raise_on_error=False)
+                                    assert result.is_error and len(captured) == before, (mode, tool, fields, result)
+        anyio.run(scenario)
+    """
+    result = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(source)],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "UNITY_MCP_DISABLE_TELEMETRY": "1"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

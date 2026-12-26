@@ -12,6 +12,13 @@ import pytest
 from click.testing import CliRunner
 
 from services.batch_member_checks import prepare_raw_command
+from services.operation_permissions import (
+    OperationPermissionError,
+    Permission,
+    authorize_operation,
+    parse_permissions,
+    required_permissions,
+)
 from services.registry.capability_catalog import CAPABILITIES
 
 
@@ -102,8 +109,13 @@ def test_graphics_cli_and_raw_reach_the_same_native_fields(monkeypatch):
         assert typed.exit_code == 0, typed.output
         expected = {"action": action, native: value}
         assert requests[-1]["params"] == expected
-        for alias in (snake, camel):
-            params = {"action": action, alias: value}
+        for fields in (
+            {snake: value},
+            {camel: value},
+            {snake: value, camel: value},
+            {camel: value, snake: value},
+        ):
+            params = {"action": action, **fields}
             raw = invoke("raw", feature, json.dumps(params))
             assert raw.exit_code == 0 and requests[-1]["params"] == expected
             inline = invoke("batch", "inline", json.dumps([{"tool": feature, "params": params}]))
@@ -127,6 +139,10 @@ async def test_graphics_native_parameters_survive_preparation_and_replay(
             {camel: value},
             {native: value},
             {native: value, snake: value},
+            {snake: value, camel: value},
+            {camel: value, snake: value},
+            {snake: value, camel: value, native: value},
+            {native: value, camel: value, snake: value},
         ):
             params = {"action": action, **fields, "properties": nested}
             commands = [{"tool": tool, "params": params}]
@@ -150,8 +166,8 @@ async def test_graphics_conflicts_refuse_whole_envelope_before_effect(
     batch, feature, action, snake, camel, native, value, other
 ):
     for tool in ("manage_graphics", feature):
-        for alias in (snake, camel):
-            for fields in ({alias: value, native: other}, {native: other, alias: value}):
+        for first, second in ((snake, camel), (snake, native), (camel, native)):
+            for fields in ({first: value, second: other}, {second: other, first: value}):
                 params = {"action": action, **fields}
                 commands = [
                     {"tool": "manage_graphics", "params": {"action": "ping"}},
@@ -165,6 +181,68 @@ async def test_graphics_conflicts_refuse_whole_envelope_before_effect(
                     with pytest.raises(ValueError, match="Conflicting"):
                         await batch.batch_execute(object(), commands, **options)
     batch.get_unity_instance_from_context.assert_not_awaited()
+    batch.send_with_unity_instance.assert_not_awaited()
+
+
+@pytest.mark.parametrize("route,options", ROUTES)
+def test_scoped_batch_permissions_agree_before_and_after_graphics_preparation(route, options):
+    read = parse_permissions({"unity_mcp_permissions": ["read"]}, strict=True)
+    for feature, action, snake, camel, native, value, other in CASES:
+        permission = Permission.RUN if action == "bake_start" else Permission.EDIT
+        grants = parse_permissions({"unity_mcp_permissions": [permission.value]}, strict=True)
+        for tool in ("manage_graphics", feature):
+            for fields in (
+                {snake: value, camel: value},
+                {camel: value, snake: value},
+                {native: value, snake: value, camel: value},
+            ):
+                body = {
+                    **options,
+                    "commands": [{"tool": tool, "params": {"action": action, **fields}}],
+                }
+                prepared = prepare_raw_command(route, body)
+                for payload in (body, prepared, prepare_raw_command(route, prepared)):
+                    for is_native in (False, True):
+                        assert required_permissions(route, payload, native=is_native) == {
+                            permission
+                        }
+                        authorize_operation(grants, route, payload, native=is_native)
+                        with pytest.raises(OperationPermissionError):
+                            authorize_operation(read, route, payload, native=is_native)
+            for fields in (
+                {snake: value, camel: other},
+                {camel: other, snake: value},
+                {native: other, snake: value, camel: value},
+                {snake: value, camel: value, native: other},
+            ):
+                body = {
+                    **options,
+                    "commands": [{"tool": tool, "params": {"action": action, **fields}}],
+                }
+                for is_native in (False, True):
+                    with pytest.raises(OperationPermissionError):
+                        authorize_operation(grants, route, body, native=is_native)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields,error",
+    [
+        ({"renderer_index": 0, "rendererIndex": 0}, "conflicting names"),
+        ({"featureTYPE": "A"}, "conflicting names"),
+        ({"tYpe": "A"}, "conflicting names"),
+        ({"unity_instance": "Other"}, "Per-command instance routing"),
+        ({"unityInstance": "Other"}, "Per-command instance routing"),
+    ],
+)
+async def test_graphics_does_not_bypass_other_batch_guards(batch, fields, error):
+    params = {"action": "feature_add", "feature_type": "A", "featureType": "A", **fields}
+    commands = [{"tool": "manage_renderer_features", "params": params}]
+    with pytest.raises(ValueError, match=error):
+        await batch.batch_execute(object(), commands)
+    with pytest.raises(OperationPermissionError):
+        required_permissions("batch_execute", {"commands": commands})
+    batch.authorize_remote_operation.assert_not_awaited()
     batch.send_with_unity_instance.assert_not_awaited()
 
 
