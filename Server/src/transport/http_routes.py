@@ -82,6 +82,21 @@ def _rest_budget(started_at, command, params, *, custom):
     return _HttpRequestBudget(started_at, budget, scope)
 
 
+def _accepting_headers(session_hash):
+    """Use the dispatch selection, never a handler-supplied target or a later inventory."""
+    if session_hash and full_hash(session_hash) == session_hash.lower():
+        return {"X-Unity-MCP-Accepting-Instance": session_hash}
+    return {}
+
+
+def _command_timeout_response(budget, command):
+    evidence = budget.execution_evidence()
+    target = evidence.test_target if evidence.test_start and evidence.dispatched else None
+    return JSONResponse(
+        bound_response(budget.timeout_response(command)), headers=_accepting_headers(target)
+    )
+
+
 async def _command_response(result, headers=None, *, model=False, command=None):
     def encode():
         payload = result.model_dump() if model else result
@@ -324,7 +339,7 @@ def install_http_routes(
             except TimeoutError:
                 if not request.scope.expired():
                     raise
-                return JSONResponse(bound_response(request.budget.timeout_response(policy_command)))
+                return _command_timeout_response(request.budget, policy_command)
             finally:
                 http_request_budget.reset(token)
 
@@ -416,7 +431,7 @@ def install_http_routes(
             except TimeoutError:
                 if not scope.expired():
                     raise
-                return JSONResponse(bound_response(budget.timeout_response(policy_command)))
+                return _command_timeout_response(budget, policy_command)
             finally:
                 local_project_context.reset(context_token)
                 http_request_budget.reset(budget_token)
@@ -598,15 +613,13 @@ def install_http_routes(
                     status_code=503,
                 )
             headers = {}
-            if (
-                command_type == "manage_packages"
+            if session_details is not None and (
+                test_start
+                or command_type.lower() in {"batch_execute", "batch_apply_preview"}
+                or command_type == "manage_packages"
                 and params.get("action") in ("list_packages", "search_packages")
-                and session_details is not None
-                and (session_hash := session_details.hash)
-                and full_hash(session_hash) == session_hash.lower()
             ):
-                # Capture the accepting Editor from the dispatch selection, not a later inventory.
-                headers["X-Unity-MCP-Accepting-Instance"] = session_hash
+                headers = _accepting_headers(session_details.hash)
             from models.unity_response import checked_job_receipt
 
             result = checked_job_receipt(command_type, params, result)

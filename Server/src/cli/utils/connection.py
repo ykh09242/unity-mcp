@@ -579,12 +579,14 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
             failure = project_compile_response(failure, params, cfg.unity_instance, uncertain=True)
         return UnityCommandError(failure)
 
+    recovery_instance = cfg.unity_instance
+
     def uncertain_test_start(reason, http_status=None):
         from services.test_selectors import test_start_recovery
 
         mode = params.get("mode")
         recovery = test_start_recovery(
-            mode.get("job_id") if isinstance(mode, dict) else None, cfg.unity_instance
+            mode.get("job_id") if isinstance(mode, dict) else None, recovery_instance
         )
         if execution is not None and execution.idempotency_key and "job_id" not in recovery["data"]:
             from cli.utils.execution_receipts import lookup_parameters
@@ -696,6 +698,17 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                     else f"< {response.status_code} {response.text}"
                 )
             response.raise_for_status()
+            # Only the REST dispatcher's selection can strengthen a name or default.
+            # A handler's failure body must never redirect a read to another project.
+            accepting = response.headers.get("X-Unity-MCP-Accepting-Instance")
+            if accepting and exact_hash(accepting) != accepting.lower():
+                accepting = None
+            if (
+                accepting
+                and (starting_tests or native_command in {"batch_execute", "batch_apply_preview"})
+                and exact_hash(recovery_instance) is None
+            ):
+                recovery_instance = accepting
             try:
                 raw_result = response.json()
             except (ValueError, RecursionError) as error:
@@ -740,7 +753,7 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                 from services.batch_member_checks import check_raw_batch
 
                 result = check_raw_batch(
-                    result, params, cfg.unity_instance, original_envelope=raw_result
+                    result, params, recovery_instance, original_envelope=raw_result
                 )
             if starting_tests and (
                 not isinstance(result, dict) or type(result.get("success")) is not bool
@@ -763,7 +776,7 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                 projected = project_test_start(
                     result,
                     mode.get("job_id") if isinstance(mode, dict) else None,
-                    cfg.unity_instance,
+                    recovery_instance,
                 )
                 if (
                     execution is not None
@@ -793,8 +806,7 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                 and params.get("action") in ("list_packages", "search_packages")
                 and isinstance(result, dict)
                 and result.get("_mcp_status") == "pending"
-                and (accepting := response.headers.get("X-Unity-MCP-Accepting-Instance"))
-                and exact_hash(accepting) == accepting.lower()
+                and accepting
             ):
                 result = {**result, "unity_instance": accepting}
             return result
