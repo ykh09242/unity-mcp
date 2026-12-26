@@ -9,6 +9,22 @@ namespace MCPForUnity.Editor.Tools.Graphics
     [McpForUnityTool("manage_graphics", AutoRegister = false, Group = "legacy")]
     public static class ManageGraphics
     {
+        // These names change meaning beyond snake/camel conversion. Resolve only
+        // top-level reader keys, leaving signed commands and user properties intact.
+        internal static JObject NormalizeParameterAliases(JObject source)
+        {
+            string action = source["action"]?.ToString().ToLowerInvariant();
+            if (action is not ("bake_start" or "feature_add"))
+                return source;
+            var (native, snake, camel) = action == "bake_start" ? ("async", "async_bake", "asyncBake") : ("type", "feature_type", "featureType");
+            if (source[snake] == null && source[camel] == null)
+                return source;
+            var result = (JObject)source.DeepClone();
+            GameObjects.ManageGameObject.ResolveParameterAlias(result, native, snake);
+            GameObjects.ManageGameObject.ResolveParameterAlias(result, native, camel);
+            return result;
+        }
+
         // The registry selects this cooperative overload. Direct callers of synchronous
         // graphics actions retain the original one-argument response API.
         public static Task<object> HandleCommand(JObject @params, CancellationToken cancellationToken)
@@ -23,6 +39,15 @@ namespace MCPForUnity.Editor.Tools.Graphics
         {
             if (@params == null)
                 return new ErrorResponse("Parameters cannot be null.");
+
+            try
+            {
+                @params = NormalizeParameterAliases(@params);
+            }
+            catch (ArgumentException error)
+            {
+                return new ErrorResponse(error.Message);
+            }
 
             var p = new ToolParams(@params);
             string action = p.Get("action")?.ToLowerInvariant();

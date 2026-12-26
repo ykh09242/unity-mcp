@@ -86,7 +86,7 @@ def test_graphics_sdk_renderer_aliases_and_capability_routes():
                 captured.append((command, params))
                 return {"success": True, "data": {"execution": "unknown"}}
             graphics.send_with_unity_instance = send
-            names = {"manage_render_pipeline", "manage_renderer_features"}
+            names = {"manage_render_pipeline", "manage_renderer_features", "manage_graphics", "manage_light_baking"}
             metadata = [item for item in get_registered_tools() if item["name"] in names]
             tools.discover_modules = lambda *args: []
             tools.get_registered_tools = lambda: metadata
@@ -95,6 +95,18 @@ def test_graphics_sdk_renderer_aliases_and_capability_routes():
             mcp.enable(names=names, components={"tool"})
             for mode in ("2026-07-28", "legacy"):
                 async with Client(mcp, mode=mode) as client:
+                    for feature, action, public, native, value, other in (
+                        ("manage_light_baking", "bake_start", "async_bake", "async", False, True),
+                        ("manage_renderer_features", "feature_add", "feature_type", "type", "A", "B"),
+                    ):
+                        for tool in ("manage_graphics", feature):
+                            result = await client.call_tool(tool, {"action": action, public: value})
+                            assert result.data["success"], result
+                            assert captured[-1] == (tool, {"action": action, native: value}), captured[-1]
+                            for fields in ({public: value, native: other}, {native: other, public: value}):
+                                before = len(captured)
+                                rejected = await client.call_tool(tool, {"action": action, **fields}, raise_on_error=False)
+                                assert rejected.is_error and len(captured) == before, (tool, fields, rejected)
                     for key in ("renderer_index", "rendererIndex"):
                         result = await client.call_tool("manage_render_pipeline", {"action": "pipeline_get_diagnostics", key: 0})
                         assert result.data["success"], result

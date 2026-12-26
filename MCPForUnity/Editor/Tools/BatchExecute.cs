@@ -706,7 +706,7 @@ namespace MCPForUnity.Editor.Tools
             string name = tool.ToLowerInvariant();
             string source = Capabilities.ToolCapabilityCatalog.GetSource(name) ?? name;
             string action = parameters["action"]?.ToString().Trim().ToLowerInvariant();
-            if (source is "manage_gameobject" or "manage_prefabs")
+            if (source is "manage_gameobject" or "manage_prefabs" or "manage_graphics")
             {
                 try
                 {
@@ -714,7 +714,7 @@ namespace MCPForUnity.Editor.Tools
                     JObject normalized = NormalizeParameterKeys(parameters, name);
                     if (source == "manage_prefabs")
                         Prefabs.ManagePrefabs.NormalizeModificationAliases(normalized);
-                    else
+                    else if (source == "manage_gameobject")
                         GameObjects.ManageGameObjectCommon.ValidateComponentAdditions(normalized);
                 }
                 catch (ArgumentException error)
@@ -921,7 +921,7 @@ namespace MCPForUnity.Editor.Tools
                 string normalizedName = exactKey ? property.Name : legacyName;
                 normalized[normalizedName] = property.Value.DeepClone();
             }
-            return normalized;
+            return sourceName == "manage_graphics" ? Graphics.ManageGraphics.NormalizeParameterAliases(normalized) : normalized;
         }
 
         private static string ToCamelCase(string key) => StringCaseUtility.ToCamelCase(key);

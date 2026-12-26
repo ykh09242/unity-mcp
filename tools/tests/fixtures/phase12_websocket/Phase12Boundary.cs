@@ -130,7 +130,10 @@ namespace MCPForUnity.Editor.Tools
 
 namespace MCPForUnity.Editor.Tools.Prefabs
 {
-    internal sealed class ManagePrefabs { }
+    internal sealed class ManagePrefabs
+    {
+        internal static JObject NormalizeModificationAliases(JObject source) => throw new NotSupportedException();
+    }
 }
 
 namespace MCPForUnity.Editor.Tools.Capabilities
@@ -147,8 +150,21 @@ namespace MCPForUnity.Editor.Tools.Capabilities
     internal sealed class GameobjectEdit { }
 }
 
+namespace MCPForUnity.Editor.Tools.Graphics
+{
+    internal static class ManageGraphics
+    {
+        internal static JObject NormalizeParameterAliases(JObject source) => throw new NotSupportedException();
+    }
+}
+
 namespace MCPForUnity.Editor.Tools.GameObjects
 {
+    internal static class ManageGameObjectCommon
+    {
+        internal static void ValidateComponentAdditions(JObject parameters) => throw new NotSupportedException();
+    }
+
     internal sealed class ManageGameObject
     {
         internal static BatchActionValidation ValidateBatchAction(JObject parameters) => throw new NotSupportedException();

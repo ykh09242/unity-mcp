@@ -319,6 +319,28 @@ def unsupported_key_error(entry: dict, supported: tuple[str, ...]) -> str | None
 BATCH_ENTRY_KEYS = ("tool", "params")
 
 
+def native_graphics_parameters(tool: str, params: dict) -> dict:
+    """Match the direct graphics adapter, including on peers predating these aliases."""
+    action = params.get("action")
+    if not isinstance(action, str):
+        return params
+    action = action.lower()
+    tool = tool.lower()
+    if action == "bake_start" and tool in {"manage_graphics", "manage_light_baking"}:
+        native, aliases = "async", ("async_bake", "asyncBake")
+    elif action == "feature_add" and tool in {"manage_graphics", "manage_renderer_features"}:
+        native, aliases = "type", ("feature_type", "featureType")
+    else:
+        return params
+    result = dict(params)
+    for alias in aliases:
+        if error := _alias_conflict(result, native, alias):
+            raise ValueError(error)
+        if alias in result:
+            result[native] = result.pop(alias)
+    return result
+
+
 def prepare_raw_command(tool: str, params: dict) -> dict:
     """Keep native paths and mutation guards intact for CLI and direct local HTTP callers."""
     from utils.script_paths import mark_script_directory, mark_script_member
@@ -331,7 +353,7 @@ def prepare_raw_command(tool: str, params: dict) -> dict:
     if tool == "manage_script":
         return mark_script_directory(params)
     if tool not in {"batch_execute", "batch_apply_preview", "batch_validate"}:
-        return params
+        return native_graphics_parameters(tool, params)
     commands = params.get("commands")
     if not isinstance(commands, list):
         return params
@@ -348,6 +370,10 @@ def prepare_raw_command(tool: str, params: dict) -> dict:
             raise ValueError(reason)
         if direct := direct_only_member(name, values):
             raise ValueError(f"Call {direct} directly.")
+        if isinstance(name, str) and isinstance(values, dict):
+            prepared = native_graphics_parameters(name, values)
+            if prepared is not values:
+                return {**member, "params": prepared}
         return mark_script_member(member)
 
     return {**params, "commands": [prepare(index, member) for index, member in enumerate(commands)]}

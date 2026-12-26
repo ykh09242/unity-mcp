@@ -20,6 +20,7 @@ from services.batch_member_checks import (
     reject_member_routing,
     check_batch_members,
     direct_only_member,
+    native_graphics_parameters,
     refused_member_input,
     unsupported_key_error,
 )
@@ -255,8 +256,8 @@ async def batch_execute(
         if not isinstance(params, dict):
             raise ValueError(f"Command '{tool_name}' must specify parameters as an object/dict")
 
-        # The peer signs the original spelling for target previews. Keep it on
-        # the wire after verifying that native key conversion has a unique result.
+        # Preserve wire spelling for signed target previews. Semantic renames
+        # for graphics and animator calls are identical on validation and apply.
         if config.http_remote_hosted or tool_name.casefold() in _NATIVE_COMMANDS:
             native_batch_parameters(params)
         else:
@@ -268,6 +269,7 @@ async def batch_execute(
             params = mark_script_directory(params)
         if config.http_remote_hosted and tool_name == "manage_texture":
             params = checked_texture_parameters(params)
+        params = native_graphics_parameters(tool_name, params)
         normalized_commands.append(
             guarded_animator_batch_member({"tool": tool_name, "params": params})
         )

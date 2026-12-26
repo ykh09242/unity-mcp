@@ -19,6 +19,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
         internal static bool FitsProbeGrid(int x, int y, int z) => x > 0 && y > 0 && z > 0 && x <= MaxProbeCount / y / z;
 
         internal static Func<bool> IsBakeRunning = () => Lightmapping.isRunning;
+        internal static Func<bool, bool> BeginBake = asynchronous => asynchronous ? Lightmapping.BakeAsync() : Lightmapping.Bake();
 
         private static ErrorResponse BakeInProgress() =>
             new ErrorResponse("A light bake is in progress. Check bake_status before retrying.", new { reason = "light_bake_active" });
@@ -35,9 +36,10 @@ namespace MCPForUnity.Editor.Tools.Graphics
             var p = new ToolParams(@params);
             bool async_ = p.GetBool("async", true);
 
+            bool started = BeginBake(async_);
             if (async_)
             {
-                if (!Lightmapping.BakeAsync())
+                if (!started)
                     return new ErrorResponse("Light bake could not be started (async). Check the Unity Console for details.");
                 return new PendingResponse(
                     "Light bake started (async). Use bake_status to check progress.",
@@ -46,7 +48,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 );
             }
 
-            if (!Lightmapping.Bake())
+            if (!started)
                 return new ErrorResponse("Light bake failed (synchronous). Check the Unity Console for details.");
             return new
             {

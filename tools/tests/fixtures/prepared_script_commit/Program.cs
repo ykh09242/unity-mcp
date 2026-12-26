@@ -163,6 +163,14 @@ internal static class MCPServiceLocator
     }
 }
 
+namespace Graphics
+{
+    internal static class ManageGraphics
+    {
+        internal static JObject NormalizeParameterAliases(JObject source) => throw new InvalidOperationException("Unexpected graphics route");
+    }
+}
+
 namespace GameObjects
 {
     internal static class ManageGameObject

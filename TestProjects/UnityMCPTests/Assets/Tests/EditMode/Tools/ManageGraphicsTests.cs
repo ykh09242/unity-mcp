@@ -3,10 +3,13 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
+using MCPForUnity.Editor.Tools;
 using MCPForUnity.Editor.Tools.Graphics;
 using MCPForUnity.Runtime.Helpers;
 using MCPForUnityTests.Editor.Helpers;
+using MCPForUnityTests.Editor.Services;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -160,6 +163,135 @@ namespace MCPForUnityTests.Editor.Tools
         // =====================================================================
         // Dispatch / Error Handling
         // =====================================================================
+
+        [TestCase("manage_graphics")]
+        [TestCase("manage_light_baking")]
+        public async Task BakeAliasesSelectTheSameModeAndStatusDirectlyAndInBatch(string tool)
+        {
+            using var consent = new ScopedConsentTestState("batch_execute");
+            using var availability = new ScopedRegistryAvailabilityTestState(new[] { tool });
+            CommandRegistry.Initialize();
+            var previousStart = LightBakingOps.BeginBake;
+            var previousRunning = LightBakingOps.IsBakeRunning;
+            int starts = 0;
+            bool running = false;
+            try
+            {
+                LightBakingOps.IsBakeRunning = () => running;
+                LightBakingOps.BeginBake = asynchronous =>
+                {
+                    starts++;
+                    running = asynchronous;
+                    return true;
+                };
+                foreach (string key in new[] { "async_bake", "asyncBake", "async", null })
+                {
+                    var request = new JObject { ["action"] = "bake_start" };
+                    if (key != null)
+                        request[key] = false;
+                    var status = new JObject { ["action"] = "bake_status" };
+                    var batch = new JObject
+                    {
+                        ["commands"] = new JArray(new JObject { ["tool"] = tool, ["params"] = request }, new JObject { ["tool"] = tool, ["params"] = status }),
+                    };
+                    var original = batch.DeepClone();
+                    int before = starts;
+                    bool pending = key == null;
+                    running = false;
+                    var direct = ToJObject(await CommandRegistry.InvokeCommandAsync(tool, request, CancellationToken.None));
+                    Assert.AreEqual(pending ? "async" : "sync", (string)direct.SelectToken("data.mode"), direct.ToString());
+                    Assert.AreEqual(pending ? "pending" : null, (string)direct["_mcp_status"]);
+                    running = false;
+                    var result = ToJObject(await BatchExecute.HandleCommand(batch));
+                    Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+                    Assert.IsTrue(JToken.DeepEquals(direct, result.SelectToken("data.results[0].result")), result.ToString());
+                    Assert.AreEqual(pending, (bool)result.SelectToken("data.results[1].result.data.isRunning"));
+                    Assert.AreEqual(before + 2, starts);
+                    Assert.IsTrue(JToken.DeepEquals(original, batch));
+                }
+            }
+            finally
+            {
+                LightBakingOps.BeginBake = previousStart;
+                LightBakingOps.IsBakeRunning = previousRunning;
+            }
+        }
+
+        [TestCase("manage_graphics", "bake_start", "async", "async_bake", "asyncBake")]
+        [TestCase("manage_light_baking", "bake_start", "async", "async_bake", "asyncBake")]
+        [TestCase("manage_graphics", "feature_add", "type", "feature_type", "featureType")]
+        [TestCase("manage_renderer_features", "feature_add", "type", "feature_type", "featureType")]
+        public async Task GraphicsAliasesRejectConflictsBeforeAnyBatchMember(string tool, string action, string native, string snake, string camel)
+        {
+            using var consent = new ScopedConsentTestState("batch_execute");
+            using var availability = new ScopedRegistryAvailabilityTestState(new[] { tool, "manage_light_baking" });
+            CommandRegistry.Initialize();
+            var previousStart = LightBakingOps.BeginBake;
+            int starts = 0;
+            try
+            {
+                LightBakingOps.BeginBake = _ => ++starts > 0;
+                JToken value = native == "async" ? new JValue(false) : new JValue("A");
+                JToken other = native == "async" ? new JValue(true) : new JValue("B");
+                foreach (string alias in new[] { snake, camel })
+                {
+                    var nested = new JObject { [alias] = other };
+                    var single = new JObject
+                    {
+                        ["action"] = action,
+                        [alias] = value,
+                        ["properties"] = nested,
+                    };
+                    var expected = new JObject
+                    {
+                        ["action"] = action,
+                        [native] = value,
+                        ["properties"] = nested,
+                    };
+                    Assert.IsTrue(JToken.DeepEquals(expected, ManageGraphics.NormalizeParameterAliases(single)));
+                    Assert.IsTrue(JToken.DeepEquals(expected, BatchExecute.NormalizeParameterKeys(single, tool)));
+                    single[native] = value;
+                    Assert.IsTrue(JToken.DeepEquals(expected, BatchExecute.NormalizeParameterKeys(single, tool)));
+
+                    foreach (bool reverse in new[] { false, true })
+                    {
+                        var fields = new JObject { ["action"] = action };
+                        fields[reverse ? native : alias] = reverse ? other : value;
+                        fields[reverse ? alias : native] = reverse ? value : other;
+                        var direct = ToJObject(await CommandRegistry.InvokeCommandAsync(tool, fields, CancellationToken.None));
+                        StringAssert.Contains("Conflicting aliases", (string)direct["error"]);
+                        var first = new JObject
+                        {
+                            ["tool"] = "manage_light_baking",
+                            ["params"] = new JObject { ["action"] = "bake_start" },
+                        };
+                        var batch = new JObject { ["commands"] = new JArray(first, new JObject { ["tool"] = tool, ["params"] = fields }) };
+                        var original = batch.DeepClone();
+                        void AssertRejected(object response)
+                        {
+                            var reply = ToJObject(response);
+                            Assert.IsFalse(reply.Value<bool>("success"), reply.ToString());
+                            Assert.AreEqual(0, (int)reply.SelectToken("data.attemptedCount"));
+                            StringAssert.Contains("Conflicting aliases", (string)reply.SelectToken("data.results[0].error"));
+                            Assert.IsTrue(JToken.DeepEquals(original, batch));
+                            Assert.AreEqual(0, starts);
+                        }
+                        AssertRejected(await BatchExecute.HandleCommand(batch));
+                        AssertRejected(BatchExecute.ValidateCommand(batch));
+                        var targets = (JObject)batch.DeepClone();
+                        targets["previewScope"] = "targets";
+                        AssertRejected(await BatchExecute.ValidateCommandAsync(targets, CancellationToken.None));
+                        var apply = (JObject)batch.DeepClone();
+                        apply["preview"] = new JObject();
+                        AssertRejected(await BatchExecute.ApplyPreviewCommand(apply, CancellationToken.None, null));
+                    }
+                }
+            }
+            finally
+            {
+                LightBakingOps.BeginBake = previousStart;
+            }
+        }
 
         [Test]
         public void HandleCommand_NullParams_ReturnsError()
