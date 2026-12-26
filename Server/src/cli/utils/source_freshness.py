@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import replace
 from time import monotonic
 
-from cli.utils.connection import UnityCommandError
+from cli.utils.connection import UnityCommandError, UnityCommandTimeoutError
 from models.unity_response import start_was_refused
 from cli.utils.project_context import exact_hash
 from services.source_freshness import observe_source_freshness
@@ -49,6 +49,12 @@ async def prepare_test_start(params, config, *, deadline, send, inventory):
             return await asyncio.wait_for(
                 send(command, arguments, selected, timeout=remaining), remaining
             )
+        except UnityCommandTimeoutError as error:
+            if command == "get_compile_job":
+                # A timed-out status read has the same meaning as expiry
+                # of the surrounding observer. A write can be uncertain.
+                raise TimeoutError from error
+            raise
         except UnityCommandError as error:
             if command == "refresh_unity" and start_was_refused(error.response):
                 return error.response

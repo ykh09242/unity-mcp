@@ -17,6 +17,49 @@ from tests.timing import watchdog_timeout
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("guarded", [False, True])
+@pytest.mark.parametrize("failure", ["socket", "queue", "disconnect", "other_command"])
+async def test_cli_timeout_keeps_only_the_last_observed_compile(monkeypatch, guarded, failure):
+    pending = {**current(), "status": "pending", "reason": "compilation_pending"}
+    commands = []
+
+    def respond(request):
+        commands.append(json.loads(request.content)["type"])
+        if len(commands) == 1:
+            return httpx.Response(200, json={"success": True, "source_freshness": pending})
+        if failure == "socket":
+            raise httpx.ReadTimeout("expired", request=request)
+        if failure == "disconnect":
+            raise httpx.ReadError("disconnected", request=request)
+        detail = {"reason": "command_deadline_exceeded", "dispatch": "not_dispatched"}
+        if failure == "other_command":
+            detail["command"] = "another_command"
+        return httpx.Response(200, json={"success": False, "data": detail})
+
+    monkeypatch.setattr(connection, "_auth_headers", lambda _cfg: {})
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _cfg: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+    config = CLIConfig(
+        unity_instance="Fixture@" + "a" * 16, expected_project_root="/Owned" if guarded else None
+    )
+    with pytest.raises(UnityCommandError) as error:
+        await connection.send_command("run_tests", {"mode": "EditMode"}, config)
+    observed = error.value.response["data"]["source_freshness"]
+    assert commands == ["get_compile_job"] * 2
+    assert observed.get("requested_compile_id") is None and observed.get("source_token") is None
+    if failure in {"socket", "queue"}:
+        assert observed["reason"] == "observation_deadline"
+        assert observed["last_observed_reason"] == pending["reason"]
+        assert observed["compile_id"] == pending["compile_id"]
+    else:
+        assert observed["reason"] == "observation_unavailable"
+        assert observed.get("compile_id") is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("timeout", [300, 600, 90000])
 async def test_start_shares_the_configured_deadline_with_source_admission(monkeypatch, timeout):
     from cli.utils import source_freshness

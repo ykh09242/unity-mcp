@@ -147,21 +147,25 @@ async def observe_source_freshness(send, permitted, *, deadline, refresh_policy,
         except Exception:
             # A disconnected observer does not authorize another compilation.
             return unavailable("observation_unavailable")
-        if isinstance(reply, VerifiedNotDispatched):
-            # The local guard uses an error code. Stdio admission and the
-            # HTTP hub can instead put the code in a command-less refusal.
-            data = reply.get("data")
-            if reply.get("error") == "command_deadline_exceeded" or (
-                isinstance(data, dict)
-                and data.get("command", "get_compile_job") == "get_compile_job"
-                and data.get("reason") == "command_deadline_exceeded"
-            ):
-                return unavailable("observation_deadline")
+        if (
+            isinstance(reply, VerifiedNotDispatched)
+            and reply.get("error") == "command_deadline_exceeded"
+        ):
+            return unavailable("observation_deadline")
         reply = normalize_capability_probe(reply)
         if reply.get("success") is not True:
             if target_changed(reply):
                 return unavailable("operation_target_changed")
             data = reply.get("data")
+            # Queue refusals can cross REST without the in-process marker
+            # or a command name. This is a read and cannot authorize a start.
+            if (
+                isinstance(data, dict)
+                and "command" not in data
+                and data.get("dispatch") == "not_dispatched"
+                and data.get("reason") == "command_deadline_exceeded"
+            ):
+                return unavailable("observation_deadline")
             if (
                 isinstance(data, dict)
                 and data.get("command") == "get_compile_job"
