@@ -204,14 +204,16 @@ namespace MCPForUnity.Editor.Tools
             start.EnvironmentVariables["GIT_OPTIONAL_LOCKS"] = "0";
             start.EnvironmentVariables["GIT_NO_REPLACE_OBJECTS"] = "1";
             start.EnvironmentVariables["GIT_NO_LAZY_FETCH"] = "1";
-            using var process = Process.Start(start);
-            if (!process.WaitForExit(3000))
-            {
-                process.Kill();
+            return ReadGitHead(start);
+        }
+
+        internal static string ReadGitHead(ProcessStartInfo start)
+        {
+            if (!ExecPath.RunRedirected(start, 3000, out string stdout, out _, out _))
                 return null;
-            }
-            string output = process.StandardOutput.ReadLine();
-            return process.ExitCode == 0 && output != null && Regex.IsMatch(output, "^(?:[0-9a-f]{40}|[0-9a-f]{64})$") ? output : null;
+            using var lines = new StringReader(stdout);
+            string output = lines.ReadLine();
+            return output != null && Regex.IsMatch(output, "^(?:[0-9a-f]{40}|[0-9a-f]{64})$") ? output : null;
         }
     }
 }

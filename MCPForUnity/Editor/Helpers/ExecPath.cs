@@ -314,7 +314,7 @@ namespace MCPForUnity.Editor.Helpers
             }
         }
 
-        private static bool RunRedirected(ProcessStartInfo psi, int timeoutMs, out string stdout, out string stderr, out bool processMayBeRunning)
+        internal static bool RunRedirected(ProcessStartInfo psi, int timeoutMs, out string stdout, out string stderr, out bool processMayBeRunning)
         {
             stdout = stderr = string.Empty;
             processMayBeRunning = false;

@@ -127,6 +127,27 @@ namespace MCPForUnityTests.Editor.Helpers
             Assert.That(elapsed.ElapsedMilliseconds, Is.LessThan(4000));
         }
 
+        [TestCase(0)]
+        [TestCase(40)]
+        [TestCase(64)]
+        public void GitHeadReturnsOnlyCompleteEvidenceWithinItsPipeBudget(int length)
+        {
+            RequireWindows();
+            string expected = length == 0 ? null : new string('a', length);
+            string body = length == 0 ? "start /b ping -n 8 127.0.0.1 >nul 2>&1" : "echo " + expected;
+            string shim = WriteShim(_tempRoot, "git-head.cmd", body + "\r\nexit /b 0");
+            var start = new System.Diagnostics.ProcessStartInfo("cmd.exe", "/d /c \"" + shim + "\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            Assert.AreEqual(expected, MCPForUnity.Editor.Tools.ReferenceGraphCommitInputs.ReadGitHead(start));
+            Assert.That(elapsed.ElapsedMilliseconds, Is.LessThan(5500));
+        }
+
         [Test]
         public void ShimDrainsLargeOutputBeforeReturning()
         {
