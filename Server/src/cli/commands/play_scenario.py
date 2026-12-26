@@ -449,7 +449,7 @@ def suite_run(
     except ValidationError as exc:
         raise click.UsageError(str(exc)) from exc
 
-    def request(parameters: dict[str, JsonValue], request_timeout: int) -> dict[str, JsonValue]:
+    def request(parameters: dict[str, JsonValue], request_timeout: float) -> dict[str, JsonValue]:
         return run_command("manage_play_scenario", parameters, config, timeout=request_timeout)
 
     try:

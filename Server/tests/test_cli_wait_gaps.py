@@ -415,6 +415,33 @@ def test_first_interrupt_without_receipt_checks_identity_within_cleanup(
     assert saved(tmp_path)["status"] == ("cancelled" if follow_up == "matches" else "unknown")
 
 
+def test_suite_status_uses_fractional_time_left_before_both_deadlines(
+    monkeypatch, tmp_path, suite_clock
+):
+    from cli.commands import play_scenario
+
+    requests = []
+
+    def send(command, params, config, *, timeout):
+        assert command == "manage_play_scenario" and params["suite_id"] == SUITE_ID
+        requests.append((params["action"], timeout))
+        return receipt("running", timeout_seconds=2)({"params": params})
+
+    monkeypatch.setattr(play_scenario, "run_command", send)
+    result = timed_suite_run(tmp_path)
+    assert result.exit_code == 1, result.output
+    assert requests == [
+        ("suite_run", 2),
+        ("suite_status", 1.5),
+        ("suite_status", 1),
+        ("suite_status", 0.5),
+        ("suite_cancel", 1),
+        ("suite_status", 0.5),
+    ]
+    assert saved(tmp_path)["suite_id"] == SUITE_ID
+    assert "finalization was not observed" in saved(tmp_path)["client_error"]
+
+
 def test_suite_run_cancels_once_at_its_deadline_when_no_read_was_answered(
     wire, tmp_path, suite_clock
 ):

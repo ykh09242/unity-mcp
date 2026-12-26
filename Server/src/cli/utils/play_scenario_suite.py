@@ -1,6 +1,5 @@
 """Explicitly wait for one native suite with bounded cancellation finalization."""
 
-import math
 from time import monotonic, sleep
 from collections.abc import Callable
 from typing import Final, Literal
@@ -16,7 +15,7 @@ from models.unity_response import result_delivery_uncertain, start_was_refused
 from pydantic import BaseModel, ConfigDict, JsonValue
 
 TERMINAL: Final = frozenset({"succeeded", "failed", "timed_out", "cancelled"})
-SuiteRequest = Callable[[dict[str, JsonValue], int], dict[str, JsonValue]]
+SuiteRequest = Callable[[dict[str, JsonValue], float], dict[str, JsonValue]]
 
 
 class SuiteObservation(BaseModel):
@@ -185,7 +184,7 @@ def wait_for_suite(
                         "action": "suite_cancel" if send_cancel else "suite_status",
                         "suite_id": suite_id,
                     },
-                    max(1, min(request_timeout, math.ceil(remaining))),
+                    min(request_timeout, remaining),
                 ),
                 parameters,
             )
