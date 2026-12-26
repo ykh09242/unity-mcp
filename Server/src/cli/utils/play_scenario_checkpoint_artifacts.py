@@ -92,7 +92,7 @@ def admit_checkpoint_artifacts(
         artifacts.append(CheckpointArtifact(filename, byte_count))
     for filename, capture in captures.items():
         path = root / filename
-        image, _fingerprint = _load_png(path, capture.sha256)
+        image, _fingerprint = _load_png(path, capture.sha256, compare_pixels=False)
         try:
             if image.size != (capture.width, capture.height) or image.size != (
                 capture.requested_width,

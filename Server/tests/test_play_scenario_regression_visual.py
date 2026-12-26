@@ -53,6 +53,7 @@ def visual_profile(tmp_path):
     [
         "missing",
         "corrupt",
+        "16-bit",
         "hash",
         "dimensions",
         "fully_masked",
@@ -64,6 +65,11 @@ def test_unusable_visual_reference_prevents_player_launch(tmp_path, monkeypatch,
     source, image, reference = visual_profile(tmp_path)
     if damage == "missing":
         image.unlink()
+    elif damage == "16-bit":
+        from PIL import Image
+
+        Image.new("I;16", (2, 2), 4096).save(image)
+        reference["steps"][0]["screenshot"]["sha256"] = sha256(image.read_bytes()).hexdigest()
     elif damage == "corrupt":
         image.write_bytes(b"not a PNG")
         reference["steps"][0]["screenshot"]["sha256"] = sha256(image.read_bytes()).hexdigest()

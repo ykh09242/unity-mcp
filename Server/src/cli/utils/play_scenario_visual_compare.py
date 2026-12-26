@@ -103,7 +103,9 @@ def load_visual_policy(source: Path) -> VisualPolicy:
     return VisualPolicy.model_validate(read_json(source))
 
 
-def _load_png(source: Path, expected_hash: str | None) -> tuple[Image.Image, str]:
+def _load_png(
+    source: Path, expected_hash: str | None, *, compare_pixels: bool = True
+) -> tuple[Image.Image, str]:
     """Verify bytes, header bounds and CRC before decoding a single-frame PNG."""
     content = read_bytes(source, PNG_LIMIT)
     fingerprint = sha256(content).hexdigest()
@@ -115,7 +117,7 @@ def _load_png(source: Path, expected_hash: str | None) -> tuple[Image.Image, str
             with closing(Image.open(BytesIO(content), formats=("PNG",))) as image:
                 # The PNG IHDR bit depth precedes color type. Inspect it before
                 # conversion, since the decoded mode can already have lost low bits.
-                if content[24] == 16:
+                if compare_pixels and content[24] == 16:
                     raise AnalysisError("16-bit PNG cannot be compared without precision loss")
                 width, height = image.size
                 if (

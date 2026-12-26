@@ -41,8 +41,14 @@ def child_artifacts(root, job_id="a" * 32):
     return directory, capture, report
 
 
-def test_referenced_checkpoint_is_retained_then_evicted_with_owned_child(tmp_path):
-    first, _capture, _report = child_artifacts(tmp_path)
+@pytest.mark.parametrize("deep", [False, True])
+def test_referenced_checkpoint_is_retained_then_evicted_with_owned_child(tmp_path, deep):
+    first, capture, report = child_artifacts(tmp_path)
+    if deep:
+        image = first / "checkpoint.png"
+        Image.new("I;16", (2, 2), 4096).save(image)
+        capture["sha256"] = sha256(image.read_bytes()).hexdigest()
+        (first / "run.json").write_text(json.dumps(report), encoding="utf-8")
     second, _capture, _report = child_artifacts(tmp_path, "b" * 32)
     kept = deque()
     sessions._retain(first, kept, None, 1)
