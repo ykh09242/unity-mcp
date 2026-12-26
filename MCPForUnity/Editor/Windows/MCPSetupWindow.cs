@@ -44,9 +44,6 @@ namespace MCPForUnity.Editor.Windows
         private Button refreshButton;
         private Button doneButton;
 
-        // Tracks an in-flight uv install so completion is handled on the main thread.
-        private Task<UvInstaller.UvInstallResult> _uvInstallTask;
-
         // Step 2 (Configure Clients) UI elements
         private VisualElement stepDeps;
         private VisualElement stepClients;
@@ -244,11 +241,8 @@ namespace MCPForUnity.Editor.Windows
             EditorApplication.delayCall += BeginInitialDependencyCheck;
             // Resume polling if a uv install was still in flight when the window was last disabled,
             // so its completion is still processed (button reset, dependencies re-checked).
-            if (_uvInstallTask != null)
-            {
-                EditorApplication.update -= PollUvInstall;
-                EditorApplication.update += PollUvInstall;
-            }
+            if (UvInstaller.Pending != null)
+                WatchUvInstall();
             if (_dependencyTask != null)
             {
                 EditorApplication.update -= PollDependencies;
@@ -975,8 +969,11 @@ namespace MCPForUnity.Editor.Windows
 
         private void OnInstallUvClicked()
         {
-            if (_uvInstallTask != null)
-                return; // already running
+            if (UvInstaller.Pending != null)
+            {
+                WatchUvInstall();
+                return;
+            }
 
             bool proceed = EditorUtility.DisplayDialog(
                 "Install UV",
@@ -987,37 +984,33 @@ namespace MCPForUnity.Editor.Windows
             if (!proceed)
                 return;
 
-            installUvButton.SetEnabled(false);
-            installUvButton.text = "Installing UV…";
-            statusMessage.text = "Installing uv… this can take a moment.";
-            statusMessage.RemoveFromClassList("status-success");
-            statusMessage.AddToClassList("status-warning");
+            UvInstaller.TryStart(() => Task.Run(() => UvInstaller.Run()));
+            WatchUvInstall();
+        }
 
-            _uvInstallTask = Task.Run(() => UvInstaller.Run());
+        private void WatchUvInstall()
+        {
+            EditorApplication.update -= PollUvInstall;
             EditorApplication.update += PollUvInstall;
+            UpdateUI();
         }
 
         private void PollUvInstall()
         {
-            // The window/UI may have been torn down while the task ran — stop polling and drop it
-            // (guards against dereferencing UI fields after teardown).
+            // OnEnable can run before CreateGUI. OnDisable always removes this callback.
             if (installUvButton == null || installUvButton.panel == null)
+                return;
+            if (UvInstaller.Pending == null)
             {
                 EditorApplication.update -= PollUvInstall;
+                UpdateUI();
                 return;
             }
-            if (_uvInstallTask == null || !_uvInstallTask.IsCompleted)
+            if (!UvInstaller.TryTakeResult(out var result))
                 return;
 
             EditorApplication.update -= PollUvInstall;
-            var task = _uvInstallTask;
-            _uvInstallTask = null;
-
-            installUvButton.SetEnabled(true);
-            installUvButton.text = "Install uv";
-
-            // UvInstaller.Run catches its own exceptions, so the task always completes with a result.
-            UvInstaller.UvInstallResult result = task.Result;
+            UpdateUI();
 
             if (result.Success)
             {
@@ -1025,11 +1018,9 @@ namespace MCPForUnity.Editor.Windows
             }
             else
             {
-                // Reset the status label off the "Installing…" state before reporting the failure.
-                UpdateUI();
                 EditorUtility.DisplayDialog(
                     "Install UV Failed",
-                    "The installer did not complete successfully. You can install uv manually via \"Open UV Install Page\".\n\n" + result.Output,
+                    "The installer did not complete successfully. You can install uv manually via \"uv Downloads\".\n\n" + result.Output,
                     "OK"
                 );
             }
@@ -1101,6 +1092,20 @@ namespace MCPForUnity.Editor.Windows
             if (refreshButton != null)
                 refreshButton.text = "Refresh";
             doneButton.text = "Close";
+            bool installingUv = UvInstaller.Pending != null;
+            if (installUvButton != null)
+            {
+                installUvButton.SetEnabled(!installingUv);
+                installUvButton.text = installingUv ? "Installing UV…" : "Install uv";
+            }
+            if (installingUv)
+            {
+                statusMessage.text = "Installing uv… this can take a moment.";
+                statusMessage.AddToClassList("status-warning");
+                installationSection.AddToClassList("visible");
+                installUvButton?.RemoveFromClassList("hidden");
+                return;
+            }
             if (checking)
             {
                 statusMessage.text = "Checking dependencies...";
@@ -1167,7 +1172,7 @@ namespace MCPForUnity.Editor.Windows
                 bool uvMissing = uvDep != null && !uvDep.IsAvailable;
                 openPythonLinkButton?.EnableInClassList("hidden", !pythonMissing);
                 openUvLinkButton?.EnableInClassList("hidden", !uvMissing);
-                installUvButton?.EnableInClassList("hidden", !uvMissing || !UvInstaller.IsSupported || _uvInstallTask != null);
+                installUvButton?.EnableInClassList("hidden", !uvMissing || !UvInstaller.IsSupported);
                 var instructions = new List<string>();
                 if (pythonMissing)
                     instructions.Add("Install Python 3.11+ using Python Downloads.");

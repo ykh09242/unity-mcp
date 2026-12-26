@@ -2,6 +2,8 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
 
 namespace MCPForUnity.Editor.Dependencies
@@ -16,6 +18,37 @@ namespace MCPForUnity.Editor.Dependencies
     {
         // Process boundary only: tests replace this with inert results, never an installer.
         private static Func<string, string, int, UvInstallResult> runCommand = RunCommand;
+        private static int running;
+
+        // Only the Editor thread starts or consumes the pending UI operation. A closed
+        // window leaves the result available until another window reports it.
+        internal static Task<UvInstallResult> Pending { get; private set; }
+
+        internal static bool TryStart(Func<Task<UvInstallResult>> start)
+        {
+            if (Pending != null)
+                return false;
+            Pending = start();
+            return true;
+        }
+
+        internal static bool TryTakeResult(out UvInstallResult result)
+        {
+            result = default;
+            if (Pending == null || !Pending.IsCompleted)
+                return false;
+            var completed = Pending;
+            Pending = null;
+            try
+            {
+                result = completed.GetAwaiter().GetResult();
+            }
+            catch (Exception error)
+            {
+                result = new UvInstallResult(false, error.Message);
+            }
+            return true;
+        }
 
         public readonly struct UvInstallResult
         {
@@ -69,6 +102,20 @@ namespace MCPForUnity.Editor.Dependencies
         /// timeout elapses, so call it off the main thread (e.g. via Task.Run).
         /// </summary>
         public static UvInstallResult Run(int timeoutMs = 180000)
+        {
+            if (Interlocked.CompareExchange(ref running, 1, 0) != 0)
+                return new UvInstallResult(false, "UV installation is already running.");
+            try
+            {
+                return RunInstaller(timeoutMs);
+            }
+            finally
+            {
+                Volatile.Write(ref running, 0);
+            }
+        }
+
+        private static UvInstallResult RunInstaller(int timeoutMs)
         {
             string directory = null;
             try

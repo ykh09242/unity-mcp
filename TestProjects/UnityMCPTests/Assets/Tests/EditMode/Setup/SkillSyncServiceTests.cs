@@ -343,21 +343,96 @@ namespace MCPForUnityTests.Editor.Setup
         [TestCase(true, true)]
         public void PreviewApply_PreservesLocalEditOrDeletion(bool deleteLocal, bool changeRemote)
         {
-            EstablishBaseline();
+            const string path = "references/guide.md";
+            Write(path, "original");
+            EstablishBaseline(("SKILL.md", "old skill"), (path, "original"));
             if (deleteLocal)
-                File.Delete(Path.Combine(_install, "SKILL.md"));
+                File.Delete(Path.Combine(_install, path));
             else
-                Write("SKILL.md", "local edit");
-            var remote = Remote(("SKILL.md", changeRemote ? "upstream edit" : "old skill"));
+                Write(path, "local edit");
+            var remote = Remote(("SKILL.md", "old skill"), (path, changeRemote ? "upstream edit" : "original"));
             var preview = Preview(remote, CommitB);
-            CollectionAssert.Contains(changeRemote ? preview.Conflicts : preview.Preserved, "SKILL.md");
+            CollectionAssert.Contains(changeRemote ? preview.Conflicts : preview.Preserved, path);
             var result = ApplyPreview(preview, remote, CommitB);
             Assert.IsTrue(result.Success, result.Error);
             Assert.AreEqual(changeRemote, result.PartialApplication);
-            Assert.AreEqual(!deleteLocal, File.Exists(Path.Combine(_install, "SKILL.md")));
+            Assert.AreEqual(!deleteLocal, File.Exists(Path.Combine(_install, path)));
             if (!deleteLocal)
-                Assert.AreEqual("local edit", File.ReadAllText(Path.Combine(_install, "SKILL.md")));
-            CollectionAssert.Contains(changeRemote ? Preview(remote, CommitB).Conflicts : Preview(remote, CommitB).Preserved, "SKILL.md");
+                Assert.AreEqual("local edit", File.ReadAllText(Path.Combine(_install, path)));
+            CollectionAssert.Contains(changeRemote ? Preview(remote, CommitB).Conflicts : Preview(remote, CommitB).Preserved, path);
+        }
+
+        [TestCase(true, true)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(false, false)]
+        public void PreviewApply_RestoresMissingEntryPointButPreservesEditedEntryPoint(bool deleted, bool changed)
+        {
+            EstablishBaseline();
+            string path = Path.Combine(_install, "SKILL.md");
+            if (deleted)
+                File.Delete(path);
+            else
+                Write("SKILL.md", "local edit");
+            string upstream = changed ? "new version" : "old skill";
+            var remote = Remote(("SKILL.md", upstream));
+            var preview = Preview(remote, CommitB);
+            CollectionAssert.Contains(
+                deleted ? preview.Added
+                    : changed ? preview.Conflicts
+                    : preview.Preserved,
+                "SKILL.md"
+            );
+            var result = ApplyPreview(preview, remote, CommitB);
+            Assert.IsTrue(result.Success, result.Error);
+            Assert.AreEqual(deleted ? upstream : "local edit", File.ReadAllText(path));
+        }
+
+        [Test]
+        public void PreviewApply_UsesExactLocalNamesForNoOpAndUpdate()
+        {
+            EstablishBaseline();
+            var names = new List<string> { " notes.md", " dir/guide.md", "references/ n.md", "references/n.md\u00a0" };
+            if (Path.DirectorySeparatorChar == '/')
+                names.AddRange(new[] { @"a\b.md", "a:b.md", "trailing " });
+            foreach (string name in names)
+                Write(name, "local:" + name);
+            foreach (string version in new[] { "old skill", "new skill" })
+            {
+                var remote = Remote(("SKILL.md", version));
+                var preview = Preview(remote);
+                CollectionAssert.IsSubsetOf(names, preview.Preserved);
+                var result = ApplyPreview(preview, remote);
+                Assert.IsTrue(result.Success, result.Error);
+                foreach (string name in names)
+                    CollectionAssert.AreEqual(Encoding.UTF8.GetBytes("local:" + name), File.ReadAllBytes(Path.Combine(_install, name)));
+            }
+        }
+
+        [Test]
+        public void PreviewApply_RecoveryIsReadableBeforeEveryMutationAndRemovedAfterCommit()
+        {
+            Write("ref.md", "previous");
+            EstablishBaseline(("SKILL.md", "old skill"), ("ref.md", "previous"));
+            var remote = Remote(("SKILL.md", "new skill"), ("new.md", "new"));
+            var preview = Preview(remote, CommitB);
+            var phases = new HashSet<string>();
+            SkillSyncService.BeforeFileOperation = (phase, path) =>
+            {
+                if (phase != "backup" && phase != "install" && phase != "metadata")
+                    return;
+                phases.Add(phase);
+                var folder = Directory.GetDirectories(_root, ".unity-mcp-sync-*").Single();
+                var manifest = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(Path.Combine(folder, "recovery.json")));
+                CollectionAssert.AreEquivalent(new[] { "SKILL.md", "ref.md", BaselineName }, manifest["files"].Select(row => (string)row["path"]));
+                StringAssert.Contains(folder, Assert.Catch<IOException>(() => Preview(remote, CommitB)).Message);
+                Assert.AreEqual(folder, ApplyPreview(preview, remote, CommitB).RecoveryPath);
+            };
+            var result = ApplyPreview(preview, remote, CommitB);
+            Assert.IsTrue(result.Success, result.Error);
+            CollectionAssert.AreEquivalent(new[] { "backup", "install", "metadata" }, phases);
+            Assert.IsEmpty(Directory.GetDirectories(_root, ".unity-mcp-sync-*"));
+            Assert.IsTrue(Preview(remote, CommitB).Success);
         }
 
         [TestCase(false)]
@@ -488,6 +563,9 @@ namespace MCPForUnityTests.Editor.Setup
             Assert.IsTrue(result.PartialApplication);
             Assert.IsNotEmpty(result.RecoveryPath);
             Assert.AreEqual("concurrent local edit", File.ReadAllText(Path.Combine(_install, "SKILL.md")));
+            AssertRecoveryContains(result.RecoveryPath, "SKILL.md", "old skill");
+            StringAssert.Contains(result.RecoveryPath, Assert.Catch<IOException>(() => Preview(remote, CommitB)).Message);
+            Assert.AreEqual(result.RecoveryPath, ApplyPreview(preview, remote, CommitB).RecoveryPath);
             AssertRecoveryContains(result.RecoveryPath, "SKILL.md", "old skill");
         }
 

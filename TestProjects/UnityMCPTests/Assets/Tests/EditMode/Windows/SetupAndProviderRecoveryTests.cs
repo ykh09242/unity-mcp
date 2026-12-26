@@ -4,10 +4,12 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.Serialization;
+using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Clients;
 using MCPForUnity.Editor.Clients.Configurators;
 using MCPForUnity.Editor.Constants;
+using MCPForUnity.Editor.Dependencies;
 using MCPForUnity.Editor.Dependencies.Models;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
@@ -15,10 +17,12 @@ using MCPForUnity.Editor.Security;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.AssetGen;
 using MCPForUnity.Editor.Services.AssetGen.Http;
+using MCPForUnity.Editor.Setup;
 using MCPForUnity.Editor.Windows;
 using MCPForUnity.Editor.Windows.Components.AssetGen;
 using MCPForUnity.Editor.Windows.Components.ClientConfig;
 using MCPForUnity.Editor.Windows.Components.Connection;
+using MCPForUnity.Editor.Windows.Components.Validation;
 using MCPForUnityTests.Editor.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -39,6 +43,119 @@ namespace MCPForUnityTests.EditMode.Windows
         private const string Base = "Packages/com.ykh09242.unity-mcp/Editor/Windows/";
 
         private sealed class EvidenceWindow : EditorWindow { }
+
+        [Test]
+        public void ProductMenuAndConfiguratorStepsUseCurrentEditorLabels()
+        {
+            var paths = TypeCache
+                .GetMethodsWithAttribute<MenuItem>()
+                .Where(method => method.DeclaringType.Assembly == typeof(ProductInfo).Assembly)
+                .SelectMany(method => method.GetCustomAttributes<MenuItem>())
+                .Select(item => item.menuItem)
+                .ToArray();
+            CollectionAssert.Contains(paths, ProductInfo.MenuRoot + "/Skill Installer");
+            CollectionAssert.Contains(paths, ProductInfo.MenuRoot + "/Play Scenarios");
+            CollectionAssert.Contains(paths, ProductInfo.MenuRoot + "/Review Dependency Report");
+            foreach (string path in paths)
+                StringAssert.StartsWith(ProductInfo.MenuRoot + "/", path);
+            var ui = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(Base + "Components/ClientConfig/McpClientConfigSection.uxml").Instantiate();
+            foreach (var client in new JsonFileMcpConfigurator[] { new GeminiCliConfigurator(), new KimiCodeConfigurator(), new QwenCodeConfigurator() })
+            {
+                string steps = string.Join("\n", client.GetInstallationSteps());
+                StringAssert.Contains("'" + ui.Q<Button>("configure-button").text + "'", steps);
+                if (client is GeminiCliConfigurator)
+                    continue;
+                StringAssert.Contains("'" + ui.Q<Foldout>("manual-config-foldout").text + "'", steps);
+                StringAssert.Contains("'" + ui.Q<Button>("copy-json-button").text + "'", steps);
+            }
+        }
+
+        [Test]
+        public async Task RebuiltValidationSectionCanCancelRunningSetupAndShowItsResult()
+        {
+            Assert.IsFalse(ScriptAnalysisHostInstaller.Installing);
+            var tree = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(Base + "Components/Validation/McpValidationSection.uxml");
+            var original = new McpValidationSection(tree.Instantiate());
+            Assert.IsTrue(original.Root.Q<Button>("analysis-setup-start").enabledSelf);
+            var completion = new TaskCompletionSource<JObject>();
+            int canceled = 0;
+            var operation = ScriptAnalysisHostInstaller.InstallAsync(CancellationToken.None, token =>
+            {
+                token.Register(() => canceled++);
+                return completion.Task;
+            });
+            try
+            {
+                var reopened = new McpValidationSection(tree.Instantiate()).Root;
+                StringAssert.Contains("running", reopened.Q<Label>("analysis-setup-status").text);
+                Assert.IsFalse(reopened.Q<Button>("analysis-setup-start").enabledSelf);
+                var cancel = reopened.Q<Button>("analysis-setup-cancel");
+                Assert.IsTrue(cancel.enabledSelf);
+                typeof(Clickable).GetMethod("Invoke", Instance).Invoke(cancel.clickable, new object[] { null });
+                Assert.AreEqual(1, canceled, "The reopened section must cancel the original install.");
+                ScriptAnalysisHostInstaller.Cancel();
+                Assert.AreEqual(1, canceled, "Repeated cancellation must be harmless.");
+            }
+            finally
+            {
+                completion.SetCanceled();
+                try
+                {
+                    await operation;
+                    Assert.Fail("The canceled operation must report cancellation.");
+                }
+                catch (OperationCanceledException) { }
+            }
+            var final = new McpValidationSection(tree.Instantiate()).Root;
+            StringAssert.Contains("canceled", final.Q<Label>("analysis-setup-status").text);
+            Assert.IsTrue(final.Q<Button>("analysis-setup-start").enabledSelf);
+            Assert.IsFalse(final.Q<Button>("analysis-setup-cancel").enabledSelf);
+            await ScriptAnalysisHostInstaller.InstallAsync(CancellationToken.None, _ => Task.FromResult(new JObject()));
+            StringAssert.Contains("installed", ScriptAnalysisHostInstaller.Status);
+        }
+
+        [Test]
+        public void ReopenedSetupRetainsUvTaskUntilOneWindowReportsItsResult()
+        {
+            Assert.IsNull(UvInstaller.Pending);
+            var completion = new TaskCompletionSource<UvInstaller.UvInstallResult>();
+            int starts = 0;
+            Task<UvInstaller.UvInstallResult> Start()
+            {
+                starts++;
+                return completion.Task;
+            }
+            try
+            {
+                WithReadySetup(
+                    (window, _) =>
+                    {
+                        Assert.IsTrue(UvInstaller.TryStart(Start));
+                        Invoke(window, "WatchUvInstall");
+                        Assert.IsFalse(window.rootVisualElement.Q<Button>("install-uv-button").enabledSelf);
+                    }
+                );
+                WithReadySetup(
+                    (window, _) =>
+                    {
+                        Assert.IsFalse(window.rootVisualElement.Q<Button>("install-uv-button").enabledSelf);
+                        StringAssert.Contains("Installing uv", window.rootVisualElement.Q<Label>("status-message").text);
+                        Assert.IsFalse(UvInstaller.TryStart(Start));
+                        Assert.AreEqual(1, starts);
+                    }
+                );
+                completion.SetResult(new UvInstaller.UvInstallResult(false, "synthetic failure"));
+                Assert.IsFalse(UvInstaller.TryStart(Start));
+                Assert.IsTrue(UvInstaller.TryTakeResult(out var result));
+                Assert.AreEqual("synthetic failure", result.Output);
+                Assert.IsFalse(UvInstaller.TryTakeResult(out _));
+            }
+            finally
+            {
+                completion.TrySetCanceled();
+                UvInstaller.TryTakeResult(out _);
+            }
+        }
 
         private sealed class SetupClaudeClient : ClaudeCliMcpConfigurator
         {

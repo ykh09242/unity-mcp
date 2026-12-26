@@ -23,6 +23,8 @@ namespace MCPForUnity.Editor.Setup
         private const string LastSyncedCommitKeyPrefix = "UnityMcpSkillSync.LastSyncedCommit";
         private const string BaselineFile = ".unity-mcp-skill-sync-baseline.json";
         private const string MarkerContents = "managed-by-unity-mcp-skill-sync";
+        private const string TransactionPrefix = ".unity-mcp-sync-";
+        private const string RecoveryFile = "recovery.json";
         private const int MaxBaselineBytes = 4 * 1024 * 1024;
         private static readonly object ApplyGate = new();
         internal static Action<string, string> BeforeFileOperation;
@@ -159,6 +161,7 @@ namespace MCPForUnity.Editor.Setup
                     if (source.IsPackagePinned)
                         source.RequireCurrentSelection(ReadInstalledWithBudget(budget));
                     var installPath = ResolveAndValidateInstallPath(installDir);
+                    RequireNoInterruptedSync(installPath);
                     ListFiles(installPath); // Reject linked roots before any remote request.
                     using var client = CreateGitHubClient();
                     budget.ThrowIfCancellationRequested();
@@ -247,6 +250,7 @@ namespace MCPForUnity.Editor.Setup
             string source = selection.Repository;
             string branch = selection.Reference;
             string root = ResolveAndValidateInstallPath(installDir);
+            RequireNoInterruptedSync(root);
             var local = ListFiles(root);
             if (!IsBlobHash(remote.CommitSha) || remote.SubdirPath != SkillSubdir)
                 throw new InvalidOperationException("The remote skill snapshot identity is invalid.");
@@ -259,6 +263,9 @@ namespace MCPForUnity.Editor.Setup
                 throw new InvalidOperationException("Install Dir is not an empty or existing skill folder.");
             var previous = baseline?.files.ToDictionary(file => file.path, file => file.hash, StringComparer.OrdinalIgnoreCase)
                 ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            // An installation needs its entry point. Retain local deletions of optional references.
+            if (!local.Keys.Contains("SKILL.md", StringComparer.OrdinalIgnoreCase))
+                previous.Remove("SKILL.md");
             var plan = BuildPlanWithBaseline(remote.Files, local, previous, StringComparer.OrdinalIgnoreCase);
             plan.ExpectedDirectories = DirectorySnapshot(root);
             RejectCaseParentChanges(plan, local.Keys.Concat(plan.ExpectedDirectories), previous);
@@ -350,6 +357,7 @@ namespace MCPForUnity.Editor.Setup
                     if (preview == null || !preview.Success)
                         throw new InvalidOperationException("A successful skill preview is required.");
                     validateSelection?.Invoke();
+                    RequireNoInterruptedSync(preview.InstallPath);
                     ValidateRemotePreview(preview, fetchSnapshot());
                     ApplyVerifiedPlan(
                         preview.InstallPath,
@@ -366,6 +374,8 @@ namespace MCPForUnity.Editor.Setup
                         validateSelection,
                         cancellation
                     );
+                    if (!File.Exists(ResolvePathUnderRoot(preview.InstallPath, "SKILL.md", StringComparison.OrdinalIgnoreCase)))
+                        throw new IOException("The installed skill has no SKILL.md. Resolve any conflicting path and preview again.");
                     return new SyncResult
                     {
                         Success = true,
@@ -950,6 +960,7 @@ namespace MCPForUnity.Editor.Setup
         )
         {
             pathComparison = StringComparison.OrdinalIgnoreCase;
+            RequireNoInterruptedSync(targetRoot);
             SkillSyncDownload.RequireFileCount((long)plan.Added.Count + plan.Updated.Count);
             ValidateRemoteFiles(remoteFiles);
             ValidatePlanPaths(targetRoot, plan, pathComparison);
@@ -973,22 +984,25 @@ namespace MCPForUnity.Editor.Setup
                     writes.Add(metadata.Key, metadata.Value);
             }
             revalidateRemote?.Invoke();
+            RequireNoInterruptedSync(targetRoot);
             ValidatePlanPaths(targetRoot, plan, pathComparison);
             ValidateLocalSnapshot(targetRoot, plan);
             if (writes.Count == 0 && plan.Deleted.Count == 0)
                 return;
 
             string parent = Path.GetDirectoryName(Path.GetFullPath(targetRoot));
-            string transactionRoot = Path.Combine(parent, ".unity-mcp-sync-" + Guid.NewGuid().ToString("N"));
+            string transactionRoot = Path.Combine(parent, TransactionPrefix + Guid.NewGuid().ToString("N"));
             var createdDirectories = new List<string>();
             var removedDirectories = new List<string>();
             var originalDirectories = new HashSet<string>(
-                DirectorySnapshot(targetRoot).Select(path => ResolvePathUnderRoot(targetRoot, path, pathComparison)),
+                EnumerateContainedEntries(targetRoot).Where(entry => entry.directory).Select(entry => entry.path),
                 StringComparer.OrdinalIgnoreCase
             );
             var backups = new Dictionary<string, (string path, string hash)>(StringComparer.OrdinalIgnoreCase);
+            var plannedBackups = new Dictionary<string, (string path, string hash)>(StringComparer.OrdinalIgnoreCase);
             var staged = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var installed = new List<string>();
+            string manifest = null;
             bool committed = false;
             try
             {
@@ -1011,11 +1025,22 @@ namespace MCPForUnity.Editor.Setup
                 }
                 ValidateLocalSnapshot(targetRoot, plan);
                 validateSelection?.Invoke();
-                EnsureDirectory(targetRoot, createdDirectories);
                 foreach (string path in plan.Updated.Concat(plan.Deleted))
+                    PlanBackup(path, plan.LocalHashes[path]);
+                foreach (string path in writes.Keys.Where(IsMetadataPath))
+                    if (plan.ExpectedMetadata?[path] != null)
+                        PlanBackup(path, plan.ExpectedMetadata[path]);
+                manifest = WriteRecoveryManifest(transactionRoot, targetRoot, plannedBackups);
+                EnsureDirectory(targetRoot, createdDirectories);
+                // A deletion may unblock a file/directory transition. Replace updates individually.
+                foreach (string path in plan.Deleted)
                     Backup(path, plan.LocalHashes[path]);
-                foreach (var file in writes.Where(file => !IsMetadataPath(file.Key)))
-                    Install(file.Key);
+                foreach (string path in plan.Updated.Concat(plan.Added))
+                {
+                    if (plannedBackups.ContainsKey(path))
+                        Backup(path, plan.LocalHashes[path]);
+                    Install(path);
+                }
                 var expected = new Dictionary<string, string>(plan.LocalHashes, StringComparer.OrdinalIgnoreCase);
                 foreach (string path in plan.Deleted)
                     expected.Remove(path);
@@ -1096,9 +1121,7 @@ namespace MCPForUnity.Editor.Setup
                 CleanupDirectories(createdDirectories.Where(path => !originalDirectories.Contains(path)));
                 bool rolledBack = rollbackErrors.Count == 0;
                 if (rolledBack)
-                    CleanupTransaction(transactionRoot, staged.Values, backups.Values.Select(backup => backup.path), log);
-                else
-                    WriteRecoveryManifest(transactionRoot, targetRoot, backups, rollbackErrors.Add);
+                    CleanupTransaction(transactionRoot, staged.Values, backups.Values.Select(backup => backup.path), manifest, log);
                 throw new SyncApplyException(
                     error.Message + (rolledBack ? " Changes rolled back." : " Recovery required: " + string.Join(" ", rollbackErrors)),
                     rolledBack,
@@ -1109,13 +1132,18 @@ namespace MCPForUnity.Editor.Setup
             {
                 if (committed)
                 {
-                    CleanupTransaction(transactionRoot, staged.Values, backups.Values.Select(backup => backup.path), log);
+                    CleanupTransaction(transactionRoot, staged.Values, backups.Values.Select(backup => backup.path), manifest, log);
                     if (Directory.Exists(transactionRoot))
                     {
                         plan.RecoveryPath = transactionRoot;
-                        WriteRecoveryManifest(transactionRoot, targetRoot, backups, log);
                     }
                 }
+            }
+
+            void PlanBackup(string path, string hash)
+            {
+                string saved = ResolvePathUnderRoot(transactionRoot, "old-" + plannedBackups.Count, pathComparison);
+                plannedBackups.Add(path, (saved, hash));
             }
 
             void Backup(string path, string expectedHash)
@@ -1126,7 +1154,7 @@ namespace MCPForUnity.Editor.Setup
                 string current = ResolvePathUnderRoot(targetRoot, path, pathComparison);
                 if (!File.Exists(current) || ComputeGitBlobSha1(current) != expectedHash)
                     throw new IOException($"Local file changed before replacement: {path}");
-                string saved = ResolvePathUnderRoot(transactionRoot, "old-" + backups.Count, pathComparison);
+                string saved = SafePathUtility.ResolveWithinRoot(ValidateUnlinkedPath(transactionRoot), plannedBackups[path].path);
                 File.Move(ResolvePathUnderRoot(targetRoot, path, pathComparison), saved);
                 backups.Add(path, (saved, expectedHash));
             }
@@ -1205,39 +1233,62 @@ namespace MCPForUnity.Editor.Setup
             }
         }
 
-        private static void WriteRecoveryManifest(
-            string root,
-            string installRoot,
-            Dictionary<string, (string path, string hash)> backups,
-            Action<string> report
-        )
+        private static void RequireNoInterruptedSync(string installRoot)
         {
-            try
+            string target = ValidateUnlinkedPath(installRoot);
+            string parent = Path.GetDirectoryName(target);
+            if (!Directory.Exists(parent))
+                return;
+            foreach (string root in Directory.EnumerateDirectories(parent, TransactionPrefix + "*"))
             {
-                ValidateUnlinkedPath(root);
-                var files = backups
-                    .Where(backup => File.Exists(SafePathUtility.ResolveWithinRoot(root, backup.Value.path)))
-                    .Select(backup => new RecoveryEntry
+                if (!Guid.TryParseExact(Path.GetFileName(root).Substring(TransactionPrefix.Length), "N", out _))
+                    continue;
+                try
+                {
+                    ValidateUnlinkedPath(root);
+                    if (File.Exists(ResolvePathUnderRoot(root, RecoveryFile, StringComparison.OrdinalIgnoreCase)))
                     {
-                        path = backup.Key,
-                        backup = Path.GetFileName(backup.Value.path),
-                        hash = backup.Value.hash,
-                    })
-                    .ToArray();
-                var bytes = Encoding.UTF8.GetBytes(
-                    JsonUtility.ToJson(new RecoveryDocument { installRoot = Path.GetFullPath(installRoot), files = files }, true)
-                );
-                string manifest = ResolvePathUnderRoot(root, "recovery.json", StringComparison.OrdinalIgnoreCase);
-                using var stream = new FileStream(manifest, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                stream.Write(bytes, 0, bytes.Length);
-            }
-            catch (Exception error)
-            {
-                report?.Invoke("Recovery mapping could not be written; backups remain at '" + root + "': " + error.Message);
+                        var recovery = JsonUtility.FromJson<RecoveryDocument>(Encoding.UTF8.GetString(ReadMetadataBytes(root, RecoveryFile)));
+                        if (
+                            recovery != null
+                            && Path.IsPathFullyQualified(recovery.installRoot ?? "")
+                            && !string.Equals(recovery.installRoot, target, StringComparison.OrdinalIgnoreCase)
+                        )
+                            continue;
+                    }
+                    else if (!Directory.EnumerateFileSystemEntries(root, "old-*").Any())
+                        continue; // Staging stopped before any existing file was moved.
+                }
+                catch (Exception error)
+                {
+                    throw new SyncApplyException($"Cannot verify skill recovery folder '{root}': {error.Message}", false, root);
+                }
+                // Older interrupted transactions can contain backups without an owner manifest.
+                throw new SyncApplyException($"A skill sync needs recovery. Inspect and move the retained folder before retrying: {root}", false, root);
             }
         }
 
-        private static void CleanupTransaction(string root, IEnumerable<string> staged, IEnumerable<string> backups, Action<string> log)
+        private static string WriteRecoveryManifest(string root, string installRoot, Dictionary<string, (string path, string hash)> backups)
+        {
+            var files = backups
+                .Select(backup => new RecoveryEntry
+                {
+                    path = backup.Key,
+                    backup = Path.GetFileName(backup.Value.path),
+                    hash = backup.Value.hash,
+                })
+                .ToArray();
+            var bytes = Encoding.UTF8.GetBytes(JsonUtility.ToJson(new RecoveryDocument { installRoot = Path.GetFullPath(installRoot), files = files }, true));
+            if (bytes.Length > MaxBaselineBytes)
+                throw new IOException("Skill recovery mapping exceeds the size limit.");
+            string manifest = ResolvePathUnderRoot(root, RecoveryFile, StringComparison.OrdinalIgnoreCase);
+            using var stream = new FileStream(manifest, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            stream.Write(bytes, 0, bytes.Length);
+            stream.Flush(true);
+            return manifest;
+        }
+
+        private static void CleanupTransaction(string root, IEnumerable<string> staged, IEnumerable<string> backups, string manifest, Action<string> log)
         {
             try
             {
@@ -1248,6 +1299,8 @@ namespace MCPForUnity.Editor.Setup
                     if (File.Exists(safePath))
                         File.Delete(safePath);
                 }
+                if (manifest != null)
+                    File.Delete(SafePathUtility.ResolveWithinRoot(root, manifest));
                 if (Directory.Exists(root) && !Directory.EnumerateFileSystemEntries(root).Any())
                     Directory.Delete(ValidateUnlinkedPath(root), false);
             }
@@ -1268,7 +1321,7 @@ namespace MCPForUnity.Editor.Setup
             ListFiles(root)
                 .ToDictionary(
                     file => file.Key,
-                    file => ComputeGitBlobSha1(ResolvePathUnderRoot(root, file.Key, StringComparison.OrdinalIgnoreCase)),
+                    file => ComputeGitBlobSha1(SafePathUtility.ResolveWithinRoot(ValidateUnlinkedPath(root), file.Value)),
                     StringComparer.OrdinalIgnoreCase
                 );
 
@@ -1318,7 +1371,7 @@ namespace MCPForUnity.Editor.Setup
             {
                 if (entry.directory)
                     continue;
-                var relativePath = Path.GetRelativePath(normalizedRoot, entry.path).Replace('\\', '/');
+                var relativePath = Path.GetRelativePath(normalizedRoot, entry.path).Replace(Path.DirectorySeparatorChar, '/');
                 if (IsMetadataPath(relativePath))
                 {
                     continue;
@@ -1435,7 +1488,7 @@ namespace MCPForUnity.Editor.Setup
         private static string[] DirectorySnapshot(string root) =>
             EnumerateContainedEntries(root)
                 .Where(entry => entry.directory)
-                .Select(entry => Path.GetRelativePath(root, entry.path).Replace('\\', '/'))
+                .Select(entry => Path.GetRelativePath(root, entry.path).Replace(Path.DirectorySeparatorChar, '/'))
                 .OrderBy(path => path, StringComparer.Ordinal)
                 .ToArray();
 
@@ -1478,7 +1531,8 @@ namespace MCPForUnity.Editor.Setup
                 throw new InvalidOperationException("Install Dir resolved to an empty path.");
             }
 
-            return ValidateUnlinkedPath(expandedPath);
+            string root = ValidateUnlinkedPath(expandedPath);
+            return root == Path.GetPathRoot(root) ? root : root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         }
 
         internal static string ExpandPath(string path)

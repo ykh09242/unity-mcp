@@ -12,8 +12,20 @@ namespace MCPForUnity.Editor.Setup
 {
     internal static class ScriptAnalysisHostInstaller
     {
-        private static bool _installing;
-        internal static bool Installing => _installing;
+        private static CancellationTokenSource _setup;
+        internal static bool Installing => _setup != null;
+        internal static bool CanCancel => _setup != null && !_setup.IsCancellationRequested;
+        internal static string Status { get; private set; }
+        internal static event Action StatusChanged;
+
+        internal static void Cancel()
+        {
+            if (!CanCancel)
+                return;
+            Status = "Canceling analysis host setup...";
+            _setup.Cancel();
+            StatusChanged?.Invoke();
+        }
 
         internal static JObject Inspect(string root, out string reason)
         {
@@ -50,22 +62,43 @@ namespace MCPForUnity.Editor.Setup
             return source;
         }
 
-        internal static async Task<JObject> InstallAsync(CancellationToken cancellation)
+        internal static Task<JObject> InstallAsync(CancellationToken cancellation) => InstallAsync(cancellation, InstallHostAsync);
+
+        private static Task<JObject> InstallHostAsync(CancellationToken cancellation)
         {
             if (ScriptAnalysisHost.HasUnsettledProcess())
                 throw new InvalidOperationException("analysis_process_unsettled");
-            if (_installing)
+            return AnalysisHostInstallation.InstallAsync(FindSource(), ScriptAnalysisHost.CacheRoot, ScriptAnalysisHost.Owner, cancellation);
+        }
+
+        internal static async Task<JObject> InstallAsync(CancellationToken cancellation, Func<CancellationToken, Task<JObject>> install)
+        {
+            if (Installing)
                 throw new InvalidOperationException("host_setup_already_running");
-            _installing = true;
+            using var setup = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            _setup = setup;
             try
             {
-                string source = FindSource();
-                string root = ScriptAnalysisHost.CacheRoot;
-                return await AnalysisHostInstallation.InstallAsync(source, root, ScriptAnalysisHost.Owner, cancellation);
+                Status = "Analysis host setup is running...";
+                StatusChanged?.Invoke();
+                var result = await install(setup.Token);
+                Status = "Analysis host installed. Enable analysis for this Editor session to use it.";
+                return result;
+            }
+            catch (OperationCanceledException) when (setup.IsCancellationRequested)
+            {
+                Status = "Analysis host setup canceled.";
+                throw;
+            }
+            catch (Exception error)
+            {
+                Status = "Analysis setup: " + error.Message;
+                throw;
             }
             finally
             {
-                _installing = false;
+                _setup = null;
+                StatusChanged?.Invoke();
             }
         }
     }

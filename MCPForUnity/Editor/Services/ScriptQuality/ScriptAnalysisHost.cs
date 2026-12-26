@@ -80,7 +80,8 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
             {
                 ["protocol"] = 1,
                 ["available"] = error == null && installation != null,
-                ["reason"] = error ?? unavailable,
+                ["installing"] = ScriptAnalysisHostInstaller.Installing,
+                ["reason"] = error ?? (ScriptAnalysisHostInstaller.Installing && installation == null ? "host_setup_running" : unavailable),
                 ["consent"] = consent.Enabled,
                 ["consent_scope"] = consent.Scope.ToString(),
                 ["installation"] =
@@ -96,7 +97,7 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                             ["verified_at_unix_ms"] = installation["verified_at_unix_ms"],
                             ["runtime_evidence"] = "verified_at_explicit_setup",
                         },
-                ["setup_required"] = installation == null,
+                ["setup_required"] = installation == null && !ScriptAnalysisHostInstaller.Installing,
                 ["occupied"] = Owner.Occupied,
             };
         }
