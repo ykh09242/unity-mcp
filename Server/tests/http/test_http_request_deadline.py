@@ -740,6 +740,71 @@ async def test_sdk_stale_cleanup_survives_deadline_and_preserves_replacement(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "tool,arguments,expected",
+    [
+        (
+            "execute_menu_item",
+            {
+                "menu_path": "Window/General/Console",
+                "wait_for": "console_window_open",
+                "timeout_ms": 1800000,
+            },
+            1805,
+        ),
+        (
+            "execute_menu_item",
+            {"menu_path": "Window/General/Console", "wait_for": "console_window_open"},
+            305,
+        ),
+        ("execute_menu_item", {"menu_path": "Window/General/Console"}, 300),
+        ("manage_editor", {"action": "play", "wait_until": "first_frame"}, 305),
+        ("manage_camera", {"action": "screenshot", "capture_source": "scene_view"}, 305),
+        ("manage_profiler", {"action": "memory_take_snapshot"}, 305),
+    ],
+)
+async def test_registered_observation_budget_reaches_selection_and_final_dispatch(
+    command_hub, monkeypatch, tool, arguments, expected
+):
+    from importlib import import_module
+
+    from services.registry.operation_invocation import wrap_tool
+
+    server = request_server()
+    callback = getattr(import_module("services.tools." + tool), tool)
+    server.tool(wrap_tool(callback, tool, tool))
+    observed = []
+    inject = UnityInstanceMiddleware._inject_unity_instance
+
+    async def selection(self, *args, **kwargs):
+        request = http_request_budget.get()
+        observed.append(request.budget.expires_at - request.started_at)
+        return await inject(self, *args, **kwargs)
+
+    async def reply(message):
+        command_hub.sent.append(message)
+        request = http_request_budget.get()
+        observed.append(request.budget.active.expires_at - request.started_at)
+        data = {}
+        if tool == "manage_editor":
+            data.update(job_id=message["params"]["job_id"], status="succeeded")
+        await command_hub.endpoint._handle_command_result(
+            command_hub.websocket,
+            CommandResultMessage(id=message["id"], result={"success": True, "data": data}),
+        )
+
+    async with Client(server, mode="legacy") as client:
+        await client.call_tool("select_fixture")
+        monkeypatch.setattr(UnityInstanceMiddleware, "_inject_unity_instance", selection)
+        command_hub.websocket.send_json = reply
+        result = await client.call_tool(tool, arguments)
+    assert result.structured_content["success"] is True
+    assert len(command_hub.sent) == 1
+    assert command_hub.sent[0]["timeout"] == max(300, expected - 5)
+    assert observed == [expected, expected]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "tool,arguments,wire_timeout,request_timeout",
     [
         ("manage_play_scenario", {"action": "run", "name": "fixture"}, 300, 305),

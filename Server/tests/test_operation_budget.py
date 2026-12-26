@@ -59,12 +59,20 @@ def test_complete_mutation_routes_include_readiness_but_pure_routes_do_not(
     assert result.readiness_seconds == (1800 if wait else 0)
 
 
-def test_all_actual_send_mutation_callers_have_explicit_budget_declarations():
+def test_public_mutation_and_timeout_adapters_have_reviewed_budget_declarations():
     tools = Path(__file__).resolve().parents[1] / "src/services/tools"
     helper_owners = {("script_apply_edits", "_apply_script_edits"): "script_apply_edits"}
     callers = set()
+    timeout_inputs = set()
     for source in tools.glob("*.py"):
         tree = ast.parse(source.read_text(encoding="utf-8-sig"))
+        for function in tree.body:
+            if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                timeout_inputs.update(
+                    (function.name, arg.arg)
+                    for arg in (*function.args.args, *function.args.kwonlyargs)
+                    if arg.arg in {"timeout_ms", "timeout_seconds"}
+                )
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
                 isinstance(child, ast.Call)
@@ -85,6 +93,18 @@ def test_all_actual_send_mutation_callers_have_explicit_budget_declarations():
                     )
                 callers.add((source.stem, owner))
     assert callers == READINESS_CALLBACKS
+    assert timeout_inputs == {
+        # Derived at the native adapter, so selection and admission must anticipate them.
+        ("execute_menu_item", "timeout_ms"),
+        ("manage_camera", "timeout_seconds"),
+        ("manage_editor", "timeout_seconds"),
+        ("manage_play_scenario", "timeout_seconds"),
+        ("manage_profiler", "timeout_seconds"),
+        # Same public and native defaults, or a dedicated whole-operation policy.
+        ("get_tests", "timeout_seconds"),
+        ("blender_bridge", "timeout_seconds"),
+        ("refresh_unity", "timeout_seconds"),
+    }
 
 
 @pytest.mark.asyncio
@@ -203,6 +223,24 @@ def test_functional_alias_uses_only_its_real_registered_source_budget(monkeypatc
     from services.registry import tool_registry
 
     monkeypatch.setattr(tool_registry, "_tool_registry", list(tool_registry._tool_registry))
+    capture = register_capability(
+        next(item for item in CAPABILITIES if item.name == "capture_camera"),
+        callback("manage_camera"),
+    )
+    for source, expected in (("scene_view", 305), ("game_view", 0)):
+        params = {"action": "screenshot", "capture_source": source}
+        assert (
+            resolve_public_budget(
+                capture, "capture_camera", params, trusted_builtin=True
+            ).readiness_seconds
+            == expected
+        )
+        assert (
+            resolve_public_budget(
+                capture, "capture_camera", params, trusted_builtin=False
+            ).readiness_seconds
+            == 0
+        )
     alias = register_capability(feature, actual)
     assert (
         resolve_public_budget(
@@ -284,3 +322,47 @@ def test_declared_positive_test_job_wait_is_not_shortened_to_one_status_rpc():
         ).readiness_seconds
         == 0
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout_ms,expected", [(1800000, 1805), (None, 600), (86400000, 86405)])
+async def test_stdio_console_observation_includes_native_response_grace(
+    monkeypatch, timeout_ms, expected
+):
+    from services.registry.operation_target import OperationTarget
+    from services.tools import execute_menu_item as menu
+    from transport.legacy.unity_connection import _command_deadline
+
+    monkeypatch.setattr(config, "transport_mode", "stdio")
+    monkeypatch.setattr(config, "http_remote_hosted", False)
+    monkeypatch.setattr(config, "command_total_timeout", 600.0)
+    observed = []
+
+    async def target(*args, deadline, **kwargs):
+        observed.append(deadline)
+        return OperationTarget(OperationScope("local", "owned", "g"), lambda: True, True)
+
+    async def send(command, params, **kwargs):
+        assert command == "execute_menu_item_observed"
+        assert params["timeout_seconds"] == (timeout_ms or 300000) / 1000
+        assert kwargs["retry_on_reload"] is False
+        observed.append(_command_deadline(command, params))
+        return {"success": True}
+
+    class Context:
+        async def get_state(self, key, default=None):
+            return "Owned@owned" if key == "unity_instance" else default
+
+    monkeypatch.setattr(invocation, "capture_target", target)
+    monkeypatch.setattr(menu, "async_send_command_with_retry", send)
+    wrapped = invocation.wrap_tool(menu.execute_menu_item, "execute_menu_item", "execute_menu_item")
+    started = asyncio.get_running_loop().time()
+    result = await wrapped(
+        Context(),
+        menu_path="Window/General/Console",
+        wait_for="console_window_open",
+        timeout_ms=timeout_ms,
+    )
+    assert result.success
+    assert len(observed) == 2 and observed[0] == observed[1]
+    assert started + expected <= observed[0] <= asyncio.get_running_loop().time() + expected

@@ -1037,11 +1037,12 @@ class UnityInstanceMiddleware(Middleware):
         if name == "execute_custom_tool":
             command = params.get("tool_name", name)
             params = params.get("parameters") or {}
-        if command == "manage_play_scenario" and params.get("action") in {"run", "suite_run"}:
-            # The command model supplies these defaults at its wire boundary.
-            if params.get("timeout_seconds") is None:
-                params["timeout_seconds"] = 300
+        from services.registry.operation_budget import derived_command_budget
+
         timeout_s = PluginHub._command_timeouts(command, params)[1]
+        derived = derived_command_budget(name, public_params)
+        if derived and _trusted_builtin_callback(getattr(tool, "fn", None), name, None):
+            timeout_s = max(timeout_s, derived)
         if command == "refresh_unity" and params.get("wait_for_ready", True):
             from services.tools.refresh_unity import REFRESH_READY_TIMEOUT_SECONDS
 

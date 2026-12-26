@@ -12,7 +12,8 @@ from pathlib import Path
 from core.config import config
 from services.operation_permissions import JsonValue
 from services.registry.capability_catalog import CAPABILITIES
-from transport.command_timeout import configured_wait_timeout
+from transport.blender_timeout import SERVER_RESPONSE_GRACE
+from transport.command_timeout import MAX_COMMAND_TIMEOUT, configured_wait_timeout
 
 READINESS_CALLBACKS = frozenset(
     {
@@ -39,6 +40,46 @@ def bounded_test_wait_seconds(wait_timeout: object) -> float:
     return float(wait_timeout) if type(wait_timeout) is int and 0 < wait_timeout <= 86400 else 0.0
 
 
+def derived_command_budget(name: str, params: dict[str, JsonValue]) -> float:
+    """Account for timeout_seconds supplied by a trusted adapter after selection.
+
+    Explicit seconds already reach the ordinary command policy. Only the listed
+    native requests derive a different wire budget from public arguments.
+    """
+    if params.get("timeout_seconds") is not None:
+        return 0.0
+    action = params.get("action")
+    if name == "execute_menu_item" and (
+        action in (None, "execute")
+        and params.get("menu_path") == "Window/General/Console"
+        and params.get("wait_for") == "console_window_open"
+    ):
+        milliseconds = params.get("timeout_ms")
+        if milliseconds is None:
+            milliseconds = 300000
+        if type(milliseconds) is int and 1 <= milliseconds <= MAX_COMMAND_TIMEOUT * 1000:
+            return milliseconds / 1000 + SERVER_RESPONSE_GRACE
+    if not isinstance(action, str):
+        return 0.0
+    match name:
+        case "manage_editor":
+            observed = action == "play" and params.get("wait_until") in (
+                "first_frame",
+                "scene_loaded",
+            )
+        case "manage_profiler":
+            observed = action.lower() == "memory_take_snapshot"
+        case "manage_camera" | "capture_camera":
+            observed = (
+                action.lower() == "screenshot" and params.get("capture_source") == "scene_view"
+            )
+        case "manage_play_scenario":
+            observed = action in ("run", "suite_run")
+        case _:
+            return 0.0
+    return 300 + SERVER_RESPONSE_GRACE if observed else 0.0
+
+
 def resolve_public_budget(
     function, name: str, params: dict[str, JsonValue], *, trusted_builtin: bool
 ) -> PublicBudgetPolicy:
@@ -63,7 +104,8 @@ def resolve_public_budget(
     short_module = module_name.removeprefix("services.tools.")
     refresh = (short_module, callback) == ("refresh_unity", "refresh_unity")
     test_wait = (short_module, callback) == ("run_tests", "get_test_job")
-    if not refresh and not test_wait and (short_module, callback) not in READINESS_CALLBACKS:
+    derived = derived_command_budget(callback, params) if short_module == callback else 0.0
+    if not (refresh or test_wait or derived or (short_module, callback) in READINESS_CALLBACKS):
         return PublicBudgetPolicy()
     if module_name != "services.tools." + short_module:
         return PublicBudgetPolicy()
@@ -82,6 +124,8 @@ def resolve_public_budget(
         return PublicBudgetPolicy()
     if test_wait:
         return PublicBudgetPolicy(bounded_test_wait_seconds(params.get("wait_timeout")))
+    if derived:
+        return PublicBudgetPolicy(derived)
     action = params.get("action")
     if isinstance(action, str):
         action = (

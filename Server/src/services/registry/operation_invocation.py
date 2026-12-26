@@ -431,6 +431,36 @@ def wrap_tool(
 
     @wraps(function)
     async def invoke(*args: P.args, **kwargs: P.kwargs):
+        if trusted and name == "refresh_unity":
+            from services.tools.refresh_unity import (
+                refresh_request_deadline,
+                refresh_selection_timeout,
+            )
+
+            # Middleware has completed instance selection, but the scheduler
+            # may still be waiting for a previous owner or a reload. Only
+            # expiry before callback entry proves this refresh never ran.
+            deadline = refresh_request_deadline.get()
+            if deadline is not None:
+                admission = asyncio.timeout_at(deadline)
+                try:
+                    async with admission:
+                        return await admit(function, admission, *args, **kwargs)
+                except TimeoutError:
+                    if admission.when() is None or (
+                        not admission.expired() and time.monotonic() < deadline
+                    ):
+                        raise
+                    return refresh_selection_timeout()
+        return await admit(function, None, *args, **kwargs)
+
+    async def admit(
+        callback: Callable[P, T],
+        admission: asyncio.Timeout | None,
+        /,
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ):
         bound = signature.bind(*args, **kwargs)
         bound.apply_defaults()
         ctx = bound.arguments.get("ctx")
@@ -474,6 +504,11 @@ def wrap_tool(
         async def call():
             from transport.command_resume import queued_origin
 
+            if admission is not None:
+                # The callback now classifies dispatch uncertainty itself.
+                if admission.expired():
+                    raise TimeoutError
+                admission.reschedule(None)
             if queued_origin.get() is not None and (
                 not trusted
                 or resolve_operation_policy(name, params, trusted_builtin=trusted).reason
@@ -494,10 +529,10 @@ def wrap_tool(
                 guard,
                 bind_edit_target(target) if edit_composition else nullcontext(),
             ):
-                if inspect.iscoroutinefunction(function):
-                    value = await function(*args, **kwargs)
+                if inspect.iscoroutinefunction(callback):
+                    value = await callback(*args, **kwargs)
                 else:
-                    value = await owned_to_thread(function, *args, **kwargs)
+                    value = await owned_to_thread(callback, *args, **kwargs)
             if isinstance(value, CallToolResult):
                 from transport.response_limit_middleware import prepare_raw_tool_result
 
@@ -530,7 +565,9 @@ def wrap_tool(
             return await call()
         from services.tools import get_unity_instance_from_context
 
-        expires_at = _deadline(name, params, function=function, trusted_builtin=trusted)
+        expires_at = _deadline(name, params, function=callback, trusted_builtin=trusted)
+        if admission is not None and (deadline := admission.when()) is not None:
+            expires_at = deadline if expires_at is None else min(deadline, expires_at)
         instance = await get_unity_instance_from_context(ctx)
         user = None
         if config.http_remote_hosted:

@@ -1,6 +1,7 @@
 """Public stdio refresh selection and dispatch spend one absolute budget."""
 
 import asyncio
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -95,6 +96,69 @@ async def test_blocked_public_selection_expires_without_entering_refresh(
     assert result.structured_content["data"]["phase"] == "selection"
     assert cancelled.is_set()
     routed_refresh.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["http", "stdio"])
+@pytest.mark.parametrize("phase", ["admission", "dispatch", "success"])
+async def test_registered_refresh_classifies_expiry_at_callback_handoff(
+    monkeypatch, routed_refresh, mode, phase
+):
+    from services.registry import operation_invocation as invocation
+    from services.registry.operation_context import scheduler
+    from services.registry.operation_scheduler import OperationAdmission, OperationScope
+    from services.registry.operation_target import OperationTarget
+
+    monkeypatch.setattr(config, "transport_mode", mode)
+    monkeypatch.setattr(PluginHub, "is_configured", lambda: mode == "http")
+    target = OperationTarget(OperationScope("local", "abc123", "generation"), lambda: True, True)
+    seen = []
+
+    async def capture(*args, deadline, **kwargs):
+        seen.append((deadline, refresh.refresh_request_deadline.get()))
+        return target
+
+    async def send(*args, **kwargs):
+        if phase == "dispatch":
+            await asyncio.Future()
+        return {"success": True}
+
+    routed_refresh.send.side_effect = send
+    monkeypatch.setattr(invocation, "capture_target", capture)
+    monkeypatch.setattr(routed_refresh.middleware, "_inject_unity_instance", AsyncMock())
+    monkeypatch.setattr(routed_refresh.middleware, "_admit_selected_tool", AsyncMock())
+    monkeypatch.setattr(
+        refresh, "get_unity_instance_from_context", AsyncMock(return_value="abc123")
+    )
+    server = FastMCP("registered-refresh-selection")
+    server.add_middleware(routed_refresh.middleware)
+    server.tool(invocation.wrap_tool(refresh.refresh_unity, "refresh_unity", "refresh_unity"))
+    blocker = OperationAdmission(target.scope, "exclusive", target.is_current)
+    prior = scheduler().session(blocker) if phase == "admission" else nullcontext()
+    async with Client(server) as client, prior:
+        result = await asyncio.wait_for(
+            client.call_tool(
+                "refresh_unity",
+                {"timeout_seconds": 1, "wait_for_ready": False},
+                raise_on_error=False,
+            ),
+            timeout=3,
+        )
+    assert len(seen) == 1
+    assert seen[0][0] <= seen[0][1]
+    assert result.structured_content is not None
+    payload = result.structured_content.get("result", result.structured_content)
+    assert payload["success"] is (phase == "success")
+    if phase == "admission":
+        assert payload["data"]["dispatch"] == "not_dispatched"
+        assert payload["data"]["reason"] == "command_deadline_exceeded"
+        routed_refresh.send.assert_not_awaited()
+    else:
+        routed_refresh.send.assert_awaited_once()
+        assert routed_refresh.send.await_args.kwargs["retry_on_reload"] is False
+        if phase == "dispatch":
+            assert payload["data"]["reason"] == "outcome_unknown"
+            assert payload["hint"] == "inspect_state_before_retry"
 
 
 @pytest.mark.asyncio
