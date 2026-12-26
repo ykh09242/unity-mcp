@@ -5,7 +5,7 @@ from models.play_scenario_limits import MAX_REPEATS
 from collections import deque
 from hashlib import sha256
 import json
-from unity_mcp_evidence.play_scenario_report_json import parse_report
+from unity_mcp_evidence.play_scenario_report_json import native_step_conflict, parse_report
 import os
 import stat
 from pathlib import Path
@@ -583,13 +583,18 @@ def run_player_session(options: PlayerSessionOptions) -> tuple[dict[str, JsonVal
                                 },
                             }
                         )
-                        child_counts = iteration_counts(outcome.report, repeats)
-                        record["iteration_counts"] = child_counts
-                        record["iteration_results_source"] = (
-                            "native"
-                            if "iteration_results_version" in outcome.report
-                            else "legacy_steps"
-                        )
+                        if native_step_conflict(outcome.report):
+                            # Keep the native bytes and process result, but never project
+                            # contradictory steps as completed passes into a durable journal.
+                            record["status"] = "infrastructure_error"
+                        else:
+                            child_counts = iteration_counts(outcome.report, repeats)
+                            record["iteration_counts"] = child_counts
+                            record["iteration_results_source"] = (
+                                "native"
+                                if "iteration_results_version" in outcome.report
+                                else "legacy_steps"
+                            )
                         record["failure"] = _compact_failure(outcome.report)
                         record.update(_compact_reproduction(outcome.report["reproduction"]))
                         if artifact_failed:

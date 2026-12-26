@@ -10,7 +10,10 @@ from uuid import uuid4
 from xml.etree import ElementTree
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
-from unity_mcp_evidence.play_scenario_report_json import native_publication_errors
+from unity_mcp_evidence.play_scenario_report_json import (
+    native_publication_errors,
+    native_step_conflict,
+)
 
 from cli.utils.play_scenario_iterations import validate_iteration_results
 from cli.utils.play_scenario_checkpoint_artifacts import _CaptureReport, admit_checkpoint_artifacts
@@ -127,6 +130,8 @@ def admit_soak_run(
         full = read_document(directory / filename, REPORT_LIMIT)
         retained_captures.append(_CaptureReport.model_validate(full))
         report = PlayerFinalReport.model_validate(full)
+        if conflict := native_step_conflict(full):
+            raise SoakContractError(conflict)
         row = next(entry for entry in journal.rows if entry.report_file == filename)
         # The launcher checks the selected report, including deadline and interrupt precedence.
         if row.iteration != selected and native_publication_errors(full):

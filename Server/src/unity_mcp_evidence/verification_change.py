@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .play_scenario_analysis_io import AnalysisError, read_json
-from .play_scenario_report_json import native_publication_errors
+from .play_scenario_report_json import native_publication_errors, native_step_conflict
 
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
 _OBSERVED = {"passed", "failed"}
@@ -294,7 +294,11 @@ def captured_run(report: dict, native: dict) -> CapturedRun:
         raise ValueError("Passing Player stage contradicts its native outcome")
     if state == "failed" and (status not in {"failed", "timed_out"} or native["exit_code"] == 0):
         raise ValueError("Failed Player stage contradicts its native outcome")
-    native_unreliable = bool(native_publication_errors(native) or evidence.get("client_error"))
+    native_unreliable = bool(
+        native_publication_errors(native)
+        or native_step_conflict(native)
+        or evidence.get("client_error")
+    )
     installation = _object(report.get("installation"), "installation")
     environment = _object(reproduction.get("environment"), "Player environment")
     installed_unity = _name(installation.get("unity_version"), "installed Unity version")

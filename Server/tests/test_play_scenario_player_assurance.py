@@ -55,6 +55,86 @@ def verified_bundle(bundle):
     return build, output, manifest
 
 
+@pytest.mark.parametrize("payload", ["bundle", "verified_bundle"])
+@pytest.mark.parametrize(
+    "stage,status,ledger",
+    [
+        ("main", "passed", True),
+        ("main", "failed", False),
+        ("main", "failed", True),
+        ("main", "skipped", False),
+        ("cleanup", "failed", True),
+        ("cleanup", "failed", False),
+    ],
+)
+def test_player_step_conflict_survives_export(request, child, payload, stage, status, ledger):
+    from cli.utils.play_scenario_html import export_html
+
+    build, output, manifest = request.getfixturevalue(payload)
+    diagnostic = {"steps": [{"iteration": 1, "stage": stage, "status": status, "step_index": 0}]}
+    if ledger:
+        diagnostic.update(
+            iteration_results_version=1,
+            iteration_results=[
+                {"iteration": 1, "status": "passed", "started_unix_ms": 1, "finished_unix_ms": 2}
+            ],
+        )
+    child[0][0] = "diagnostic:" + json.dumps(diagnostic)
+    result = CliRunner().invoke(
+        cli,
+        [
+            "--format",
+            "json",
+            "play-scenario",
+            "player-run",
+            str(build),
+            "--output-dir",
+            str(output),
+        ],
+    )
+    response = json.loads(result.stdout)
+    expected = int(status != "passed")
+    assert result.exit_code == response["launcher_exit_code"] == expected, result.output
+    assert response["success"] is (expected == 0)
+    run = response["data"]
+    assert run["player_schema_version"] == manifest["schema_version"]
+    assert run["status"] == "succeeded" and run["exit_code"] == child[1][0].poll() == 0
+    directory = output / run["job_id"]
+    assert (directory / "run.json").read_bytes() == json.dumps(run).encode()
+    assert diagnostic.items() <= run.items()
+    xml = ElementTree.parse(directory / "junit.xml").getroot()
+    assert xml.get("errors") == str(expected)
+    export_html(directory / "run.json", directory / "run.html")
+    html = (directory / "run.html").read_text(encoding="utf-8")
+    assert ('class="status good">succeeded' in html) is (expected == 0)
+    if expected:
+        assert "non-passed step" in response["client_error"]
+        assert "non-passed step" in html
+
+
+def test_player_step_conflict_survives_session_recovery(verified_bundle, child, tmp_path):
+    from cli.utils.play_scenario_session_recovery import recover_player_session
+
+    build, output, _ = verified_bundle
+    child[0][0] = 'diagnostic:{"steps":[{"status":"skipped"}]}'
+    summary, directory, code = run_player_session(
+        PlayerSessionOptions(
+            build_directory=build,
+            output_directory=output,
+            mode="fresh-process",
+            iterations=2,
+            interval_seconds=0.0,
+        )
+    )
+    assert code == 1 and summary["status"] == "failed" and len(child[1]) == 1
+    _, recovered, _ = recover_player_session(directory, tmp_path / "recovered")
+    for root in (directory, recovered):
+        entry = json.loads((root / "outcomes.jsonl").read_bytes())
+        assert entry["exit_code"] == 1 and entry["actual_exit_code"] == 0
+        assert entry["client_error"] and entry["iteration_counts"]["passed"] == 0
+        assert int(ElementTree.parse(root / "junit.xml").getroot().attrib["errors"]) > 0
+
+
 def test_persistence_failure_stops_session_even_with_continue(verified_bundle, child):
     build, output, _ = verified_bundle
     child[0][0] = 'diagnostic:{"persistence_error":{"error":"save failed"}}'
@@ -79,11 +159,14 @@ def test_persistence_failure_stops_session_even_with_continue(verified_bundle, c
     assert int(ElementTree.parse(directory / "junit.xml").getroot().attrib["errors"]) > 0
 
 
-def test_persistence_failure_reaches_regression_gate(verified_bundle, child):
+@pytest.mark.parametrize(
+    "failure", [{"persistence_error": "save failed"}, {"steps": [{"status": "failed"}]}]
+)
+def test_evidence_failure_reaches_regression_gate(verified_bundle, child, failure):
     from cli.utils.play_scenario_regression import run_regression
 
     build, output, _ = verified_bundle
-    child[0][0] = 'diagnostic:{"persistence_error":"save failed"}'
+    child[0][0] = "diagnostic:" + json.dumps(failure)
     profile = build.parent / "profile.json"
     profile.write_text(
         json.dumps(
@@ -93,7 +176,7 @@ def test_persistence_failure_reaches_regression_gate(verified_bundle, child):
     result = run_regression(profile, output)
     assert result.exit_code == result.execution_exit_code == 1
     native = next((output / "execution").glob("*/run.json"))
-    assert json.loads(native.read_bytes())["persistence_error"] == "save failed"
+    assert failure.items() <= json.loads(native.read_bytes()).items()
     assert ElementTree.parse(output / "junit.xml").getroot().attrib["failures"] == "1"
 
 
@@ -116,6 +199,9 @@ def test_loader_comparison_rechecks_saved_publication(verified_bundle, child):
         path.write_text(json.dumps({**clean, key: "save failed"}))
         with pytest.raises(ValueError, match="disagree"):
             _capture(outcome.directory, candidate)
+    path.write_text(json.dumps({**clean, "steps": [{"status": "skipped"}]}))
+    with pytest.raises(ValueError, match="disagree"):
+        _capture(outcome.directory, candidate)
 
 
 def test_large_inventory_and_build_bytes_round_trip(verified_bundle):

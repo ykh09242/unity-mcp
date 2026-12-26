@@ -42,6 +42,34 @@ def native_publication_errors(report: dict[str, JsonValue]) -> tuple[str, ...]:
     return publication_errors(export, persistence, progress)
 
 
+def successful_step_conflict(steps, repeats, *, limit=None) -> str | None:
+    """Legacy reports can omit steps and positions, but cannot contradict success."""
+    if not isinstance(steps, list):
+        return "Successful report contains invalid step evidence."
+    if repeats is not None and (type(repeats) is not int or repeats < 1):
+        return "Invalid planned repeat_count."
+    bound = repeats if repeats is not None else limit
+    iterations: set[int] = set()
+    for step in steps:
+        if not isinstance(step, dict) or step.get("status", "passed") != "passed":
+            return "Successful report contains a non-passed step."
+        if "iteration" in step:
+            iteration = step["iteration"]
+            if type(iteration) is not int or iteration < 1 or (bound and iteration > bound):
+                return "Step iteration is outside the planned repetitions."
+            iterations.add(iteration)
+    if iterations and repeats is not None and len(iterations) != repeats:
+        return "Step results do not cover every planned repetition."
+    return None
+
+
+def native_step_conflict(report: dict[str, JsonValue]) -> str | None:
+    """Inspect the native claim, not the parent soak or launcher outcome."""
+    if report.get("status") != "succeeded":
+        return None
+    return successful_step_conflict(report.get("steps", []), report.get("repeat_count"))
+
+
 def native_finalized(raw, process, diagnostics, *, compact=False):
     """Match an owned process to its native result, allowing old pixel receipts by opt-in."""
     # Compact observations may lack both PIDs and some redundant terminal fields.
@@ -63,6 +91,7 @@ def native_finalized(raw, process, diagnostics, *, compact=False):
         and raw.get("finalization_state") == "completed"
         and raw.get("runner_resources_released", compact) is True
         and not native_publication_errors(raw)
+        and not native_step_conflict(raw)
         and diagnostics.get("cleanup_state") == "native_finalized"
         and diagnostics.get("payload_verification") == "launcher_admission"
         and diagnostics.get("deadline_reached", False if compact else None) is False

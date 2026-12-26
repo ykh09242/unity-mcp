@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 
 from cli.utils.play_scenario_analysis_io import AnalysisError, read_json
 from cli.utils.play_scenario_iterations import iteration_counts, validate_iteration_results
+from unity_mcp_evidence.play_scenario_report_json import native_step_conflict
 from cli.utils.play_scenario_soak_environment import (
     known_metadata,
     ENVIRONMENT_FIELDS,
@@ -154,6 +155,8 @@ def analyze_flakiness(
                     "Soak parent reports are unsupported; a selected iteration does not establish the whole soak outcome"
                 )
             run = RunEvidence.model_validate(raw)
+            if conflict := native_step_conflict(raw):
+                raise AnalysisError(conflict)
             counts = iteration_counts(raw, run.repeat_count)
             ledger = validate_iteration_results(raw, run.repeat_count)
             timeout_ms = run.timeout_seconds * 1000 if run.timeout_seconds is not None else None

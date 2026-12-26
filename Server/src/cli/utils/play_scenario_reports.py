@@ -15,7 +15,10 @@ from typing import Annotated, Final, Self
 from xml.etree import ElementTree
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, model_validator
-from unity_mcp_evidence.play_scenario_report_json import publication_errors
+from unity_mcp_evidence.play_scenario_report_json import (
+    publication_errors,
+    successful_step_conflict,
+)
 from cli.utils.play_scenario_suite_json import encode_suite
 from cli.utils.play_scenario_player import PlayerFinalReport
 from cli.utils.play_scenario_soak import parse_soak_json, read_soak_bytes
@@ -119,20 +122,7 @@ class ReportEvidence(BaseModel):
                 validate_iteration_results({**ledger, "status": "succeeded"}, repeats)
             except IterationResultsError as exc:
                 return str(exc)
-        # Older receipts may omit all step details or positions. Present states and
-        # numbered iterations must still agree with the claimed complete success.
-        iterations: set[int] = set()
-        for step in self.steps:
-            if "status" in step and step["status"] != "passed":
-                return "Successful report contains a non-passed step."
-            if "iteration" in step:
-                iteration = step["iteration"]
-                if type(iteration) is not int or not 1 <= iteration <= (repeats or MAX_REPEATS):
-                    return "Step iteration is outside the planned repetitions."
-                iterations.add(iteration)
-        if iterations and repeats is not None and len(iterations) != repeats:
-            return "Step results do not cover every planned repetition."
-        return None
+        return successful_step_conflict(self.steps, repeats, limit=MAX_REPEATS)
 
     @model_validator(mode="after")
     def check_omitted_details(self) -> Self:

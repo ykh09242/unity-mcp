@@ -132,6 +132,12 @@ def test_duplicates_and_unsupported_evidence_are_explicit(tmp_path):
     assert len(result.unsupported_inputs) == 2
 
 
+def test_failed_step_cannot_supply_a_pass_to_flakiness_history(tmp_path):
+    source = write_json(tmp_path / "run.json", report(steps=[{"status": "failed"}]))
+    result = analyze_flakiness((source,))
+    assert result.status == "incomplete" and not result.groups and result.unsupported_inputs
+
+
 def test_missing_compatibility_is_separate_and_incomplete(tmp_path):
     sources = tuple(
         write_json(tmp_path / f"{index}.json", report(job_id=f"run-{index}", reproduction={}))

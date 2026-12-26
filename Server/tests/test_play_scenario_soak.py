@@ -104,6 +104,8 @@ for index in range(1, config['iterations'] + 1):
     if mode == 'delayed-timeout-report-error': report['report_error'] = 'fixture report failure'
     if (mode == 'persistence' and index == config['iterations']) or (mode == 'prior-persistence' and index == 1):
         report['persistence_error'] = {'stage': 'final', 'error': 'save failed'}
+    if (mode == 'step-conflict' and index == config['iterations']) or (mode == 'prior-step-conflict' and index == 1):
+        report['steps'] = [dict(iteration=1, stage='cleanup', status='failed')]
     if mode in ('unstarted', 'unstarted-staged') or (mode == 'unstarted-after-success' and index == 2):
         report['iteration_results'][0].update(status='skipped', started_unix_ms=None, finished_unix_ms=None)
     filename = 'iteration-%04d.json' % index
@@ -288,6 +290,8 @@ def test_soak_failure_preserves_first_actual_failure_and_execution_counts(
         "retained",
         "persistence",
         "prior-persistence",
+        "step-conflict",
+        "prior-step-conflict",
         "missing",
     ],
 )

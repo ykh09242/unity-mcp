@@ -3,9 +3,13 @@
 from pathlib import Path
 import re
 import json
+import sys
 from xml.etree import ElementTree
 
 from player_e2e_artifacts import read_json
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Server/src"))
+from unity_mcp_evidence.play_scenario_report_json import native_step_conflict
 
 
 def require(condition: bool, message: str) -> None:
@@ -15,7 +19,9 @@ def require(condition: bool, message: str) -> None:
 
 
 def require_published(report: dict) -> None:
-    """A clean native gate requires absent or null publication diagnostics."""
+    """Require consistent success evidence and absent or null publication diagnostics."""
+    if conflict := native_step_conflict(report):
+        raise ValueError(conflict)
     require(
         all(
             report.get(key) is None

@@ -207,6 +207,15 @@ def test_stale_or_impaired_run_cannot_establish_change(tmp_path, blocked):
     assert compare_runs(before, read_run(*capture))["state"] == "incomplete"
 
 
+def test_failed_step_cannot_establish_a_passing_repair(tmp_path):
+    before = read_run(*make_capture(tmp_path, 1, "failed"))
+    capture = make_capture(tmp_path, 2, base_manifest=before.manifest, base_source=before.source)
+    native = json.loads(capture[1].read_text())
+    native["steps"] = [{"stage": "cleanup", "status": "failed"}]
+    capture[1].write_text(json.dumps(native))
+    assert compare_runs(before, read_run(*capture))["state"] == "incomplete"
+
+
 def test_mismatched_observation_types_do_not_compare_equal(tmp_path):
     captures = [make_capture(tmp_path, 1)]
     before = read_run(*captures[0])

@@ -16,7 +16,11 @@ import time
 from typing import Annotated, Final, Literal
 from uuid import uuid4
 
-from unity_mcp_evidence.play_scenario_report_json import parse_bounded_object, publication_errors
+from unity_mcp_evidence.play_scenario_report_json import (
+    native_step_conflict,
+    parse_bounded_object,
+    publication_errors,
+)
 from core import verification_timing
 from models.play_scenarios import (
     JobId,
@@ -894,6 +898,7 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
     )
     exit_code = 0 if status == "succeeded" and not errors else 1
     client_error = report.progress_error or (errors[0] if report.persistence_error else None)
+    client_error = client_error or native_step_conflict(raw)
     if observer is not None and (
         observer.first_error or (report.status == "succeeded" and not observer.heartbeat_observed)
     ):
