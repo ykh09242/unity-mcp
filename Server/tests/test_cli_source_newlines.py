@@ -139,7 +139,9 @@ def test_redirected_shader_read_is_the_utf8_source_and_sends_back_unchanged(tmp_
 @pytest.mark.parametrize("offset", [0, 8])
 def test_shader_empty_text_page_has_only_the_documented_lf(monkeypatch, offset):
     page = {"contents": "", "readOffset": offset, "hasMore": False, "returnedBytes": 0}
-    monkeypatch.setattr("cli.commands.shader.run_command", lambda *a, **kw: {"success": True, "data": page})
+    monkeypatch.setattr(
+        "cli.commands.shader.run_command", lambda *a, **kw: {"success": True, "data": page}
+    )
     args = ["shader", "read", "Assets/Owned.shader", "--offset", str(offset)]
     result = CliRunner().invoke(cli, ["--no-project-context", *args])
     assert result.exit_code == 0 and result.stdout_bytes == b"\n"
