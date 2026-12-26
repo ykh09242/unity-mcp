@@ -106,7 +106,7 @@ namespace MCPForUnity.Editor.Windows
             panel.Add(row);
             input = new TextField("Find settings") { name = "settings-search-input" };
             row.Add(input);
-            row.Add(new Button(Hide) { text = "Close", name = "settings-search-close" });
+            row.Add(new Button(Close) { text = "Close", name = "settings-search-close" });
             message = new Label { name = "settings-search-message", enableRichText = false };
             message.AddToClassList("help-text");
             panel.Add(message);
@@ -129,8 +129,9 @@ namespace MCPForUnity.Editor.Windows
 
         private void Show()
         {
+            if (panel.style.display == DisplayStyle.None)
+                message.text = "Search by setting or page. Saved values are excluded.";
             panel.style.display = DisplayStyle.Flex;
-            message.text = "Search setting names and help text. Saved values are excluded.";
             pending?.Pause();
             int ticket = ++generation;
             pending = root.schedule.Execute(() =>
@@ -138,6 +139,12 @@ namespace MCPForUnity.Editor.Windows
                 if (!disposed && generation == ticket)
                     input.Focus();
             });
+        }
+
+        private void Close()
+        {
+            Hide();
+            trigger.Focus();
         }
 
         private void Hide()
@@ -153,6 +160,7 @@ namespace MCPForUnity.Editor.Windows
         private void OnQuery(ChangeEvent<string> evt)
         {
             results.Clear();
+            results.scrollOffset = Vector2.zero;
             var entries = Find(evt.newValue);
             message.text =
                 entries.Length == 0
@@ -161,7 +169,8 @@ namespace MCPForUnity.Editor.Windows
                             ? "Search setting names and help text."
                             : "No settings match. Try a provider, feature or setting name."
                     )
-                    : entries.Length + " settings found. Enter opens the first result; Tab selects another.";
+                : entries.Length == 1 ? "1 match. Press Enter to open."
+                : entries.Length + " matches. Enter opens the first. Use Down to choose.";
             foreach (var entry in entries)
             {
                 var button = new Button(() => OpenEntry(entry)) { text = entry.Title + " · " + PageName(entry.Page), enableRichText = false };
@@ -189,9 +198,36 @@ namespace MCPForUnity.Editor.Windows
             }
             else if (panel.style.display != DisplayStyle.None && evt.keyCode == KeyCode.Escape)
             {
-                Hide();
-                trigger.Focus();
+                Close();
                 handled = true;
+            }
+            else if (
+                panel.style.display != DisplayStyle.None
+                && !evt.altKey
+                && !evt.ctrlKey
+                && !evt.commandKey
+                && !evt.shiftKey
+                && (evt.keyCode == KeyCode.DownArrow || evt.keyCode == KeyCode.UpArrow)
+                && results.childCount > 0
+                && evt.target is VisualElement target
+            )
+            {
+                bool down = evt.keyCode == KeyCode.DownArrow;
+                int index = results.IndexOf(target);
+                if (index >= 0 || down && (target == input || input.Contains(target)))
+                {
+                    pending?.Pause();
+                    index += down ? 1 : -1;
+                    if (index < 0)
+                        input.Focus();
+                    else if (index < results.childCount)
+                    {
+                        var result = results[index];
+                        result.Focus();
+                        results.ScrollTo(result);
+                    }
+                    handled = true;
+                }
             }
             else if (
                 (evt.keyCode == KeyCode.Return || evt.keyCode == KeyCode.KeypadEnter) && (evt.target == input || input.Contains(evt.target as VisualElement))

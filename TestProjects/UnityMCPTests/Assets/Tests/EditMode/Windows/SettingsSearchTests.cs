@@ -117,6 +117,52 @@ namespace MCPForUnityTests.EditMode.Windows
             }
         }
 
+        [UnityTest]
+        public IEnumerator ReopeningSearchPreservesResultsAndMatchCount()
+        {
+            var host = ScriptableObject.CreateInstance<Host>();
+            try
+            {
+                host.ShowUtility();
+                var root = host.rootVisualElement;
+                using var navigation = new McpWindowNavigation(root, _ => Assert.Fail("Browsing matches must not open a setting."));
+                void Press(VisualElement target, KeyCode code, EventModifiers modifiers = EventModifiers.None)
+                {
+                    using var key = KeyDownEvent.GetPooled('\0', code, modifiers);
+                    key.target = target;
+                    target.SendEvent(key);
+                }
+
+                Press(root, KeyCode.F, EventModifiers.Control);
+                var query = root.Q<TextField>("settings-search-input");
+                query.value = "API key";
+                var results = root.Q<ScrollView>("settings-search-results");
+                var message = root.Q<Label>("settings-search-message");
+                for (int frame = 0; frame < 4; frame++)
+                    yield return null;
+                Assert.Greater(results.childCount, 1);
+                string count = results.childCount + " matches";
+                StringAssert.Contains(count, message.text);
+                Press(query, KeyCode.F, EventModifiers.Control);
+                Assert.AreEqual("API key", query.value);
+                StringAssert.Contains(count, message.text);
+                Press(query, KeyCode.DownArrow);
+                yield return null;
+                Assert.AreSame(results[0], root.focusController.focusedElement);
+                Press(results[0], KeyCode.DownArrow);
+                yield return null;
+                Assert.AreSame(results[1], root.focusController.focusedElement);
+                Press(results[1], KeyCode.Escape);
+                yield return null;
+                Assert.AreSame(root.Q<Button>("settings-search-toggle"), root.focusController.focusedElement);
+                Assert.AreEqual(0, results.childCount);
+            }
+            finally
+            {
+                host.Close();
+            }
+        }
+
         [Test]
         public void SearchUsesOnlyAuthoredMetadata()
         {

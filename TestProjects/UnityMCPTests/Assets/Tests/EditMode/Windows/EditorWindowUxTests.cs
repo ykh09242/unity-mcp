@@ -31,6 +31,26 @@ namespace MCPForUnityTests.EditMode.Windows
 
         private sealed class EvidenceWindow : EditorWindow { }
 
+        [Test]
+        public void NavigationHasOneTabStopForEveryPage()
+        {
+            var root = new VisualElement();
+            AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(BasePath + "MCPForUnityEditorWindow.uxml").CloneTree(root);
+            using var navigation = new McpWindowNavigation(root, _ => Assert.Fail("Syncing navigation must not activate a page again."));
+            var tabs = root.Query<ToolbarToggle>(className: "navigation-tab").ToList();
+            CollectionAssert.AreEqual(Pages.Select(id => id + "-tab"), tabs.Select(tab => tab.name));
+            foreach (string id in Pages)
+            {
+                navigation.Select(id);
+                var selected = tabs.Single(tab => tab.name == id + "-tab");
+                Assert.AreSame(selected, tabs.Single(tab => tab.tabIndex == 0 && tab.focusable));
+                Assert.AreSame(selected, tabs.Single(tab => tab.value));
+                Assert.AreEqual(selected.text, root.Q<DropdownField>("page-selector").value);
+                Assert.AreEqual(selected.text, root.Q<Label>("page-title").text);
+                Assert.IsTrue(tabs.Where(tab => tab != selected).All(tab => tab.tabIndex < 0));
+            }
+        }
+
         [
             UnityTest,
             Explicit("Normal main-window entry across every tab; run only in the isolated native QA project with synthetic preferences and client paths.")
@@ -56,6 +76,18 @@ namespace MCPForUnityTests.EditMode.Windows
                         root.Q<ToolbarToggle>(page + "-tab").value = true;
                         for (int frame = 0; frame < 12; frame++)
                             yield return null;
+                        var title = root.Q<Label>(className: width < 500 ? "header-short-title" : "header-title");
+                        var session = root.Q<Button>("session-overview");
+                        var search = root.Q<Button>("settings-search-toggle");
+                        Assert.Greater(title.worldBound.width, 50, "The product name must remain visible.");
+                        Assert.LessOrEqual(search.worldBound.xMax, root.worldBound.xMax);
+                        Assert.AreEqual(page == "clients" ? DisplayStyle.None : DisplayStyle.Flex, session.resolvedStyle.display);
+                        if (page != "clients")
+                        {
+                            Assert.IsNotEmpty(session.text);
+                            Assert.LessOrEqual(title.worldBound.xMax, session.worldBound.xMin);
+                            Assert.LessOrEqual(session.worldBound.xMax, search.worldBound.xMin);
+                        }
                         var scroll = root.Q<ScrollView>(page + "-panel");
                         Assert.AreEqual(DisplayStyle.Flex, scroll.resolvedStyle.display, page);
                         Assert.Greater(scroll.childCount, 0, page + " must contain the normal initialized view.");
@@ -149,6 +181,8 @@ namespace MCPForUnityTests.EditMode.Windows
                 };
                 for (int i = 0; i < Pages.Length; i++)
                     typeof(MCPForUnityEditorWindow).GetField(fields[i], PrivateInstance).SetValue(window, root.Q(Pages[i] + "-panel"));
+                var overview = root.Q<Button>("session-overview");
+                typeof(MCPForUnityEditorWindow).GetField("sessionOverview", PrivateInstance).SetValue(window, overview);
                 typeof(MCPForUnityEditorWindow).GetMethod("SetupTabs", PrivateInstance).Invoke(window, null);
                 typeof(MCPForUnityEditorWindow).GetField("guiCreated", PrivateInstance).SetValue(window, true);
                 window.ShowUtility();
@@ -157,13 +191,22 @@ namespace MCPForUnityTests.EditMode.Windows
                 Assert.IsNotNull(selector, "Narrow windows need an accessible page selector.");
                 Assert.AreEqual("Advanced", selector.value);
                 Assert.AreEqual(8, selector.choices.Count);
+                var status = typeof(MCPForUnityEditorWindow).GetMethod("UpdateSessionOverview", PrivateInstance);
+                status.Invoke(window, new object[] { "Session active", true });
+                Assert.IsTrue(overview.ClassListContains("session-active"));
+                Assert.IsFalse(overview.ClassListContains("hidden"));
                 selector.value = "Connect";
+                Assert.IsTrue(overview.ClassListContains("hidden"));
                 Assert.AreEqual("Clients", EditorPrefs.GetString(EditorPrefKeys.EditorWindowActivePanel));
                 Assert.IsFalse(root.Q("clients-panel").ClassListContains("hidden"));
                 Assert.IsTrue(root.Q("advanced-panel").ClassListContains("hidden"));
                 Assert.AreEqual("Connect", root.Q<Label>("page-title").text);
                 Assert.IsNotEmpty(root.Q<Label>("page-description").text);
                 root.Q<ToolbarToggle>("advanced-tab").value = true;
+                status.Invoke(window, new object[] { "Reconnecting…", false });
+                Assert.AreEqual("Reconnecting…", overview.text);
+                Assert.IsFalse(overview.ClassListContains("session-active"));
+                Assert.IsFalse(overview.ClassListContains("hidden"));
                 Assert.AreEqual("Advanced", selector.value);
                 root.Q<ToolbarToggle>("advanced-tab").value = false;
                 Assert.IsTrue(root.Q<ToolbarToggle>("advanced-tab").value);
@@ -204,6 +247,16 @@ namespace MCPForUnityTests.EditMode.Windows
                     yield return null;
                 }
                 var first = root.Q<ToolbarToggle>("clients-tab");
+                var sidebar = root.Q<ScrollView>("navigation-scroll");
+                var last = root.Q<ToolbarToggle>("advanced-tab");
+                navigation.Select("advanced");
+                yield return null;
+                Assert.LessOrEqual(
+                    last.worldBound.yMax,
+                    sidebar.contentViewport.worldBound.yMax + 1,
+                    "A restored page must be visible without keyboard focus."
+                );
+                navigation.Select("clients");
                 window.Focus();
                 first.Focus();
                 yield return null;
@@ -212,9 +265,7 @@ namespace MCPForUnityTests.EditMode.Windows
                     first.SendEvent(key);
                 Assert.AreEqual("advanced", selected);
                 yield return null;
-                var last = root.Q<ToolbarToggle>("advanced-tab");
                 Assert.AreSame(last, root.focusController.focusedElement);
-                var sidebar = root.Q<ScrollView>("navigation-scroll");
                 Assert.LessOrEqual(last.worldBound.yMax, sidebar.contentViewport.worldBound.yMax + 1);
                 window.position = new Rect(30, 30, 500, 340);
                 for (int i = 0; i < 12; i++)

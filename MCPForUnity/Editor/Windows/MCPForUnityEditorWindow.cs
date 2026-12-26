@@ -46,6 +46,7 @@ namespace MCPForUnity.Editor.Windows
 
         // UI Elements
         private Label versionLabel;
+        private Button sessionOverview;
         private VisualElement updateNotification;
         private Label updateNotificationText;
 
@@ -63,7 +64,7 @@ namespace MCPForUnity.Editor.Windows
         private VisualElement assetGenPanel;
 
         private static readonly HashSet<MCPForUnityEditorWindow> OpenWindows = new();
-        private static bool dependencyActionInFlight;
+        private static string dependencyProgress;
         private VisualElement dependencySection;
         private readonly Dictionary<string, string> dependencySelections = new();
         private readonly Dictionary<string, string> dependencySelectionBaselines = new();
@@ -139,7 +140,7 @@ namespace MCPForUnity.Editor.Windows
             }
 
             window.titleContent = new GUIContent(ProductInfo.ProductName);
-            window.minSize = new Vector2(500, 340);
+            window.minSize = new Vector2(380, 340);
 
             if (window.position.width < 100 || window.position.height < 100)
             {
@@ -226,6 +227,8 @@ namespace MCPForUnity.Editor.Windows
 
             // Cache UI elements
             versionLabel = rootVisualElement.Q<Label>("version-label");
+            sessionOverview = rootVisualElement.Q<Button>("session-overview");
+            sessionOverview.clicked += () => navigation?.OpenSetting("transport-dropdown");
             updateNotification = rootVisualElement.Q<VisualElement>("update-notification");
             updateNotificationText = rootVisualElement.Q<Label>("update-notification-text");
 
@@ -299,6 +302,8 @@ namespace MCPForUnity.Editor.Windows
                 var connectionRoot = connectionTree.Instantiate();
                 clientsContainer.Add(connectionRoot);
                 connectionSection = new McpConnectionSection(connectionRoot);
+                connectionSection.OnSessionStatusChanged += UpdateSessionOverview;
+                UpdateSessionOverview(connectionSection.SessionStatus, connectionSection.SessionActive);
                 connectionSection.OnDiagnosticsRequested += ShowDiagnostics;
                 connectionSection.OnManualConfigUpdateRequested += () => clientConfigSection?.UpdateManualConfiguration();
                 connectionSection.OnTransportChanged += () => clientConfigSection?.RefreshSelectedClient(forceImmediate: true);
@@ -423,10 +428,6 @@ namespace MCPForUnity.Editor.Windows
             {
                 McpLog.Warn("Failed to load asset generation section UXML. Asset generation configuration will be unavailable.");
             }
-
-            // Apply .section-last class to last section in each stack
-            // (Unity UI Toolkit doesn't support :last-child pseudo-class)
-            ApplySectionLastClasses();
 
             guiCreated = true;
 
@@ -622,27 +623,11 @@ namespace MCPForUnity.Editor.Windows
             resourcesSection.Refresh();
         }
 
-        /// <summary>
-        /// Applies the .section-last class to the last .section element in each .section-stack container.
-        /// This is a workaround for Unity UI Toolkit not supporting the :last-child pseudo-class.
-        /// </summary>
-        private void ApplySectionLastClasses()
+        private void UpdateSessionOverview(string status, bool active)
         {
-            var sectionStacks = rootVisualElement.Query<VisualElement>(className: "section-stack").ToList();
-            foreach (var stack in sectionStacks)
-            {
-                var sections = stack.Children().Where(c => c.ClassListContains("section")).ToList();
-                if (sections.Count > 0)
-                {
-                    // Remove class from all sections first (in case of refresh)
-                    foreach (var section in sections)
-                    {
-                        section.RemoveFromClassList("section-last");
-                    }
-                    // Add class to the last section
-                    sections[sections.Count - 1].AddToClassList("section-last");
-                }
-            }
+            sessionOverview.text = status;
+            sessionOverview.EnableInClassList("session-active", active);
+            sessionOverview.EnableInClassList("hidden", activePanel == ActivePanel.Clients || string.IsNullOrEmpty(status));
         }
 
         // Throttle OnEditorUpdate to avoid per-frame overhead (GitHub issue #577).
@@ -664,6 +649,8 @@ namespace MCPForUnity.Editor.Windows
             updateCheckQueued = false;
             updateCheckPending = false;
             OpenWindows.Remove(this);
+            if (connectionSection != null)
+                connectionSection.OnSessionStatusChanged -= UpdateSessionOverview;
             navigation?.Dispose();
             navigation = null;
             graphSection?.Dispose();
@@ -817,16 +804,9 @@ namespace MCPForUnity.Editor.Windows
                     break;
             }
 
-            // Update toggle states
-            activityTabToggle?.SetValueWithoutNotify(panel == ActivePanel.Activity);
-            graphTabToggle?.SetValueWithoutNotify(panel == ActivePanel.ReferenceGraph);
-            clientsTabToggle?.SetValueWithoutNotify(panel == ActivePanel.Clients);
-            depsTabToggle?.SetValueWithoutNotify(panel == ActivePanel.Deps);
-            advancedTabToggle?.SetValueWithoutNotify(panel == ActivePanel.Advanced);
-            toolsTabToggle?.SetValueWithoutNotify(panel == ActivePanel.Tools);
-            resourcesTabToggle?.SetValueWithoutNotify(panel == ActivePanel.Resources);
-            assetGenTabToggle?.SetValueWithoutNotify(panel == ActivePanel.AssetGen);
-
+            sessionOverview?.EnableInClassList("hidden", panel == ActivePanel.Clients || string.IsNullOrEmpty(sessionOverview.text));
+            if (dependencyProgress != null)
+                UpdateDependencyProgress();
             string pageId = panel == ActivePanel.ReferenceGraph ? "graph" : panel.ToString().ToLowerInvariant();
             navigation?.Select(pageId);
             EditorPrefs.SetString(EditorPrefKeys.EditorWindowActivePanel, panel.ToString());
@@ -870,12 +850,14 @@ namespace MCPForUnity.Editor.Windows
             var installedPackages = MergeDependencyVersions(registeredPackages, declaredPackages);
             var section = new VisualElement();
             dependencySection = section;
-            section.SetEnabled(!dependencyActionInFlight);
             section.AddToClassList("section");
 
+            var heading = new VisualElement();
+            heading.AddToClassList("setting-row");
             var title = new Label("Optional packages");
             title.AddToClassList("section-title");
-            section.Add(title);
+            heading.Add(title);
+            section.Add(heading);
 
             var content = new VisualElement();
             content.AddToClassList("section-content");
@@ -897,10 +879,7 @@ namespace MCPForUnity.Editor.Windows
                 tooltip = "Reload this project's package state after Package Manager changes. Edited version choices are kept.",
             };
             refresh.AddToClassList("tool-action-button");
-            var refreshRow = new VisualElement();
-            refreshRow.AddToClassList("tool-actions");
-            refreshRow.Add(refresh);
-            content.Add(refreshRow);
+            heading.Add(refresh);
             var operationStatus = new Label(dependencyOperationStatus) { name = "dependencies-operation-status" };
             operationStatus.AddToClassList("help-text");
             operationStatus.style.display = string.IsNullOrWhiteSpace(dependencyOperationStatus) ? DisplayStyle.None : DisplayStyle.Flex;
@@ -992,6 +971,7 @@ namespace MCPForUnity.Editor.Windows
             });
             uninstallAllButton.text = "Uninstall All";
             uninstallAllButton.AddToClassList("action-button");
+            uninstallAllButton.AddToClassList("destructive-action");
             bulkRow.Add(uninstallAllButton);
 
             var bulk = new Foldout
@@ -1001,7 +981,9 @@ namespace MCPForUnity.Editor.Windows
                 name = "dependency-bulk-actions",
             };
             bulk.AddToClassList("settings-group");
-            var bulkHelp = new Label("Install all missing packages at the exact versions selected below, or explicitly remove all optional packages.");
+            var bulkHelp = new Label(
+                "Install missing packages at the versions chosen above, or remove direct dependencies and locally installed Roslyn files."
+            );
             bulkHelp.AddToClassList("help-text");
             bulk.Add(bulkHelp);
             bulk.Add(bulkRow);
@@ -1014,12 +996,10 @@ namespace MCPForUnity.Editor.Windows
             AddDependencyRow(
                 content,
                 "Roslyn (C# 12+ Compiler)",
-                "Enables modern C# syntax in execute_code tool (scripting_ext group).",
+                "Use modern C# syntax with execute_code.",
                 roslynLoaded,
-                roslynInstalledLocally
-                    ? "Installed via Plugins/Roslyn \u2014 execute_code uses Roslyn"
-                    : "Available (loaded from NuGet/external) \u2014 execute_code uses Roslyn",
-                "Not installed \u2014 execute_code falls back to C# 6 (CodeDom)",
+                roslynInstalledLocally ? "Installed via Plugins/Roslyn" : "Loaded from NuGet or an external source",
+                "Not installed. Scripts use C# 6 (CodeDom).",
                 async done =>
                 {
                     try
@@ -1055,7 +1035,7 @@ namespace MCPForUnity.Editor.Windows
                 bulkValidation.text =
                     !needed ? "All optional dependencies are already present."
                     : valid ? "Only missing packages will be installed at your selected exact versions."
-                    : "Choose an exact version for each missing package below before installing all.";
+                    : "Choose an exact version for each missing package above before installing all.";
             };
             AddUpmDependencyRow(
                 content,
@@ -1065,7 +1045,7 @@ namespace MCPForUnity.Editor.Windows
                 registeredPackages,
                 declaredPackages,
                 "ProBuilder",
-                "Required for the manage_probuilder tool (probuilder group)."
+                "Create and edit meshes with manage_probuilder."
             );
 
             // Cinemachine
@@ -1077,7 +1057,7 @@ namespace MCPForUnity.Editor.Windows
                 registeredPackages,
                 declaredPackages,
                 "Cinemachine",
-                "Enhances manage_camera with virtual camera support (core group)."
+                "Control virtual cameras with manage_camera."
             );
 
             // VFX Graph — uses preprocessor symbol, so check via UPM package list
@@ -1089,7 +1069,7 @@ namespace MCPForUnity.Editor.Windows
                 registeredPackages,
                 declaredPackages,
                 "VFX Graph",
-                "Enables VisualEffect support in manage_vfx tool (vfx group)."
+                "Edit VisualEffect components with manage_vfx."
             );
 
             // glTFast — uses an assembly type, but also check via UPM package list
@@ -1101,7 +1081,7 @@ namespace MCPForUnity.Editor.Windows
                 registeredPackages,
                 declaredPackages,
                 "glTFast (glTF/GLB import)",
-                "Enables .glb/.gltf model import for the AI Asset Generation tools (asset_gen group)."
+                "Import .glb and .gltf models from asset generation tools."
             );
 
             refreshDependencyBulkState();
@@ -1109,12 +1089,13 @@ namespace MCPForUnity.Editor.Windows
             content.Add(diagnostics);
             section.Add(content);
             container.Add(section);
+            UpdateDependencyProgress();
         }
 
         private void RefreshDependencies()
         {
             var parent = dependencySection?.parent;
-            if (parent == null || dependencyActionInFlight)
+            if (parent == null || dependencyProgress != null)
                 return;
             var previous = dependencySection;
             try
@@ -1160,9 +1141,7 @@ namespace MCPForUnity.Editor.Windows
             };
             var message = new Label { name = packageId + "-message", enableRichText = false };
             message.AddToClassList("help-text");
-            var row = AddDependencyRow(parent, name, description, present, string.Empty, "Not installed — choose a compatible or exact version", null, done =>
-                RemoveUpmPackage(packageId, done)
-            );
+            var row = AddDependencyRow(parent, name, description, present, string.Empty, "Not installed", null, done => RemoveUpmPackage(packageId, done));
             row.name = "dependency-" + packageId;
             var status = row.Q<Label>("dependency-status");
             status.name = packageId + "-status";
@@ -1180,25 +1159,25 @@ namespace MCPForUnity.Editor.Windows
                         )
                 : declaredSource != null
                     ? "Declared: " + declaredDisplay + "; not registered. UPM may be resolving or have failed; inspect Package Manager and refresh."
-                : "Not declared or registered — choose a version to install.";
+                : "Not installed";
             status.EnableInClassList("status-success", registeredVersion != null);
-            status.EnableInClassList("status-warning", registeredVersion == null);
-            var stateIcon = row.Q<Label>("dependency-state-icon");
-            stateIcon.text = registeredVersion != null ? "\u2713" : "\u2014";
-            stateIcon.EnableInClassList("status-success", registeredVersion != null);
-            stateIcon.EnableInClassList("status-warning", registeredVersion == null);
+            status.EnableInClassList("status-warning", registeredVersion == null && declaredSource != null);
 
             var choices = new DropdownField("Compatible versions") { name = packageId + "-versions" };
             choices.choices = new List<string> { "Choose a version" };
             choices.SetValueWithoutNotify("Choose a version");
             choices.SetEnabled(false);
+            choices.AddToClassList("hidden");
             choices.AddToClassList("package-version-field");
-            var lookupStatus = new Label("Find versions when needed; choosing one does not install it.") { name = packageId + "-lookup-status" };
+            var lookupStatus = new Label { name = packageId + "-lookup-status" };
             lookupStatus.AddToClassList("help-text");
+            lookupStatus.AddToClassList("hidden");
             Button find = null;
             find = new Button(() => RunDependencyAction(find, "Finding versions...", "Find compatible versions", done =>
                 {
-                    lookupStatus.text = "Looking up registry versions compatible with this Unity Editor...";
+                    choices.AddToClassList("hidden");
+                    lookupStatus.RemoveFromClassList("hidden");
+                    lookupStatus.text = "Checking the package registry…";
                     try
                     {
                         searchDependencyVersions(packageId, (versions, error) =>
@@ -1214,10 +1193,11 @@ namespace MCPForUnity.Editor.Windows
                                     choices.choices.AddRange(valid);
                                 choices.SetValueWithoutNotify("Choose a version");
                                 choices.SetEnabled(error == null && valid.Count > 0);
+                                choices.EnableInClassList("hidden", !choices.enabledSelf);
                                 lookupStatus.text =
                                     error != null ? "Version lookup failed. Check registry access and retry, or enter an exact version manually."
                                     : valid.Count == 0 ? "No compatible versions were reported. Check Package Manager or enter an exact version manually."
-                                    : valid.Count + " compatible versions found. Select one, then explicitly apply it.";
+                                    : "Choose a version to review before installing.";
                             }
                             finally
                             {
@@ -1235,13 +1215,17 @@ namespace MCPForUnity.Editor.Windows
             choices.RegisterValueChangedCallback(evt =>
             {
                 if (TryGetExactPackageSelection(packageId, packageId + "@" + evt.newValue, out var exact))
+                {
                     selection.value = exact;
+                    lookupStatus.AddToClassList("hidden");
+                    message.RemoveFromClassList("hidden");
+                }
             });
-            var manual = new Foldout { text = "Enter an exact version manually", value = false };
+            var manual = new Foldout { text = "Enter an exact version manually", value = selectedPackages[packageId] != baseline };
+            manual.AddToClassList("package-manual");
             selection.AddToClassList("package-version-field");
             manual.Add(selection);
             var actions = row.Q(className: "package-actions");
-            row.Insert(row.IndexOf(actions), find);
             row.Insert(row.IndexOf(actions), choices);
             row.Insert(row.IndexOf(actions), lookupStatus);
             row.Insert(row.IndexOf(actions), manual);
@@ -1291,16 +1275,22 @@ namespace MCPForUnity.Editor.Windows
             };
             apply.AddToClassList("action-button");
             actions.Insert(0, apply);
+            actions.Insert(0, find);
             void ValidateSelection()
             {
                 bool valid = TryGetExactPackageSelection(packageId, selection.value, out var exact);
                 bool unchanged = valid && exact == packageId + "@" + baselineSource;
                 apply.SetEnabled(valid && !unchanged);
+                apply.EnableInClassList("primary-button", apply.enabledSelf);
+                if (choices.value != "Choose a version" && packageId + "@" + choices.value != exact)
+                    choices.SetValueWithoutNotify("Choose a version");
                 message.text =
                     !valid ? "Choose a compatible version or enter an exact package@version."
                     : unchanged ? "This exact version is already declared or installed."
-                    : present ? "Applying explicitly replaces the current package declaration."
-                    : "Ready to install the selected exact version.";
+                    : present ? $"Replace the current declaration with {exact}."
+                    : $"Ready to install {exact}.";
+                message.EnableInClassList("hidden", selection.value == baseline);
+                message.EnableInClassList("status-warning", !valid || present && !unchanged);
             }
             selection.RegisterValueChangedCallback(evt =>
             {
@@ -1424,10 +1414,6 @@ namespace MCPForUnity.Editor.Windows
             nameLabel.tooltip = description;
             header.Add(nameLabel);
 
-            var statusIcon = new Label(isInstalled ? "\u2713" : "\u2717") { name = "dependency-state-icon" };
-            statusIcon.AddToClassList(isInstalled ? "status-success" : "status-warning");
-            header.Add(statusIcon);
-
             row.Add(header);
             var purpose = new Label(description) { enableRichText = false };
             purpose.AddToClassList("help-text");
@@ -1435,7 +1421,7 @@ namespace MCPForUnity.Editor.Windows
 
             var statusText = new Label(isInstalled ? installedText : missingText) { name = "dependency-status" };
             statusText.AddToClassList("help-text");
-            statusText.AddToClassList(isInstalled ? "status-success" : "status-warning");
+            statusText.EnableInClassList("status-success", isInstalled);
             row.Add(statusText);
 
             var buttonRow = new VisualElement();
@@ -1465,6 +1451,7 @@ namespace MCPForUnity.Editor.Windows
                 });
                 btn.text = "Uninstall";
                 btn.AddToClassList("action-button");
+                btn.AddToClassList("destructive-action");
                 buttonRow.Add(btn);
             }
 
@@ -1474,15 +1461,30 @@ namespace MCPForUnity.Editor.Windows
             return row;
         }
 
+        private void UpdateDependencyProgress()
+        {
+            dependencySection?.SetEnabled(dependencyProgress == null);
+            var progress = rootVisualElement.Q<Label>("dependencies-progress");
+            if (progress != null)
+            {
+                progress.text = dependencyProgress;
+                progress.EnableInClassList("hidden", dependencyProgress == null || activePanel != ActivePanel.Deps);
+            }
+        }
+
         private static void RunDependencyAction(Button button, string busyText, string idleText, Action<Action> action)
         {
-            if (dependencyActionInFlight)
+            if (dependencyProgress != null)
                 return;
-            dependencyActionInFlight = true;
+            var row = button.parent;
+            while (row != null && !row.ClassListContains("package-row"))
+                row = row.parent;
+            var packageName = row?.Q<Label>(className: "package-name")?.text ?? "Optional packages";
+            dependencyProgress = $"{packageName} · {busyText}";
             button.SetEnabled(false);
             button.text = busyText;
             foreach (var window in OpenWindows)
-                window.dependencySection?.SetEnabled(false);
+                window.UpdateDependencyProgress();
 
             bool completed = false;
             Action restore = () =>
@@ -1490,11 +1492,11 @@ namespace MCPForUnity.Editor.Windows
                 if (completed)
                     return;
                 completed = true;
-                dependencyActionInFlight = false;
+                dependencyProgress = null;
                 button.SetEnabled(true);
                 button.text = idleText;
                 foreach (var window in OpenWindows)
-                    window.dependencySection?.SetEnabled(true);
+                    window.UpdateDependencyProgress();
             };
             try
             {

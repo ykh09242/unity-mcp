@@ -103,6 +103,21 @@ namespace MCPForUnityTests.EditMode.Windows
         }
 
         [Test]
+        public void RefreshRetainsManualDraftAndShowsItsExactTarget()
+        {
+            Build();
+            string draft = Id + "@3.1.2";
+            Selection.value = draft;
+            Click(Root.Q<Button>("dependencies-refresh"));
+            Assert.IsTrue(Selection.GetFirstAncestorOfType<Foldout>().value);
+            Assert.AreEqual(draft, Selection.value);
+            Assert.IsFalse(Message.ClassListContains("hidden"));
+            StringAssert.Contains(draft, Message.text);
+            Assert.IsTrue(Apply.enabledSelf);
+            Assert.AreEqual(0, searches);
+        }
+
+        [Test]
         public void DiagnosticsDisclosureKeepsDraftWithoutReloadingPackageState()
         {
             int registeredReads = 0;
@@ -181,20 +196,35 @@ namespace MCPForUnityTests.EditMode.Windows
         [Test]
         public void CompatibleLookupIsExplicitAndNeverSelectsOrInstallsAutomatically()
         {
+            var panel = typeof(MCPForUnityEditorWindow).GetNestedType("ActivePanel", BindingFlags.NonPublic);
+            Set("activePanel", Enum.Parse(panel, "Deps"));
+            var progress = new Label { name = "dependencies-progress" };
+            controller.rootVisualElement.Add(progress);
             Build();
             Assert.AreEqual(0, searches);
+            var choices = Root.Q<DropdownField>(Id + "-versions");
+            Assert.IsTrue(choices.ClassListContains("hidden"));
+            Assert.IsTrue(progress.ClassListContains("hidden"));
             Click(Root.Q<Button>(Id + "-find-versions"));
             Assert.AreEqual(1, searches);
+            StringAssert.Contains("Cinemachine", progress.text);
+            Assert.IsFalse(progress.ClassListContains("hidden"));
+            Assert.IsFalse(Apply.enabledInHierarchy);
             var done = completeSearch;
             completeSearch = null;
             done(new[] { "2.9.7", "latest", "3.0.0", "2.9.7" }, null);
+            Assert.IsTrue(progress.ClassListContains("hidden"));
             Assert.AreEqual(Id + "@", Selection.value);
             Assert.IsFalse(Apply.enabledSelf);
-            var choices = Root.Q<DropdownField>(Id + "-versions");
+            Assert.IsFalse(choices.ClassListContains("hidden"));
             CollectionAssert.DoesNotContain(choices.choices, "latest");
             choices.value = "3.0.0";
             Assert.AreEqual(Id + "@3.0.0", Selection.value);
             Assert.IsTrue(Apply.enabledSelf);
+            StringAssert.Contains(Id + "@3.0.0", Message.text);
+            Selection.value = Id + "@2.9.7";
+            Assert.AreEqual("Choose a version", choices.value);
+            StringAssert.Contains(Id + "@2.9.7", Message.text);
             Assert.IsEmpty(registered);
             Assert.IsEmpty(declared);
         }

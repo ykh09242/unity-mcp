@@ -10,19 +10,21 @@ namespace MCPForUnity.Editor.Windows
     {
         private static readonly (string Id, string Title, string Description)[] Pages =
         {
-            ("clients", "Connect", "Connect this Editor to your AI client and review its configuration."),
+            ("clients", "Connect", "Start a session and configure your AI client."),
             ("tools", "Tools", "Choose the actions your AI can use in this project."),
             ("resources", "Resources", "Choose the project information your AI can read."),
             ("assetgen", Constants.ProductInfo.GenerationTab, "Set up providers, model choices and import preferences."),
             ("graph", "References", "Inspect reference coverage, source health and graph operations."),
             ("activity", "Activity", "Follow long-running work and inspect retained results."),
-            ("deps", "Dependencies", "Add optional capabilities with explicitly selected package versions."),
+            ("deps", "Dependencies", "Choose exact versions for optional Unity packages."),
             ("advanced", "Advanced", "Manage diagnostics, paths and advanced connection settings."),
         };
 
         private readonly VisualElement root;
         private readonly VisualElement layout;
         private readonly VisualElement sidebar;
+        private readonly ScrollView navigationScroll;
+        private readonly ToolbarToggle[] tabs = new ToolbarToggle[Pages.Length];
         private readonly DropdownField selector;
         private readonly Label title;
         private readonly Label description;
@@ -39,6 +41,7 @@ namespace MCPForUnity.Editor.Windows
             this.navigate = navigate;
             layout = root.Q("root-container");
             sidebar = root.Q("tab-toolbar");
+            navigationScroll = root.Q<ScrollView>("navigation-scroll");
             selector = root.Q<DropdownField>("page-selector");
             title = root.Q<Label>("page-title");
             description = root.Q<Label>("page-description");
@@ -50,13 +53,17 @@ namespace MCPForUnity.Editor.Windows
                 selector.choices = choices;
                 selector.RegisterValueChangedCallback(OnSelection);
             }
-            foreach (var page in Pages)
+            for (int i = 0; i < Pages.Length; i++)
             {
-                var tab = root.Q<ToolbarToggle>(page.Id + "-tab");
+                var tab = tabs[i] = root.Q<ToolbarToggle>(Pages[i].Id + "-tab");
                 if (tab != null)
+                {
                     tab.focusable = true;
+                    tab.tooltip = Pages[i].Description + "\nUse Up and Down to switch pages.";
+                }
             }
             sidebar?.RegisterCallback<KeyDownEvent>(OnKeyDown);
+            navigationScroll?.contentViewport.RegisterCallback<GeometryChangedEvent>(OnSidebarResize);
             layout?.RegisterCallback<GeometryChangedEvent>(OnGeometryChanged);
             Select("clients");
             UpdateHeight(layout?.resolvedStyle.height ?? 0);
@@ -75,13 +82,29 @@ namespace MCPForUnity.Editor.Windows
                 if (Pages[i].Id != id)
                     continue;
                 selected = i;
+                // One Tab stop for the sidebar. Arrow keys still reach every page.
+                for (int index = 0; index < tabs.Length; index++)
+                    if (tabs[index] != null)
+                    {
+                        tabs[index].tabIndex = index == selected ? 0 : -1;
+                        tabs[index].SetValueWithoutNotify(index == selected);
+                    }
                 selector?.SetValueWithoutNotify(Pages[i].Title);
                 if (title != null)
                     title.text = Pages[i].Title;
                 if (description != null)
                     description.text = Pages[i].Description;
+                RevealSelection();
                 return;
             }
+        }
+
+        private void OnSidebarResize(GeometryChangedEvent evt) => RevealSelection();
+
+        private void RevealSelection()
+        {
+            if (!disposed && compact == false && tabs[selected] != null && navigationScroll?.contentViewport.layout.height > 0)
+                navigationScroll.ScrollTo(tabs[selected]);
         }
 
         private void OnSelection(ChangeEvent<string> evt)
@@ -125,10 +148,7 @@ namespace MCPForUnity.Editor.Windows
                     return;
             }
             navigate(Pages[index].Id);
-            var next = root.Q<ToolbarToggle>(Pages[index].Id + "-tab");
-            next?.Focus();
-            if (next != null)
-                root.Q<ScrollView>("navigation-scroll")?.ScrollTo(next);
+            tabs[index]?.Focus();
             evt.StopPropagation();
 #if UNITY_6000_0_OR_NEWER
             root.focusController?.IgnoreEvent(evt);
@@ -151,8 +171,11 @@ namespace MCPForUnity.Editor.Windows
 
         private void UpdateLayout(float width)
         {
+            if (disposed)
+                return;
+            layout?.EnableInClassList("narrow-window", width < 500);
             bool next = float.IsNaN(width) || width < 760;
-            if (compact == next || disposed)
+            if (compact == next)
                 return;
             compact = next;
             var focused = root.focusController?.focusedElement as VisualElement;
@@ -173,10 +196,8 @@ namespace MCPForUnity.Editor.Windows
                         selector?.Focus();
                     else
                     {
-                        var tab = root.Q<ToolbarToggle>(Pages[selected].Id + "-tab");
-                        tab?.Focus();
-                        if (tab != null)
-                            root.Q<ScrollView>("navigation-scroll")?.ScrollTo(tab);
+                        tabs[selected]?.Focus();
+                        RevealSelection();
                     }
                 });
         }
@@ -191,6 +212,7 @@ namespace MCPForUnity.Editor.Windows
             pendingFocus = null;
             selector?.UnregisterValueChangedCallback(OnSelection);
             sidebar?.UnregisterCallback<KeyDownEvent>(OnKeyDown);
+            navigationScroll?.contentViewport.UnregisterCallback<GeometryChangedEvent>(OnSidebarResize);
             layout?.UnregisterCallback<GeometryChangedEvent>(OnGeometryChanged);
         }
     }
