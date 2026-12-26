@@ -1,5 +1,0 @@
-# Wheel hashes from the previous reviewed Server lock at de144bee8.
-fastmcp==4.2.9 --hash=sha256:97cf622fd6a874cabc6e12084ce27d2393f18be254441c00cb2029173e010592
-fastmcp-slim==4.2.9 --hash=sha256:7c81ff1d128a34d869b904d2533a892f002342f93ad86826f6b1c124c16fb5ac
-mcp==2.3.0 --hash=sha256:dd0c44c089d16453e8ae31a3877a0054d7a2314caaa81f5e0541b9b1734b2377
-mcp-types==2.3.0 --hash=sha256:968efdbdaedfab06adae40d378a34395f1090c5921d4be3c9cde283aaf76d91d

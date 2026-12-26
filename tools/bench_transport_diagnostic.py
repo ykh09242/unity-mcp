@@ -47,11 +47,19 @@ def require_sdk() -> None:
             "4.2.9",
         ),
         "2.4.0": ("4.2.10",),
+        "2.4.1": ("4.2.11",),
     }
     if fastmcp_version not in supported.get(mcp_version, ()):
         raise DiagnosticError(
             f"Unsupported diagnostic SDK pair: mcp {mcp_version}, fastmcp {fastmcp_version}"
         )
+    for name, expected in (("mcp-types", mcp_version), ("fastmcp-slim", fastmcp_version)):
+        try:
+            resolved = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError as error:
+            raise DiagnosticError(f"Missing diagnostic SDK companion: {name}") from error
+        if resolved != expected:
+            raise DiagnosticError(f"Unsupported diagnostic SDK companion: {name} {resolved}")
 
 
 def write_sidecar(

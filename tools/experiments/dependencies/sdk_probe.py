@@ -15,9 +15,11 @@ import anyio
 from fastmcp import Client, FastMCP
 from fastmcp.utilities.json_schema_type import json_schema_to_type_adapter
 from mcp.shared.subscriptions import ToolsListChanged
+from mcp.types import CallToolResult, TextContent
 
 from core.config import config
 from core.sdk_compatibility import runtime_sdk_report
+from models.response_limits import response_size
 from services.execution_receipt_identity import ReceiptUnavailable
 from services.registry.response_schema import direct_object_output_schema
 
@@ -123,12 +125,16 @@ async def probe_tool_result():
                     }
                 }
                 assert not result.is_error and result.structured_content == wire
+                raw = CallToolResult(content=[TextContent(text=name)], structuredContent=wire)
+                wire_bytes = len(raw.model_dump_json(by_alias=True, exclude_none=True).encode())
+                assert response_size(raw, max_bytes=wire_bytes + 32) is not None
+                assert response_size(raw, max_bytes=wire_bytes - 1) is None
                 data = None
                 if result.data is not None:
                     # FastMCP hydrates the root as a dataclass with a typed nested model.
                     assert is_dataclass(result.data), type(result.data)
                     data = serializer.dump_python(result.data, mode="json", warnings="error")
-                cases[name] = {"wire": wire, "hydrated": data}
+                cases[name] = {"wire": wire, "hydrated": data, "model_bytes": wire_bytes}
             outcomes["legacy" if mode == "legacy" else client.protocol_version] = cases
     return outcomes, delivered
 

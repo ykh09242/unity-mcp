@@ -90,7 +90,10 @@ async def test_rejected_reply_keeps_unknown_outcome_before_discarding_payload(ki
             assert data["execution"] == data["outcome"] == "unknown"
 
 
-def test_sdk_validation_hook_keeps_the_wire_budget_and_requires_a_reviewed_version(monkeypatch):
+@pytest.mark.parametrize("types_version", ["2.4.0", "2.4.1", "unreviewed"])
+def test_sdk_validation_hook_keeps_the_wire_budget_and_requires_a_reviewed_version(
+    monkeypatch, types_version
+):
     from core import sdk_compatibility
 
     raw = CallToolResult(content=[TextContent(text="bounded")])
@@ -98,10 +101,10 @@ def test_sdk_validation_hook_keeps_the_wire_budget_and_requires_a_reviewed_versi
     assert limits.response_size(raw, max_bytes=size + 32) is not None
     assert limits.response_size(raw, max_bytes=size - 1) is None
 
-    monkeypatch.setattr(sdk_compatibility, "sdk_versions", lambda: {"mcp-types": "unreviewed"})
+    monkeypatch.setattr(sdk_compatibility, "sdk_versions", lambda: {"mcp-types": types_version})
     limits._reviewed_mcp_schema_hook.cache_clear()
     try:
-        assert limits.response_size(raw) is None
+        assert (limits.response_size(raw) is not None) is (types_version != "unreviewed")
     finally:
         limits._reviewed_mcp_schema_hook.cache_clear()
 

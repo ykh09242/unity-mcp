@@ -11,7 +11,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "Server/src/core/sdk_compatibility.json"
-PACKAGES = ("fastmcp", "mcp", "mcp-types")
+PACKAGES = ("fastmcp", "fastmcp-slim", "mcp", "mcp-types")
 
 
 def render(root: Path) -> str:
@@ -29,6 +29,9 @@ def render(root: Path) -> str:
                 f"SDK exact dependency must match the reviewed lock: {name}=={expected}"
             )
         packages[name] = expected
+    for parent, companion in (("fastmcp", "fastmcp-slim"), ("mcp", "mcp-types")):
+        if packages[parent] != packages[companion]:
+            raise ValueError(f"SDK companion versions disagree: {parent} and {companion}")
     return json.dumps({"schema_version": 1, "packages": packages}, indent=2) + "\n"
 
 

@@ -1,4 +1,4 @@
-"""Compare catalog notifications, result hydration and adapter admission on two SDKs."""
+"""Compare two SDK sets and a Slim-only override using the same installed server wheel."""
 
 import argparse
 import hashlib
@@ -11,29 +11,35 @@ from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
+PREVIOUS = {"fastmcp": "4.2.10", "fastmcp-slim": "4.2.10", "mcp": "2.4.0", "mcp-types": "2.4.0"}
+REVIEWED = {"fastmcp": "4.2.11", "fastmcp-slim": "4.2.11", "mcp": "2.4.1", "mcp-types": "2.4.1"}
 ARMS = {
-    "previous": {"fastmcp": "4.2.9", "mcp": "2.3.0", "mcp-types": "2.3.0"},
-    "reviewed": {"fastmcp": "4.2.10", "mcp": "2.4.0", "mcp-types": "2.4.0"},
+    "previous": PREVIOUS,
+    "reviewed": REVIEWED,
+    "slim_override": {**REVIEWED, "fastmcp-slim": PREVIOUS["fastmcp-slim"]},
 }
-SDK_PACKAGES = (*ARMS["reviewed"], "fastmcp-slim")
 
 
 def run(*command, **kwargs):
     return subprocess.run(command, cwd=REPO, check=True, timeout=150, **kwargs)
 
 
-def validate(previous, reviewed):
-    """Guard the environment identity, adapter decisions and only expected wire delta."""
-    assert previous["python"] == reviewed["python"]
-    for name, result in (("previous", previous), ("reviewed", reviewed)):
-        expected = {**ARMS[name], "fastmcp-slim": ARMS[name]["fastmcp"]}
+def validate(results):
+    """Guard the environment identity, adapter decisions and protocol results."""
+    reviewed = results["reviewed"]
+    for name, expected in ARMS.items():
+        result = results[name]
+        assert result["python"] == reviewed["python"]
+        assert {pkg: v for pkg, v in result["packages"].items() if pkg not in REVIEWED} == {
+            pkg: v for pkg, v in reviewed["packages"].items() if pkg not in REVIEWED
+        }
         assert all(result["packages"].get(pkg) == v for pkg, v in expected.items())
         assert "authlib" not in result["packages"]
         adapters = result["adapters"]
         runtime = adapters["runtime"]
         assert runtime["sdk"]["reviewed"] == ARMS["reviewed"]
         assert runtime["sdk"]["resolved"] == ARMS[name]
-        # Only the locked SDK set is supported. The previous set keeps adapters off.
+        # The wrapper must not hide an independently overridden implementation.
         active = name == "reviewed"
         assert runtime["sdk"]["supported"] is active
         assert adapters["tasks_installed"] is active
@@ -43,15 +49,13 @@ def validate(previous, reviewed):
         expected_state = "active" if active else "sdk_unsupported"
         for feature in ("execution_receipts", "wait_tasks"):
             assert runtime["features"][feature] == {"configured": True, "state": expected_state}
+        assert runtime["features"]["skills"]["state"] == expected_state
+        assert runtime["features"]["skills"]["installed"] is active
         assert result["modern_tools_changed"] is True
-    assert {pkg: v for pkg, v in previous["packages"].items() if pkg not in SDK_PACKAGES} == {
-        pkg: v for pkg, v in reviewed["packages"].items() if pkg not in SDK_PACKAGES
-    }
+        assert result["results"] == reviewed["results"]
 
     for mode in ("legacy", "2026-07-28"):
-        old = previous["results"][mode]
         new = reviewed["results"][mode]
-        assert old == new
         for case in ("complete", "short"):
             assert new[case]["hydrated"] == new[case]["wire"]
 
@@ -75,15 +79,21 @@ def compare(scratch: Path, output: Path):
     # A loaded native extension locks all its hardlinks on Windows, including cache siblings.
     link_mode = ["--link-mode", "copy"] if sys.platform == "win32" else []
     results = {}
-    for arm in ARMS:
+    previous_pins = HERE / "sdk-4.2.10-2.4.0.txt"
+    for arm, packages in ARMS.items():
         environment = scratch / arm
         python = environment / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
         requirements = scratch / f"{arm}.txt"
-        omit = []
+        replaced = [pkg for pkg, version in packages.items() if version != REVIEWED[pkg]]
+        omit = [part for pkg in replaced for part in ("--no-emit-package", pkg)]
         inputs = [requirements]
-        if arm == "previous":
-            omit = [part for pkg in SDK_PACKAGES for part in ("--no-emit-package", pkg)]
-            inputs.append(HERE / "sdk-4.2.9-2.3.0.txt")
+        if replaced:
+            pins = scratch / f"{arm}-overrides.txt"
+            lines = previous_pins.read_text(encoding="utf-8").splitlines()
+            selected = [line for line in lines if line.partition("==")[0] in replaced]
+            assert len(selected) == len(replaced)
+            pins.write_text("\n".join(selected) + "\n", encoding="utf-8")
+            inputs.append(pins)
         run(
             "uv",
             "export",
@@ -108,7 +118,7 @@ def compare(scratch: Path, output: Path):
             *link_mode,
             *inputs,
         )
-        # The previous arm deliberately overrides the wheel's reviewed SDK pins.
+        # Two arms deliberately override the wheel's reviewed SDK pins.
         run("uv", "pip", "install", "--no-config", "--no-deps", "--python", python, wheel)
         with (output / f"{arm}.json").open("w", encoding="utf-8") as stream:
             subprocess.run(
@@ -119,14 +129,14 @@ def compare(scratch: Path, output: Path):
                 timeout=60,
             )
         results[arm] = json.loads((output / f"{arm}.json").read_text(encoding="utf-8"))
-    validate(results["previous"], results["reviewed"])
+    validate(results)
     summary = {
         "application_commit": run(
             "git", "rev-parse", "HEAD", capture_output=True, text=True
         ).stdout.strip(),
         "same_server_wheel_sha256": wheel_hash,
         "uv": uv_version,
-        "results": "Both SDKs hydrated both result shapes and delivered a native modern catalog notification. Only the reviewed SDK activated the optional adapters.",
+        "results": "All three installations hydrated both result shapes and delivered a native modern catalog notification. Only the reviewed SDK activated the optional adapters.",
     }
     (output / "comparison.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(summary, indent=2))

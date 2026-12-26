@@ -22,7 +22,7 @@ def test_release_dependencies_are_exactly_the_reviewed_sdk_set():
         assert [p["version"] for p in locked["package"] if p["name"] == name] == [expected]
 
 
-@pytest.mark.parametrize("package", ["fastmcp", "mcp", "mcp-types"])
+@pytest.mark.parametrize("package", ["fastmcp", "fastmcp-slim", "mcp", "mcp-types"])
 def test_all_optional_adapter_gates_refuse_an_unreviewed_dependency(monkeypatch, package):
     import transport.execution_receipts as receipts
     import transport.test_wait_binding as waits
@@ -107,13 +107,23 @@ def test_sdk_report_sanitizes_metadata_and_never_reports_unsupported_features_ac
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
-async def test_runtime_doctor_is_available_without_selecting_or_contacting_unity(monkeypatch, mode):
+@pytest.mark.parametrize("slim_override", [None, "0.0.1"])
+async def test_runtime_doctor_is_available_without_selecting_or_contacting_unity(
+    monkeypatch, mode, slim_override
+):
+    from core import sdk_compatibility
     from core.config import config
     from services.resources import _serialize_pydantic
     from services.resources.doctor import get_runtime_doctor
     from transport.unity_instance_middleware import UnityInstanceMiddleware
 
     monkeypatch.setattr(config, "http_remote_hosted", False)
+    if slim_override:
+        monkeypatch.setattr(
+            sdk_compatibility,
+            "version",
+            lambda name: slim_override if name == "fastmcp-slim" else version(name),
+        )
     server = FastMCP("runtime-doctor")
     middleware = UnityInstanceMiddleware()
     inject = AsyncMock(side_effect=AssertionError("runtime diagnostics contacted Unity"))
@@ -124,7 +134,9 @@ async def test_runtime_doctor_is_available_without_selecting_or_contacting_unity
         blocks = await client.read_resource("mcpforunity://doctor/runtime")
     report = json.loads(blocks[0].text)
     assert report["schema_version"] == "unity-mcp/runtime@1"
-    assert report["sdk"]["supported"] is True
+    assert report["sdk"]["supported"] is (slim_override is None)
+    assert report["sdk"]["resolved"]["fastmcp-slim"] == (slim_override or version("fastmcp-slim"))
+    assert report["sdk"]["next_action"] == ("install_reviewed_sdk" if slim_override else "none")
     assert report["features"]["wait_tasks"]["state"] == "disabled"
     inject.assert_not_called()
 

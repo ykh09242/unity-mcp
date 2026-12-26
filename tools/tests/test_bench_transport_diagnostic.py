@@ -206,15 +206,30 @@ def test_overflow_is_bounded_and_does_not_mask_delegate_failure() -> None:
     ],
 )
 def test_reviewed_sdk_versions_are_supported(monkeypatch, fastmcp_version) -> None:
-    versions = {"mcp": "2.3.0", "fastmcp": fastmcp_version}
+    versions = {
+        "mcp": "2.3.0",
+        "mcp-types": "2.3.0",
+        "fastmcp": fastmcp_version,
+        "fastmcp-slim": fastmcp_version,
+    }
     monkeypatch.setattr("tools.bench_transport_diagnostic.importlib.metadata.version", versions.get)
     require_sdk()
 
 
-def test_current_sdk_pair_is_supported(monkeypatch) -> None:
-    versions = {"mcp": "2.4.0", "fastmcp": "4.2.10"}
+@pytest.mark.parametrize("mcp,fastmcp", [("2.4.0", "4.2.10"), ("2.4.1", "4.2.11")])
+def test_current_and_previous_sdk_pairs_are_supported(monkeypatch, mcp, fastmcp) -> None:
+    versions = {"mcp": mcp, "mcp-types": mcp, "fastmcp": fastmcp, "fastmcp-slim": fastmcp}
     monkeypatch.setattr("tools.bench_transport_diagnostic.importlib.metadata.version", versions.get)
     require_sdk()
+
+
+@pytest.mark.parametrize("companion", ["fastmcp-slim", "mcp-types"])
+def test_unreviewed_sdk_companion_fails_before_patching(monkeypatch, companion) -> None:
+    versions = {"mcp": "2.4.1", "mcp-types": "2.4.1", "fastmcp": "4.2.11", "fastmcp-slim": "4.2.11"}
+    versions[companion] = "0.0.1"
+    monkeypatch.setattr("tools.bench_transport_diagnostic.importlib.metadata.version", versions.get)
+    with pytest.raises(DiagnosticError, match=companion):
+        require_sdk()
 
 
 def test_sdk_version_mismatch_fails_before_patching(monkeypatch) -> None:

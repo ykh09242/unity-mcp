@@ -108,9 +108,11 @@ def response_limit_error(
 def _reviewed_mcp_schema_hook():
     # MCP Types 2.4 enables fail_fast on collection validation. It does not
     # change serialization. Resolve this once and only for non-default hooks.
-    from core.sdk_compatibility import REVIEWED_SDK, sdk_versions
+    from core.sdk_compatibility import sdk_versions
 
-    if sdk_versions()["mcp-types"] != REVIEWED_SDK["mcp-types"]:
+    # Both reviewed releases use the same validation-only hook. An older
+    # comparison install can list tools without enabling any optional adapters.
+    if sdk_versions()["mcp-types"] not in ("2.4.0", "2.4.1"):
         return None
     from mcp_types import Result
 

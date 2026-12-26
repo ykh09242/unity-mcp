@@ -141,6 +141,27 @@ def test_modern_discovery_is_self_contained(protocol_http, omit_client_info):
     assert "mcp-session-id" not in response.headers
 
 
+@pytest.mark.parametrize("depth", [8, 200])
+def test_modern_discovery_bounds_nested_extension_data_and_preserves_id(protocol_http, depth):
+    request = _body("server/discover")
+    nested = 1
+    for _ in range(depth):
+        nested = [nested]
+    request["params"]["_meta"][CAPABILITIES_META] = {
+        "extensions": {"example.com/probe": {"values": nested}}
+    }
+    response = protocol_http.post("/mcp", headers=_headers("server/discover"), json=request)
+    message = _message(response)
+    assert message["id"] == "wire-request"
+    if depth == 8:
+        assert response.status_code == 200
+        assert MODERN_VERSION in message["result"]["supportedVersions"]
+    else:
+        assert response.status_code == 400
+        assert message["error"]["code"] == -32700
+        assert "result" not in message
+
+
 @pytest.mark.parametrize(
     ("method", "params", "collection"),
     [

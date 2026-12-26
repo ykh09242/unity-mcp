@@ -33,9 +33,10 @@ requires-python = ">=3.11"
 dependencies = [
  "anyio>=4.16.0",
  "httpx>=0.29.0",
- "fastmcp==4.2.10",
- "mcp==2.4.0",
- "mcp-types==2.4.0",
+ "fastmcp==4.2.11",
+ "fastmcp-slim==4.2.11",
+ "mcp==2.4.1",
+ "mcp-types==2.4.1",
  "py-key-value-aio>=0.5.0",
  "pydantic>=2.14.4",
  "pydantic-core>=2.50.5,<3",

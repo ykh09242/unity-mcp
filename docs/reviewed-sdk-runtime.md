@@ -1,9 +1,9 @@
 # Reviewed SDK runtime
 
-Immutable server releases install the exact FastMCP, MCP and MCP types versions
+Immutable server releases install the exact FastMCP, FastMCP-Slim, MCP and MCP Types versions
 reviewed by the optional execution-receipt and Tasks adapters. Application source
 pins remain immutable. `uvx --from` resolves a tool environment independently of
-the checkout's lock, so these three requirements are exact in the published
+the checkout's lock, so these four requirements are exact in the published
 package metadata as well as `Server/uv.lock`.
 
 `Server/src/core/sdk_compatibility.json` is generated from that reviewed lock by
@@ -53,7 +53,9 @@ probe before the locked test suite, covering the published dependency metadata.
 
 ## Tool registration
 
-The reviewed SDK set contains FastMCP 4.2.10, MCP 2.4.0 and MCP Types 2.4.0. The Python Tests server matrix
+The reviewed SDK set contains FastMCP and FastMCP-Slim 4.2.11 with MCP and MCP Types 2.4.1.
+The [December 26 compatibility review](development/dependency-refresh-2026-12-26-sdk.md)
+records the adapter, request decoding and result size checks. The Python Tests server matrix
 installs the lock on Python 3.11 through 3.15. Its registration regression uses
 both `legacy` and `2026-07-28` clients on each interpreter. It registers the
 original handlers on one server first, then discovers and calls the derived
@@ -76,16 +78,21 @@ validates Windows UNC overrides. [FastMCP 4.2.3 release](https://github.com/Pref
 
 ### Isolated SDK comparison
 
-The workflow builds one server wheel per interpreter and installs that wheel twice.
-Both environments use the same hash-verified lock export. The previous arm
-substitutes FastMCP and FastMCP-Slim 4.2.9 with MCP and MCP Types 2.3.0.
-The reviewed arm uses FastMCP 4.2.10 and MCP 2.4.0 with matching companion packages.
-Neither arm installs Authlib. The comparison checks every shared
+The workflow builds one server wheel per interpreter and installs that wheel three times.
+All environments use the same hash-verified lock export for shared dependencies.
+The previous arm substitutes FastMCP and FastMCP-Slim 4.2.10 with MCP and MCP Types 2.4.0.
+The reviewed arm uses FastMCP 4.2.11 and MCP 2.4.1 with matching companion packages.
+The third installation substitutes only FastMCP-Slim 4.2.10 to check whether the
+implementation behind the FastMCP wrapper is checked independently.
+None installs Authlib. The comparison checks every shared
 dependency version and records each installed inventory, the wheel hash and the
 packaged manifest. [Installed SDK workflow](../.github/workflows/dependency-sdk-comparison.yml) · [Authlib removal](https://github.com/PrefectHQ/fastmcp/pull/6794)
 
-Both clients list and call a tool whose result includes a typed positional array.
+Each client lists and calls a tool whose result includes a typed positional array.
 The complete and short forms must hydrate correctly over both protocols.
+The response size test admits the validation-only schema hook in MCP Types
+2.4.0 and 2.4.1. A smaller byte budget must still reject the result. This
+exception for ordinary results does not enable optional adapters.
 On a negotiated modern session, both SDKs also advertise a native tools
 listener and deliver a tools-list change. The Unity server uses its scoped
 publisher to direct changes to the appropriate Editor and caller. Setting
@@ -95,9 +102,11 @@ listener and its worker. Discovery and ordinary reads remain available.
 
 The same probes construct the installed application and check the execution
 receipt and Tasks stores under private temporary paths. The adapters require the
-exact reviewed set, so the previous SDK must
+exact reviewed set, so the previous SDK and the Slim override must
 report `sdk_unsupported` and leave both paths absent. The reviewed SDK must open
-both stores and report them active. Run the comparison with uv 0.14.0, an
+both stores and report them active. The comparison also checks the installation
+state of the packaged Skills extension. Run the comparison with the uv version
+in the [workflow](../.github/workflows/dependency-sdk-comparison.yml), an
 unused output directory and Python 3.11 or 3.14.
 
 ```sh

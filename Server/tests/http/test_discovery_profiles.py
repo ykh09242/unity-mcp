@@ -383,15 +383,22 @@ async def test_connection_capability_reports_supported_selection(discovery_serve
     ],
 )
 async def test_connection_capability_explains_each_unavailable_scope(
-    discovery_server, missing, reason
+    discovery_server, missing, reason, monkeypatch
 ):
+    from core import sdk_compatibility
+
     build, state = discovery_server
+    if missing == "sdk":
+        version = sdk_compatibility.version
+        monkeypatch.setattr(
+            sdk_compatibility,
+            "version",
+            lambda name: "0.0.1" if name == "fastmcp-slim" else version(name),
+        )
     server, _ = build()
     if missing == "project":
         state["project"] = None
-    elif missing == "sdk":
-        server._tool_discovery._supported = False
-    else:
+    elif missing == "store":
         server._tool_discovery.store = None
     async with Client(server) as client:
         groups = (
@@ -401,7 +408,10 @@ async def test_connection_capability_explains_each_unavailable_scope(
         assert groups["discovery"]["reason"] == reason
 
 
-def test_verified_http_principal_selection_and_capability_are_isolated(discovery_server):
+@pytest.mark.parametrize("include_subject", [True, False])
+def test_verified_http_principal_selection_and_capability_are_isolated(
+    discovery_server, include_subject
+):
     from fastmcp.server.auth import StaticTokenVerifier
     from starlette.testclient import TestClient
     from tests.http.test_mcp_protocol_wire import _body, _headers
@@ -409,8 +419,11 @@ def test_verified_http_principal_selection_and_capability_are_isolated(discovery
     build, _ = discovery_server
     auth = StaticTokenVerifier(
         tokens={
-            "test-owner-one": {"client_id": "same-client", "sub": "owner-one"},
-            "test-owner-two": {"client_id": "same-client", "sub": "owner-two"},
+            f"test-owner-{owner}": {
+                "client_id": "same-client",
+                **({"sub": f"owner-{owner}"} if include_subject else {}),
+            }
+            for owner in ("one", "two")
         }
     )
     server, store = build(auth=auth)
