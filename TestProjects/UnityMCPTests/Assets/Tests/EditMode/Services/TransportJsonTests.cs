@@ -74,6 +74,39 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
+        [TestCase("manage_asset", "filterDateAfter")]
+        [TestCase("asset_edit", "filter_date_after")]
+        [TestCase("asset_edit", "path")]
+        [TestCase("manage_asset", "path")]
+        [TestCase("manage_texture", "width")]
+        [TestCase("manage_simulation_profiles", "profile_revision")]
+        [TestCase("manage_ui", "stylesheet")]
+        [TestCase("ui_source", "elementName")]
+        [TestCase("manage_shader", "path")]
+        [TestCase("manage_play_scenario", "name")]
+        public void DeleteRefusesRepeatedKeysOnDirectAndBatchedTransports(string tool, string key)
+        {
+            string first = key == "path" ? "'Assets/Other.asset'" : "'2099-01-01'";
+            string second = key == "path" ? "'Assets/Subject.asset'" : "null";
+            string prefix = key == "path" ? "{action:'delete'," : "{action:'delete',path:'Assets/Subject.asset',";
+            foreach (var pair in new[] { (first, second), (second, first) })
+            {
+                string request = prefix + key + ":" + pair.Item1 + "," + key + ":" + pair.Item2 + "}";
+                foreach (string name in new[] { tool, "batch_execute", "batch_validate", "batch_apply_preview" })
+                {
+                    string parameters = name == tool ? request : "{commands:[{tool:'probe'},{params:" + request + ",tool:'" + tool + "'}]}";
+                    string raw = "{type:'" + name + "',params:" + parameters + "}";
+                    string socket = "{type:'execute',name:'" + name + "',params:" + parameters + "}";
+                    Assert.Throws<JsonException>(() => TransportJson.DeserializeCommand(raw));
+                    Assert.Throws<JsonException>(() => TransportJson.ParseWebSocketMessage(socket));
+                    const string valid = "{action:'delete',path:'Assets/Subject.asset'}";
+                    var command = TransportJson.DeserializeCommand(raw.Replace(request, valid));
+                    var message = TransportJson.ParseWebSocketMessage(socket.Replace(request, valid));
+                    Assert.IsTrue(JToken.DeepEquals(command.@params, message["params"]));
+                }
+            }
+        }
+
         [Test]
         public void MixedBatchPreservesUnrelatedToolDuplicatePolicy()
         {

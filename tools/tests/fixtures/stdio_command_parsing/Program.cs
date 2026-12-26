@@ -223,6 +223,26 @@ internal static class Program
                     Check(TransportCommandDispatcher.Calls == priorCalls + 1, "Distinct property names were refused.");
                 }
             }
+            foreach (string tool in new[] { "manage_asset", "asset_edit" })
+            foreach (string repeated in new[] { "filterDateAfter:'2099-01-01',filterDateAfter:null", "path:'Assets/Other.asset',path:'Assets/Subject.asset'" })
+            {
+                const string valid = "{action:'delete',path:'Assets/Subject.asset'}";
+                string parameters =
+                    "{action:'delete'," + (repeated.StartsWith("path:", StringComparison.Ordinal) ? "" : "path:'Assets/Subject.asset',") + repeated + "}";
+                foreach (string name in new[] { tool, "batch_execute", "batch_validate", "batch_apply_preview" })
+                {
+                    string input = name == tool ? parameters : "{commands:[{tool:'probe'},{params:" + parameters + ",tool:'" + tool + "'}]}";
+                    string raw = "{type:'" + name + "',params:" + input + "}";
+                    int priorCalls = TransportCommandDispatcher.Calls;
+                    var refused = JObject.Parse(StdioBridgeHost.Run(Prepare(raw, out _)));
+                    Check(
+                        ((string)refused["error"])?.Contains("Duplicate") == true && TransportCommandDispatcher.Calls == priorCalls,
+                        "Duplicate delete input reached dispatch."
+                    );
+                    StdioBridgeHost.Run(Prepare(raw.Replace(parameters, valid), out _));
+                    Check(TransportCommandDispatcher.Calls == priorCalls + 1, "Valid delete input did not reach the test dispatcher.");
+                }
+            }
             int denseBytes = System.Text.Encoding.UTF8.GetByteCount(densePayload);
             var limited = new StdioFrameBudget(denseBytes * 5L + 1024, 1024, 1);
             var denied = limited.AcquireAsync(denseBytes, default).Result;

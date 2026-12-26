@@ -390,6 +390,50 @@ def test_descriptor_duplicate_keys_are_checked_before_raw_decoders_erase_them(to
         )
 
 
+@pytest.mark.parametrize("tool", ["asset_edit", "manage_asset"])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "filterDateAfter",
+        "filter_date_after",
+        "filterType",
+        "filter_type",
+        "searchPattern",
+        "search_pattern",
+        "assetType",
+        "asset_type",
+        "path",
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_destructive_duplicate_keys_are_rejected_before_cli_or_rest_dispatch(tool, key, reverse):
+    from cli.utils.parsers import CLIInputError, native_json_params, parse_batch_commands
+    from transport.rest_command_input import InputFailure, _decode_envelope
+
+    first = '"Assets/Other.asset"' if key == "path" else '"2099-01-01"'
+    second = '"Assets/Subject.asset"' if key == "path" else "null"
+    if reverse:
+        first, second = second, first
+    prefix = '{"action":"delete",' + ("" if key == "path" else '"path":"Assets/Subject.asset",')
+    raw = prefix + f'"{key}":{first},"{key}":{second}' + "}"
+    members = '[{"tool":"read_console"},{"params":' + raw + ',"tool":"' + tool + '"}]'
+    with pytest.raises(CLIInputError):
+        parse_batch_commands(members)
+    for name in (tool, "batch_execute", "batch_validate", "batch_apply_preview"):
+        body = raw if name == tool else '{"commands":' + members + "}"
+        envelope = '{"type":"' + name + '","params":' + body + "}"
+        with pytest.raises(CLIInputError):
+            native_json_params(name, body)
+        for guarded in (False, True):
+            assert _decode_envelope(envelope, guarded) is InputFailure.INVALID
+        valid = body.replace(raw, '{"action":"delete","path":"Assets/Subject.asset"}')
+        assert native_json_params(name, valid) == json.loads(valid)
+        assert _decode_envelope(envelope.replace(body, valid), False) == {
+            "type": name,
+            "params": json.loads(valid),
+        }
+
+
 def test_native_and_python_duplicate_admission_cover_the_same_commands():
     from services.animator_actions import GUARDED_COMMANDS
 
@@ -397,6 +441,53 @@ def test_native_and_python_duplicate_admission_cover_the_same_commands():
     source = (transport / "TransportJson.cs").read_text(encoding="utf-8")
     guarded = source.split("GuardedCommands =", 1)[1].split("};", 1)[0]
     assert set(re.findall(r'"(\w+)"', guarded)) == GUARDED_COMMANDS
+
+
+def test_ignored_input_and_destructive_routes_do_not_lose_duplicate_evidence():
+    from services.animator_actions import GUARDED_COMMANDS
+    from services.registry.capability_catalog import CAPABILITIES
+
+    tools = Path(__file__).resolve().parents[2] / "MCPForUnity/Editor/Tools"
+    helper_owners = {
+        "LightBakingOps.cs": "manage_graphics",
+        "VolumeOps.cs": "manage_graphics",
+        "PhysicsForceOps.cs": "manage_physics",
+        "PhysicsMaterialOps.cs": "manage_physics",
+        "PhysicsQueryOps.cs": "manage_physics",
+        "SceneStructurePlans.cs": "manage_scene_edits",
+    }
+    for path in tools.rglob("*.cs"):
+        source = path.read_text(encoding="utf-8")
+        if not re.search(
+            r'\.RefuseIgnored\(|case "delete":|action == "delete"|"delete" =>', source
+        ):
+            continue
+        if path.name == "AssetReferenceDiagnostics.cs":
+            continue  # Maps an action to preview_delete, with no write.
+        owners = set(re.findall(r'\[McpForUnityTool\(\s*"(\w+)"', source))
+        if not owners and path.name in helper_owners:
+            owners.add(helper_owners[path.name])
+        assert owners and owners <= GUARDED_COMMANDS, path
+    for capability in CAPABILITIES:
+        if any(
+            not action.startswith("preview_")
+            and {"delete", "remove", "clear", "detach", "revert"}.intersection(action.split("_"))
+            for action in capability.native_actions
+        ):
+            assert {capability.name, capability.source} <= GUARDED_COMMANDS
+
+
+def test_duplicate_guard_is_scoped_to_owned_tools_in_mixed_batches():
+    from cli.utils.parsers import native_json_params
+    from transport.rest_command_input import _decode_envelope
+
+    members = (
+        '{"commands":[{"tool":"custom_owned","params":{"path":1,"path":2}},'
+        '{"tool":"asset_edit","params":{"action":"delete","path":"Assets/Subject.asset"}}]}'
+    )
+    assert native_json_params("batch_execute", members) == json.loads(members)
+    envelope = '{"type":"batch_execute","params":' + members + "}"
+    assert _decode_envelope(envelope, False) == json.loads(envelope)
 
 
 def test_component_descriptor_and_prefab_child_readers_match_admission():
