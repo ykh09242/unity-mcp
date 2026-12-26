@@ -26,6 +26,7 @@ async def ensure_source_freshness(
     before_dispatch=None,
     after_response=None,
     dispatch_generation=None,
+    expected_editor_generation: str | None = None,
     imported_by: tuple[str, str] | None = None,
 ) -> SourceFreshness:
     # CLI observation uses its own HTTP adapter. Keep MCP/Editor startup off that clock.
@@ -98,6 +99,7 @@ async def ensure_source_freshness(
         refresh_policy=refresh_policy,
         imported_by=imported_by,
         instance=instance,
+        expected_editor_generation=expected_editor_generation,
         after_response=after_response,
     )
 
@@ -119,6 +121,7 @@ async def observe_source_freshness(
     refresh_policy,
     imported_by=None,
     instance=None,
+    expected_editor_generation: str | None = None,
     after_response=None,
 ):
     """Shared bounded protocol; adapters retain target and per-dispatch authority."""
@@ -135,7 +138,9 @@ async def observe_source_freshness(
         nonlocal expected
         reply = await send(command, params)
         # Bind before unwrapping a capability reply or settling a verification child.
-        if not compile_targets_agree(instance, expected, reply):
+        if not compile_targets_agree(
+            instance, expected, reply, expected_generation=expected_editor_generation
+        ):
             return {"success": False, "data": {"reason": "operation_target_changed"}}
         if expected is None and (target := compile_editor_target(reply)):
             expected = {"editor_target": target}

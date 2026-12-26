@@ -13,9 +13,11 @@ def _target_layers(envelope):
                     yield layer["data"]
 
 
-def compile_targets_agree(instance, *envelopes):
-    """Allow absent legacy targets, but require all supplied identities to agree."""
+def compile_targets_agree(instance, *envelopes, expected_generation=None):
+    """Allow absent legacy targets, but bind supplied ones to the negotiated Editor."""
     names, projects, generations = set(), set(), set()
+    if expected_generation is not None:
+        generations.add(expected_generation)
 
     def accept(target):
         if not isinstance(target, str) or not target:

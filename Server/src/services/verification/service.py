@@ -209,7 +209,7 @@ class VerificationIO:
         if command == "get_compile_job":
             from services.compile_projection import compile_targets_agree
 
-            if not compile_targets_agree(self.ctx.instance, value):
+            if not compile_targets_agree(self.ctx.instance, value, expected_generation=self.resume):
                 raise ConnectionError("verification_observation_retired")
         if command not in {"refresh_unity", "run_tests"} and not target.is_current():
             raise ConnectionError("verification_observation_retired")
@@ -262,6 +262,8 @@ class VerificationIO:
             refresh_policy=policy,
             before_dispatch=before,
             dispatch_generation=lambda: generation,
+            # A reconnect changes the socket generation, not the Editor's resume identity.
+            expected_editor_generation=self.resume,
             after_response=observed,
         )
         # A timed-out admission can still identify the original compilation for

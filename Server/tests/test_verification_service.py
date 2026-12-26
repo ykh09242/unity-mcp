@@ -868,22 +868,26 @@ async def test_late_observation_of_a_different_job_never_settles_retained_owners
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["matching", "foreign", "conflict_marker"])
+@pytest.mark.parametrize("case", ["matching", "foreign", "generation", "conflict_marker", "absent"])
 async def test_late_compile_settlement_requires_the_selected_editor(service, case):
     from services.verification.service import BoundContext, VerificationIO
     from tests.test_compile_coordination_contract import COMPILE_ID, NATIVE_IDLE, native_evidence
 
     subject, ctx, target, send = service
     instance = "Fixture@" + "a" * 16
-    owner = {"instance": instance, "generation": "3" * 32}
+    target.resume_generation = "3" * 32
+    owner = {"instance": instance, "generation": target.resume_generation}
     if case == "foreign":
         owner["instance"] = "Other@" + "b" * 16
+    if case == "generation":
+        owner["generation"] = "7" * 32
     send.return_value = {
         "success": True,
-        "editor_target": None if case == "conflict_marker" else owner,
         "data": native_evidence("success"),
         "native_coordination": NATIVE_IDLE,
     }
+    if case != "absent":
+        send.return_value["editor_target"] = None if case == "conflict_marker" else owner
     child = {"kind": "compile", "job_id": COMPILE_ID, "settled": False}
     runner = SimpleNamespace(
         report={"children": [child]},
@@ -891,7 +895,7 @@ async def test_late_compile_settlement_requires_the_selected_editor(service, cas
         publish=lambda: None,
     )
     await subject.observe_settlement(runner, monotonic() + 5, cancel=False)
-    assert child["settled"] is (case == "matching")
+    assert child["settled"] is (case in {"matching", "absent"})
     send.assert_awaited_once()
     assert send.await_args.args[1:4] == (instance, "get_compile_job", {"compile_id": COMPILE_ID})
 
@@ -1088,6 +1092,105 @@ async def test_source_preflight_accounts_for_each_child_using_its_own_response(
         "refresh_unity",
         "get_compile_job",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["matching", "legacy", "reconnect", "initial", "import", "compile", "finish"]
+)
+async def test_verification_binds_source_and_late_reads_to_the_negotiated_editor(
+    service, monkeypatch, case
+):
+    from tests.test_compile_coordination_contract import NATIVE_IDLE, native_evidence
+    from tests.test_source_freshness_contracts import current
+    from transport import unity_transport
+
+    subject, ctx, target, native = service
+    instance = "Fixture@" + "a" * 16
+    target.resume_generation = None if case == "legacy" else "3" * 32
+    target.transport_generation = "socket-1"
+    monkeypatch.setattr(
+        "services.verification.service.get_unity_instance_from_context",
+        AsyncMock(return_value=instance),
+    )
+    native.return_value["data"]["document"]["profiles"]["local"] = {
+        "analysis_required": False,
+        "impact": "off",
+    }
+    monkeypatch.setattr(unity_transport, "_is_http_transport", lambda: True)
+    writes = []
+    generations = []
+
+    async def peer(selected, command, params, **options):
+        assert selected == instance
+        generations.append(options["_expected_generation"])
+        envelope = {"status": "success"}
+        if command == "refresh_unity":
+            compiling = params["compile"] == "request"
+            writes.append(params["compile"])
+            data = {"refresh_triggered": not compiling, "compile_requested": compiling}
+            if case != "legacy":
+                # Both refresh replies can agree with each other and disagree with the owner.
+                conflict = case == "import" or (case == "compile" and compiling)
+                data["editor_target"] = {
+                    "instance": instance,
+                    "generation": "7" * 32 if conflict else target.resume_generation,
+                }
+            if case == "reconnect" and compiling:
+                target.transport_generation = "socket-2"
+                target.scope.generation = "socket-2:reloaded"
+            return {**envelope, "result": {"success": True, "data": data}}
+        assert command == "get_compile_job"
+        reply = {"success": True, "source_freshness": current()}
+        if len(writes) < 2:
+            reply["source_freshness"]["status"] = "changed"
+        else:
+            reply.update(
+                data={**native_evidence("success"), "compile_id": params["compile_id"]},
+                native_coordination=NATIVE_IDLE,
+            )
+        if case == "initial" or case == "finish" and len(writes) == 2:
+            envelope["editor_target"] = {"instance": instance, "generation": "7" * 32}
+        return {**envelope, "result": reply}
+
+    monkeypatch.setattr(unity_transport.PluginHub, "send_command_for_instance", peer)
+    report = (
+        await subject.execute(
+            ctx, "run", {"profile_id": "local", "paths": ["Assets/X.cs"], "wait_seconds": 5}
+        )
+    )["data"]
+    passed = case in {"matching", "legacy", "reconnect"}
+    assert report["state"] == ("passed" if passed else "incomplete")
+    assert report["native_settled"] is (passed or case == "initial")
+    assert writes == {"initial": [], "import": ["none"]}.get(case, ["none", "request"])
+    assert len(report["children"]) == len(writes)
+    if case == "reconnect":
+        assert generations == ["socket-1"] * 4 + ["socket-2"] * 2
+    if not passed and writes:
+        child = report["children"][-1]
+        assert not child["settled"]
+        assert child["dispatch"] == ("acknowledged" if case == "finish" else "unknown")
+        if child["kind"] == "compile":
+            # Reopen the retained report on a new socket to the same live process.
+            target.transport_generation = "socket-3"
+            target.scope.generation = "socket-3:reloaded"
+            native.reset_mock()
+            for generation in ("7" * 32, target.resume_generation):
+                native.return_value = {
+                    "success": True,
+                    "editor_target": {"instance": instance, "generation": generation},
+                    "data": {**native_evidence("success"), "compile_id": child["job_id"]},
+                    "native_coordination": NATIVE_IDLE,
+                }
+                status = await subject.execute(ctx, "status", {"run_id": report["run_id"]})
+                assert status["data"]["native_settled"] is (generation == target.resume_generation)
+                assert status["data"]["state"] == "incomplete"
+                assert native.await_args.args[2:] == (
+                    "get_compile_job",
+                    {"compile_id": child["job_id"]},
+                )
+                assert native.await_args.kwargs["_expected_generation"] == "socket-3"
+            assert native.await_count == 2
 
 
 @pytest.mark.asyncio

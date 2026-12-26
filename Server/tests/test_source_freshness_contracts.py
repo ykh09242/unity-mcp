@@ -5,6 +5,51 @@ from models.source_freshness import parse_freshness
 SOURCE_BYTE_LIMIT = 256 * 1024 * 1024
 
 
+def test_source_admission_and_compile_verdict_consumers_are_classified():
+    """New consumers must decide whose Editor and dispatch evidence they can trust."""
+    import ast
+    from collections import Counter
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "src"
+    helpers = {
+        "ensure_source_freshness",
+        "observe_source_freshness",
+        "compile_child_settled",
+        "observed_compile_cycle",
+    }
+    callers = Counter()
+    for path in root.rglob("*.py"):
+        source = path.read_text(encoding="utf-8-sig")
+        if not any(name in source for name in helpers):
+            continue
+        tree = ast.parse(source)
+        aliases = {
+            alias.asname: alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+            if alias.asname and alias.name in helpers
+        }
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call):
+                continue
+            name = getattr(call.func, "id", None) or getattr(call.func, "attr", None)
+            name = aliases.get(name, name)
+            if name in helpers:
+                callers[path.relative_to(root).as_posix(), name] += 1
+    assert callers == {
+        ("cli/utils/source_freshness.py", "observe_source_freshness"): 1,
+        ("services/source_freshness.py", "observe_source_freshness"): 1,
+        ("services/tools/run_tests.py", "ensure_source_freshness"): 1,
+        ("services/verification/service.py", "ensure_source_freshness"): 1,
+        ("services/verification/service.py", "compile_child_settled"): 2,
+        ("services/tools/refresh_unity.py", "observed_compile_cycle"): 1,
+        ("services/compile_projection.py", "observed_compile_cycle"): 1,
+        ("cli/commands/editor.py", "observed_compile_cycle"): 1,
+    }
+
+
 def current():
     return {
         "schema": "unity-mcp/source_freshness@1",
