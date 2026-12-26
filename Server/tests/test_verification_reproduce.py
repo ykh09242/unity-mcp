@@ -226,6 +226,7 @@ def test_refuses_either_invalid_side_before_any_launch(review, tmp_path, monkeyp
         "duplicate-key",
         "missing-field",
         "forced",
+        "persistence",
         "short",
         "reordered",
         "skipped",
@@ -295,7 +296,9 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
                 ],
             )
         if ok:
-            if fault == "short":
+            if fault == "persistence":
+                raw["persistence_error"] = {"stage": "final", "error": "save failed"}
+            elif fault == "short":
                 raw["steps"] = raw["steps"][-1:]
             elif fault == "reordered":
                 raw["steps"][:2] = reversed(raw["steps"][:2])
@@ -368,6 +371,7 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
             "wrong-definition": 2,
             "skipped-iteration": 2,
             "forced": 2,
+            "persistence": 2,
         }[fault]
     ), report
     # Replay the same schema-v1 native records independently of Git and the launcher.
@@ -431,6 +435,10 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
             ("diagnostics.json", "progress_error", "player_progress_invalid"),
             ("diagnostics.json", "heartbeat_observed", False),
             ("run.json", "runner_resources_released", False),
+            ("run.json", "persistence_error", "save failed"),
+            ("run.json", "persistence_error", {"stage": "final", "error": "save failed"}),
+            ("run.json", "report_error", "save failed"),
+            ("run.json", "progress_error", "save failed"),
         ]:
             path = second / candidate["artifacts"] / filename
             original = json.loads(path.read_bytes())

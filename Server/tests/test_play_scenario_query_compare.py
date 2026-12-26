@@ -366,6 +366,7 @@ def test_step_identity_partition_is_complete_and_ordered(tmp_path, corruption):
         ("exit_code", 1),
         ("exit_code", False),
         ("progress_error", "journal failed"),
+        ("persistence_error", {"stage": "final", "error": "save failed"}),
     ],
 )
 def test_player_finalization_failures_never_pass(tmp_path, field, value):

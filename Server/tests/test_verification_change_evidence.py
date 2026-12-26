@@ -175,7 +175,15 @@ def test_distinct_player_failure_components_are_classified_as_changed(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "blocked", ["stale", "missing_final", "current_mismatch", "partial_chunk", "progress_error"]
+    "blocked",
+    [
+        "stale",
+        "missing_final",
+        "current_mismatch",
+        "partial_chunk",
+        "progress_error",
+        "persistence_error",
+    ],
 )
 def test_stale_or_impaired_run_cannot_establish_change(tmp_path, blocked):
     before = read_run(*make_capture(tmp_path, 1))
@@ -193,7 +201,7 @@ def test_stale_or_impaired_run_cannot_establish_change(tmp_path, blocked):
         report["latest_input_inventory"] = {"candidate": {"complete": False}}
     else:
         native = json.loads(capture[1].read_text())
-        native["progress_error"] = "artifact_write_failed"
+        native[blocked] = "artifact_write_failed"
         capture[1].write_text(json.dumps(native))
     capture[0].write_text(json.dumps(report))
     assert compare_runs(before, read_run(*capture))["state"] == "incomplete"

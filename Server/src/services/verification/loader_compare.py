@@ -19,6 +19,7 @@ from services.verification.player_candidate import (
     parse_manifest,
 )
 from services.verification.player_runner import _reference_evidence, _resource_key
+from unity_mcp_evidence.play_scenario_report_json import native_publication_errors
 
 
 def _capture(directory, candidate):
@@ -55,8 +56,7 @@ def _capture(directory, candidate):
         or report.reproduction.get("payload_verification") != "launcher_admission"
         or report.player_schema_version != 2
         or request.get("schema_version") != 2
-        or report.report_error
-        or report.progress_error
+        or native_publication_errors(raw)
         or request.get("scenario_name") != candidate.scenario
         or report.scenario.name != candidate.scenario
         or scenario != report.scenario

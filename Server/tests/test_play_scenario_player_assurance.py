@@ -55,6 +55,69 @@ def verified_bundle(bundle):
     return build, output, manifest
 
 
+def test_persistence_failure_stops_session_even_with_continue(verified_bundle, child):
+    build, output, _ = verified_bundle
+    child[0][0] = 'diagnostic:{"persistence_error":{"error":"save failed"}}'
+    summary, directory, code = run_player_session(
+        PlayerSessionOptions(
+            build_directory=build,
+            output_directory=output,
+            mode="fresh-process",
+            iterations=2,
+            failure_policy="continue",
+            interval_seconds=0.0,
+        )
+    )
+    assert code == 1 and len(child[1]) == 1
+    assert summary["session_error"] == "session_child_artifact_failed"
+    entry = json.loads((directory / "outcomes.jsonl").read_bytes())
+    assert entry["exit_code"] == 1 and entry["actual_exit_code"] == 0
+    assert entry["status"] == "succeeded" and entry["client_error"]
+    native = (directory / entry["artifact_directory"] / "run.json").read_bytes()
+    assert sha256(native).hexdigest() == entry["native_report_sha256"]
+    assert json.loads(native)["persistence_error"]["error"] == "save failed"
+    assert int(ElementTree.parse(directory / "junit.xml").getroot().attrib["errors"]) > 0
+
+
+def test_persistence_failure_reaches_regression_gate(verified_bundle, child):
+    from cli.utils.play_scenario_regression import run_regression
+
+    build, output, _ = verified_bundle
+    child[0][0] = 'diagnostic:{"persistence_error":"save failed"}'
+    profile = build.parent / "profile.json"
+    profile.write_text(
+        json.dumps(
+            {"schema_version": 1, "name": "Smoke", "execution": {"build_directory": "build"}}
+        )
+    )
+    result = run_regression(profile, output)
+    assert result.exit_code == result.execution_exit_code == 1
+    native = next((output / "execution").glob("*/run.json"))
+    assert json.loads(native.read_bytes())["persistence_error"] == "save failed"
+    assert ElementTree.parse(output / "junit.xml").getroot().attrib["failures"] == "1"
+
+
+def test_loader_comparison_rechecks_saved_publication(verified_bundle, child):
+    from types import SimpleNamespace
+    from services.verification.loader_compare import _capture
+
+    build, output, manifest = verified_bundle
+    outcome = run_player(PlayerRunOptions(build, output, require_verified_payload=True))
+    candidate = SimpleNamespace(
+        build_id=manifest["build_id"],
+        payload_hash=manifest["payload_hash"],
+        source_revision=manifest["build_source_revision"],
+        scenario=manifest["scenario_name"],
+    )
+    _capture(outcome.directory, candidate)
+    path = outcome.directory / "run.json"
+    clean = json.loads(path.read_bytes())
+    for key in ("persistence_error", "progress_error", "report_error"):
+        path.write_text(json.dumps({**clean, key: "save failed"}))
+        with pytest.raises(ValueError, match="disagree"):
+            _capture(outcome.directory, candidate)
+
+
 def test_large_inventory_and_build_bytes_round_trip(verified_bundle):
     from cli.utils.play_scenario_player import PlayerBundle, _read_json, MANIFEST_LIMIT
 

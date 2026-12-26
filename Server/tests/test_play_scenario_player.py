@@ -99,6 +99,7 @@ def child(monkeypatch, tmp_path):
         "if mode == 'unreleased': report['runner_resources_released']=False\n"
         "if mode == 'wrong-revision': report['reproduction']['source_revision']='other'\n"
         "if mode == 'export-error': report['report_error']='disk full'\n"
+        "if mode.startswith('diagnostic:'): report.update(json.loads(mode.split(':',1)[1]))\n"
         "(request_path.parent/'run.json').write_text(json.dumps(report))\n"
         "sys.exit(code)\n",
         encoding="utf-8",
@@ -336,8 +337,23 @@ def test_invalid_bundle_is_rejected_before_launch(bundle, child, change):
     assert child[1] == [] and not output.exists()
 
 
-def test_cli_exports_actual_native_report_without_editor_connection(bundle, child):
+@pytest.mark.parametrize(
+    "diagnostic,expected",
+    [
+        ({}, 0),
+        ({"persistence_error": {}}, 0),
+        ({"persistence_error": ""}, 0),
+        ({"persistence_error": {"stage": "final", "error": "save failed"}}, 1),
+        ({"persistence_error": "save failed"}, 1),
+        ({"report_error": "save failed"}, 1),
+        ({"progress_error": "save failed"}, 1),
+    ],
+)
+def test_cli_exports_actual_native_report_without_editor_connection(
+    bundle, child, diagnostic, expected
+):
     build, output, _manifest = bundle
+    child[0][0] = "diagnostic:" + json.dumps(diagnostic)
     result = CliRunner().invoke(
         cli,
         [
@@ -350,16 +366,24 @@ def test_cli_exports_actual_native_report_without_editor_connection(bundle, chil
             str(output),
         ],
     )
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == expected, result.output
     response = json.loads(result.stdout)
-    assert response["success"] and response["launcher_exit_code"] == 0
-    assert response["client_error"] is None
+    assert response["success"] is (expected == 0)
+    assert response["launcher_exit_code"] == expected
+    if expected:
+        assert "save failed" in response["error"]
+    else:
+        assert response["client_error"] is None
     report = response["data"]
+    assert report["status"] == "succeeded" and report["exit_code"] == child[1][0].poll() == 0
+    assert diagnostic.items() <= report.items()
     directory = output / report["job_id"]
     assert Path(response["output_directory"]) == directory
-    assert json.loads((directory / "run.json").read_text()) == report
+    assert (directory / "run.json").read_bytes() == json.dumps(report).encode()
     xml = ElementTree.parse(directory / "junit.xml").getroot()
-    assert xml.attrib["tests"] == "1" and xml.attrib["errors"] == "0"
+    assert xml.attrib["errors"] == str(expected)
+    if not expected:
+        assert xml.attrib["tests"] == "1"
     assert xml.find("testcase").attrib["name"] == report["scenario"]["name"]
 
 

@@ -62,6 +62,7 @@ def registered(tmp_path, verified_bundle, monkeypatch):
     ("identity", "scenario", "mode", "verdict"),
     [
         ("wind-v2", "wind-cycle", "success", "passed"),
+        ("wind-v3", "wind-cycle", 'diagnostic:{"persistence_error":"save failed"}', "incomplete"),
         ("lighting-r2", "shadow-transition", "failed", "failed"),
     ],
 )
@@ -87,7 +88,9 @@ async def test_registered_scenarios_execute_fresh_owned_child(
         {"kind": "scenario", "id": scenario, "job_id": player["job_id"], "status": player["status"]}
     ]
     assert result["additional_checks_outstanding"] == [{"kind": "profile", "id": "complete-mode"}]
-    assert player["exit_code"] == (0 if verdict == "passed" else 1)
+    assert player["exit_code"] == (1 if mode == "failed" else 0)
+    if verdict == "incomplete":
+        assert player["status"] == "succeeded" and player["client_error"] == "save failed"
     assert Path(player["artifacts"], "run.json").is_file()
     replay = await subject.execute(ctx, "run", {"preparation_id": handle})
     assert replay["data"]["run_id"] == run_id and len(child[1]) == 1

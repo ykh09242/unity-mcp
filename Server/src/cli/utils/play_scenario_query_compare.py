@@ -19,6 +19,7 @@ from models.play_scenarios import (
     normalize_native_definition,
 )
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
+from unity_mcp_evidence.play_scenario_report_json import native_publication_errors
 
 __all__ = [
     "MAX_COUNT",
@@ -172,6 +173,8 @@ def _admit(raw: dict[str, JsonValue], label: str) -> _Run:
             raise ValueError("An explicit iteration ledger is required")
         if run.execution_environment == "player":
             _PlayerCompletion.model_validate(raw)
+            if native_publication_errors(raw):
+                raise ValueError("Player report contains a publication error")
         elif any(
             key in raw for key in ("player_schema_version", "finalization_state", "exit_code")
         ):

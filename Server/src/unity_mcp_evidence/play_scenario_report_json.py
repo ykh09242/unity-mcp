@@ -15,6 +15,33 @@ class QueryComparisonError(ValueError):
     """The supplied evidence cannot establish a comparable pair of completed runs."""
 
 
+def publication_errors(
+    report_error: str | None,
+    persistence_error: dict[str, JsonValue] | str | None,
+    progress_error: str | None,
+) -> tuple[str, ...]:
+    """Preserve native diagnostics in export order without changing the source report."""
+    if isinstance(persistence_error, dict):
+        persistence_error = (
+            json.dumps(persistence_error, sort_keys=True)[:4096] if persistence_error else None
+        )
+    return tuple(error for error in (report_error, persistence_error, progress_error) if error)
+
+
+def native_publication_errors(report: dict[str, JsonValue]) -> tuple[str, ...]:
+    """Apply the same publication contract when reading a retained native JSON object."""
+    export = report.get("report_error")
+    persistence = report.get("persistence_error")
+    progress = report.get("progress_error")
+    if (
+        (export is not None and not isinstance(export, str))
+        or (persistence is not None and not isinstance(persistence, (dict, str)))
+        or (progress is not None and not isinstance(progress, str))
+    ):
+        return ("Invalid native publication diagnostic",)
+    return publication_errors(export, persistence, progress)
+
+
 def _object(pairs: list[tuple[str, JsonValue]]) -> dict[str, JsonValue]:
     result = {}
     for key, value in pairs:

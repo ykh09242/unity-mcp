@@ -5,7 +5,7 @@ import sys
 from xml.etree import ElementTree
 
 from player_e2e_artifacts import digest, read_json, decode_artifact
-from player_e2e_reports import require
+from player_e2e_reports import require, require_published
 
 CASES = {
     "soak-100": (100, "success", "stop", 600),
@@ -199,6 +199,7 @@ def check_soak_case(directory: Path, bundle: dict, invocation: dict, case: str) 
     )
     summary = read_json(root / "soak.json", 65536)
     report = read_json(root / "run.json")
+    require_published(report)
     require(
         report["soak"] == summary
         and summary["finalization_state"] == "completed"
@@ -238,6 +239,8 @@ def check_soak_case(directory: Path, bundle: dict, invocation: dict, case: str) 
         retained == sorted(summary["retained_report_files"]) and len(retained) <= 3,
         "Retained full native reports exceed bound",
     )
+    for filename in retained:
+        require_published(read_json(root / filename))
     require(
         report["repeat_count"] == 1
         and len(report["iteration_results"]) == 1

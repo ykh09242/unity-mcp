@@ -10,6 +10,7 @@ import click
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from cli.utils.play_scenario_analysis_io import read_bytes, read_json
+from unity_mcp_evidence.play_scenario_report_json import native_publication_errors
 
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Name = Annotated[str, Field(min_length=1, max_length=512)]
@@ -230,6 +231,7 @@ def read_pixel(directory, snapshot):
         or report.get("execution_environment") != "player"
         or report.get("finalization_state") != "completed"
         or report.get("status") != "succeeded"
+        or native_publication_errors(report)
         or process.get("process_ended") is not True
         or process.get("forced_termination") is not False
         or process.get("actual_exit_code") != 0

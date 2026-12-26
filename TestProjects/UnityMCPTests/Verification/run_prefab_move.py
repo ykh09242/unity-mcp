@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "Server/src"))
 
 from tools.player_e2e_artifacts import contained, digest, read_json, verify_bundle, write_json
 from tools.player_e2e_process import Invocation, execute
+from unity_mcp_evidence.play_scenario_report_json import native_publication_errors
 from TestProjects.UnityMCPTests.Verification.shop_workflow_observation import (
     check_observation,
     read_player_observation,
@@ -132,6 +133,7 @@ def run_player(directory: Path, revision: str) -> tuple[dict, dict, Path]:
     expected_exit = 0 if run["status"] == "succeeded" else 1
     if (
         process["actual_exit_code"] != expected_exit
+        or native_publication_errors(run)
         or run.get("execution_environment") != "player"
         or run.get("finalization_state") != "completed"
         or run.get("runner_resources_released") is not True

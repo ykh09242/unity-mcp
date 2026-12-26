@@ -102,6 +102,8 @@ for index in range(1, config['iterations'] + 1):
         metrics=[sample] if metrics_enabled else [])
     if mode == 'delayed-timeout-progress-error': report['progress_error'] = 'fixture progress failure'
     if mode == 'delayed-timeout-report-error': report['report_error'] = 'fixture report failure'
+    if (mode == 'persistence' and index == config['iterations']) or (mode == 'prior-persistence' and index == 1):
+        report['persistence_error'] = {'stage': 'final', 'error': 'save failed'}
     if mode in ('unstarted', 'unstarted-staged') or (mode == 'unstarted-after-success' and index == 2):
         report['iteration_results'][0].update(status='skipped', started_unix_ms=None, finished_unix_ms=None)
     filename = 'iteration-%04d.json' % index
@@ -284,6 +286,8 @@ def test_soak_failure_preserves_first_actual_failure_and_execution_counts(
         "order",
         "selected",
         "retained",
+        "persistence",
+        "prior-persistence",
         "missing",
     ],
 )
@@ -298,6 +302,14 @@ def test_soak_untrusted_or_missing_evidence_cannot_report_success(
     # Then: incomplete evidence remains explicit and the owned child has exited.
     assert outcome.exit_code == 1 and outcome.summary.evidence_state == "incomplete"
     assert outcome.summary.status == "incomplete" and outcome.summary.client_error
+    if "persistence" in mode:
+        assert soak_child[1][0].poll() == 0
+        source = "run.json" if mode == "persistence" else "iteration-0001.json"
+        saved = json.loads((outcome.directory / source).read_bytes())
+        assert saved["persistence_error"]["error"] == "save failed"
+        assert (
+            int(ElementTree.parse(outcome.directory / "junit.xml").getroot().attrib["errors"]) > 0
+        )
     assert len(soak_child[1]) == 1 and soak_child[1][0].poll() is not None
     assert (
         json.loads((outcome.directory / "client-soak.json").read_bytes())["evidence_state"]

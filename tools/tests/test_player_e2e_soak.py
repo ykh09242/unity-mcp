@@ -133,6 +133,15 @@ def test_hundred_same_pid_rows_are_admitted(complete):
     check_soak_case(case, bundle, invocation, "soak-100")
 
 
+@pytest.mark.parametrize("filename", ["run.json", "iteration-0098.json"])
+def test_soak_rechecks_publication_of_retained_reports(complete, filename):
+    case, root, bundle, invocation = complete
+    report = json.loads((root / filename).read_bytes())
+    (root / filename).write_text(json.dumps({**report, "persistence_error": "save failed"}))
+    with pytest.raises(ValueError):
+        check_soak_case(case, bundle, invocation, "soak-100")
+
+
 @pytest.mark.parametrize(
     "fault", ["pid", "reorder", "hash", "unfinished", "retention", "native_exit", "junit"]
 )

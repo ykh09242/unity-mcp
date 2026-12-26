@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 import shutil
 from types import SimpleNamespace
@@ -16,6 +17,57 @@ from player_e2e_artifacts import contained, inventory, portable, verify_bundle, 
 from player_e2e_process import Invocation, execute
 from player_e2e_reports import check_progress, check_report, check_startup_progress_failure
 from run_play_scenario_player_e2e import initialize
+
+
+def test_player_publication_decision_inventory():
+    """Classify new launcher and retained-report consumers before relying on their verdict."""
+    root = Path(__file__).resolve().parents[2]
+    sources = [
+        *(root / "Server/src").rglob("*.py"),
+        *(root / "tools").glob("*.py"),
+        *(root / "TestProjects/VerificationProjects").glob("*.py"),
+        *(root / "TestProjects/UnityMCPTests/Verification").glob("*.py"),
+    ]
+    pattern = re.compile(
+        r"\brun_player\b|\bPlayerFinalReport\.model_validate\b|\bnative_finalized\("
+        r"""|\bnative_publication_errors\(|\bread_json\(.*["']run\.json["']"""
+    )
+    observed = {}
+    for source in sources:
+        matches = pattern.findall(source.read_text(encoding="utf-8"))
+        if matches:
+            observed[source.relative_to(root).as_posix()] = len(matches)
+    assert observed == {
+        # The launcher owns process exit and the suite also checks the embedded report.
+        "Server/src/cli/utils/play_scenario_player.py": 2,
+        "Server/src/cli/commands/play_scenario.py": 2,
+        "Server/src/cli/utils/play_scenario_player_session.py": 2,
+        "Server/src/cli/utils/play_scenario_player_suite.py": 2,
+        "Server/src/cli/utils/play_scenario_regression.py": 2,
+        "Server/src/services/verification/player_runner.py": 2,
+        "TestProjects/VerificationProjects/run_load_branches.py": 2,
+        "TestProjects/VerificationProjects/run_projects.py": 2,
+        # Replays and comparisons independently check the native observations.
+        "Server/src/unity_mcp_evidence/play_scenario_report_json.py": 1,
+        "Server/src/unity_mcp_evidence/verification_change.py": 1,
+        "Server/src/cli/commands/verification_configuration.py": 2,
+        "Server/src/cli/utils/play_scenario_query_compare.py": 1,
+        "Server/src/cli/utils/play_scenario_replay.py": 4,
+        "Server/src/services/verification/loader_compare.py": 3,
+        "Server/src/services/verification/reproduce.py": 2,
+        "Server/src/services/verification/reproduction_verdict.py": 3,
+        "tools/compare_player_pair_replays.py": 1,
+        "TestProjects/UnityMCPTests/Verification/run_configuration_controls.py": 2,
+        "TestProjects/UnityMCPTests/Verification/run_prefab_move.py": 4,
+        # Soak also admits retained reports. Offline comparison requires null diagnostics.
+        "Server/src/cli/utils/play_scenario_history_soak.py": 1,
+        "Server/src/cli/utils/play_scenario_soak_compare_evidence.py": 1,
+        "Server/src/cli/utils/play_scenario_soak_reports.py": 6,
+        # Native gates include deliberate startup, stale-report and I/O failure witnesses.
+        "tools/check_play_scenario_player_evidence.py": 1,
+        "tools/player_e2e_reports.py": 3,
+        "tools/player_e2e_soak.py": 2,
+    }
 
 
 @pytest.fixture
@@ -234,6 +286,8 @@ def test_startup_checker_rejects_unfinished_or_fabricated_native_evidence(
         ("status", "succeeded"),
         ("finalization_state", "running"),
         ("report_error", "persist-failed"),
+        ("persistence_error", {"stage": "final", "error": "save failed"}),
+        ("progress_error", "journal failed"),
         ("runner_resources_released", False),
         ("finished_unix_ms", 900),
     ],
@@ -619,6 +673,9 @@ def test_wrong_build_keeps_attributed_skipped_preflight_report(native):
     (directory / "request.json").write_text(json.dumps(request))
     (directory / "run.json").write_text(json.dumps(report))
     check_preflight(directory, bundle, process)
+    (directory / "run.json").write_text(json.dumps({**report, "persistence_error": "save failed"}))
+    with pytest.raises(ValueError, match="publication error"):
+        check_preflight(directory, bundle, process)
     report["steps"] = [{"status": "passed"}]
     (directory / "run.json").write_text(json.dumps(report))
     with pytest.raises(ValueError, match="executed scenario"):

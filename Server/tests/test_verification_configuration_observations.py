@@ -203,6 +203,12 @@ def test_prediction_and_matched_player_measurement_are_independent(tmp_path):
     assert compare(old, new, first, second)["player_observation"]["state"] == "unchanged"
     with pytest.raises(ValueError, match="does_not_match"):
         compare(old, new, second, first)
+    path = second / "run.json"
+    clean = path.read_bytes()
+    path.write_text(json.dumps({**json.loads(clean), "persistence_error": "save failed"}))
+    with pytest.raises(ValueError, match="does_not_match"):
+        compare(old, new, first, second)
+    path.write_bytes(clean)
     (second / "player.log").write_text("", encoding="utf-8")
     with pytest.raises(ValueError, match="pixel_missing"):
         compare(old, new, first, second)

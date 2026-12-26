@@ -10,6 +10,7 @@ from uuid import uuid4
 from xml.etree import ElementTree
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from unity_mcp_evidence.play_scenario_report_json import native_publication_errors
 
 from cli.utils.play_scenario_iterations import validate_iteration_results
 from cli.utils.play_scenario_checkpoint_artifacts import _CaptureReport, admit_checkpoint_artifacts
@@ -127,6 +128,9 @@ def admit_soak_run(
         retained_captures.append(_CaptureReport.model_validate(full))
         report = PlayerFinalReport.model_validate(full)
         row = next(entry for entry in journal.rows if entry.report_file == filename)
+        # The launcher checks the selected report, including deadline and interrupt precedence.
+        if row.iteration != selected and native_publication_errors(full):
+            raise SoakContractError("Retained soak report contains a publication error")
         ledger = validate_iteration_results(full, 1, terminal=True)
         if (
             ledger is None
@@ -338,13 +342,14 @@ def run_player_soak(options: "PlayerRunOptions") -> SoakOutcome:
         outcome = run_player(options)
         native = SoakSummary.model_validate(outcome.report["soak"])
         report_sha256 = soak_report_digest(outcome.report)
-        error = outcome.client_error
+        publication = native_publication_errors(outcome.report)
+        error = outcome.client_error or next(iter(publication), None)
         exit_code = outcome.exit_code
         journal = outcome.soak_journal
         if (
             exit_code == 130
             and outcome.diagnostics.get("progress_error") is None
-            and outcome.report.get("progress_error") is None
+            and not publication
         ):
             # An acknowledged user cancellation has a complete native final outcome.
             error = None

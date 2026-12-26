@@ -551,6 +551,9 @@ def run_player_session(options: PlayerSessionOptions) -> tuple[dict[str, JsonVal
                         )
                         child_directory = outcome.directory
                         expected_native_exit = outcome.report["exit_code"]
+                        artifact_failed = outcome.report.get("report_error") or outcome.report.get(
+                            "persistence_error"
+                        )
                         record.update(
                             {
                                 "status": outcome.report["status"],
@@ -565,7 +568,7 @@ def run_player_session(options: PlayerSessionOptions) -> tuple[dict[str, JsonVal
                                 if outcome.client_error
                                 else (
                                     "player_native_report_export_failed"
-                                    if outcome.report.get("report_error")
+                                    if artifact_failed
                                     else None
                                 ),
                                 **{
@@ -589,7 +592,7 @@ def run_player_session(options: PlayerSessionOptions) -> tuple[dict[str, JsonVal
                         )
                         record["failure"] = _compact_failure(outcome.report)
                         record.update(_compact_reproduction(outcome.report["reproduction"]))
-                        if outcome.report.get("report_error"):
+                        if artifact_failed:
                             summary["session_error"] = (
                                 summary["session_error"] or "session_child_artifact_failed"
                             )

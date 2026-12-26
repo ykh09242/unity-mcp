@@ -22,6 +22,7 @@ from cli.utils.play_scenario_reports import write_player_artifacts
 from cli.utils.play_scenario_soak_environment import ENVIRONMENT_FIELDS
 from models.play_scenarios import PlayScenario
 from pydantic import ValidationError
+from unity_mcp_evidence.play_scenario_report_json import native_publication_errors
 
 
 @dataclass(frozen=True)
@@ -89,7 +90,7 @@ def _launch(build, output, graphical, timeout, seed=None, start_delay_frames=0):
         )
     )
     report = result.report
-    if result.client_error or report.get("report_error") or report.get("cleanup_failures"):
+    if result.client_error or native_publication_errors(report) or report.get("cleanup_failures"):
         raise ValueError(
             "Player infrastructure or cleanup failed; inspect " + str(result.directory)
         )
@@ -191,6 +192,8 @@ def state_oracle(definition, broken, repaired):
         return None
     try:
         for report in (broken, repaired):
+            if native_publication_errors(report):
+                return None
             validate_single_run_steps(report, definition)
     except ValueError:
         return None

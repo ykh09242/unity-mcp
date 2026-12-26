@@ -16,7 +16,7 @@ import time
 from typing import Annotated, Final, Literal
 from uuid import uuid4
 
-from unity_mcp_evidence.play_scenario_report_json import parse_bounded_object
+from unity_mcp_evidence.play_scenario_report_json import parse_bounded_object, publication_errors
 from core import verification_timing
 from models.play_scenarios import (
     JobId,
@@ -209,6 +209,7 @@ class PlayerFinalReport(BaseModel):
     player_schema_version: Annotated[int, Field(strict=True, ge=1, le=2)] = 1
     progress_error: Annotated[str, Field(strict=True, max_length=2048)] | None = None
     report_error: str | None = None
+    persistence_error: dict[str, JsonValue] | str | None = None
     started_unix_ms: Annotated[int, Field(strict=True, ge=0)]
     finished_unix_ms: Annotated[int, Field(strict=True, ge=0)]
 
@@ -888,8 +889,11 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
     diagnostics["cleanup_state"] = "native_finalized"
     _write_diagnostics(directory, diagnostics)
     status = soak_summary.status if soak_summary is not None else report.status
-    exit_code = 0 if status == "succeeded" and not report.report_error else 1
-    client_error = report.progress_error
+    errors = publication_errors(
+        report.report_error, report.persistence_error, report.progress_error
+    )
+    exit_code = 0 if status == "succeeded" and not errors else 1
+    client_error = report.progress_error or (errors[0] if report.persistence_error else None)
     if observer is not None and (
         observer.first_error or (report.status == "succeeded" and not observer.heartbeat_observed)
     ):
@@ -903,7 +907,7 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
         exit_code = 1
         # An admitted native soak timeout already has a validated journal and
         # natural owned process exit. Keep that evidence even at the launcher limit.
-        if soak_summary is None or status != "timed_out" or return_code != 1 or report.report_error:
+        if soak_summary is None or status != "timed_out" or return_code != 1 or errors:
             client_error = client_error or "Player launcher deadline expired"
     return PlayerOutcome(
         raw, directory, exit_code, client_error, diagnostics, soak_journal, bundle.definition

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from hashlib import sha256
+import json
 import sys
 
 import pytest
@@ -17,6 +18,42 @@ from TestProjects.UnityMCPTests.Verification.shop_workflow_observation import (
     check_observation,
     read_player_observation,
 )
+
+
+def test_expected_failure_requires_published_player_result(tmp_path, monkeypatch):
+    from TestProjects.UnityMCPTests.Verification import run_prefab_move as workflow
+
+    job = tmp_path / "runs" / ("a" * 32)
+    job.mkdir(parents=True)
+    bundle = dict(
+        build_id="build", build_source_revision="rev", payload_hash="b", definition_hash="d"
+    )
+    monkeypatch.setattr(workflow, "verify_bundle", lambda *_: bundle)
+    monkeypatch.setattr(
+        workflow, "execute", lambda _: dict(actual_exit_code=1, forced_termination=False)
+    )
+    native = dict(
+        job_id=job.name,
+        status="failed",
+        exit_code=1,
+        execution_environment="player",
+        finalization_state="completed",
+        runner_resources_released=True,
+        reproduction=bundle,
+    )
+    diagnostics = dict(
+        job_id=job.name,
+        cleanup_state="native_finalized",
+        deadline_reached=False,
+        process_exit_code=1,
+    )
+    process = dict(actual_exit_code=1, process_ended=True, forced_termination=False)
+    for name, data in (("run", native), ("diagnostics", diagnostics), ("process", process)):
+        (job / f"{name}.json").write_text(json.dumps(data))
+    assert workflow.run_player(tmp_path, "rev")[1] == native
+    (job / "run.json").write_text(json.dumps({**native, "persistence_error": "save failed"}))
+    with pytest.raises(ValueError):
+        workflow.run_player(tmp_path, "rev")
 
 
 @pytest.fixture

@@ -14,6 +14,17 @@ def require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
+def require_published(report: dict) -> None:
+    """A clean native gate requires absent or null publication diagnostics."""
+    require(
+        all(
+            report.get(key) is None
+            for key in ("report_error", "persistence_error", "progress_error")
+        ),
+        "Native report contains a publication error",
+    )
+
+
 def check_progress(observations: list, request: dict, pid: int) -> None:
     """Initial publication cannot stand in for increasing actual Update snapshots."""
     require(
@@ -143,9 +154,9 @@ def check_report(
         report.get("reproduction", {}).get("payload_verification") == "launcher_admission",
         "Payload verification scope is missing",
     )
+    require_published(report)
     require(
         report.get("finalization_state") == "completed"
-        and report.get("report_error") is None
         and report.get("runner_resources_released") is True,
         "Report did not complete/release",
     )
@@ -244,11 +255,10 @@ def check_preflight(directory: Path, bundle: dict, process: dict) -> None:
         and report.get("player_schema_version") == 2,
         "Wrong-build native preflight failure is missing",
     )
+    require_published(report)
     require(
         report.get("finalization_state") == "completed"
-        and report.get("runner_resources_released") is True
-        and report.get("report_error") is None
-        and report.get("progress_error") is None,
+        and report.get("runner_resources_released") is True,
         "Preflight report did not finalize naturally",
     )
     require(
