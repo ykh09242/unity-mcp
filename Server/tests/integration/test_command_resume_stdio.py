@@ -146,7 +146,7 @@ def resume_peer(
                     if command.get("type") == "command_progress_begin":
                         prelude, command = command, read_frame(peer)
                 except EOFError:
-                    assert (mode in ("cold", "catalog_changed") and attempt == 1) or (
+                    assert (mode in ("cold", "catalog_changed", "other_path") and attempt == 1) or (
                         mode == "preflight" and not attempt
                     )
                     return
@@ -279,7 +279,7 @@ def resume_peer(
         assert not failures
 
 
-def configure(monkeypatch, port, reconnect_failures=0):
+def configure(monkeypatch, port, reconnect_failures=0, *, replacement_path=None):
     connection = uc.UnityConnection(
         host="127.0.0.1",
         port=port,
@@ -300,7 +300,7 @@ def configure(monkeypatch, port, reconnect_failures=0):
             connection.selected_target = UnityInstanceInfo(
                 id=connection.instance_id,
                 name="Owned",
-                path="/Owned/Assets",
+                path=replacement_path if selections > 1 and replacement_path else "/Owned/Assets",
                 hash="deadbeef",
                 port=port,
                 status="running",
@@ -829,7 +829,7 @@ async def test_origin_extension_reaches_authenticated_tcp_for_read_preflight(mon
             connection.disconnect()
 
 
-@pytest.mark.parametrize("mode", ["queued", "completed", "unknown", "cold"])
+@pytest.mark.parametrize("mode", ["queued", "completed", "unknown", "cold", "other_path"])
 @pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.asyncio
 async def test_tcp_reconnect_retains_invocation_and_never_creates_a_new_command(
@@ -837,7 +837,11 @@ async def test_tcp_reconnect_retains_invocation_and_never_creates_a_new_command(
 ):
     # Given a mutually authenticated peer that loses its original command reply.
     with resume_peer(mode) as (port, commands, _, _):
-        connection = configure(monkeypatch, port)
+        connection = configure(
+            monkeypatch,
+            port,
+            replacement_path="/Other/Owned/Assets" if mode == "other_path" else None,
+        )
         try:
             # When the still-live sender continues through its original API.
             if asynchronous:
@@ -850,11 +854,11 @@ async def test_tcp_reconnect_retains_invocation_and_never_creates_a_new_command(
                 )
             # Then every attempted continuation keeps the original wire identity and deadline.
             value = value.model_dump() if hasattr(value, "model_dump") else value
-            if mode in {"unknown", "cold"}:
+            if mode in {"unknown", "cold", "other_path"}:
                 assert value["data"]["reason"] == "outcome_unknown"
             else:
                 assert value == {"success": True, "data": {"applied": 1, "receipt": "original"}}
-            assert len(commands) == (1 if mode == "cold" else 2)
+            assert len(commands) == (1 if mode in {"cold", "other_path"} else 2)
             if len(commands) == 2:
                 assert commands[1]["resume"] == {**commands[0]["resume"], "action": "resume"}
                 assert commands[1]["params"] == commands[0]["params"]
@@ -952,6 +956,33 @@ async def test_cancel_uses_separate_authenticated_socket_and_stops_queued_worker
             gate.release()
             assert not gate.in_use()
         finally:
+            connection.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_cancel_does_not_follow_a_retargeted_business_connection(monkeypatch):
+    with resume_peer("cancel", reloads=0) as (port, commands, started, canceled):
+        connection = configure(monkeypatch, port)
+        pending = asyncio.create_task(
+            uc.async_send_command_with_retry(
+                "manage_scene", {"action": "save"}, instance_id=connection.instance_id
+            )
+        )
+        assert await asyncio.to_thread(started.wait, watchdog_timeout(5))
+        try:
+            # Keep the original ID and authenticated session, but lose its project.
+            connection.selected_target.path = "/Other/Owned/Assets"
+            controls = []
+            monkeypatch.setattr(
+                uc.UnityConnection, "connect", lambda *args, **kwargs: controls.append(1) or False
+            )
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+            assert not controls
+            assert [entry["resume"]["action"] for entry in commands] == ["new"]
+        finally:
+            canceled.set()
             connection.disconnect()
 
 

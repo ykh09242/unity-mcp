@@ -13,6 +13,13 @@ using Newtonsoft.Json.Linq;
 
 namespace MCPForUnity.Editor.Services.Transport.Transports
 {
+    internal enum StdioClientAdmission
+    {
+        LaunchUnavailable,
+        Capacity,
+        Admitted,
+    }
+
     internal sealed class StdioAuthenticatedSession
     {
         internal string ServerGeneration { get; }
@@ -139,7 +146,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
         internal async Task<StdioAuthenticatedSession> AuthenticateSessionAsync(
             NetworkStream stream,
             CancellationToken cancel,
-            Func<StdioAuthenticatedSession, bool> admit = null
+            Func<StdioAuthenticatedSession, StdioClientAdmission> admit = null
         )
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel);
@@ -218,7 +225,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             };
             var negotiated = new StdioAuthenticatedSession(Generation, session, progress, arbitration, resume, origin, clock);
             deadline.Token.ThrowIfCancellationRequested();
-            if (admit != null && !admit(negotiated))
+            var admission = admit?.Invoke(negotiated) ?? StdioClientAdmission.Admitted;
+            if (admission != StdioClientAdmission.Admitted)
             {
                 await WriteAcknowledgementAsync(
                         stream,
@@ -226,7 +234,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                         {
                             ["type"] = "authentication_refused",
                             ["version"] = 2,
-                            ["code"] = "client_admission_refused",
+                            ["code"] = admission == StdioClientAdmission.Capacity ? "client_admission_refused" : "launch_unavailable",
                         },
                         deadline.Token
                     )

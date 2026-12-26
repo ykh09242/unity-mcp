@@ -143,6 +143,7 @@ from transport.blender_timeout import blender_command_timeout, SERVER_RESPONSE_G
 from transport.command_timeout import requested_command_timeout, configured_wait_timeout
 from transport.legacy.stdio_port_registry import stdio_port_registry
 from transport.legacy.stdio_auth import (
+    StdioAdmissionRefused,
     StdioAuthentication,
     StdioAuthenticationError,
     StdioAuthenticatedSession,
@@ -211,6 +212,8 @@ class _ConnectionSelection:
         self.pool_epoch: tuple[UnityConnectionPool, int] | None = None
         self.inventory = None
         self.resolved = None
+        self.project: tuple[str, str] | None = None
+        self.allow_default_reselection = False
 
     def capture_inventory(self, inventory):
         # Pool publications replace the dictionary. Retain the snapshot used for the
@@ -276,6 +279,32 @@ class _StdioTargetUnavailable(ConnectionError):
     def __init__(self, message: str, reason: str = "no_unity_session"):
         super().__init__(message)
         self.reason = reason
+
+
+def _project_key(target: UnityInstanceInfo | None) -> tuple[str, str] | None:
+    return (target.id, target.path) if target is not None else None
+
+
+def _require_project(expected: tuple[str, str] | None, target: UnityInstanceInfo | None) -> None:
+    if expected is not None and _project_key(target) != expected:
+        raise _StdioTargetUnavailable(
+            f"Unity instance '{expected[0]}' is now advertised by another project",
+            "stale_connection",
+        )
+
+
+def _bind_command_project(
+    owner: CommandResumeOwner,
+    target: UnityInstanceInfo | None,
+    published: tuple[str, str] | None = None,
+) -> None:
+    _require_project(published, target)
+    if owner.stdio_project is None:
+        owner.stdio_project = _project_key(target)
+        if owner.stdio_project is not None:
+            owner.instance_id = owner.stdio_project[0]
+    else:
+        _require_project(owner.stdio_project, target)
 
 
 class _AsyncAdmissionGate:
@@ -1061,6 +1090,7 @@ class UnityConnection:
         _resume: CommandResumeInvocation | None = None,
         _cancelled: threading.Event | None = None,
         _structured_blender_loss: bool = False,
+        _expected_project: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
         """Send a command with retry/backoff and port rediscovery. Pings only when requested.
 
@@ -1087,6 +1117,8 @@ class UnityConnection:
         requested_timeout = requested_command_timeout(params)
         command_sent = False
         launch_followed = False
+        # Snapshot values before waiting for a busy wire, including for direct senders.
+        project = _expected_project or _project_key(self.selected_target)
 
         def check_cancelled():
             if _cancelled is not None and _cancelled.is_set():
@@ -1119,6 +1151,7 @@ class UnityConnection:
         def admission_refusal(*, connected: bool):
             # A continuation may change wires only after its first body was sent.
             # The original selection still owns every pre-dispatch wait.
+            _require_project(project, self.selected_target)
             reason = None
             if self._retired or (_operation_guard is not None and not _operation_guard()):
                 reason = "operation_target_changed"
@@ -1167,6 +1200,7 @@ class UnityConnection:
             with self._command_lock(deadline, _cancelled):
                 try:
                     check_cancelled()
+                    _require_project(project, self.selected_target)
                     # A dispatched continuation owns its negotiated wire. For new work,
                     # verify a stale reload against this exact target before any write.
                     continuing = _resume is not None and (
@@ -1191,6 +1225,8 @@ class UnityConnection:
                         self._cap_to_deadline(config.connection_timeout, deadline),
                         deadline=deadline,
                     )
+                    # An explicit port with a selector resolves its project inside connect().
+                    project = project or _project_key(self.selected_target)
                     pool = None if connected or self._pool_owner is None else self._pool_owner()
                     if (
                         pool is not None
@@ -1204,6 +1240,7 @@ class UnityConnection:
                         if _cancelled is not None:
                             selection.cancelled = _cancelled
                         target = selection.run(pool._follow_launch, self.selected_target, selection)
+                        _require_project(project, target)
                         self.port = target.port
                         self.selected_target = target
                         connected = self.connect(
@@ -1212,6 +1249,8 @@ class UnityConnection:
                         )
                     if not connected:
                         failure = self._handshake_failure
+                        if isinstance(failure, StdioAdmissionRefused):
+                            raise _StdioTargetUnavailable(str(failure), failure.reason) from failure
                         if pool is not None and isinstance(failure, StdioLaunchMismatch):
                             raise _StdioTargetUnavailable(
                                 str(failure), "stale_connection"
@@ -1242,12 +1281,7 @@ class UnityConnection:
                         or _resume.origin_generation is not None
                         and ORIGIN_CAPABILITY not in session.capabilities
                     ):
-                        return MCPResponse(
-                            success=False,
-                            error="Original Editor continuation is unavailable",
-                            hint="inspect_state_before_retry",
-                            data={"reason": "outcome_unknown", "command": command_type},
-                        )
+                        return _stdio_continuation_unavailable(command_type)
                     if queued_origin.get() is not None and _resume is None:
                         raise CommandResumeProtocolError()
                     if receipt is not None:
@@ -1465,7 +1499,7 @@ class UnityConnection:
                         err = resp.get("error") or resp.get("message", "Unknown Unity error")
                         raise Exception(err)
                     return resp.get("result", {})
-                except (CommandResumeAbandoned, CommandResumeInterrupted):
+                except (CommandResumeAbandoned, CommandResumeInterrupted, _StdioTargetUnavailable):
                     raise
                 except Exception as e:
                     logger.warning(
@@ -1522,6 +1556,8 @@ class UnityConnection:
                     target = exact_project_instance(self.instance_id, instances)
                     if target is not None:
                         with self._command_lock(deadline, _cancelled):
+                            _require_project(project, self.selected_target)
+                            _require_project(project, target)
                             previous = getattr(self.selected_target, "listener_generation", None)
                             if previous and target.listener_generation is None:
                                 raise StdioLaunchMismatch(
@@ -1534,6 +1570,7 @@ class UnityConnection:
             except (
                 CommandResumeAbandoned,
                 ConflictingProjectIdentity,
+                _StdioTargetUnavailable,
                 StdioAuthenticationError,
                 TimeoutError,
             ):
@@ -1938,14 +1975,11 @@ class UnityConnectionPool:
     ) -> UnityInstanceInfo:
         """Replace discovery evidence a listener disproved with one fresh look at that project."""
         # Bind a new snapshot and target together, as every resolution attempt does.
+        project = _project_key(stale)
         selection.resolved = None
         selection.inventory = None
         fresh = self.resolve_instance(stale.id, force_refresh=True)
-        if fresh.id != stale.id or fresh.path != stale.path:
-            raise _StdioTargetUnavailable(
-                f"Unity instance '{stale.id}' is now advertised by another project",
-                "stale_connection",
-            )
+        _require_project(project, fresh)
         if fresh.status != "running" or (
             stale.listener_generation and not fresh.listener_generation
         ):
@@ -2066,6 +2100,9 @@ class UnityConnectionPool:
                 raise ConnectionError("Unity connection pool generation was retired")
             self._check_selection_epoch(epoch)
         target = self.resolve_instance(instance_identifier)
+        _require_project(selection.project, target)
+        # Even a failed connect supplies the identity for a longer shared waiter.
+        selection.project = (target.id, target.path)
         selection.resolved = target
         selection.check()
 
@@ -2108,6 +2145,12 @@ class UnityConnectionPool:
             selection.resolved = None
             selection.inventory = None
             target = self.resolve_instance(instance_identifier)
+            if selection.allow_default_reselection and target.id != selection.project[0]:
+                # A standalone lookup of the current default can track a new sole Editor.
+                # A command, or a different path advertised under the same ID, cannot.
+                selection.project = (target.id, target.path)
+            else:
+                _require_project(selection.project, target)
             selection.resolved = target
 
         published = False
@@ -2165,6 +2208,10 @@ class UnityConnectionPool:
                             failure = conn._handshake_failure
                             if isinstance(failure, TimeoutError):
                                 raise failure
+                            if isinstance(failure, StdioAdmissionRefused):
+                                raise _StdioTargetUnavailable(
+                                    str(failure), failure.reason
+                                ) from failure
                             if failure is not None:
                                 raise _StdioTargetUnavailable(
                                     message,
@@ -2181,6 +2228,7 @@ class UnityConnectionPool:
                         self._check_selection_epoch(epoch)
                         if conn._retired:
                             raise ConnectionError("Unity connection was retired")
+                        _require_project(selection.project, target)
                         conn.instance_id = target.id
                         self._connections[target.id] = conn
                         self._last_used[target.id] = time.monotonic()
@@ -2745,6 +2793,27 @@ def _is_reload_preflight(resp: object) -> bool:
     )
 
 
+def _select_stdio_sync(
+    instance_id: str | None, deadline: float | None, owner: CommandResumeOwner | None
+) -> UnityConnection:
+    selection = _ConnectionSelection(deadline)
+    if owner is not None:
+        selection.project = owner.stdio_project
+    connection = selection.run(get_unity_connection, instance_id)
+    if owner is not None:
+        _bind_command_project(owner, connection.selected_target, selection.project)
+    return connection
+
+
+def _stdio_continuation_unavailable(command: str) -> MCPResponse:
+    return MCPResponse(
+        success=False,
+        error="Original Editor continuation is unavailable",
+        hint="inspect_state_before_retry",
+        data={"reason": "outcome_unknown", "command": command},
+    )
+
+
 def send_command_with_retry(
     command_type: str,
     params: dict[str, Any],
@@ -2809,8 +2878,8 @@ def send_command_with_retry(
                 ):
                     return refusal.reply.payload
                 if connection is None:
-                    connection = _ConnectionSelection(deadline).run(
-                        get_unity_connection, resume_owner.instance_id or instance_id
+                    connection = _select_stdio_sync(
+                        resume_owner.instance_id or instance_id, deadline, resume_owner
                     )
                 expected_generation = refusal.transport_generation
                 params = refusal.params
@@ -2831,6 +2900,10 @@ def send_command_with_retry(
                     resume_owner.instance_id or instance_id, resume_owner
                 )
                 expected_generation = None
+    except _StdioTargetUnavailable:
+        if resume_owner.invocation is not None and resume_owner.invocation.dispatched:
+            return _stdio_continuation_unavailable(command_type)
+        raise
     except TimeoutError:
         if resume_owner.invocation is None:
             raise
@@ -2905,8 +2978,11 @@ def _send_command_with_retry(
     conn = (
         _connection
         if _connection is not None
-        else _ConnectionSelection(deadline).run(get_unity_connection, instance_id)
+        else _select_stdio_sync(instance_id, deadline, _resume_owner)
     )
+    if _resume_owner is not None:
+        _bind_command_project(_resume_owner, conn.selected_target)
+    project = _resume_owner.stdio_project if _resume_owner else _project_key(conn.selected_target)
     logger.info(
         "[TIMING-STDIO] get_unity_connection took %.3fs command=%s",
         time.time() - t_get_conn,
@@ -2963,6 +3039,7 @@ def _send_command_with_retry(
         command_type,
         params,
         max_attempts=send_max_attempts,
+        **({"_expected_project": project} if project is not None else {}),
         **blender_options,
         deadline=deadline,
         **(
@@ -3032,6 +3109,7 @@ def _send_command_with_retry(
             command_type,
             params,
             deadline=deadline,
+            **({"_expected_project": project} if project is not None else {}),
             **blender_options,
             **({"_operation_guard": _operation_guard} if _operation_guard is not None else {}),
             **(
@@ -3082,8 +3160,10 @@ def _resume_stdio_sync(instance_id: str | None, owner: CommandResumeOwner) -> Un
         if owner.deadline is not None and time.monotonic() >= owner.deadline:
             raise TimeoutError("Unity command deadline expired during reload")
         try:
-            return _ConnectionSelection(owner.deadline).run(get_unity_connection, instance_id)
-        except (ConnectionError, OSError):
+            return _select_stdio_sync(instance_id, owner.deadline, owner)
+        except (ConnectionError, OSError) as error:
+            if isinstance(error, _StdioTargetUnavailable) and error.reason != "no_unity_session":
+                raise
             remaining = (
                 max(0.0, owner.deadline - time.monotonic()) if owner.deadline is not None else 0.1
             )
@@ -3150,6 +3230,15 @@ async def _await_owned_future(future: "asyncio.Future"):
     return await asyncio.shield(asyncio.wrap_future(completion))
 
 
+@dataclass(frozen=True, slots=True)
+class _SelectionKey:
+    epoch: int
+    selector: str | None
+    metadata: bool
+    default_lookup: bool
+    project: tuple[str, str] | None
+
+
 class _AsyncSelectionGroup:
     """Coalesce selectors before occupying a bounded number of executor slots."""
 
@@ -3159,7 +3248,7 @@ class _AsyncSelectionGroup:
         import asyncio  # noqa: ANYIO_OK -- selection belongs to the existing transport loop.
 
         self.gate = asyncio.Semaphore(self.MAX_WORKERS)
-        self.owners: dict[tuple[int, str | None, bool], _SharedConnectionSelection] = {}
+        self.owners: dict[_SelectionKey, _SharedConnectionSelection] = {}
 
 
 class _SharedConnectionSelection:
@@ -3183,7 +3272,9 @@ class _SharedConnectionSelection:
         self.selection = _ConnectionSelection(
             min(deadline, self.ceiling) if deadline is not None else self.ceiling
         )
-        self.selection.pool_epoch = (pool, key[0])
+        self.selection.pool_epoch = (pool, key.epoch)
+        self.selection.allow_default_reselection = key.default_lookup
+        self.selection.project = key.project
         self.started_deadline = self.selection.deadline
         context = Context()
         operation_pin = capture_operation_worker(context)
@@ -3198,7 +3289,7 @@ class _SharedConnectionSelection:
             if origin is not None:
                 context.run(queued_origin.set, origin)
             with pool._async_selection_lock:
-                pool._check_selection_epoch(key[0])
+                pool._check_selection_epoch(key.epoch)
                 self.task = asyncio.create_task(coroutine, context=context)
                 if not self.task.done():
                     pool._async_selection_owners.add(self)
@@ -3222,7 +3313,7 @@ class _SharedConnectionSelection:
             return False
         now = time.monotonic()
         full = self.pool._last_full_scan
-        targeted = self.pool._target_refreshes.get(self.key[1])
+        targeted = self.pool._target_refreshes.get(self.key.selector)
         fresh_full = full is not None and now - full < self.pool._scan_interval
         fresh_target = targeted is not None and now - targeted < self.pool._scan_interval
         if snapshot is current:
@@ -3232,9 +3323,14 @@ class _SharedConnectionSelection:
             return True
         # Only the selector actually probed may use a partial publication.
         exact = self.pool._exact_inventory
-        if fresh_target and self.key[1] == original.id and original.id in current:
+        if fresh_target and self.key.selector == original.id and original.id in current:
             selected = current[original.id]
-        elif exact is not None and exact[1] is current and exact[0] == self.key[1] and fresh_target:
+        elif (
+            exact is not None
+            and exact[1] is current
+            and exact[0] == self.key.selector
+            and fresh_target
+        ):
             selected = exact[2]
         elif self.pool._complete_inventory is current and fresh_full:
             try:
@@ -3276,7 +3372,7 @@ class _SharedConnectionSelection:
 
         async with self.group.gate:
             self.selection.check()
-            self.pool._check_selection_epoch(self.key[0])
+            self.pool._check_selection_epoch(self.key.epoch)
             self.started_deadline = self.selection.deadline
             self.worker = submit_owned_executor(
                 asyncio.get_running_loop(), None, self.observe, getter, self.instance_id
@@ -3303,12 +3399,18 @@ class _SharedConnectionSelection:
 
 
 async def _select_connection(
-    instance_id: str | None, deadline: float | None, owner_pool: UnityConnectionPool | None
+    instance_id: str | None,
+    deadline: float | None,
+    owner_pool: UnityConnectionPool | None,
+    *,
+    command_owner: CommandResumeOwner | None = None,
 ) -> UnityConnection:
     """Share physical target selection while each waiter keeps its own deadline."""
     pool = owner_pool if owner_pool is not None else get_unity_connection_pool()
     getter = owner_pool.get_connection if owner_pool is not None else get_unity_connection
-    return await _shared_selection(pool, getter, instance_id, deadline, metadata=False)
+    return await _shared_selection(
+        pool, getter, instance_id, deadline, metadata=False, command_owner=command_owner
+    )
 
 
 async def _shared_selection(
@@ -3318,6 +3420,7 @@ async def _shared_selection(
     deadline: float | None,
     *,
     metadata: bool,
+    command_owner: CommandResumeOwner | None = None,
 ) -> _ConnectionResult:
     import asyncio  # noqa: ANYIO_OK -- preserve existing shielded executor ownership.
 
@@ -3332,8 +3435,11 @@ async def _shared_selection(
         epoch = pool._selection_epoch
         # Resolution strips surrounding whitespace. Other aliases still need their own validation.
         selector = instance_id.strip() if instance_id is not None else None
-        key = (epoch, selector, metadata)
+        # Do not share a floating default lookup with a command that pins its first choice.
+        default_lookup = selector is None and not metadata and command_owner is None
+        project = command_owner.stdio_project if command_owner is not None else None
         while True:
+            key = _SelectionKey(epoch, selector, metadata, default_lookup, project)
             pool._check_selection_epoch(epoch)
             owner = group.owners.get(key)
             if owner is not None and (
@@ -3381,8 +3487,19 @@ async def _shared_selection(
             try:
                 result = await asyncio.shield(owner.task)
                 pool._check_selection_epoch(epoch)
+                # Capture the worker's selected record before any admission await. The
+                # connection itself is shared and may already point at a different endpoint.
+                if command_owner is not None:
+                    _bind_command_project(
+                        command_owner, result.selected_target, owner.selection.project
+                    )
                 return result
-            except (ConnectionError, TimeoutError):
+            except (ConnectionError, TimeoutError) as error:
+                if (
+                    isinstance(error, _StdioTargetUnavailable)
+                    and error.reason != "no_unity_session"
+                ):
+                    raise
                 # A connect already in progress may have captured an earlier
                 # waiter's deadline before this caller joined. Retry selection
                 # after that worker settles, under this caller's unchanged budget.
@@ -3394,6 +3511,8 @@ async def _shared_selection(
                     and time.monotonic() >= owner.started_deadline
                 ):
                     raise
+                # Reusing the caller's remaining time must not start a new project selection.
+                project = owner.selection.project
             finally:
                 owner.waiters -= 1
                 if owner.waiters == 0 and not owner.task.done():
@@ -3496,7 +3615,9 @@ async def _async_send_command_response(
         connection = (
             _resource_connection.connection
             if _resource_connection is not None
-            else await _select_connection(instance_id, deadline, owner_pool)
+            else await _select_connection(
+                instance_id, deadline, owner_pool, command_owner=resume_owner
+            )
         )
         target = capture_stdio_target(connection)
         # Never construct a resumable invocation on a replacement selected
@@ -3583,15 +3704,13 @@ async def _async_send_command_response(
                         raise
                     resume.interrupted()
                     fresh = await _resume_stdio_connection(
-                        connection.instance_id, target, resume_owner, owner_pool
+                        resume_owner.instance_id or connection.instance_id,
+                        target,
+                        resume_owner,
+                        owner_pool,
                     )
                     if fresh is None:
-                        return MCPResponse(
-                            success=False,
-                            error="Original Editor continuation is unavailable",
-                            hint="inspect_state_before_retry",
-                            data={"reason": "outcome_unknown", "command": command_type},
-                        )
+                        return _stdio_continuation_unavailable(command_type)
                     connection, target = fresh
                     operation_guard = target.is_current
                     _expected_generation = target.transport_generation
@@ -3610,6 +3729,8 @@ async def _async_send_command_response(
             return VerifiedNotDispatched(result.model_dump())
         return result
     except _StdioTargetUnavailable as error:
+        if resume_owner.invocation is not None and resume_owner.invocation.dispatched:
+            return _stdio_continuation_unavailable(command_type)
         refusal = MCPResponse(success=False, error=str(error), data={"reason": error.reason})
         if _preserve_queue_refusal and connection is None and resume_owner.invocation is None:
             return VerifiedNotDispatched(refusal.model_dump())
@@ -3640,8 +3761,12 @@ async def _resume_stdio_connection(
         if owner.deadline is not None and time.monotonic() >= owner.deadline:
             raise TimeoutError("Unity command deadline expired during reload")
         try:
-            connection = await _select_connection(instance_id, owner.deadline, pool)
-        except (ConnectionError, OSError):
+            connection = await _select_connection(
+                instance_id, owner.deadline, pool, command_owner=owner
+            )
+        except (ConnectionError, OSError) as error:
+            if isinstance(error, _StdioTargetUnavailable) and error.reason != "no_unity_session":
+                raise
             remaining = (
                 max(0.0, owner.deadline - time.monotonic()) if owner.deadline is not None else 0.1
             )
@@ -3691,6 +3816,10 @@ async def _cancel_stdio_resume(
         return (
             not pool._retired
             and not connection._retired
+            and (
+                owner.stdio_project is None
+                or _project_key(connection.selected_target) == owner.stdio_project
+            )
             and not control_cancelled.is_set()
             and time.monotonic() < control_deadline
         )
@@ -3715,6 +3844,7 @@ async def _cancel_stdio_resume(
                     max_attempts=0,
                     deadline=control_deadline,
                     _resume=control_resume,
+                    _expected_project=owner.stdio_project,
                     _operation_guard=still_current,
                     _cancelled=control_cancelled,
                 )
@@ -3943,6 +4073,8 @@ async def _async_send_command_attempt(
         raise
     except StdioLaunchMismatch as e:
         raise _StdioTargetUnavailable(str(e)) from e
+    except StdioAuthenticationError as e:
+        raise _StdioTargetUnavailable(str(e), "auth_required") from e
     except Exception as e:
         if isinstance(e, TimeoutError) and _resume_owner is not None and _resume_owner.invocation:
             raise

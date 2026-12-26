@@ -1066,16 +1066,13 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                             {
                                 lock (clientsLock)
                                 {
-                                    if (
-                                        token.IsCancellationRequested
-                                        || !isRunning
-                                        || !ReferenceEquals(launch, authentication)
-                                        || activeClients.Count >= MaxAuthenticatedClients
-                                    )
-                                        return false;
+                                    if (token.IsCancellationRequested || !isRunning || !ReferenceEquals(launch, authentication))
+                                        return StdioClientAdmission.LaunchUnavailable;
+                                    if (activeClients.Count >= MaxAuthenticatedClients)
+                                        return StdioClientAdmission.Capacity;
                                     authenticatingClients.Remove(client);
                                     activeClients.Add(client);
-                                    return true;
+                                    return StdioClientAdmission.Admitted;
                                 }
                             })
                             .ConfigureAwait(false);

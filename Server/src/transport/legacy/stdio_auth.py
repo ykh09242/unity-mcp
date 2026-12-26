@@ -31,6 +31,14 @@ class StdioLaunchMismatch(StdioAuthenticationError):
     """Discovery and the listener disagree about the project's launch. No credential was offered."""
 
 
+class StdioAdmissionRefused(StdioAuthenticationError):
+    """A recognized refusal after the proof. Never admit or retry a command on this wire."""
+
+    def __init__(self, message: str, reason: str):
+        super().__init__(message)
+        self.reason = reason
+
+
 @dataclass(frozen=True, slots=True)
 class StdioAuthentication:
     token_provider: Callable[[str], str | None]
@@ -140,10 +148,21 @@ def authenticate_stdio_session(
         raise StdioAuthenticationError("Invalid stdio authentication reply") from exc
     if (
         not isinstance(reply, dict)
-        or reply.get("type") != "authenticated"
         or type(reply.get("version")) is not int
         or reply["version"] != 2
     ):
+        raise StdioAuthenticationError("Stdio authentication refused")
+    if reply.get("type") == "authentication_refused":
+        if reply.get("code") == "client_admission_refused":
+            raise StdioAdmissionRefused(
+                "Unity refused stdio client admission. Close unused clients and retry.",
+                "operation_capacity",
+            )
+        if reply.get("code") == "launch_unavailable":
+            raise StdioAdmissionRefused(
+                "The selected Unity launch is no longer available.", "stale_connection"
+            )
+    if reply.get("type") != "authenticated":
         raise StdioAuthenticationError("Stdio authentication refused")
     session, proof = reply.get("session_id"), reply.get("proof")
     if (

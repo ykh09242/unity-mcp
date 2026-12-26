@@ -18,19 +18,21 @@ from transport.legacy.port_discovery import PortDiscovery
 @pytest.fixture
 def isolated_registry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setenv("UNITY_MCP_STATUS_DIR", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(PortDiscovery, "_try_probe_unity_mcp", lambda port: True)
     return tmp_path
 
 
 def test_registry_directory_is_literal_during_all_discovery(isolated_registry, monkeypatch):
-    literal = isolated_registry / "Build[A]"
-    neighbor = isolated_registry / "BuildA"
+    literal = isolated_registry / "Build[A]" / ".unity-mcp"
+    neighbor = isolated_registry / "BuildA" / ".unity-mcp"
     for root, port, project_hash in ((literal, 6411, "12345678"), (neighbor, 6412, "87654321")):
-        root.mkdir()
+        root.mkdir(parents=True)
         status = {"project_path": "/Owned/Example/Assets", "unity_port": port}
         (root / f"unity-mcp-status-{project_hash}.json").write_text(json.dumps(status))
         (root / f"unity-mcp-port-{project_hash}.json").write_text(json.dumps({"unity_port": port}))
     monkeypatch.setenv("UNITY_MCP_STATUS_DIR", str(literal))
+    monkeypatch.setattr(Path, "home", lambda: literal.parent)
 
     assert PortDiscovery.list_candidate_files() == [literal / "unity-mcp-port-12345678.json"]
     assert PortDiscovery.get_port_config() == {"unity_port": 6411}
@@ -39,6 +41,26 @@ def test_registry_directory_is_literal_during_all_discovery(isolated_registry, m
         "Example@12345678"
     ]
     assert PortDiscovery.discover_unity_instance("Example@12345678").port == 6411
+
+
+@pytest.mark.parametrize("override", [False, True])
+@pytest.mark.parametrize("filename", ["unity-mcp-port-12345678.json", "unity-mcp-port.json"])
+def test_stored_port_follows_editor_home_while_status_can_be_overridden(
+    isolated_registry, monkeypatch, override, filename
+):
+    home = isolated_registry / ".unity-mcp"
+    home.mkdir()
+    (home / filename).write_text(json.dumps({"unity_port": 6543}))
+    if not override:
+        monkeypatch.delenv("UNITY_MCP_STATUS_DIR")
+    status_dir = isolated_registry if override else home
+    monkeypatch.setattr(PortDiscovery, "_try_probe_unity_mcp", lambda port: port == 6544)
+    assert PortDiscovery.discover_unity_port() == 6543
+    assert PortDiscovery.get_port_config() == {"unity_port": 6543}
+    status = status_dir / "unity-mcp-status-12345678.json"
+    status.write_text(json.dumps({"project_path": "/Owned/Game/Assets", "unity_port": 6544}))
+    assert PortDiscovery.discover_unity_port() == 6544
+    assert PortDiscovery.discover_unity_instance("Game@12345678").port == 6544
 
 
 @pytest.mark.parametrize("heartbeat", [None, "2026-01-01T00:00:00", "2026-01-01T00:00:00Z"])

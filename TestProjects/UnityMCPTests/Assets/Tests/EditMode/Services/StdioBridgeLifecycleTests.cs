@@ -119,6 +119,18 @@ namespace MCPForUnityTests.Editor.Services
         }
 
         [Test]
+        public void HeartbeatOverrideDoesNotMoveThePersistedPortRegistry()
+        {
+            WithHeartbeatFile(path =>
+            {
+                string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".unity-mcp");
+                string portFile = (string)typeof(PortManager).GetMethod("GetRegistryFilePath", Static).Invoke(null, null);
+                Assert.AreEqual(home, Path.GetDirectoryName(portFile));
+                Assert.AreNotEqual(home, Path.GetDirectoryName(path));
+            });
+        }
+
+        [Test]
         public void ProjectScopedToolsHeartbeatRechecksTheSharedPreferenceWithoutThrottle()
         {
             const string key = MCPForUnity.Editor.Constants.EditorPrefKeys.ProjectScopedToolsLocalHttp;

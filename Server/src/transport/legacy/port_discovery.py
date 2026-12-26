@@ -238,22 +238,24 @@ class PortDiscovery:
 
     @staticmethod
     def get_registry_path() -> Path:
-        """Get the path to the port registry file"""
-        return PortDiscovery.get_registry_dir() / PortDiscovery.REGISTRY_FILE
+        """PortManager persists both port files in the user profile, independent of heartbeats."""
+        return Path.home() / ".unity-mcp" / PortDiscovery.REGISTRY_FILE
 
     @staticmethod
     def get_registry_dir() -> Path:
+        """Locate the Editor's status snapshots, which can use a separate directory."""
         env_dir = os.environ.get("UNITY_MCP_STATUS_DIR")
-        if env_dir:
+        if env_dir and env_dir.strip():
             return Path(env_dir)
-        return Path.home() / ".unity-mcp"
+        return PortDiscovery.get_registry_path().parent
 
     @staticmethod
     def list_candidate_files() -> list[Path]:
         """Return candidate registry files, newest first.
         Includes hashed per-project files and the legacy file (if present).
         """
-        base = PortDiscovery.get_registry_dir()
+        legacy = PortDiscovery.get_registry_path()
+        base = legacy.parent
         candidates: list[tuple[Path, float]] = []
         for path in base.glob("unity-mcp-port-*.json"):
             try:
@@ -262,7 +264,6 @@ class PortDiscovery:
                 # Unity can remove a registry file between enumeration and stat.
                 continue
         hashed = [path for path, _ in sorted(candidates, key=lambda entry: entry[1], reverse=True)]
-        legacy = PortDiscovery.get_registry_path()
         if legacy.exists():
             # Put legacy at the end so hashed, per-project files win
             hashed.append(legacy)

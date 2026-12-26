@@ -1,7 +1,7 @@
 """A domain reload starts a new stdio launch on the same port; the next call follows it."""
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import hashlib
 import importlib
@@ -42,13 +42,16 @@ class Editor:
         self.generation = None
         self.frames = []
         self.forged = set()
+        self.refusals = {}
+        self.drop_reply = set()
         self.replies = {}
         self.failures = []
         self.unauthenticated_bytes = bytearray()
         self.dialled_while_stopped = None
         self._peers = []
         self._lock = threading.Lock()
-        threading.Thread(target=self._accept, daemon=True).start()
+        self._acceptor = threading.Thread(target=self._accept, daemon=True)
+        self._acceptor.start()
 
     def publish(self, generation, *, path=PATH, **status):
         """Write the heartbeat of the project's status file."""
@@ -71,8 +74,14 @@ class Editor:
         with self._lock:
             self.generation = generation
             peers, self._peers = self._peers, []
-        for peer in peers:
-            peer.close()
+        # On Linux close() alone can leave another thread's recv blocked and the
+        # old launch still live. Complete the old readers before publishing ready.
+        for peer, worker in peers:
+            with suppress(OSError):
+                peer.shutdown(socket.SHUT_RDWR)
+            peer.close()  # Also interrupt a pending Winsock receive.
+            worker.join(watchdog_timeout(5))
+            assert not worker.is_alive()
         if publish:
             self.publish(generation)
 
@@ -85,7 +94,11 @@ class Editor:
         return [command for launch, command in self.frames if launch == generation]
 
     def close(self):
+        with suppress(OSError):
+            self.listener.shutdown(socket.SHUT_RDWR)
         self.listener.close()
+        self._acceptor.join(watchdog_timeout(5))
+        assert not self._acceptor.is_alive()
         self.launch(None, publish=False)
 
     def _accept(self):
@@ -97,13 +110,15 @@ class Editor:
             with self._lock:
                 generation = self.generation
                 if generation is not None:
-                    self._peers.append(peer)
+                    worker = threading.Thread(
+                        target=self._serve, args=(peer, generation), daemon=True
+                    )
+                    self._peers.append((peer, worker))
+                    worker.start()
             if generation is None:
-                peer.close()
                 if self.dialled_while_stopped is not None:
                     self.dialled_while_stopped()
-            else:
-                threading.Thread(target=self._serve, args=(peer, generation), daemon=True).start()
+                peer.close()
 
     def _serve(self, peer, generation):
         def frame():
@@ -140,6 +155,13 @@ class Editor:
             ):
                 self.failures.append("client proof")
                 return
+            if generation in self.refusals:
+                refusal = self.refusals[generation]
+                if refusal is not None:
+                    reply(refusal)
+                    if peer.recv(1):
+                        self.failures.append("command after refusal")
+                return
             session = secrets.token_hex(16)
             proof = authentication_proof(TOKEN, ["server", generation, challenge, nonce, session])
             reply(
@@ -153,6 +175,8 @@ class Editor:
             while True:
                 command = json.loads(frame())["type"]
                 self.frames.append((generation, command))
+                if generation in self.drop_reply:
+                    return
                 reply(
                     {
                         "status": "success",
@@ -333,6 +357,55 @@ def test_another_project_path_under_the_same_id_is_not_followed(editor):
     assert not editor.sent_to(B)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", [False, True])
+@pytest.mark.parametrize(
+    "code,version,reason",
+    [
+        ("client_admission_refused", 2, "operation_capacity"),
+        ("launch_unavailable", 2, "stale_connection"),
+        ("unknown", 2, "auth_required"),
+        ("client_admission_refused", 2.0, "auth_required"),
+        (None, 2, "auth_required"),
+    ],
+)
+async def test_handshake_refusal_keeps_its_reason_without_dispatch(
+    editor, monkeypatch, code, version, reason, busy
+):
+    if busy:
+        connection = editor.pool.get_connection(INSTANCE)
+        connection.disconnect()
+    editor.refusals[A] = (
+        {"type": "authentication_refused", "version": version, "code": code} if code else None
+    )
+    if busy:
+        with wire_held_until_selected(editor, connection, monkeypatch):
+            reply = await uc.async_send_command_with_retry("probe", {}, instance_id=INSTANCE)
+    else:
+        reply = await uc.async_send_command_with_retry("probe", {}, instance_id=INSTANCE)
+    assert reply.data["reason"] == reason
+    if reason == "operation_capacity":
+        assert "close unused" in reply.error.lower()
+    assert editor.frames == []
+    editor.refusals.clear()
+    assert launch_of(await uc.async_send_command_with_retry("probe", {}, instance_id=INSTANCE)) == A
+    assert editor.frames == [(A, "probe")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_reply_lost_after_launch_change_never_replays_the_body(editor, asynchronous):
+    assert launch_of(call(editor)) == A
+    editor.launch(B)
+    editor.drop_reply.add(B)
+    if asynchronous:
+        result = await uc.async_send_command_with_retry("probe", {}, instance_id=INSTANCE)
+    else:
+        result = uc.send_command_with_retry("probe", {}, instance_id=INSTANCE)
+    assert result.data["reason"] == "outcome_unknown"
+    assert editor.frames == [(A, "probe"), (B, "probe")]
+
+
 @contextmanager
 def wire_held_until_selected(editor, connection, monkeypatch):
     """Own the connection's wire, as a running command does, until the pool has selected it."""
@@ -374,6 +447,155 @@ def test_busy_connection_follows_the_new_launch_in_the_command(editor, monkeypat
     assert reply["data"]["launch"] == B
     assert editor.sent_to(B) == ["probe"]
     assert editor.pool._known_instances[INSTANCE].listener_generation == B
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("same_path", [False, True])
+async def test_busy_lost_session_retries_only_the_original_project(
+    editor, monkeypatch, asynchronous, same_path
+):
+    connection = editor.pool.get_connection(INSTANCE)
+    connection.disconnect()
+    editor.launch(B, publish=False)
+    editor.publish(B, path=PATH if same_path else "/Elsewhere/Game/Assets")
+    monkeypatch.setattr(config, "max_retries", 1)
+    with wire_held_until_selected(editor, connection, monkeypatch):
+        if asynchronous:
+            result = await uc.async_send_command_with_retry("probe", {}, instance_id=INSTANCE)
+        elif same_path:
+            result = uc.send_command_with_retry("probe", {}, instance_id=INSTANCE)
+        else:
+            with pytest.raises(uc._StdioTargetUnavailable) as failure:
+                uc.send_command_with_retry("probe", {}, instance_id=INSTANCE)
+            assert failure.value.reason == "stale_connection"
+    if same_path:
+        assert launch_of(result) == B
+        assert editor.frames == [(B, "probe")]
+    else:
+        if asynchronous:
+            assert result.data["reason"] == "stale_connection"
+        assert editor.frames == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["sync", "async", "public"])
+@pytest.mark.parametrize("same_path", [False, True])
+async def test_waiting_for_a_selection_owner_does_not_retarget_a_command(
+    editor, monkeypatch, route, same_path
+):
+    pending = threading.Event()
+    editor.pool._selection_owners[INSTANCE] = pending
+
+    def replace_while_waiting(timeout):
+        editor.launch(B, publish=False)
+        editor.publish(B, path=PATH if same_path else "/Elsewhere/Game/Assets")
+        editor.pool.discover_all_instances(force_refresh=True)
+        editor.pool._selection_owners.pop(INSTANCE)
+        return True
+
+    monkeypatch.setattr(pending, "wait", replace_while_waiting)
+    if route == "public":
+        from services.registry.operation_invocation import wrap_tool
+
+        started = []
+
+        async def handler(ctx):
+            started.append(True)
+            return await uc.async_send_command_with_retry("probe", {}, instance_id=INSTANCE)
+
+        ctx = SimpleNamespace(get_state=AsyncMock(return_value=INSTANCE))
+        result = await wrap_tool(handler, "manage_scene", "manage_scene")(ctx)
+        assert started == ([True] if same_path else [])
+        if not same_path:
+            assert result["data"]["reason"] == "operation_target_changed"
+            assert result["data"]["dispatch"] == "not_dispatched"
+    elif route == "async":
+        result = await uc.async_send_command_with_retry("probe", {}, instance_id=INSTANCE)
+    elif same_path:
+        result = uc.send_command_with_retry("probe", {}, instance_id=INSTANCE)
+    else:
+        with pytest.raises(uc._StdioTargetUnavailable) as failure:
+            uc.send_command_with_retry("probe", {}, instance_id=INSTANCE)
+        assert failure.value.reason == "stale_connection"
+    if same_path:
+        assert launch_of(result) == B
+        assert editor.frames == [(B, "probe")]
+    else:
+        if route == "async":
+            assert result.data["reason"] == "stale_connection"
+        assert not editor.pool._connections
+        assert editor.frames == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_path", [False, True])
+async def test_public_job_observation_can_change_sessions_only_within_the_project(
+    editor, same_path
+):
+    from services.registry.operation_invocation import wrap_tool
+
+    async def handler(ctx):
+        editor.launch(B, publish=False)
+        editor.publish(B, path=PATH if same_path else "/Elsewhere/Game/Assets")
+        await asyncio.to_thread(editor.pool.discover_all_instances, True)
+        return await uc.async_send_command_with_retry(
+            "get_test_job", {"job_id": "job"}, instance_id=INSTANCE
+        )
+
+    ctx = SimpleNamespace(get_state=AsyncMock(return_value=INSTANCE))
+    reply = await wrap_tool(handler, "get_test_job", "get_test_job")(ctx)
+    if same_path:
+        assert launch_of(reply) == B
+        assert editor.frames == [(B, "get_test_job")]
+    else:
+        assert reply.data["reason"] == "operation_target_changed"
+        assert editor.frames == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_command_uses_the_published_project_values_not_a_mutable_record(
+    editor, monkeypatch, asynchronous
+):
+    select = editor.pool.get_connection
+
+    def replace_after_publication(selector):
+        connection = select(selector)
+        connection.selected_target.path = "/Elsewhere/Game/Assets"
+        return connection
+
+    monkeypatch.setattr(editor.pool, "get_connection", replace_after_publication)
+    if asynchronous:
+        reply = await uc.async_send_command_with_retry("probe", {}, instance_id=INSTANCE)
+        assert reply.data["reason"] == "stale_connection"
+    else:
+        with pytest.raises(uc._StdioTargetUnavailable) as failure:
+            uc.send_command_with_retry("probe", {}, instance_id=INSTANCE)
+        assert failure.value.reason == "stale_connection"
+    assert editor.frames == []
+
+
+@pytest.mark.asyncio
+async def test_project_is_bound_before_async_admission_even_without_a_session(editor, monkeypatch):
+    from services.registry import operation_invocation
+
+    connection = editor.pool.get_connection(INSTANCE)
+    connection.disconnect()
+    charge = operation_invocation.operation_payload_charge
+
+    async def replace_before_worker(*args, **kwargs):
+        # Simulate another selector reusing the pooled connection while this call waits.
+        connection.selected_target = connection.selected_target.model_copy(
+            update={"path": "/Elsewhere/Game/Assets"}
+        )
+        return await charge(*args, **kwargs)
+
+    monkeypatch.setattr(operation_invocation, "operation_payload_charge", replace_before_worker)
+    with wire_held_until_selected(editor, connection, monkeypatch):
+        result = await uc.async_send_command_with_retry("probe", {}, instance_id=INSTANCE)
+    assert result.data["reason"] == "operation_target_changed"
+    assert editor.frames == []
 
 
 @pytest.mark.asyncio

@@ -41,6 +41,52 @@ def selection_pool(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["manage_scene", "get_test_job"])
+@pytest.mark.parametrize("same_path", [False, True])
+async def test_public_legacy_selection_preserves_the_path_for_nested_commands(
+    selection_pool, monkeypatch, command, same_path
+):
+    pool, targets = selection_pool
+    target = targets["Main@deadbeef"]
+    monkeypatch.setattr(config, "transport_mode", "stdio")
+    monkeypatch.setattr(uc, "_unity_connection_pool", pool)
+    sent = []
+
+    class Context:
+        async def get_state(self, key, default=None):
+            return target.id if key == "unity_instance" else default
+
+    def connect(connection, **kwargs):
+        connection.sock = Mock()
+        return True
+
+    def send(connection, *args, **kwargs):
+        sent.append(connection.selected_target.path)
+        return {"success": True}
+
+    async def handler(ctx):
+        # Legacy peers have no authenticated generation. An observation can rebind
+        # sessions, but it must not cross projects either.
+        targets[target.id] = target.model_copy(
+            update={"path": target.path if same_path else "/Elsewhere/Main/Assets"}
+        )
+        params = {"action": "save"} if command == "manage_scene" else {"job_id": "test"}
+        return await uc.async_send_command_with_retry(command, params, instance_id=target.id)
+
+    monkeypatch.setattr(uc.UnityConnection, "connect", connect)
+    monkeypatch.setattr(uc.UnityConnection, "send_command", send)
+    result = await operation_invocation.wrap_tool(handler, "manage_scene", "manage_scene")(
+        Context()
+    )
+    if same_path:
+        assert result == {"success": True}
+        assert sent == [target.path]
+    else:
+        assert result.data["reason"] in {"operation_target_changed", "stale_connection"}
+        assert sent == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_public_abandoned_selection_never_connects_after_predecessor(
     selection_pool, monkeypatch, cancel
@@ -740,11 +786,18 @@ async def test_first_selection_waiter_can_cancel_without_abandoning_following_wa
 
 
 @pytest.mark.asyncio
-async def test_longer_waiter_retries_expired_physical_connect_budget(selection_pool, monkeypatch):
-    pool, _ = selection_pool
+@pytest.mark.parametrize("command", [False, True])
+@pytest.mark.parametrize("same_path", [False, True])
+async def test_longer_waiter_retries_expired_physical_connect_budget(
+    selection_pool, monkeypatch, command, same_path
+):
+    pool, targets = selection_pool
     loop = asyncio.get_running_loop()
     entered = asyncio.Event()
     deadlines = []
+    target = targets["Main@deadbeef"]
+    sent = Mock(return_value={"success": True})
+    monkeypatch.setattr(uc.UnityConnection, "send_command", sent)
 
     def connect(connection, **kwargs):
         deadline = kwargs["deadline"]
@@ -754,6 +807,12 @@ async def test_longer_waiter_retries_expired_physical_connect_budget(selection_p
             # A blocking connect/handshake already captured the first caller's
             # deadline before the later waiter extended the shared selection.
             Event().wait(max(0.0, deadline - time.monotonic()) + 0.02)
+            targets[target.id] = target.model_copy(
+                update={
+                    "port": 6402,
+                    "path": target.path if same_path else "/Elsewhere/Main/Assets",
+                }
+            )
             return False
         connection.sock = Mock()
         return True
@@ -764,12 +823,29 @@ async def test_longer_waiter_retries_expired_physical_connect_budget(selection_p
     )
     await asyncio.wait_for(entered.wait(), watchdog_timeout(5))
     following = asyncio.create_task(
-        uc._select_connection("Main@deadbeef", time.monotonic() + 5, pool)
+        uc.async_send_command_with_retry("probe", {}, instance_id=target.id)
+        if command
+        else uc._select_connection(target.id, time.monotonic() + 5, pool)
     )
     with pytest.raises(TimeoutError):
         await first
+    if not same_path:
+        if command:
+            assert (await following).data["reason"] == "stale_connection"
+        else:
+            with pytest.raises(uc._StdioTargetUnavailable) as failure:
+                await following
+            assert failure.value.reason == "stale_connection"
+        sent.assert_not_called()
+        assert len(deadlines) == 1
+        return
     selected = await following
-    assert selected.instance_id == "Main@deadbeef"
+    if command:
+        assert selected == {"success": True}
+        sent.assert_called_once()
+    else:
+        assert selected.instance_id == target.id
+        assert selected.port == 6402
     assert len(deadlines) == 2 and deadlines[1] > deadlines[0]
 
 

@@ -348,6 +348,8 @@ class CommandResumeOwner:
     cancelled: Event = field(default_factory=Event, repr=False)
     params_json: str | None = field(default=None, repr=False)
     instance_id: str | None = None
+    # A pooled stdio connection can be retargeted while a sender awaits admission.
+    stdio_project: tuple[str, str] | None = field(default=None, repr=False)
 
     def bind(
         self, generation: str | None, clock: CommandResumeClock | None = None

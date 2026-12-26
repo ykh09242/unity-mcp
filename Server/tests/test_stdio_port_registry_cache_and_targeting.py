@@ -180,6 +180,42 @@ def test_send_rediscovery_does_not_retarget_missing_selection(registry_environme
     assert fallback == []
 
 
+@pytest.mark.parametrize("same_path", [False, True])
+def test_failed_connect_rediscovery_checks_the_project_before_replacing_the_endpoint(
+    registry_environment, monkeypatch, same_path
+):
+    module, _, discovered, _, fallback = registry_environment
+    selected = _instance("Selected", 6401)
+    discovered.append(selected)
+    connection = importlib.import_module("transport.legacy.unity_connection")
+    monkeypatch.setattr(connection, "stdio_port_registry", module.StdioPortRegistry())
+    conn = connection.UnityConnection(instance_id=selected.id)
+    attempted = []
+
+    def fail_connect(connect_timeout=None, deadline=None):
+        attempted.append(conn.port)
+        discovered[:] = [
+            selected.model_copy(
+                update={"port": 6402, "path": selected.path if same_path else "other/Selected"}
+            )
+        ]
+        return False
+
+    monkeypatch.setattr(conn, "connect", fail_connect)
+    monkeypatch.setattr(connection.time, "sleep", lambda _: None)
+    if same_path:
+        with pytest.raises(ConnectionError, match="Could not connect"):
+            conn.send_command("probe", {}, max_attempts=1)
+        assert attempted == [6401, 6402]
+    else:
+        with pytest.raises(connection._StdioTargetUnavailable) as failure:
+            conn.send_command("probe", {}, max_attempts=1)
+        assert failure.value.reason == "stale_connection"
+        assert attempted == [6401]
+        assert conn.port == 6401 and conn.selected_target == selected
+    assert fallback == []
+
+
 def test_raw_port_retry_never_selects_an_unrelated_registry_project(
     registry_environment, monkeypatch
 ):

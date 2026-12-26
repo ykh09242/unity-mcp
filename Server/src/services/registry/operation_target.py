@@ -6,7 +6,7 @@ from collections.abc import Callable, Awaitable
 from core.config import config
 from services.registry.operation_scheduler import OperationScope, OperationScopeChanged
 from transport.native_arbitration import CAPABILITY, valid_generation
-from transport.command_resume import ORIGIN_CAPABILITY
+from transport.command_resume import CommandResumeOwner, ORIGIN_CAPABILITY
 from transport.local_project_context import full_hash, local_project_context
 from services.operation_permissions import JsonValue
 
@@ -28,10 +28,22 @@ class OperationTarget:
     )
     resume_generation: str | None = None
     origin_generation: str | None = None
+    stdio_project: tuple[str, str] | None = field(default=None, repr=False)
+
+
+async def capture_public_target(
+    instance: str | None, *, user_id: str | None = None, deadline: float | None = None
+) -> OperationTarget | None:
+    """A refused selection cannot fall through to an unbound public callback."""
+    return await capture_target(instance, user_id=user_id, deadline=deadline, reject_stale=True)
 
 
 async def capture_target(
-    instance: str | None, *, user_id: str | None = None, deadline: float | None = None
+    instance: str | None,
+    *,
+    user_id: str | None = None,
+    deadline: float | None = None,
+    reject_stale: bool = False,
 ) -> OperationTarget | None:
     """Pin a resolved instance's actual socket generation before waiting."""
     guard = local_project_context.get()
@@ -78,11 +90,19 @@ async def capture_target(
         return await capture_http_target(session_id)
     from transport.legacy import unity_connection as legacy
 
+    owner = CommandResumeOwner(deadline) if reject_stale else None
     try:
-        connection = await legacy._select_connection(instance, deadline, None)
+        connection = await legacy._select_connection(instance, deadline, None, command_owner=owner)
+    except legacy._StdioTargetUnavailable as error:
+        if reject_stale and error.reason == "stale_connection":
+            raise OperationScopeChanged() from error
+        return None
     except (ConnectionError, RuntimeError):
         return None
-    return capture_stdio_target(connection)
+    target = capture_stdio_target(connection)
+    if owner is not None and target.stdio_project != owner.stdio_project:
+        raise OperationScopeChanged()
+    return target
 
 
 def capture_stdio_target(connection) -> OperationTarget:
@@ -90,6 +110,7 @@ def capture_stdio_target(connection) -> OperationTarget:
 
     pool = legacy._unity_connection_pool
     instance = connection.instance_id or "stdio:" + str(connection.port)
+    project = legacy._project_key(connection.selected_target)
     generation = connection.session_generation if connection is not None else None
     native = (
         connection.authenticated_session.arbitration_generation
@@ -110,6 +131,7 @@ def capture_stdio_target(connection) -> OperationTarget:
             and (
                 connection is None
                 or not connection._retired
+                and legacy._project_key(connection.selected_target) == project
                 and connection.session_generation == generation
                 and (
                     connection.authenticated_session.arbitration_generation
@@ -140,6 +162,7 @@ def capture_stdio_target(connection) -> OperationTarget:
         current,
         negotiated,
         transport_generation=generation,
+        stdio_project=project,
         public_available=available,
         resume_generation=(
             resume

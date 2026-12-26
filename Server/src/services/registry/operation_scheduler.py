@@ -60,6 +60,7 @@ class OperationAdmission:
     retained_bytes: int = 0
     observational_continuation: bool = False
     control_reserve: bool = False
+    stdio_project: tuple[str, str] | None = field(default=None, repr=False)
 
 
 class SchedulerSnapshot(TypedDict):

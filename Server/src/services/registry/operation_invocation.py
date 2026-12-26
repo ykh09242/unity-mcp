@@ -46,7 +46,10 @@ from services.registry.operation_scheduler import (
     OperationLease,
     OperationScopeChanged,
 )
-from services.registry.operation_target import OperationTarget, capture_target
+from services.registry.operation_target import (
+    OperationTarget,
+    capture_public_target as capture_target,
+)
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -66,6 +69,12 @@ async def operation_session(request: OperationAdmission) -> AsyncIterator[Operat
     owner = active_operation()
     if owner is not None:
         if owner.request.scope.key != request.scope.key:
+            raise OperationScopeChanged()
+        # An observation may rebind its session only within the original project.
+        if (
+            owner.request.stdio_project is not None
+            and owner.request.stdio_project != request.stdio_project
+        ):
             raise OperationScopeChanged()
         if not request.is_current():
             raise OperationScopeChanged()
@@ -118,6 +127,7 @@ def admission_for(
         retained_bytes,
         observational_continuation,
         control_reserve,
+        target.stdio_project,
     )
 
 
@@ -338,6 +348,7 @@ async def _wait_for_pending_target(
             if fresh is not None:
                 if (
                     fresh.scope.key != original.scope.key
+                    or fresh.stdio_project != original.stdio_project
                     or fresh.resume_generation != original.resume_generation
                 ):
                     return None
@@ -520,8 +531,11 @@ def wrap_tool(
             from services.credential_lease import require_credential_lease
 
             user = (await require_credential_lease()).user_id
-        async with asyncio.timeout_at(expires_at):
-            target = await capture_target(instance, user_id=user, deadline=expires_at)
+        try:
+            async with asyncio.timeout_at(expires_at):
+                target = await capture_target(instance, user_id=user, deadline=expires_at)
+        except OperationScopeChanged:
+            return refusal_result(_refusal("operation_target_changed"))
         if target is None:
             # Unselected/unavailable instances keep their existing selection
             # refusal path. Native admission still applies if a target is resolved.
@@ -689,9 +703,16 @@ def wrap_tool(
             except OperationScopeChanged:
                 if observation and not invocation_started and not observation_rebound:
                     observation_rebound = True
-                    async with asyncio.timeout_at(expires_at):
-                        fresh = await capture_target(instance, user_id=user)
-                    if fresh is not None and fresh.scope.key == original_scope:
+                    try:
+                        async with asyncio.timeout_at(expires_at):
+                            fresh = await capture_target(instance, user_id=user)
+                    except OperationScopeChanged:
+                        fresh = None
+                    if (
+                        fresh is not None
+                        and fresh.scope.key == original_scope
+                        and fresh.stdio_project == original_target.stdio_project
+                    ):
                         target = fresh
                         continue
                 return refusal_result(

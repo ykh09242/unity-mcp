@@ -216,7 +216,9 @@ async def test_idle_closed_socket_reconnects_before_operation_generation_is_capt
     pool = uc.UnityConnectionPool()
     connection = peer.connection
     pool._connections[connection.instance_id] = connection
-    target = SimpleNamespace(id=connection.instance_id, port=connection.port)
+    target = SimpleNamespace(
+        id=connection.instance_id, path="/Owned/Game/Assets", port=connection.port
+    )
     monkeypatch.setattr(pool, "resolve_instance", lambda _: target)
     monkeypatch.setattr(uc, "_unity_connection_pool", pool)
     monkeypatch.setattr(uc, "get_unity_connection", pool.get_connection)
