@@ -15,7 +15,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import run_dotnet
-from player_e2e_process import stop_owned_tree
+from player_e2e_process import ProcessTree, stop_owned_tree
 from Server.tests.timing import watchdog_timeout
 
 
@@ -178,7 +178,7 @@ def test_overlapping_restores_survive_cancellation_and_retry(tmp_path, scratch_o
         def start(name, arguments):
             log = tmp_path / f"{name}.log"
             with log.open("wb") as stream:
-                process = subprocess.Popen(
+                process = ProcessTree(
                     arguments,
                     cwd=tmp_path,
                     env=environment,

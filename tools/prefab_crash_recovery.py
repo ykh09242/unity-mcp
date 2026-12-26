@@ -41,6 +41,7 @@ RECOVERY_RUNNER_INPUTS = (
     "tools/check_unity_test_results.py",
     "tools/player_e2e_artifacts.py",
     "tools/player_e2e_process.py",
+    "tools/owned_process_tree.py",
     "tools/unity_ci_packages.py",
     "tools/unity-ci-packages.json",
     "tools/unity-registry-pins.json",

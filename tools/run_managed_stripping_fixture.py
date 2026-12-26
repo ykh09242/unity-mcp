@@ -7,7 +7,6 @@ import re
 import shutil
 import subprocess
 from contextlib import contextmanager
-import os
 import sys
 import tempfile
 from pathlib import Path
@@ -307,11 +306,11 @@ def case_directory():
 
 
 def outcome(command: list[str], cwd: Path, timeout: int, description: str) -> int:
-    from player_e2e_process import stop_owned_tree
+    from player_e2e_process import ProcessTree, stop_owned_tree
 
-    process = subprocess.Popen(command, cwd=cwd, start_new_session=os.name != "nt")
+    process = ProcessTree(command, cwd=cwd)
     try:
-        return process.wait(timeout=timeout)
+        result = process.wait(timeout=timeout)
     except BaseException as error:
         failure = error
         if isinstance(error, subprocess.TimeoutExpired):
@@ -325,6 +324,8 @@ def outcome(command: list[str], cwd: Path, timeout: int, description: str) -> in
         if failure is error:
             raise
         raise failure from error
+    stop_owned_tree(process)
+    return result
 
 
 def run_case(

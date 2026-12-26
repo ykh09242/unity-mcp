@@ -81,7 +81,7 @@ def test_timeout_retains_original_failure_and_stops_tree(monkeypatch, tmp_path):
             raise fixture.subprocess.TimeoutExpired("test", timeout)
 
     stopped = []
-    monkeypatch.setattr(fixture.subprocess, "Popen", lambda *args, **kwargs: Process())
+    monkeypatch.setattr(player_e2e_process, "ProcessTree", lambda *args, **kwargs: Process())
 
     def stop(process):
         stopped.append(process)
@@ -98,12 +98,12 @@ def test_interrupt_reaps_owned_child_and_preserves_signal(monkeypatch, tmp_path)
     import run_managed_stripping_fixture as fixture
     import player_e2e_process
 
-    original = fixture.subprocess.Popen
+    original = player_e2e_process.ProcessTree
     children = []
 
     def spawn(*args, **kwargs):
         child = original(*args, **kwargs)
-        monkeypatch.setattr(fixture.subprocess, "Popen", original)
+        monkeypatch.setattr(player_e2e_process, "ProcessTree", original)
         children.append(child)
         wait = child.wait
 
@@ -114,7 +114,7 @@ def test_interrupt_reaps_owned_child_and_preserves_signal(monkeypatch, tmp_path)
         child.wait = interrupt
         return child
 
-    monkeypatch.setattr(fixture.subprocess, "Popen", spawn)
+    monkeypatch.setattr(player_e2e_process, "ProcessTree", spawn)
     try:
         with pytest.raises(KeyboardInterrupt):
             fixture.outcome(

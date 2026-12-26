@@ -80,6 +80,11 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any, Callable
 
+if __package__:
+    from tools.owned_process_tree import ProcessTree
+else:
+    from owned_process_tree import ProcessTree
+
 # ---------------------------------------------------------------------------
 # Repo geometry. This file lives at <repo>/tools/local_harness.py, so the repo
 # root is parents[1] and Server/src is <repo>/Server/src. We compute these once
@@ -914,7 +919,7 @@ class LocalLauncher:
 
     def warmup(self, editor: str, project_path: Path, log_path: Path, timeout_s: int) -> int:
         argv = self.warmup_argv(editor, project_path, log_path)
-        proc = subprocess.Popen(argv)
+        proc = ProcessTree(argv)
         self.args._warmup_handle = Handle(proc=proc, log_path=str(log_path), pid=proc.pid)
         # Popen itself can return after the watchdog saw an empty acquisition.
         # Leave the handle published for the acquisition handoff and cleanup.
@@ -924,9 +929,9 @@ class LocalLauncher:
         try:
             result = proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=self.args.cleanup_timeout / 2)
             result = -1
+        finally:
+            proc.stop(timeout=self.args.cleanup_timeout / 2)
         self.args._warmup_handle = None
         return result
 
@@ -945,7 +950,7 @@ class LocalLauncher:
             kwargs["start_new_session"] = True
         elif sys.platform.startswith("win"):
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        proc = subprocess.Popen(argv, **kwargs)
+        proc = ProcessTree(argv, **kwargs)
         return Handle(proc=proc, log_path=str(log_path), pid=proc.pid)
 
     def is_alive(self, handle: Handle) -> bool:
@@ -974,16 +979,17 @@ class LocalLauncher:
     def teardown(self, handle: Handle, grace_s: float = 10.0) -> None:
         proc = handle.proc
         pid = handle.pid
-        try:
-            if proc is not None:
+        if proc is not None:
+            try:
                 proc.terminate()
                 try:
                     proc.wait(timeout=grace_s)
-                    return
                 except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=self.args.cleanup_timeout / 2)
-                    return
+                    pass
+            finally:
+                proc.stop(timeout=self.args.cleanup_timeout / 2)
+            return
+        try:
             if pid is not None:
                 os.kill(pid, signal.SIGTERM)
                 deadline = time.monotonic() + grace_s

@@ -18,6 +18,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ci_worker_timing import read_worker_timings, validate_worker_timings
 from pytest_ci_timing import WorkerProgress
+from owned_process_tree import ProcessTree
 
 
 def sample():
@@ -298,17 +299,7 @@ def test_real_worker_plugin_reports_completed_and_partial_sessions(tmp_path, mod
 
 def stop_owned_pytest(process):
     """Reap the controller and its descendants if a controlled probe fails or times out."""
-    if process.poll() is not None:
-        return
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-            capture_output=True,
-            check=False,
-            timeout=10,
-        )
-    else:
-        getattr(os, "killpg")(process.pid, getattr(signal, "SIGKILL"))
+    process.stop()
     process.communicate(timeout=10)
 
 
@@ -410,7 +401,7 @@ def test_stopped_pytest_retains_actual_phase_after_subtest_reports(tmp_path, pha
             encoding="utf-8",
         )
     progress_dir = tmp_path / "progress"
-    process = subprocess.Popen(
+    process = ProcessTree(
         [
             sys.executable,
             "-m",
@@ -456,6 +447,7 @@ def test_stopped_pytest_retains_actual_phase_after_subtest_reports(tmp_path, pha
         assert entry["timestamp"] and entry["complete"] is False
         assert len(records) == (3 if test_phase else 1)
         os.kill(pid, signal.SIGTERM)
+        process.wait(timeout=15)
         stdout, stderr = process.communicate(timeout=15)
         assert process.returncode != 0, stdout + stderr
         retained = [json.loads(path.read_text()) for path in progress_dir.glob("*.json")]

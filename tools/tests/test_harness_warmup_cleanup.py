@@ -56,6 +56,9 @@ def test_watchdog_stops_published_owned_editor_before_acquisition_finishes(
         def poll(self):
             return self.returncode
 
+        def stop(self, timeout):
+            assert self.returncode is not None and timeout > 0
+
     child = OwnedProcess()
 
     class OwnedLauncher(lh.LocalLauncher):
@@ -93,7 +96,7 @@ def test_watchdog_stops_published_owned_editor_before_acquisition_finishes(
                     raise TimeoutError("first cleanup publication missing")
         return child
 
-    monkeypatch.setattr(lh.subprocess, "Popen", start_child)
+    monkeypatch.setattr(lh, "ProcessTree", start_child)
     monkeypatch.setattr(lh, "make_launcher", make_launcher)
     monkeypatch.setattr(
         lh,

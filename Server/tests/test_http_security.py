@@ -102,6 +102,9 @@ def _run_http_subprocess(args, *, timeout, **kwargs):
             process = subprocess.Popen(args, start_new_session=True, **kwargs)
             release = None
         stdout, stderr = process.communicate(input=release, timeout=timeout)
+        # A detached worker can outlive both the controller and its pipes.
+        if job is not None and not kernel.TerminateJobObject(job, 1):
+            raise ctypes.WinError(ctypes.get_last_error())
         return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
     except BaseException as error:
         try:

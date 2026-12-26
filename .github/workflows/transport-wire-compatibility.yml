@@ -6,6 +6,7 @@ on:
     paths: &wire_paths
       - MCPForUnity/Editor/Constants/ProductInfo.cs
       - MCPForUnity/Editor/Models/Command.cs
+      - MCPForUnity/Editor/Services/StrictJson.cs
       - MCPForUnity/Editor/Services/ToolOperationPolicy.generated.cs
       - MCPForUnity/Editor/Services/AssetGen/ArtifactDigest.cs
       - MCPForUnity/Editor/Services/Transport/**
@@ -17,6 +18,7 @@ on:
       - tools/check_transport_wire.py
       - tools/player_e2e_artifacts.py
       - tools/player_e2e_process.py
+      - tools/owned_process_tree.py
       - tools/run_dotnet.py
       - tools/run_stable_workflow_upgrade.py
       - tools/unity_ci_packages.py

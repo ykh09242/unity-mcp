@@ -4,11 +4,11 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import subprocess
-import signal
 from threading import Event, Thread
 import time
 from collections.abc import Callable
 
+from owned_process_tree import ProcessTree
 from player_e2e_artifacts import read_json, write_json, decode_artifact
 
 LOG_LIMIT = 4 * 1024 * 1024
@@ -31,20 +31,8 @@ class Invocation:
     profile_deadline: float | None = None
 
 
-def stop_owned_tree(process: subprocess.Popen) -> None:
-    """Bound termination to this still-owned process tree and require its parent exit."""
-    if process.poll() is None:
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                check=False,
-                timeout=10,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        else:
-            getattr(os, "killpg")(process.pid, getattr(signal, "SIGKILL"))
-    process.wait(timeout=10)
+def stop_owned_tree(process: ProcessTree) -> None:
+    process.stop()
 
 
 def execute(invocation: Invocation) -> dict:
@@ -72,7 +60,7 @@ def execute(invocation: Invocation) -> dict:
         deadline = min(deadline, invocation.profile_deadline)
         if deadline <= now:
             raise RuntimeError("Profile execution deadline expired before launch")
-    process = subprocess.Popen(
+    process = ProcessTree(
         invocation.command,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -194,8 +182,7 @@ def execute(invocation: Invocation) -> dict:
     finally:
         stop_owned_tree(process)
         thread.join(timeout=10)
-    if thread.is_alive() or errors:
-        raise RuntimeError("Owned process output capture failed")
+    capture_failed = thread.is_alive() or bool(errors)
     result = {
         "command": invocation.command,
         "process_id": process.pid,
@@ -203,6 +190,7 @@ def execute(invocation: Invocation) -> dict:
         "finished_unix_ms": int(time.time() * 1000),
         "actual_exit_code": actual_exit,
         "process_ended": True,
+        "output_capture_failed": capture_failed,
         "forced_termination": forced,
         "live_deadline_armed": live_deadline_armed,
         "cancel_requested": cancelled,
@@ -211,4 +199,6 @@ def execute(invocation: Invocation) -> dict:
         "progress_read_errors": progress_errors,
     }
     write_json(directory / "launch.json", result)
+    if capture_failed:
+        raise RuntimeError("Owned process output capture failed")
     return result

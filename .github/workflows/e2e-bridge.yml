@@ -47,6 +47,7 @@ on:
       - "Server/uv.lock"
       - "Server/tests/e2e/**"
       - "tools/local_harness.py"
+      - "tools/owned_process_tree.py"
       - "tools/bridge_pair_evidence.py"
       - "tools/check_source_pin_drift.py"
       - "tools/check_release_evidence.py"

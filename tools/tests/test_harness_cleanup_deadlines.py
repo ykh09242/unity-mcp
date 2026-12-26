@@ -33,12 +33,12 @@ def test_local_child_reap_has_a_deadline(monkeypatch, tmp_path, phase):
         def terminate(self):
             pass
 
-        def kill(self):
-            pass
+        def stop(self, timeout):
+            self.wait(timeout)
 
     child = Child()
     launcher = lh.LocalLauncher(lh.build_arg_parser().parse_args([]))
-    monkeypatch.setattr(lh.subprocess, "Popen", lambda *_a, **_kw: child)
+    monkeypatch.setattr(lh, "ProcessTree", lambda *_a, **_kw: child)
     # When: the child cannot be reaped even after kill.
     with pytest.raises(subprocess.TimeoutExpired):
         if phase == "warmup":

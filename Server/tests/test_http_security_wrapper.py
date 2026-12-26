@@ -80,16 +80,23 @@ def test_owned_subprocess_timeout_preserves_both_output_streams(controller_exits
     assert "stderr marker" in wrapper._output_tail(raised.value.stderr)
 
 
-@pytest.mark.parametrize("controller_exits", [False, True])
+@pytest.mark.parametrize(
+    "controller_exits",
+    [
+        False,
+        True,
+        pytest.param("detached", marks=pytest.mark.skipif(os.name != "nt", reason="Windows Job")),
+    ],
+)
 def test_timeout_terminates_owned_controller_worker_and_grandchild(tmp_path, controller_exits):
     probe = tmp_path / "process_probe.py"
     probe.write_text(
         """import os, subprocess, sys, time
 from pathlib import Path
-stage, root, exits = sys.argv[1], Path(sys.argv[2]), sys.argv[3] == "1"
+stage, root, exits = sys.argv[1], Path(sys.argv[2]), sys.argv[3] != "0"
 if stage != "grandchild":
     child = "worker" if stage == "controller" else "grandchild"
-    output = {} if exits else {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    output = {} if sys.argv[3] == "1" else {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     subprocess.Popen([sys.executable, __file__, child, str(root), sys.argv[3]], **output)
 pending = root / (stage + ".tmp")
 pending.write_text(str(os.getpid()))
@@ -107,13 +114,18 @@ time.sleep(30)
         str(probe),
         "controller",
         str(tmp_path),
-        str(int(controller_exits)),
+        "detached" if controller_exits == "detached" else str(int(controller_exits)),
     ]
     pids = []
     handles = {}
     try:
-        with pytest.raises(subprocess.TimeoutExpired):
-            wrapper._run_http_subprocess(args, capture_output=True, timeout=3)
+        if controller_exits == "detached":
+            assert (
+                wrapper._run_http_subprocess(args, capture_output=True, timeout=3).returncode == 0
+            )
+        else:
+            with pytest.raises(subprocess.TimeoutExpired):
+                wrapper._run_http_subprocess(args, capture_output=True, timeout=3)
         for stage in ("worker", "grandchild"):
             pids.append(int((tmp_path / stage).read_text()))
 
