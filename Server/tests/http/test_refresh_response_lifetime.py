@@ -15,6 +15,7 @@ from core.config import config
 from models.response_limits import ResponseOwner, response_owner
 from services.registry.operation_invocation import wrap_tool
 from tests.test_compile_job_contracts import native_job
+from transport import native_arbitration
 from transport.charge_ledger import ChargeLedger
 from transport.models import CommandResultMessage
 from transport.plugin_hub import PluginHub
@@ -134,6 +135,7 @@ async def peer(monkeypatch):
         (editor.external_changes_scanner, "update_and_get_async", no_scan),
     ]:
         monkeypatch.setattr(obj, name, value)
+    monkeypatch.setattr(native_arbitration, "time", refresh.time)
     yield state
     assert not PluginHub._pending
 

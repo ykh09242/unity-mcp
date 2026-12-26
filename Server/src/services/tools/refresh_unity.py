@@ -28,6 +28,7 @@ from transport.command_timeout import (
     stdio_request_deadline as refresh_request_deadline,
 )
 from transport.command_budget import command_outcome_unknown
+from transport.native_arbitration import wait_for_dispatch
 import transport.legacy.unity_connection as _legacy_conn
 from services.state.external_changes_scanner import external_changes_scanner
 import services.resources.editor_state as editor_state
@@ -598,10 +599,10 @@ async def refresh_unity(
         return MCPResponse(**payload)
 
     recovered_from_disconnect = False
-    # Don't retry on reload - refresh_unity triggers compilation/reload,
-    # so retrying would cause multiple reloads (issue #577)
+    # Response grace cannot authorize a late import. Keep the original deadline
+    # through the final write and never replay a refresh on reload (issue #577).
     try:
-        response = await asyncio.wait_for(
+        response = await wait_for_dispatch(
             unity_transport.send_with_unity_instance(
                 _legacy_conn.async_send_command_with_retry,
                 unity_instance,
@@ -611,6 +612,10 @@ async def refresh_unity(
                 _deadline=deadline,
             ),
             timeout=max(0.0, deadline - time.monotonic()),
+            command="refresh_unity",
+            starting=True,
+            on_refusal=None,
+            deadline=deadline,
         )
     except TimeoutError:
         # Expiry bounds observation, not native side effects. Never replay the write.
