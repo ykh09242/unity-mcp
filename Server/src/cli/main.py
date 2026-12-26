@@ -341,6 +341,13 @@ def raw_command(ctx: Context, command_type: str, params: tuple):
             f"Invalid JSON params: expected an object, got {type(params_dict).__name__}",
         )
 
+    if command_type == "get_execution_receipt":
+        # Both REST routes recognize this control before native dispatch.
+        from cli.commands.receipt import render_raw_control
+
+        render_raw_control(params_dict)
+        return
+
     try:
         result = run_command(command_type, params_dict, config)
         click.echo(format_output(result, config.format, show_success_message=True))

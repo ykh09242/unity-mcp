@@ -3,8 +3,18 @@
 import click
 
 from cli.utils.config import get_config
-from cli.utils.connection import handle_unity_errors, run_command
-from cli.utils.execution_receipts import execution_options, lookup_parameters, run_receipted_command
+from cli.utils.connection import (
+    UnityCommandError,
+    UnityConnectionError,
+    handle_unity_errors,
+    run_command,
+)
+from cli.utils.execution_receipts import (
+    execution_options,
+    lookup_parameters,
+    run_receipted_command,
+    valid_control_response,
+)
 from cli.utils.input_errors import CLIInputError
 from cli.utils.output import format_output
 from cli.utils.parsers import admit_raw_json_args, native_json_params
@@ -16,25 +26,59 @@ def receipt() -> None:
     """Inspect execution records or explicitly protect one native command."""
 
 
-def _render_control(result: dict[str, JsonValue]) -> None:
-    match result:
-        case {"isError": True} | {"structuredContent": dict()}:
-            pass
-        case _:
-            raise CLIInputError(
-                "invalid_receipt_response",
-                "The server did not return an execution receipt response.",
-            )
-    click.echo(format_output(result, get_config().format, detailed_lists=True))
+def render_raw_control(params: dict[str, JsonValue]) -> None:
+    """Validate raw lookup selectors without changing the original wire request."""
+    expected = params
+    if params.get("action") == "get":
+        store = params.get("store_id")
+        project = params.get("project_hash")
+        receipt_id = params.get("receipt_id")
+        key = params.get("idempotency_key")
+        include_result = params.get("include_result", False)
+        if not (
+            isinstance(store, str)
+            and isinstance(project, str)
+            and (receipt_id is None or isinstance(receipt_id, str))
+            and (key is None or isinstance(key, str))
+            and isinstance(include_result, bool)
+        ):
+            raise CLIInputError("invalid_receipt_lookup", "Invalid execution receipt lookup.")
+        expected = lookup_parameters(store, project, receipt_id, key, include_result)
+    render_control(params, expected=expected)
+
+
+def render_control(
+    params: dict[str, JsonValue], *, expected: dict[str, JsonValue] | None = None
+) -> None:
+    """Use the same response checks for receipt commands and raw REST controls."""
+    try:
+        result = run_command("get_execution_receipt", params, get_config())
+    except (UnityCommandError, UnityConnectionError):
+        # A failed transport can carry an unverified response body.
+        raise CLIInputError(
+            "receipt_control_failed", "The server could not confirm the execution receipt request."
+        ) from None
+    if not valid_control_response(result, params if expected is None else expected):
+        raise CLIInputError(
+            "invalid_receipt_response",
+            "The server did not return a matching execution receipt response.",
+        )
     if result.get("isError") is True:
+        click.echo(
+            format_output(
+                {"isError": True, "success": False, "error": "Execution receipt request failed."},
+                get_config().format,
+            )
+        )
         raise click.exceptions.Exit(1)
+    click.echo(format_output(result, get_config().format, detailed_lists=True))
 
 
 @receipt.command("describe")
 @handle_unity_errors
 def describe() -> None:
     """Inspect authenticated store availability without a connected Editor."""
-    _render_control(run_command("get_execution_receipt", {"action": "describe"}, get_config()))
+    render_control({"action": "describe"})
 
 
 @receipt.command("get")
@@ -53,7 +97,7 @@ def get_receipt(
 ) -> None:
     """Read observed status; unknown never means a command can be replayed."""
     params = lookup_parameters(store_id, project_hash, receipt_id, idempotency_key, include_result)
-    _render_control(run_command("get_execution_receipt", params, get_config()))
+    render_control(params)
 
 
 @receipt.command("execute")

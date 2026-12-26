@@ -119,8 +119,33 @@ and `receipt get`; see the [CLI guide](../website/docs/guides/cli.md#recover-a-c
 `receipt execute` requires a stable request key and a complete explicit target,
 checks the selected store before dispatch, and never falls back to unprotected
 execution or resends after a lost response. The preflight and protected command
-share one total CLI timeout. Result retention remains opt-in. Ordinary commands
-and their internal preparation/poll requests do not inherit receipt options.
+share one total CLI timeout. The CLI checks the same deadline after authentication
+before each HTTP request and refuses to send when no time remains. Verbose
+protected test starts count discovery against that budget and report an
+acknowledgement only after validating the receipt. Result retention remains
+opt-in. Ordinary commands and their internal preparation/poll requests do not
+inherit receipt options.
+
+The CLI checks integer version `1` on store discovery and protected execution.
+Only a matching receipt with status `completed` and a normalized command result
+of `success: true` confirms success. A failed command keeps its failure and
+matching receipt. A successful command with missing or contradictory receipt
+evidence exits nonzero. On uncertain delivery, `data.lookup` carries the original
+store ID, project hash and request key alongside any test or compilation follow-up.
+An explicit refusal before dispatch remains distinct. Verbose HTTP traces omit
+protected request and response bodies.
+
+`receipt get` can successfully read an `unknown` status. A record must have a
+valid receipt ID, matching the requested ID when supplied. Older lookup replies
+may omit version, store ID or project hash. Each supplied field must agree with
+the request and any version must be integer `1`. A key lookup does not require
+the peer to echo the key. If it does, the key must match exactly. The CLI checks
+these fields before displaying the record or any retained result. Only
+`structuredContent` owns the record. A second identity or result outside that
+field invalidates the envelope. The same checks apply to `raw get_execution_receipt`.
+A raw lookup may send `null` for the unused selector. This does not permit a
+null receipt ID in the response. For `prepare`, the generated key, store and
+project must agree in the request metadata and the returned lookup call.
 
 `get_execution_receipt(action="get", ...)` takes store ID, full project hash, exactly one
 receipt ID/key and optional `include_result=true`. It returns a stable flat receipt schema;
