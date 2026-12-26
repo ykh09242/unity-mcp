@@ -64,14 +64,22 @@ def extract_unity_result(response: Any, *, command: tuple[str, dict] | None = No
 
 def batch_claimed_success(reply: dict) -> bool:
     """A legacy status can claim execution even when the transport cannot confirm it."""
-    from services.test_selectors import confirmed_test_dispatch
+    from services.test_selectors import has_test_start_refusal
 
     handler = reply.get("result")
     if not isinstance(handler, dict):
         return reply.get("success") is True
     if "success" in handler:
         return handler["success"] is True
-    return reply.get("status") == "success" and confirmed_test_dispatch(handler)
+    # Pending/error flags disqualify success but cannot rule out a lost start.
+    # A handler refusal supplies no claim that the missing rows ran.
+    return (
+        reply.get("status") == "success"
+        and not handler.get("error")
+        and handler.get("status") != "error"
+        and not has_test_start_refusal(handler)
+        and not has_test_start_refusal(handler.get("data"))
+    )
 
 
 def normalize_batch_envelope(reply: dict) -> dict:

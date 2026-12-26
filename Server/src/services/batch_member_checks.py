@@ -610,6 +610,22 @@ def check_batch_members(
     reply = normalize_batch_envelope(reply)
     unconfirmed = reply.get("error") == "batch_result_not_confirmed"
     data = reply.get("data") if isinstance(reply.get("data"), dict) else {}
+    # The CLI can unwrap a handler before checking its members. A receipt on
+    # the original transport still governs the entire invocation, including
+    # any apparently successful row of an otherwise failed batch.
+    for envelope in (original_envelope, reply):
+        receipt = envelope.get("execution_receipt") if isinstance(envelope, dict) else None
+        if (
+            isinstance(receipt, dict)
+            and receipt.get("status") == "not_dispatched"
+            and reply.get("success") is False
+        ):
+            return {
+                **{k: reply[k] for k in ("error", "message", "code") if k in reply},
+                "success": False,
+                "execution_receipt": receipt,
+                "data": {"dispatch": "not_dispatched"},
+            }
     results = data.get("results") if isinstance(data.get("results"), list) else []
     outcomes = data.get("outcomes")
     omitted = _settled_omission(reply, commands, results, outcomes)

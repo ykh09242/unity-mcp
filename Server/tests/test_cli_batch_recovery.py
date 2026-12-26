@@ -19,8 +19,10 @@ JOB = "d" * 32
 
 
 @pytest.mark.parametrize("command", ["batch_execute", "batch_apply_preview"])
-def test_protected_pre_send_refusal_has_no_possible_reads(receipt_peer, command):
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_protected_pre_send_refusal_has_no_possible_reads(receipt_peer, command, wrapped):
     receipt_peer.failed = True
+    receipt_peer.wrapped = wrapped
     receipt_peer.receipt_updates = {"status": "not_dispatched"}
     receipt_peer.result_updates = {"data": {"reason": "outcome_unknown"}}
     args = execute_args(command=command, params=json.dumps({"commands": [start(JOB)]}))

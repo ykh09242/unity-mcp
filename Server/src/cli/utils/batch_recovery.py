@@ -8,9 +8,10 @@ from models.unity_response import result_delivery_uncertain, start_was_refused
 
 def incomplete_batch(result, raw):
     """Check the original success flags before normalization can erase a malformed value."""
-    receipt = result.get("execution_receipt") if isinstance(result, dict) else None
-    if isinstance(receipt, dict) and receipt.get("status") == "not_dispatched":
-        return None
+    for envelope in (raw, result):
+        receipt = envelope.get("execution_receipt") if isinstance(envelope, dict) else None
+        if isinstance(receipt, dict) and receipt.get("status") == "not_dispatched":
+            return None
     if isinstance(result, dict) and start_was_refused(result):
         return None
     if (

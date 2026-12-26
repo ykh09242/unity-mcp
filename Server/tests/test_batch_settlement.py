@@ -13,6 +13,7 @@ from cli.utils.config import CLIConfig
 from models.unity_response import JOB_COMMANDS
 from services.batch_member_checks import check_batch_members, check_raw_batch, requested_test_job_id
 from tests.test_cli_batch_file_contracts import batch_transport  # noqa: F401
+from tests.test_cli_execution_receipts import execute_args, receipt_peer  # noqa: F401
 from tests.test_start_identity import REFUSALS, TRANSPORT_CONFLICTS, assert_recovery
 from tests.test_stdio_json_codec import reply_connection  # noqa: F401
 
@@ -177,6 +178,58 @@ async def test_mcp_batch_addresses_survive_reprojection(
         monkeypatch, reply_connection, operation, route, target, commands, raw
     )
     assert_batch_addresses(reply, commands, case, target)
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("status", ["completed", "not_dispatched"])
+@pytest.mark.parametrize("case", ["requested", "success", "test", "mixed"])
+def test_receipt_dispatch_precedes_batch_addresses(receipt_peer, wrapped, operation, status, case):
+    from click.testing import CliRunner
+    from cli.main import cli
+
+    target = "b" * 16
+    commands, reply = unaddressed_batch(case, target)
+    if case == "test":
+        commands = [start("d" * 32)]
+        reply = batch(commands, {"job_id": "d" * 32})
+    if case == "mixed":
+        commands.append({"tool": "read_console", "params": {}})
+        reply = batch(commands, reply["data"]["results"][0]["result"]["data"], {})
+        data = reply["data"]
+        data["results"][1].update(callSucceeded=False, result={"success": False, "error": "busy"})
+        data["outcomes"][1].update(state="failed", reason="handler_failed")
+        data.update(callSuccessCount=1, callFailureCount=1)
+    refused = status == "not_dispatched"
+    if refused or case == "mixed":
+        reply.update(success=False, error="failed")
+    receipt_peer.wrapped = wrapped
+    receipt_peer.result_updates = reply
+    receipt_peer.receipt_updates = {"status": status}
+    params = {"commands": commands}
+    if operation == "batch_apply_preview":
+        params["preview"] = {"token": "fixture"}
+    result = CliRunner().invoke(cli, execute_args(command=operation, params=json.dumps(params)))
+    assert result.exit_code == int(refused or case == "mixed"), result.output
+    assert [body["type"] for _, body in receipt_peer.requests] == [
+        "get_execution_receipt",
+        operation,
+    ]
+    checked = json.loads(result.stdout)
+    for _ in range(2):
+        assert checked["execution_receipt"]["status"] == status
+        data = checked["data"]
+        if refused:
+            assert checked["success"] is False and checked["error"] == "failed"
+            assert data == {"dispatch": "not_dispatched"}
+        elif case == "test":
+            assert data["results"][0]["result"]["data"]["job_id"] == "d" * 32
+        else:
+            assert (data["callSuccessCount"], data["callFailureCount"]) == (1, int(case == "mixed"))
+            member = data["results"][0]["result"]["data"]
+            assert member["compilation_goal_satisfied"] is (case != "requested")
+            assert member["follow_up"]["next_call"]["arguments"]["compile_id"] == "a" * 32
+        checked = check_raw_batch(checked, params, target)
 
 
 def failed_start_batch(commands, case):
@@ -1096,6 +1149,26 @@ def test_implicit_status_does_not_invent_attempts_for_validation_or_a_tail(attem
             assert (data["callSuccessCount"], data["callFailureCount"]) == (0, 1)
         elif outer:
             assert_recovery(data["results"][0]["result"], "A")
+
+
+@pytest.mark.parametrize("marker", [{"isError": True}, {"_mcp_status": "pending"}])
+def test_implicit_handler_conflicts_keep_only_possible_start_addresses(marker):
+    commands, raw = unaddressed_batch("implicit_clean", "a" * 16)
+    raw["result"].update(marker)
+    checked = check_batch_members(raw, commands, "Editor")
+    assert_batch_addresses(checked, commands, "implicit", "Editor")
+
+
+@pytest.mark.parametrize(
+    "marker", [{"success": False}, {"error": "invalid"}, {"dispatch": "not_dispatched"}]
+)
+def test_implicit_handler_refusal_does_not_invent_start_addresses(marker):
+    commands = [start("A")]
+    handler = {"data": {"results": []}, **marker}
+    reply = {"status": "success", "result": handler}
+    for _ in range(2):
+        reply = check_batch_members(reply, commands, "Editor")
+        assert reply["success"] is False and reply["data"]["results"] == []
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
