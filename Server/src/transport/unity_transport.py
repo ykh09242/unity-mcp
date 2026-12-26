@@ -16,6 +16,7 @@ from transport.plugin_hub import (
 from transport.native_arbitration import VerifiedNotDispatched, track_dispatch
 from services.execution_receipt_context import observe_native_result
 from services.command_progress import ProgressSink
+from services.test_selectors import is_test_cleanup
 from core.config import config
 from services.credential_lease import (
     CredentialLeaseError,
@@ -48,7 +49,7 @@ def capture_focus_observer(instance, user_id, command, params):
         "cancel_test_job",
         "batch_execute",
         "batch_apply_preview",
-    ) and not (command == "run_tests" and params.get("clear_stuck") is True):
+    ) and not (command == "run_tests" and is_test_cleanup(params)):
         return None
     from services.tools.run_tests import _passive_job_observer
 

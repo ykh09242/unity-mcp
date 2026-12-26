@@ -4,6 +4,7 @@ from tests.timing import await_signal, watchdog_timeout
 
 import asyncio
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 from itertools import count
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -316,21 +317,32 @@ async def test_first_wait_keeps_focus_fence_through_generation_recheck(policy, m
     policy.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("route", ["focus", "background", "clear", "newer_unfocused"])
-async def test_passive_read_blocks_an_older_first_request(policy, monkeypatch, route):
+@asynccontextmanager
+async def delayed_first_read(monkeypatch, target, *, focused=False):
     started, release = asyncio.Event(), asyncio.Event()
 
     async def delayed(*args, **kwargs):
         started.set()
         await release.wait()
-        return {"success": True, "data": snapshot(editor_is_focused=route == "newer_unfocused")}
+        return {"success": True, "data": snapshot(editor_is_focused=focused)}
 
-    monkeypatch.setattr(mod, "get_unity_instance_from_context", AsyncMock(return_value="Game@hash"))
+    monkeypatch.setattr(mod, "get_unity_instance_from_context", AsyncMock(return_value=target))
     monkeypatch.setattr(mod.unity_transport, "send_job_observation", delayed)
     pending = asyncio.create_task(mod.get_test_job(SimpleNamespace(), "job"))
     try:
         await await_signal(started, "first active read", producers=(pending,))
+        yield
+    finally:
+        release.set()
+        await pending
+        await drain()
+    assert not mod._pending_focus_reads
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["focus", "background", "clear", "newer_unfocused"])
+async def test_passive_read_blocks_an_older_first_request(policy, monkeypatch, route):
+    async with delayed_first_read(monkeypatch, "Game@hash", focused=route == "newer_unfocused"):
         if route == "clear":
             command, params, data = "run_tests", {"clear_stuck": True}, {"cleared": True}
         else:
@@ -344,12 +356,48 @@ async def test_passive_read_blocks_an_older_first_request(policy, monkeypatch, r
         await mod.unity_transport.send_with_unity_instance(
             AsyncMock(return_value={"success": True, "data": data}), "hash", command, params
         )
-    finally:
-        release.set()
-        await pending
-        await drain()
-    assert not mod._pending_focus_reads
     policy.assert_not_awaited()
+
+
+def cleanup_command(operation, value, cleared=True):
+    params = {"clear_stuck": value}
+    data = {"cleared": cleared}
+    if operation == "run_tests":
+        return params, {"success": True, "data": data}
+    from tests.test_batch_settlement import batch
+
+    commands = [{"tool": "run_tests", "params": params}]
+    params = {"commands": commands}
+    if operation == "batch_apply_preview":
+        params["preview"] = {"token": "fixture"}
+    return params, batch(commands, data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["http", "stdio"])
+@pytest.mark.parametrize("operation", ["run_tests", "batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize(
+    "value, target, cleared, retires",
+    [
+        (True, "hash", True, True),
+        ("TrUe", "hash", True, True),
+        (" true ", "hash", True, True),
+        ("false", "hash", True, False),
+        (" true ", "other", True, False),
+        (" true ", "hash", False, False),
+    ],
+)
+async def test_cleanup_retires_only_older_reads_of_its_owner(
+    policy, monkeypatch, mode, operation, value, target, cleared, retires
+):
+    params, reply = cleanup_command(operation, value, cleared)
+    send = AsyncMock(return_value=reply)
+    monkeypatch.setattr(mod.config, "transport_mode", mode)
+    monkeypatch.setattr(mod.PluginHub, "send_command_for_instance", send)
+    async with delayed_first_read(monkeypatch, "Game@hash"):
+        await mod.unity_transport.send_with_unity_instance(send, target, operation, params)
+    send.assert_awaited_once()
+    assert policy.await_count == int(not retires)
 
 
 @pytest.mark.asyncio

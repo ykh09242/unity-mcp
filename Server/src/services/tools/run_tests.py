@@ -33,6 +33,7 @@ from services.tools.test_job_wait import lost_test_job_read, unobserved_test_job
 from services.test_selectors import (
     TERMINAL_TEST_STATUSES,
     checked_test_job_observation,
+    is_test_cleanup,
     native_run_mode,
     validate_test_selectors,
 )
@@ -320,7 +321,7 @@ def _passive_job_observer(instance, user_id, command, params):
     def observe(tool, arguments, raw, order):
         if not isinstance(arguments, dict) or not isinstance(raw, dict):
             return
-        if tool == "run_tests" and arguments.get("clear_stuck") is True:
+        if tool == "run_tests" and is_test_cleanup(arguments):
             reply = normalize_job_probe(raw)
             data = reply.get("data")
             if (
