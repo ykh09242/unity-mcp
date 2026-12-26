@@ -7,8 +7,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 def os_base_dir(env: Mapping[str, str], platform: str, *, data: bool = False) -> Path:
     """Resolve roaming data or local state, ignoring empty and relative OS settings."""
     if platform == "darwin":
-        return Path.home() / "Library/Application Support"
-    if platform == "win32":
+        fallback = "Library/Application Support"
+    elif platform == "win32":
         value = env.get("APPDATA" if data else "LOCALAPPDATA", "")
         if PureWindowsPath(value).is_absolute():
             return Path(value)

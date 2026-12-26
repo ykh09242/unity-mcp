@@ -75,6 +75,34 @@ def test_os_bases_do_not_depend_on_launch_directory(monkeypatch, tmp_path, platf
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("target", ["logs", "graph", "telemetry"])
+@pytest.mark.parametrize("absolute", [False, True])
+def test_macos_application_support_requires_absolute_home(monkeypatch, tmp_path, target, absolute):
+    from core import telemetry
+    from services.reference_graph import service
+
+    monkeypatch.chdir(tmp_path)
+    home = tmp_path / "home" if absolute else Path("home")
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.delenv("UNITY_MCP_LOG_DIR", raising=False)
+    monkeypatch.delenv("UNITY_MCP_REFERENCE_GRAPH_DIR", raising=False)
+    resolve, suffix = {
+        "logs": (resolve_log_dir, "UnityMCP/Logs"),
+        "graph": (service.state_root, "unity-mcp/reference-graphs"),
+        "telemetry": (
+            lambda: telemetry.TelemetryConfig._get_data_directory(SimpleNamespace(enabled=False)),
+            "UnityMCP",
+        ),
+    }[target]
+    if absolute:
+        assert Path(resolve()) == home / "Library/Application Support" / suffix
+    else:
+        with pytest.raises(ValueError, match="OS home directory must be absolute"):
+            resolve()
+    assert not list(tmp_path.iterdir())
+
+
 class TestEnvOverride:
     def test_override_wins_on_macos(self):
         path = resolve_log_dir(
