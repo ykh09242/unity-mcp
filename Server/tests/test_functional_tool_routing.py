@@ -11,6 +11,8 @@ def test_partition_preserves_every_existing_action_and_input_type():
         from typing import Literal, get_args, get_origin
         sys.path.insert(0, "src")
         from fastmcp import FastMCP
+        from pydantic import AliasChoices
+        from pydantic.fields import FieldInfo
         from core.config import config
         from services.registry.capability_catalog import CAPABILITIES, LEGACY_TOOLS
         from services.registry import get_registered_tools
@@ -53,6 +55,12 @@ def test_partition_preserves_every_existing_action_and_input_type():
                 for profile in profiles:
                     schema = schemas[profile.name]
                     expected = {name: source_fields[name] for name in profile.parameters}
+                    for name in profile.parameters:
+                        field = FieldInfo.from_annotation(signature.parameters[name].annotation)
+                        if isinstance(field.validation_alias, AliasChoices):
+                            for alias in field.validation_alias.choices:
+                                assert source_fields[alias] == source_fields[name], (source, alias)
+                                expected[alias] = source_fields[name]
                     for name, allowed in scoped.items():
                         applicable = [action for action in profile.actions if action in allowed]
                         if applicable:

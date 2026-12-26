@@ -176,7 +176,9 @@ Omit it if the host inventory is unknown or incomplete.
 For a larger inventory a host can report up to 20 specific names using
 `host_tool_evidence`. For example,
 `{"candidates":["manage_camera","inspect_scene_cameras"],"present":["inspect_scene_cameras"],"complete":false}`
-confirms the observed camera reader and leaves the mixed tool unknown. Set
+confirms the observed camera reader and leaves the mixed tool unknown. Use each
+name at most once per list. Every name in `present` must also be in `candidates`.
+Both preparation and direct calls enforce these rules. Set
 `complete=true` only after reaching the last page of the same connection's
 current tool inventory for this target. Reconnects and observed catalog
 changes invalidate the observation. Search retains unknown candidates and

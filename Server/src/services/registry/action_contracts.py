@@ -7,7 +7,7 @@ from types import UnionType
 from typing import Annotated, Any, Union, get_args, get_origin
 
 from jsonschema import Draft202012Validator
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic.fields import FieldInfo
 
 from services.action_inputs import INPUT_ACTION_REQUIRED, REFLECTION_REQUIRED, TERRAIN_REQUIRED
@@ -24,6 +24,7 @@ _INPUT_ACTIONS = "x-unity-mcp-input-actions"
 _REQUIRED_ACTIONS = "x-unity-mcp-required-for-actions"
 _USED_ACTIONS = "x-unity-mcp-used-by-actions"
 _INACTIVE_VALUE = "x-unity-mcp-inactive-value"
+RENDERER_INDEX = AliasChoices("renderer_index", "rendererIndex")
 
 
 def input_actions(*actions: str, inactive_value=None):
@@ -548,6 +549,23 @@ def _prefab_input_schema(schema: dict) -> dict:
 
 def action_input_schema(name: str, schema: dict) -> dict:
     """Add conditional rules without replacing SDK types, aliases or defaults."""
+    if name in {"manage_graphics", "manage_render_pipeline", "manage_renderer_features"}:
+        # The SDK publishes only the first AliasChoices spelling. Like the
+        # typed function, accept either spelling but never both in one call.
+        field, alias = RENDERER_INDEX.choices
+        properties = schema["properties"]
+        return {
+            **schema,
+            "properties": {**properties, alias: properties[field]},
+            "allOf": [
+                *schema.get("allOf", ()),
+                {"not": {"required": [field, alias]}},
+                {
+                    "if": {"required": ["target"], "properties": {"target": {"type": "string"}}},
+                    "then": {"properties": {key: {"type": "null"} for key in (field, alias)}},
+                },
+            ],
+        }
     if name in {"scene_lifecycle", "manage_scene"}:
         return _scene_lifecycle_schema(schema)
     rules = ACTION_RULES.get(name, ())

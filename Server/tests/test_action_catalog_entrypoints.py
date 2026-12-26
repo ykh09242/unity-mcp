@@ -366,6 +366,179 @@ async def test_manage_action_conflicts_never_produce_a_ready_call(server, mode, 
         assert {tool.name for tool in await client.list_tools()} == set(inventory)
 
 
+async def _preparation_schemas(client, inventory, name, action):
+    schemas = [({}, Draft202012Validator(inventory[name]))]
+    if action is not None:
+        binding = {"operation": action}
+        response = await client.call_tool(
+            "manage_tools", {"action": "describe", "tool": name, **binding}
+        )
+        schema = response.structured_content["tool"]["input_schema"]
+        schemas.append((binding, Draft202012Validator(schema)))
+    return schemas
+
+
+async def _check_preparation(client, name, draft, schemas, *, accepted, schema_valid):
+    for binding, validator in schemas:
+        arguments = {k: v for k, v in draft.items() if k != "action" or not binding}
+        response = await client.call_tool(
+            "manage_tools", {"action": "prepare", "tool": name, **binding, "arguments": arguments}
+        )
+        result = response.structured_content
+        assert result["ready"] is accepted, (name, draft, binding, result)
+        assert validator.is_valid(draft) is schema_valid, (name, draft, binding)
+        if not accepted:
+            assert "prepared_call" not in result
+            continue
+        call = result["prepared_call"]
+        assert call == {"tool": name, "arguments": draft}
+        replay = await client.call_tool(call["tool"], call["arguments"])
+        assert replay.structured_content.get("success") is not False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_host_evidence_validation_before_preparation_and_replay(server, mode):
+    observed = {"candidates": ["manage_tools"], "present": ["manage_tools"], "complete": False}
+    cases = [
+        # Subset membership needs the typed model even when JSON Schema accepts the lists.
+        ({**observed, "present": ["bogus"]}, False, True),
+        ({**observed, "candidates": ["manage_tools"] * 2}, False, False),
+        ({**observed, "present": ["manage_tools"] * 2}, False, False),
+        (observed, True, True),
+        ({**observed, "complete": True}, True, True),
+        ({**observed, "present": []}, True, True),
+        ({"candidates": ["other"], "present": [], "complete": True}, True, True),
+    ]
+    async with Client(server, mode=mode, cache=False) as client:
+        inventory = {tool.name: tool.input_schema for tool in await client.list_tools()}
+        assert {
+            tool
+            for tool, schema in inventory.items()
+            if "host_tool_evidence" in schema["properties"]
+        } == {"manage_tools", "search_unity_tools"}
+        for action in (None, "search", "catalog", "inspect_inventory", "prepare"):
+            name = "manage_tools" if action else "search_unity_tools"
+            schemas = await _preparation_schemas(client, inventory, name, action)
+            prefix = {"action": action} if action else {}
+            for evidence, accepted, schema_valid in cases:
+                fields = {"host_tool_evidence": evidence}
+                if action in ("inspect_inventory", "prepare"):
+                    fields["tool"] = "manage_tools"
+                    if action == "prepare":
+                        fields["arguments"] = {"action": "list_groups"}
+                    drafts = [{**prefix, **fields}]
+                else:
+                    fields["query"] = "camera"
+                    drafts = [{**prefix, **fields}, {**prefix, "query": fields}]
+                for draft in drafts:
+                    direct = await client.call_tool(name, draft, raise_on_error=False)
+                    assert direct.is_error is not accepted, (name, draft)
+                    if accepted and action == "inspect_inventory":
+                        status = "host_advertised" if evidence["present"] else "host_unknown"
+                        assert direct.structured_content["status"] == status
+                    if accepted and action == "prepare":
+                        assert direct.structured_content["ready"]
+                    await _check_preparation(
+                        client, name, draft, schemas, accepted=accepted, schema_valid=schema_valid
+                    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_mixed_host_evidence_cannot_override_either_search_form(server, mode):
+    valid = {"candidates": ["manage_tools"], "present": ["manage_tools"], "complete": False}
+    invalid = {**valid, "present": ["bogus"]}
+    async with Client(server, mode=mode, cache=False) as client:
+        inventory = {tool.name: tool.input_schema for tool in await client.list_tools()}
+        for action in (None, "search", "catalog"):
+            name = "manage_tools" if action else "search_unity_tools"
+            schemas = await _preparation_schemas(client, inventory, name, action)
+            prefix = {"action": action} if action else {}
+            for outer, inner in ((valid, invalid), (invalid, valid), (valid, valid)):
+                nested = {"query": "camera", "host_tool_evidence": inner}
+                for draft in (
+                    {**prefix, "query": nested, "host_tool_evidence": outer},
+                    {**prefix, "host_tool_evidence": outer, "query": nested},
+                ):
+                    direct = await client.call_tool(name, draft, raise_on_error=False)
+                    assert direct.is_error
+                    await _check_preparation(
+                        client, name, draft, schemas, accepted=False, schema_valid=False
+                    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_renderer_alias_preparation_and_replay(server, mode, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    send = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr("services.tools.manage_graphics.send_with_unity_instance", send)
+    monkeypatch.setattr(
+        "services.tools.manage_graphics.get_unity_instance_from_context",
+        AsyncMock(return_value="Selected@hash"),
+    )
+    server.enable(names={"manage_graphics"}, components={"tool"})
+    async with Client(server, mode=mode, cache=False) as client:
+        inventory = {tool.name: tool.input_schema for tool in await client.list_tools()}
+        assert {
+            tool for tool, schema in inventory.items() if "renderer_index" in schema["properties"]
+        } == {"manage_graphics", "manage_render_pipeline", "manage_renderer_features"}
+        for action, split in (
+            ("pipeline_get_diagnostics", "manage_render_pipeline"),
+            ("feature_list", "manage_renderer_features"),
+        ):
+            for name in ("manage_graphics", split):
+                schemas = await _preparation_schemas(client, inventory, name, action)
+                base = {"action": action}
+                if action == "feature_list":
+                    base["index"] = 3
+                for fields in (
+                    {"rendererIndex": 1},
+                    {"renderer_index": 1},
+                    {"rendererIndex": -1},
+                    {},
+                    {"target": "Camera"},
+                    {"target": "Camera", "rendererIndex": None},
+                ):
+                    draft = {**base, **fields}
+                    before = send.await_count
+                    await client.call_tool(name, draft)
+                    await _check_preparation(
+                        client, name, draft, schemas, accepted=True, schema_valid=True
+                    )
+                    expected = {
+                        "renderer_index" if key == "rendererIndex" else key: value
+                        for key, value in draft.items()
+                        if value is not None
+                    }
+                    assert send.await_count == before + 3
+                    for invocation in send.await_args_list[before:]:
+                        assert invocation.args[1:] == ("Selected@hash", name, expected)
+                for key, other in (
+                    ("rendererIndex", "renderer_index"),
+                    ("renderer_index", "rendererIndex"),
+                ):
+                    for fields in (
+                        {key: 1, other: 2},
+                        {key: 1, other: 1},
+                        {key: 1, "target": "Camera"},
+                        {key: -2},
+                        {key: True},
+                        {key: "1"},
+                        {key: 1.5},
+                    ):
+                        draft = {**base, **fields}
+                        before = send.await_count
+                        direct = await client.call_tool(name, draft, raise_on_error=False)
+                        assert direct.is_error or direct.structured_content.get("success") is False
+                        await _check_preparation(
+                            client, name, draft, schemas, accepted=False, schema_valid=False
+                        )
+                        assert send.await_count == before
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
 async def test_manage_neutral_fields_and_catalog_search_aliases_replay(server, mode):

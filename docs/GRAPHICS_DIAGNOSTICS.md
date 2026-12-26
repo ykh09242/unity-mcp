@@ -7,7 +7,9 @@ feature enabled state. The legacy `manage_graphics` route supports the same acti
 
 Use `renderer_index` to choose an entry in the active URP asset's renderer list. Omit it
 or pass `-1` to use `m_DefaultRendererIndex`; `index` still means a **feature** index.
-MCP and native commands also accept `rendererIndex`. An explicit `target` selects a renderer data
+MCP and native commands also accept `rendererIndex`. Use one spelling per MCP call.
+Preparation accepts either spelling and preserves it for replay. Sending both is
+ambiguous even when their values match. An explicit `target` selects a renderer data
 asset by asset path, unique exact name in the active pipeline renderer list, or instance ID. Diagnostics additionally accepts
 a Camera or camera GameObject name/ID and observes its renderer override. Do not combine
 `target` and `renderer_index`. Invalid explicit selections return an error instead of

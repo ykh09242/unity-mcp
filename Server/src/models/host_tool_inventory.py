@@ -23,10 +23,15 @@ class HostToolEvidence(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     candidates: tuple[ToolName, ...] = Field(
-        min_length=1, max_length=MAX_CANDIDATES, description="Exact MCP names being checked."
+        min_length=1,
+        max_length=MAX_CANDIDATES,
+        json_schema_extra={"uniqueItems": True},
+        description="Exact MCP names being checked.",
     )
     present: tuple[ToolName, ...] = Field(
-        max_length=MAX_CANDIDATES, description="Candidate names observed on valid pages."
+        max_length=MAX_CANDIDATES,
+        json_schema_extra={"uniqueItems": True},
+        description="Names observed on valid pages. Each must belong to candidates.",
     )
     complete: StrictBool = Field(
         description="True only after reading the last page on the same unchanged connection and target."

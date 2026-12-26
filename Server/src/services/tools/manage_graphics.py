@@ -2,9 +2,10 @@ from typing import Annotated, Any, Optional, Literal
 
 from fastmcp import Context
 from mcp.types import ToolAnnotations
-from pydantic import AliasChoices, Field
+from pydantic import Field
 
 from services.physics_graphics_inputs import operation_input_error
+from services.registry.action_contracts import RENDERER_INDEX
 from services.registry.capability_adapter import capability_command
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
@@ -152,7 +153,7 @@ async def manage_graphics(
         Optional[int],
         Field(
             ge=-1,
-            validation_alias=AliasChoices("renderer_index", "rendererIndex"),
+            validation_alias=RENDERER_INDEX,
             description="Pipeline renderer index; -1 or omitted uses its default. Distinct from feature index. Mutually exclusive with target. Alias: rendererIndex.",
         ),
     ] = None,
@@ -191,6 +192,9 @@ async def manage_graphics(
             "success": False,
             "message": f"Unknown action '{action}'. Valid actions: {', '.join(ALL_ACTIONS)}",
         }
+
+    if target is not None and renderer_index is not None:
+        return {"success": False, "message": "Use either 'target' or 'renderer_index', not both."}
 
     params_dict: dict[str, Any] = {"action": action_lower}
 

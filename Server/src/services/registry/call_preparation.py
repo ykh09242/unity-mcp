@@ -4,13 +4,13 @@ from copy import deepcopy
 from typing import Annotated
 
 from jsonschema import Draft202012Validator, validators
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, ValidationError
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
 from core.config import config
 from models.custom_tool_schema import SchemaContractError, bounded_json, validation_details
-from models.host_tool_inventory import input_schema_digest
+from models.host_tool_inventory import HostToolEvidence, input_schema_digest
 from services.credential_lease import CredentialLeaseError
 from services.operation_permissions import (
     OperationPermissionError,
@@ -286,6 +286,18 @@ def prepare_tool_call(
         if conflicts := conflicting_action_fields(schema, args):
             details["action_field_conflicts"] = conflicts
         return not_prepared("The draft does not satisfy this input schema.", **details)
+
+    if registered and name in {"manage_tools", "search_unity_tools"}:
+        # JSON Schema cannot express that present must be a subset of candidates.
+        # Only the typed field on this call is evidence, never a nested tool draft.
+        request = args["query"] if isinstance(args.get("query"), dict) else args
+        if (evidence := request.get("host_tool_evidence")) is not None:
+            try:
+                HostToolEvidence.model_validate(evidence)
+            except ValidationError:
+                return not_prepared(
+                    "Use unique host_tool_evidence names and report present names only from candidates."
+                )
 
     result = {
         "ready": True,
