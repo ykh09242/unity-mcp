@@ -32,6 +32,7 @@ from services.test_selectors import (
     test_start_recovery,
     validate_test_selectors,
 )
+from transport.blender_timeout import SERVER_RESPONSE_GRACE
 from transport.execution_receipts import encode_command_response, rest_receipt_control
 from transport.local_http_target import (
     configured_default,
@@ -510,7 +511,17 @@ def install_http_routes(
                 ) or unity_instance
 
                 async def read_capability(command, arguments):
-                    reply = await PluginHub.send_command(session_id, command, arguments)
+                    # An unbound start may need this extra probe. Share the
+                    # start deadline while keeping its dispatch evidence separate.
+                    remaining = budget.remaining() - SERVER_RESPONSE_GRACE
+                    if remaining > PluginHub.COMMAND_TIMEOUT:
+                        arguments = {**arguments, "timeout_seconds": remaining}
+                    reply = await PluginHub.send_command(
+                        session_id,
+                        command,
+                        arguments,
+                        _budget=_CommandBudget(budget.expires_at, command=command),
+                    )
                     data = reply.get("data") if isinstance(reply, dict) else None
                     if (
                         isinstance(data, dict)

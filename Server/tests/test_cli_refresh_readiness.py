@@ -687,6 +687,36 @@ def test_cli_import_started_goal_and_same_session_history(refresh_cli, matching,
         assert len(requests) == 1
 
 
+@pytest.mark.parametrize("elapsed", [60, 350, 599.75])
+def test_compile_follow_up_borrows_only_the_unused_refresh_time(refresh_cli, elapsed):
+    from tests.test_compile_job_contracts import native_job
+
+    invoke, requests, now = refresh_cli
+
+    def send(payload):
+        if payload["type"] == "refresh_unity":
+            job = native_job(payload["params"]["compile_id"], "unknown")
+            job.update(state="running", finished_at_unix_ms=None, collection_complete=False)
+            return httpx.Response(
+                200,
+                json={"success": True, "data": {**ACKNOWLEDGED["data"], "compilation": job}},
+            )
+        if payload["type"] == "get_editor_state":
+            now[0] = elapsed
+            state = ready_state()
+            state["data"]["observed_at_unix_ms"] += int(elapsed * 1000)
+            return httpx.Response(200, json=state)
+        job = native_job(payload["params"]["compile_id"], "success")
+        return httpx.Response(200, json={"success": True, "data": job})
+
+    result = invoke(send, ["--compile"], timeout=600)
+    assert result.exit_code == 0, result.output
+    payload, remaining = requests[-1]
+    assert payload["type"] == "get_compile_job"
+    assert remaining == 600 - elapsed
+    assert payload["params"].get("timeout_seconds") == (remaining if remaining > 300 else None)
+
+
 def test_missing_compile_identity_cannot_confirm_cli_goal(refresh_cli):
     invoke, requests, _ = refresh_cli
     result = invoke(

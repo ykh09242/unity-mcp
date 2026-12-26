@@ -446,6 +446,20 @@ async def send_command(
         payload["unity_instance"] = cfg.unity_instance
         source_admitted = True
 
+    # REST derives its own command and Editor timeouts from params, independently
+    # of the HTTP client's timeout. Only forward a longer borrowed allowance for
+    # compilation observations and the single test start they admitted.
+    if (
+        (source_admitted or native_command == "get_compile_job")
+        and execution is None
+        and timeout is not None
+        and timeout > CLIConfig.timeout
+        and "timeout_seconds" not in params
+        and "timeoutSeconds" not in params
+    ):
+        params = {**params, "timeout_seconds": min(timeout, MAX_COMMAND_TIMEOUT)}
+        payload["params"] = params
+
     def compile_transport_failure(refused=False):
         # Preserve classification without exposing a guarded response body.
         return UnityCommandError(
