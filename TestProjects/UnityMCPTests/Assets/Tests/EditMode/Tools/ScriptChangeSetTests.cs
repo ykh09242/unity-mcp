@@ -230,6 +230,66 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void UnchangedSourceDoesNotOwnMatchingSidecarsEvenAfterEviction()
+        {
+            JObject unchanged = Entry("First");
+            unchanged["contents"] = File.ReadAllText(Path.Combine(folder, "First.cs"));
+            JObject prepared = Command("prepare_change_set", files: new JArray(unchanged));
+            Assert.IsTrue((bool)prepared["success"], prepared.ToString());
+            string id = (string)prepared["data"]["change_set_id"];
+            string backup = Path.Combine(folder, ".mcp-" + id + "-00.bak");
+            string temporary = Path.ChangeExtension(backup, ".tmp");
+            byte[] original = Bytes("First");
+            File.WriteAllBytes(backup, original);
+            File.WriteAllBytes(temporary, original);
+            Assert.IsTrue((bool)Command("apply_change_set", id)["success"]);
+            Assert.IsTrue((bool)Command("recover_change_set", id)["success"]);
+            for (int i = 0; i < 32; i++)
+                Assert.IsTrue((bool)Command("prepare_change_set", files: new JArray(unchanged))["success"]);
+            Assert.IsFalse(Directory.Exists(Path.Combine(storage, id)));
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(backup));
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(temporary));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void MixedPlanCleansOnlyPublishedBackup(bool interrupted)
+        {
+            JObject unchanged = Entry("First");
+            unchanged["contents"] = File.ReadAllText(Path.Combine(folder, "First.cs"));
+            JObject prepared = Command("prepare_change_set", files: new JArray(unchanged, Entry("Second")));
+            Assert.IsTrue((bool)prepared["success"], prepared.ToString());
+            string id = (string)prepared["data"]["change_set_id"];
+            string peer = Path.Combine(folder, ".mcp-" + id + "-00.bak");
+            string published = Path.Combine(folder, ".mcp-" + id + "-01.bak");
+            byte[] first = Bytes("First"),
+                second = Bytes("Second");
+            File.WriteAllBytes(peer, first);
+            if (interrupted)
+                SetSeam("_continueForTests", (Func<int, bool>)(_ => false));
+            JObject result = Command("apply_change_set", id);
+            Assert.AreEqual(interrupted ? "applying" : "applied", (string)result["data"]["phase"], result.ToString());
+            Assert.AreEqual(interrupted, File.Exists(published));
+            SetSeam("_domainForTests", (Func<string>)(() => "recovery-domain"));
+            Assert.IsTrue((bool)Command("recover_change_set", id)["success"]);
+            Assert.IsFalse(File.Exists(published));
+            CollectionAssert.AreEqual(first, File.ReadAllBytes(peer));
+            CollectionAssert.AreEqual(interrupted ? second : Encoding.UTF8.GetBytes(Candidate("Second")), Bytes("Second"));
+        }
+
+        [Test]
+        public void ApplyRefusesExistingBackupForChangedEntry()
+        {
+            string id = Prepare();
+            string peer = Path.Combine(folder, ".mcp-" + id + "-00.bak");
+            byte[] original = Bytes("First");
+            File.WriteAllBytes(peer, original);
+            Assert.IsFalse((bool)Command("apply_change_set", id)["success"]);
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(peer));
+            CollectionAssert.AreEqual(original, Bytes("First"));
+        }
+
+        [Test]
         public void Apply_StaleSecondSourceRefusesEveryWrite()
         {
             // Given: a prepared batch whose second source changes externally.
@@ -296,10 +356,18 @@ namespace MCPForUnityTests.Editor.Tools
             CollectionAssert.AreEqual(first, Bytes("First"));
             Assert.AreEqual("change_set_conflict", (string)applied["code"]);
             Assert.AreEqual("restored", (string)applied["data"]["files"][0]["state"]);
+            string recreatedBackup = Path.Combine(folder, ".mcp-" + id + "-00.bak");
+            string recreatedStage = Path.Combine(folder, ".mcp-" + id + "-01.tmp");
+            Assert.IsFalse(File.Exists(recreatedBackup));
+            Assert.IsFalse(File.Exists(recreatedStage));
+            File.WriteAllBytes(recreatedBackup, first);
+            File.WriteAllBytes(recreatedStage, external);
             SetSeam("_stageForTests", null);
             SetSeam("_domainForTests", (Func<string>)(() => "recovery-domain"));
             JObject recovered = Command("recover_change_set", id);
             Assert.AreEqual("change_set_conflict", (string)recovered["code"]);
+            CollectionAssert.AreEqual(first, File.ReadAllBytes(recreatedBackup));
+            CollectionAssert.AreEqual(external, File.ReadAllBytes(recreatedStage));
             CollectionAssert.AreEqual(external, Bytes("Second"));
             CollectionAssert.AreEqual(first, Bytes("First"));
         }

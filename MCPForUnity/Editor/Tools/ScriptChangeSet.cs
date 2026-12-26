@@ -280,6 +280,7 @@ namespace MCPForUnity.Editor.Tools
             plan.Phase = "applying";
             plan.ApplyDomain = CurrentDomain;
             Save(plan);
+            int pendingStage = -1;
             try
             {
                 for (int i = 0; i < plan.Files.Count; i++)
@@ -299,6 +300,7 @@ namespace MCPForUnity.Editor.Tools
                     if (Digest(candidate) != entry.Candidate)
                         throw new Refusal("manifest_invalid", "The candidate changed after admission.");
                     WriteNew(stage, candidate);
+                    pendingStage = i;
                     entry.StageCreated = true;
                     entry.State = "writing";
                     Save(plan);
@@ -311,6 +313,8 @@ namespace MCPForUnity.Editor.Tools
                     Save(plan);
                     if (Digest(ReadBounded(stage, MaxFileBytes)) != entry.Candidate)
                         throw new Refusal("staging_conflict", "The staged source changed before replacement.");
+                    // Exchange may consume this name even when publication does not return.
+                    pendingStage = -1;
                     AtomicFilePublication.Replace(stage, Target(entry), backup);
                     entry.ReplaceReturned = true;
                     entry.State = "confirmed";
@@ -331,7 +335,7 @@ namespace MCPForUnity.Editor.Tools
             {
                 // Replacement evidence was recorded before any postcommit callback.
                 plan.Error = Short(ex.Message);
-                Compensate(plan);
+                Compensate(plan, pendingStage);
                 return Reply(plan, false, plan.Phase == "compensated" ? "application_compensated" : "change_set_conflict", plan.Error);
             }
         }
@@ -359,8 +363,9 @@ namespace MCPForUnity.Editor.Tools
         // independently produces exactly the candidate while another entry is in conflict.
         private static bool Released(Entry entry) => entry.State is "unchanged" or "restored" or "original_observed" or "restored_external_preimage";
 
-        private static void Compensate(Plan plan)
+        private static void Compensate(Plan plan, int pendingStage = -1)
         {
+            var restoredBackups = new HashSet<int>();
             plan.Phase = "compensating";
             if (!TrySave(plan))
             {
@@ -469,6 +474,8 @@ namespace MCPForUnity.Editor.Tools
                         throw new IOException("Restored bytes could not be confirmed.");
                     entry.State = restoreDigest == entry.Original ? "restored" : "restored_external_preimage";
                     entry.Reason = restoreDigest == entry.Original ? "original_bytes_restored" : "interfering_preimage_restored";
+                    if (entry.State == "restored" && backup != stage)
+                        restoredBackups.Add(i);
                 }
                 catch (Exception ex)
                 {
@@ -509,8 +516,11 @@ namespace MCPForUnity.Editor.Tools
             }
             plan.Phase = plan.Files.Any(entry => entry.State == "uncertain" || entry.State == "restored_external_preimage") ? "conflict" : "compensated";
             if (!TrySave(plan))
+            {
                 plan.Phase = "conflict";
-            CleanupStaging(plan);
+                return;
+            }
+            CleanupStaging(plan, restoredBackups, pendingStage);
         }
 
         private static bool Matches(Entry entry, string digest, bool checkMeta = true)
@@ -702,21 +712,31 @@ namespace MCPForUnity.Editor.Tools
             }
         }
 
-        private static void CleanupStaging(Plan plan)
+        private static void CleanupStaging(Plan plan, HashSet<int> restoredBackups = null, int pendingStage = -1)
         {
             for (int i = 0; i < plan.Files.Count; i++)
             {
+                Entry entry = plan.Files[i];
+                if (!entry.StageCreated || entry.Original == entry.Candidate)
+                    continue;
                 try
                 {
-                    string temporary = Staged(plan, i, "tmp");
-                    if (plan.Files[i].StageCreated && File.Exists(temporary) && Digest(ReadBounded(temporary, MaxFileBytes)) == plan.Files[i].Candidate)
-                        File.Delete(temporary);
-                    string backup = Staged(plan, i, "bak");
+                    if (i == pendingStage)
+                    {
+                        string temporary = Staged(plan, i, "tmp");
+                        if (File.Exists(temporary) && Digest(ReadBounded(temporary, MaxFileBytes)) == entry.Candidate)
+                            File.Delete(temporary);
+                    }
+                    // A replayed terminal entry cannot authorize deletion of a newly recreated sidecar.
                     if (
-                        (plan.Phase == "applied" || plan.Files[i].State == "restored")
-                        && File.Exists(backup)
-                        && Digest(ReadBounded(backup, MaxFileBytes)) == (plan.Files[i].Backup ?? plan.Files[i].Original)
+                        !entry.ReplaceAttempted
+                        || !entry.ReplaceReturned
+                        || entry.Backup != entry.Original
+                        || !(plan.Phase == "applied" && entry.State == "confirmed" || restoredBackups?.Contains(i) == true)
                     )
+                        continue;
+                    string backup = Staged(plan, i, "bak");
+                    if (File.Exists(backup) && Digest(ReadBounded(backup, MaxFileBytes)) == entry.Backup)
                         File.Delete(backup);
                 }
                 catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidOperationException || ex is Refusal) { }
