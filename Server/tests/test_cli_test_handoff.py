@@ -14,6 +14,52 @@ from cli.utils.config import CLIConfig
 from tests.test_source_freshness_contracts import current
 
 
+@pytest.mark.parametrize("protected", [True, False])
+@pytest.mark.parametrize("command", ["run_tests", "refresh_unity"])
+def test_httpx_encoding_failure_precedes_dispatch(monkeypatch, protected, command):
+    from tests.test_cli_execution_receipts import PROJECT, ReceiptPeer, execute_args
+
+    peer = ReceiptPeer()
+    monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _: httpx.AsyncClient(transport=httpx.MockTransport(peer.respond)),
+    )
+    # Click and JSON admit an escaped lone surrogate. HTTPX cannot encode it
+    # as a UTF-8 request body and must not suggest looking up an unsent job.
+    params = (
+        {
+            "source_token": "a" * 64,
+            "mode": {"name": "EditMode", "job_session": "owned", "job_id": "e" * 32},
+            "test_names": ["\ud800"],
+        }
+        if command == "run_tests"
+        else {"compile": "Request", "compile_id": "e" * 32, "scope": "\ud800"}
+    )
+    payload = json.dumps(params)
+    args = (
+        execute_args(command=command, params=payload)
+        if protected
+        else [
+            "--no-project-context",
+            "--format",
+            "json",
+            "--instance",
+            PROJECT,
+            "raw",
+            command,
+            payload,
+        ]
+    )
+    result = CliRunner().invoke(cli, args)
+    assert [p["type"] for _, p in peer.requests] == (["get_execution_receipt"] if protected else [])
+    assert result.exit_code == 1
+    data = json.loads(result.stdout)["data"]
+    assert data["dispatch"] == "not_dispatched"
+    assert not {"lookup", "job_id", "next_read", "follow_up", "compilation"} & data.keys()
+
+
 @pytest.mark.parametrize("guarded", [False, True])
 @pytest.mark.parametrize("stage", ["import", "compile", "start"])
 @pytest.mark.parametrize(
@@ -193,6 +239,15 @@ def peer(monkeypatch):
         advance("client")
         return httpx.AsyncClient(transport=httpx.MockTransport(handle))
 
+    build = httpx.AsyncClient.build_request
+
+    def build_request(self, *args, **kwargs):
+        request = build(self, *args, **kwargs)
+        advance("encode")
+        return request
+
+    monkeypatch.setattr(httpx.AsyncClient, "build_request", build_request)
+
     def headers(_):
         advance("auth")
         return {"Authorization": "private-auth"}
@@ -240,6 +295,33 @@ async def test_budget_at_final_post(peer, guarded, token, legacy, step, delay):
         assert timeout == pytest.approx(600 - delay)
         assert body["params"].get("timeout_seconds") == (timeout if delay < 300 else None)
     assert "timeout_seconds" not in params
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guarded", [False, True])
+@pytest.mark.parametrize("after", [0, 1, 3, 5])
+@pytest.mark.parametrize("delay", [4.875, 5, 6])
+async def test_request_encoding_spends_the_same_budget(peer, guarded, after, delay):
+    peer.dirty, peer.after, peer.delay, peer.step = 2, after, delay, "encode"
+    cfg = CLIConfig(
+        timeout=5, unity_instance="a" * 16, expected_project_root="/Owned" if guarded else None
+    )
+    if delay >= 5:
+        with pytest.raises(connection.UnityCommandError) as exc:
+            await connection.send_command("run_tests", {}, cfg)
+        data = exc.value.response["data"]
+        assert len(peer.requests) == after
+        if after == 5:
+            assert data["dispatch"] == "not_dispatched" and data["test_job_created"] is False
+        else:
+            reason = data["source_freshness"]["reason"]
+            assert reason == ("refresh_not_dispatched" if after else "observation_deadline")
+    else:
+        result = await connection.send_command("run_tests", {}, cfg)
+        assert result["success"]
+        path, _, timeout = peer.requests[after]
+        assert path == ("/api/context-command" if guarded else "/api/command")
+        assert timeout == pytest.approx(5 - delay)
 
 
 @pytest.mark.asyncio
