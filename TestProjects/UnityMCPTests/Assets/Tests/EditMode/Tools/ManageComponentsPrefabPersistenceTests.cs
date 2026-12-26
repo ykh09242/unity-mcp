@@ -3,10 +3,12 @@ using System.IO;
 using System.Linq;
 using MCPForUnity.Editor.Tools;
 using MCPForUnity.Editor.Tools.GameObjects;
+using MCPForUnity.Editor.Tools.Prefabs;
 using MCPForUnity.Runtime.Helpers;
 using MCPForUnityTests.Editor.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using TestNamespace;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -102,6 +104,85 @@ namespace MCPForUnityTests.Editor.Tools
             {
                 Selection.objects = previousSelection;
                 Selection.activeObject = previousActiveObject;
+            }
+        }
+
+        [TestCase("1_000", 1000f, "1_000")]
+        [TestCase("1.0_5", 1.05f, "1.10")]
+        [TestCase("007", 7f, "007")]
+        public void ComponentAndPrefabWrites_ConvertOnlyNumericMembersAfterReload(string mass, float expected, string text)
+        {
+            string path = assetRoot + "/Values.prefab";
+            var source = new GameObject("Values", typeof(Rigidbody), typeof(CustomComponent));
+            try
+            {
+                Assert.IsNotNull(PrefabUtility.SaveAsPrefabAsset(source, path));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(source);
+            }
+
+            var result = JObject.FromObject(
+                ManagePrefabs.HandleCommand(
+                    new JObject
+                    {
+                        ["action"] = "modify_contents",
+                        ["prefabPath"] = path,
+                        ["componentProperties"] = new JObject
+                        {
+                            ["Rigidbody"] = new JObject { ["mass"] = mass },
+                            ["CustomComponent"] = new JObject { ["customText"] = text },
+                        },
+                    }
+                )
+            );
+            Assert.IsTrue(result.Value<bool>("success"), result.ToString());
+            GameObject reloaded = PrefabUtility.LoadPrefabContents(path);
+            try
+            {
+                AssertStoredValues(reloaded);
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(reloaded);
+            }
+
+            instance.AddComponent<Rigidbody>();
+            instance.AddComponent<CustomComponent>();
+            SetValue("Rigidbody", "mass", mass);
+            SetValue("CustomComponent", "customText", text);
+            Assert.IsTrue(EditorSceneManager.SaveScene(instanceScene));
+            string scenePath = instanceScene.path;
+            ClearInstanceUndo();
+            Assert.IsTrue(EditorSceneManager.CloseScene(instanceScene, true));
+            instanceScene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Additive);
+            instance = instanceScene.GetRootGameObjects().Single();
+            AssertStoredValues(instance);
+
+            void SetValue(string type, string member, string input)
+            {
+                var response = JObject.FromObject(
+                    ManageComponents.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "set_property",
+                            ["target"] = instance.GetInstanceIDCompat(),
+                            ["search_method"] = "by_id",
+                            ["component_type"] = type,
+                            ["property"] = member,
+                            ["value"] = input,
+                        }
+                    )
+                );
+                Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+            }
+
+            void AssertStoredValues(GameObject target)
+            {
+                Assert.AreEqual(expected, target.GetComponent<Rigidbody>().mass, 0.00001f);
+                using var serialized = new SerializedObject(target.GetComponent<CustomComponent>());
+                Assert.AreEqual(text, serialized.FindProperty("customText").stringValue);
             }
         }
 

@@ -800,6 +800,32 @@ namespace MCPForUnity.Editor.Helpers
             return true;
         }
 
+        // CLI property values can be text until the component identifies the destination.
+        // Keep numeric separators local to component writes, including their preflight.
+        private static object PrepareComponentValue(JToken value, Type expectedType)
+        {
+            Type type = Nullable.GetUnderlyingType(expectedType) ?? expectedType;
+            if (value?.Type == JTokenType.String && !type.IsEnum && type != typeof(bool) && Runtime.Serialization.JsonScalarConversion.Supports(type))
+                value = NormalizeDigitSeparators(value);
+            return PropertyConversion.PrepareValue(value, expectedType);
+        }
+
+        private static JToken NormalizeDigitSeparators(JToken value)
+        {
+            if (value?.Type != JTokenType.String)
+                return value;
+            string text = value.Value<string>();
+            int first = text.IndexOf('_');
+            if (first < 0)
+                return value;
+
+            static bool IsDigit(char c) => c >= '0' && c <= '9';
+            for (int i = first; i < text.Length; i++)
+                if (text[i] == '_' && (i == 0 || i + 1 == text.Length || !IsDigit(text[i - 1]) || !IsDigit(text[i + 1])))
+                    throw new ArgumentException("A numeric separator '_' must occur between two digits.");
+            return new JValue(text.Replace("_", ""));
+        }
+
         internal static bool TryPreparePropertyValue(Type expectedType, JToken value, out object converted, out string error)
         {
             converted = null;
@@ -865,7 +891,7 @@ namespace MCPForUnity.Editor.Helpers
                     converted = prepared;
                     return true;
                 }
-                converted = PropertyConversion.PrepareValue(value, expectedType);
+                converted = PrepareComponentValue(value, expectedType);
                 if (converted != null || value == null || value.Type == JTokenType.Null)
                     return true;
                 error = $"Failed to convert value to '{expectedType.Name}'.";
@@ -911,7 +937,7 @@ namespace MCPForUnity.Editor.Helpers
                         component,
                         propInfo,
                         value,
-                        PropertyConversion.IsPatch(value, propInfo.PropertyType) ? null : PropertyConversion.PrepareValue(value, propInfo.PropertyType),
+                        PropertyConversion.IsPatch(value, propInfo.PropertyType) ? null : PrepareComponentValue(value, propInfo.PropertyType),
                         component as UnityEngine.Object
                     );
                     if (convertedValue == null && value.Type != JTokenType.Null)
@@ -947,7 +973,7 @@ namespace MCPForUnity.Editor.Helpers
                         component,
                         fieldInfo,
                         value,
-                        PropertyConversion.IsPatch(value, fieldInfo.FieldType) ? null : PropertyConversion.PrepareValue(value, fieldInfo.FieldType),
+                        PropertyConversion.IsPatch(value, fieldInfo.FieldType) ? null : PrepareComponentValue(value, fieldInfo.FieldType),
                         component as UnityEngine.Object
                     );
                     if (convertedValue == null && value.Type != JTokenType.Null)
@@ -983,7 +1009,7 @@ namespace MCPForUnity.Editor.Helpers
                         component,
                         fieldInfo,
                         value,
-                        PropertyConversion.IsPatch(value, fieldInfo.FieldType) ? null : PropertyConversion.PrepareValue(value, fieldInfo.FieldType),
+                        PropertyConversion.IsPatch(value, fieldInfo.FieldType) ? null : PrepareComponentValue(value, fieldInfo.FieldType),
                         component as UnityEngine.Object
                     );
                     if (convertedValue == null && value.Type != JTokenType.Null)
@@ -1247,6 +1273,7 @@ namespace MCPForUnity.Editor.Helpers
                 switch (prop.propertyType)
                 {
                     case SerializedPropertyType.Integer:
+                        value = NormalizeDigitSeparators(value);
                         if (value == null || value.Type == JTokenType.Null || (value.Type != JTokenType.Integer && value.Type != JTokenType.String))
                         {
                             error = "Expected integer value.";
@@ -1269,6 +1296,7 @@ namespace MCPForUnity.Editor.Helpers
                         return true;
 
                     case SerializedPropertyType.Float:
+                        value = NormalizeDigitSeparators(value);
                         if (prop.type == "double")
                         {
                             double? doubleVal = value.ReadScalar<double?>();

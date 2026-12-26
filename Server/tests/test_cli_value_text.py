@@ -61,6 +61,19 @@ def test_component_set_keeps_text_that_is_not_json(requests, typed, sent):
     assert same(requests[0][1]["value"], sent), requests[0][1]["value"]
 
 
+@pytest.mark.parametrize("typed", ["1_000", "1.0_5", "1__2"])
+def test_digit_separators_reach_the_component_member_for_typed_conversion(requests, typed):
+    result = invoke(["component", "set", "Body", "Rigidbody", "mass", typed])
+    assert result.exit_code == 0, result.output
+    assert same(requests[0][1]["value"], typed)
+
+    result = invoke(
+        ["prefab", "modify", "Assets/P.prefab", "--set-property", f"Rigidbody.mass={typed}"]
+    )
+    assert result.exit_code == 0, result.output
+    assert same(requests[1][1]["componentProperties"]["Rigidbody"]["mass"], typed)
+
+
 @pytest.mark.parametrize("typed", TEXT)
 def test_component_set_text_option_sends_the_value_unchanged(requests, typed):
     result = invoke(["component", "set", "Label", "TMP_Text", "text", "--text", "--", typed])

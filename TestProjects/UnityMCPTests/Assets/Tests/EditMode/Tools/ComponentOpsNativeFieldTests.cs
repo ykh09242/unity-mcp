@@ -36,6 +36,42 @@ namespace MCPForUnityTests.Editor.Tools
                 Object.DestroyImmediate(texture);
         }
 
+        [TestCase("_123")]
+        [TestCase("123_")]
+        [TestCase("1__23")]
+        [TestCase("1._23")]
+        [TestCase("1_e2")]
+        public void DigitSeparators_RejectMalformedNumbersWithoutWriting(string input)
+        {
+            var body = testGo.AddComponent<Rigidbody>();
+            float before = body.mass;
+            var value = new JValue(input);
+            Assert.IsFalse(ComponentOps.TryPrepareProperty(typeof(Rigidbody), "mass", value, out _, out string error));
+            StringAssert.Contains("between two digits", error);
+            Assert.IsFalse(ComponentOps.SetProperty(body, "mass", value, out error));
+            StringAssert.Contains("between two digits", error);
+            Assert.AreEqual(before, body.mass);
+        }
+
+        [Test]
+        public void DigitSeparators_KeepPreflightAndSerializedWritesConsistent()
+        {
+            var body = testGo.AddComponent<Rigidbody>();
+            var value = new JValue("1_2.5_0e+0_1");
+            Assert.IsTrue(ComponentOps.TryPrepareProperty(typeof(Rigidbody), "mass", value, out var apply, out string error), error);
+            apply(body);
+            Assert.AreEqual(125f, body.mass);
+            Assert.AreEqual("1_2.5_0e+0_1", value.Value<string>());
+            Assert.IsTrue(ComponentOps.SetProperty(body, "m_Mass", new JValue("1_000"), out error), error);
+            Assert.AreEqual(1000f, body.mass);
+
+            var renderer = testGo.AddComponent<SpriteRenderer>();
+            Assert.IsTrue(ComponentOps.SetProperty(renderer, "sortingOrder", new JValue("1_234"), out error), error);
+            Assert.AreEqual(1234, renderer.sortingOrder);
+            Assert.IsTrue(ComponentOps.SetProperty(renderer, "m_SortingOrder", new JValue("-1_234"), out error), error);
+            Assert.AreEqual(-1234, renderer.sortingOrder);
+        }
+
         [Test]
         public void SetProperty_SpriteRendererSprite_ObjectForm_SetsNativeField()
         {
