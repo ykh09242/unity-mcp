@@ -401,11 +401,19 @@ async def _preflight_test_run(
             if ready and refresh_if_dirty and assets.get("external_changes_dirty") is True:
                 if refreshed:
                     return _busy("external_changes_after_refresh", 500)
-                from services.tools.refresh_unity import refresh_unity
+                from services.tools.refresh_unity import refresh_request_deadline, refresh_unity
 
-                remaining = deadline - time.monotonic()
-                if remaining < 1:
+                # The short window bounds stalled observations. A verified dirty pass
+                # can spend the remaining test admission budget on its one import.
+                now = time.monotonic()
+                import_deadline = scan_deadline if scan_deadline is not None else deadline
+                outer = refresh_request_deadline.get()
+                if outer is not None:
+                    import_deadline = min(import_deadline, outer)
+                remaining = import_deadline - now
+                if now >= deadline or remaining < 1:
                     return _busy("external_changes_dirty", 500)
+                token = refresh_request_deadline.set(import_deadline)
                 try:
                     result = await refresh_unity(
                         ctx,
@@ -428,6 +436,8 @@ async def _preflight_test_run(
                         )
                 except Exception as exc:
                     return MCPResponse(success=False, error="refresh_failed", message=str(exc))
+                finally:
+                    refresh_request_deadline.reset(token)
                 if test_import is not None and isinstance(result.get("data"), dict):
                     outcome = result["data"]
                     if outcome.get("recovered_from_disconnect") is True:
@@ -439,6 +449,8 @@ async def _preflight_test_run(
                 progress = None
                 scan_delay = 0.5
                 # Always observe again: the snapshot preceding refresh cannot admit tests.
+                if scan_deadline is not None:
+                    deadline = min(scan_deadline, time.monotonic() + max_wait_s)
                 continue
             if ready:
                 latest = compilation.get("latest_job") or {}

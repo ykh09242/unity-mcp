@@ -351,6 +351,188 @@ async def test_test_start_waits_for_the_pass_started_by_automatic_refresh(
         dispatch.assert_awaited_once()
 
 
+@pytest.fixture
+def slow_import(local_scanner, admission, monkeypatch):
+    """Run the real refresh, scan and source gates with a simulated compiling Editor."""
+    from services import source_freshness
+    from services.tools import refresh_unity as refresh, run_tests as starts
+    from tests.test_source_freshness_contracts import current
+
+    scanner, root = local_scanner
+    path = root / "Assets" / "Changed.cs"
+    path.write_text("class A {}", encoding="utf-8")
+    assert scanner.update_and_get("owned")["external_changes_scan_complete"]
+    path.write_text("class B {}", encoding="utf-8")
+    editor = SimpleNamespace(duration=35, until=0, calls=[], path=path, scanner=scanner)
+
+    def observe():
+        admission.compiling = admission.now < editor.until
+        return scanner.update_and_get("owned")
+
+    admission.states = [lambda: pending_scan(0, 0), observe]
+    read = editor_state.get_editor_state_authoritative
+
+    async def state(ctx):
+        result = await read(ctx)
+        result["data"]["source_freshness"] = current()
+        return result
+
+    async def send(_, target, command, params, **kwargs):
+        editor.calls.append(
+            SimpleNamespace(
+                command=command, at=admission.now, target=target, params=params, options=kwargs
+            )
+        )
+        if command == "refresh_unity":
+            editor.until = admission.now + editor.duration
+            return {
+                "success": True,
+                "data": {"refresh_triggered": True, "source_freshness": current()},
+            }
+        if command == "get_compile_job":
+            return {"success": True, "source_freshness": current()}
+        return {"success": True, "data": {"job_id": "one", "status": "running"}}
+
+    for module in (starts, refresh, source_freshness):
+        monkeypatch.setattr(module, "time", preflight.time)
+    for module in (starts, refresh):
+        monkeypatch.setattr(
+            module, "get_unity_instance_from_context", AsyncMock(return_value="owned")
+        )
+    for module in (preflight, source_freshness):
+        monkeypatch.setattr(module, "remote_operation_allowed", AsyncMock(return_value=True))
+    monkeypatch.setattr(refresh, "external_changes_scanner", scanner)
+    monkeypatch.setattr(refresh, "_in_pytest", lambda: False)
+    monkeypatch.setattr(
+        refresh,
+        "asyncio",
+        SimpleNamespace(sleep=preflight.asyncio.sleep, wait_for=asyncio.wait_for),
+    )
+    monkeypatch.setattr(editor_state, "get_editor_state_authoritative", state)
+    monkeypatch.setattr(starts.unity_transport, "send_with_unity_instance", send)
+    return editor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duration", [29, 35])
+async def test_slow_automatic_import_is_acknowledged_once_across_test_starts(
+    slow_import, admission, duration
+):
+    from services.tools import run_tests as starts
+    from tests.test_source_freshness_contracts import current
+
+    slow_import.duration = duration
+    replies = []
+    for _ in range(2):
+        replies.append(await starts.run_tests(object()))
+        admission.now = max(admission.now, slow_import.until) + 1
+    assert [call.command for call in slow_import.calls] == [
+        "refresh_unity",
+        "get_compile_job",
+        "run_tests",
+        "get_compile_job",
+        "run_tests",
+    ]
+    assert all(reply.success and reply.data.job_id == "one" for reply in replies)
+    assert not slow_import.scanner.update_and_get("owned")["external_changes_dirty"]
+    assert all(call.target == "owned" for call in slow_import.calls)
+    refresh, proof, start, *_ = slow_import.calls
+    assert refresh.at == 0.5
+    assert refresh.params["timeout_seconds"] == 299.5
+    assert refresh.options["retry_on_reload"] is False
+    assert refresh.options["_deadline"] == proof.options["_deadline"] == 300
+    assert proof.at == start.at == slow_import.until + 0.75
+    assert start.params["source_token"] == current()["source_token"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duration", [299, 301])
+async def test_slow_import_and_stabilization_share_the_original_deadline(
+    slow_import, admission, duration
+):
+    from services.tools import run_tests as starts
+
+    slow_import.duration = duration
+    reply = await starts.run_tests(object())
+    assert not reply.success and admission.now == 300
+    assert [call.command for call in slow_import.calls] == ["refresh_unity"]
+    dirty = slow_import.scanner.update_and_get("owned")["external_changes_dirty"]
+    if duration == 301:
+        assert reply.data["timeout"] is True and dirty
+    else:
+        assert reply.data["reason"] == "editor_stabilizing" and not dirty
+
+
+@pytest.mark.asyncio
+async def test_slow_import_does_not_extend_a_stalled_post_import_scan(slow_import, admission):
+    from services.tools import run_tests as starts
+
+    observe = admission.states[-1]
+
+    def stalled_after_import():
+        if slow_import.calls and admission.now >= slow_import.until:
+            admission.compiling = False
+            return pending_scan(42, 10)
+        return observe()
+
+    admission.states[-1] = stalled_after_import
+    reply = await starts.run_tests(object())
+    assert reply.data["reason"] == "external_changes_scan_pending"
+    assert admission.now == slow_import.until + 30
+    assert [call.command for call in slow_import.calls] == ["refresh_unity"]
+
+
+@pytest.mark.asyncio
+async def test_new_edit_during_slow_import_is_neither_cleared_nor_replayed(slow_import, admission):
+    from services.tools import run_tests as starts
+
+    observe = admission.states[-1]
+
+    def edit_once():
+        if slow_import.calls:
+            slow_import.path.write_text("class C {}", encoding="utf-8")
+            admission.states[-1] = observe
+        return observe()
+
+    admission.states[-1] = edit_once
+    reply = await starts.run_tests(object())
+    assert reply.data["reason"] == "external_changes_after_refresh"
+    assert [call.command for call in slow_import.calls] == ["refresh_unity"]
+    assert slow_import.scanner.update_and_get("owned")["external_changes_dirty"]
+
+
+@pytest.mark.asyncio
+async def test_dirty_import_opt_out_still_observes_sources_and_preserves_edits(slow_import):
+    from services.tools import run_tests as starts
+
+    reply = await starts.run_tests(object(), refresh_if_dirty=False)
+    assert reply.success
+    assert [call.command for call in slow_import.calls] == ["get_compile_job", "run_tests"]
+    assert slow_import.scanner.update_and_get("owned")["external_changes_dirty"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_import_keeps_dirty_and_restores_the_outer_deadline(
+    slow_import, monkeypatch
+):
+    from services.tools import refresh_unity as refresh, run_tests as starts
+
+    async def cancel(_delay):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(refresh.asyncio, "sleep", cancel)
+    token = refresh.refresh_request_deadline.set(60)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await starts.run_tests(object())
+        assert refresh.refresh_request_deadline.get() == 60
+    finally:
+        refresh.refresh_request_deadline.reset(token)
+    assert [call.command for call in slow_import.calls] == ["refresh_unity"]
+    assert slow_import.calls[0].options["_deadline"] == 60
+    assert slow_import.scanner.update_and_get("owned")["external_changes_dirty"]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["imported", "no_op", "uncertain", "replaced", "unverified"])
 async def test_public_run_tests_shares_only_a_confirmed_same_editor_import(
