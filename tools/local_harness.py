@@ -1637,11 +1637,15 @@ def _completed_probe_envelope(reply):
     )
 
 
+class _HarnessDispatchExpired(TimeoutError):
+    """The bridge call never entered the transport."""
+
+
 def _bounded_send(send, command, params, *, deadline, **kwargs):
     """Negotiate the immutable bridge signature before dispatch. Never replay a start."""
     signature = inspect.signature(send)
     if time.monotonic() >= deadline:
-        raise TimeoutError("Harness dispatch deadline expired")
+        raise _HarnessDispatchExpired("Harness dispatch deadline expired")
     if "deadline" in signature.parameters or any(
         p.kind == p.VAR_KEYWORD for p in signature.parameters.values()
     ):
@@ -1654,7 +1658,7 @@ def _bounded_send(send, command, params, *, deadline, **kwargs):
     def invoke():
         try:
             if time.monotonic() >= deadline:
-                raise TimeoutError("Harness dispatch deadline expired")
+                raise _HarnessDispatchExpired("Harness dispatch deadline expired")
             result.set_result(send(command, params, **kwargs))
         except BaseException as error:
             result.set_exception(error)
@@ -1668,15 +1672,36 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
     compile_id = uuid.uuid4().hex
     identity = None
     imports = 0
-    last_pending = {}
+    observed_compile_id = None
+    last_observed_reason = None
+
+    def with_recovery(evidence):
+        # Only this invocation can report its issued or uncertain request. The
+        # observed ID comes separately from an identified Editor's evidence.
+        result = {
+            key: value
+            for key, value in evidence.items()
+            if key
+            not in {
+                "compile_id",
+                "requested_compile_id",
+                "unconfirmed_compile_id",
+                "last_observed_reason",
+            }
+        }
+        if observed_compile_id:
+            result["compile_id"] = observed_compile_id
+        if last_observed_reason and last_observed_reason != result.get("reason"):
+            result["last_observed_reason"] = last_observed_reason
+        if imports == 2:
+            result["requested_compile_id"] = compile_id
+        return result
 
     def unavailable(reason, *, compile_unconfirmed=False):
-        result = {"status": "unavailable", "reason": reason}
-        if imports == 2:
-            result.update(compile_id=compile_id, requested_compile_id=compile_id)
-        elif imports and compile_unconfirmed:
-            result["compile_id"] = compile_id
-        return {**result, **last_pending}
+        result = with_recovery({"status": "unavailable", "reason": reason})
+        if imports and compile_unconfirmed:
+            result["unconfirmed_compile_id"] = compile_id
+        return result
 
     while time.monotonic() < deadline:
         opts = dict(
@@ -1690,8 +1715,8 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
             reply = _bounded_send(
                 send, "get_compile_job", {"compile_id": compile_id, "observe_source": True}, **opts
             )
-        except TimeoutError:
-            if time.monotonic() >= deadline:
+        except Exception as error:
+            if isinstance(error, TimeoutError) and time.monotonic() >= deadline:
                 return unavailable("source_admission_deadline")
             return unavailable("source_observation_unavailable")
         if time.monotonic() >= deadline:
@@ -1726,7 +1751,7 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
                     )
                 )
             ):
-                return unavailable("editor_identity_changed") if identity is not None else None
+                return unavailable("editor_identity_changed") if identity or imports else None
             return unavailable("test_job_capability_unavailable")
         pair = (evidence.get("project_id"), evidence.get("session_id"))
         if identity is not None and identity != pair:
@@ -1736,30 +1761,30 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
             identity = pair
         status = evidence.get("status")
         reason = evidence.get("reason")
-        if status in ("observed_current", "compile_failed", "unavailable"):
+        terminal = status in ("observed_current", "compile_failed", "unavailable")
+        if terminal:
             supported = evidence.get("test_job_identity", False)
             if type(supported) is not bool or (
                 supported and not (isinstance(pair[1], str) and pair[1].strip())
             ):
                 return unavailable("test_job_capability_unavailable")
-            return evidence
+        elif status not in ("pending", "changed", "incomplete"):
+            return unavailable("test_job_capability_unavailable")
+        if identified:
+            if isinstance(reason, str) and reason:
+                last_observed_reason = reason
+            observed_id = evidence.get("compile_id")
+            if isinstance(observed_id, str) and re.fullmatch(r"[a-f0-9]{32}", observed_id):
+                observed_compile_id = observed_id
+        if terminal:
+            return with_recovery(evidence)
         if status == "pending" or (
             status == "incomplete" and reason == "compilation_started" and identified
         ):
             # The compilation invalidated this capture. Keep the same observation
             # request and check the next capture before considering an import.
-            if identified:
-                last_pending.clear()
-                if isinstance(reason, str) and reason:
-                    last_pending["last_observed_reason"] = reason
-                observed_id = evidence.get("compile_id")
-                if isinstance(observed_id, str) and re.fullmatch(r"[a-f0-9]{32}", observed_id):
-                    last_pending["compile_id"] = observed_id
             time.sleep(min(0.1, max(0, deadline - time.monotonic())))
             continue
-        if status not in ("changed", "incomplete"):
-            return unavailable("test_job_capability_unavailable")
-        last_pending.clear()
         coverage = evidence.get("coverage") or {}
         if (
             imports >= 2
@@ -1768,7 +1793,7 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
             or set(coverage.get("reasons", ()))
             & {"input_limit", "metadata_limit", "excluded_discovery_path"}
         ):
-            return evidence
+            return with_recovery(evidence)
         params = {
             "mode": "force",
             "scope": "scripts" if imports else "all",
@@ -1782,15 +1807,35 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
             return unavailable("source_admission_deadline")
         try:
             answer = _bounded_send(send, "refresh_unity", params, **{**opts, "max_retries": 0})
-        except TimeoutError:
+        except _HarnessDispatchExpired:
+            return unavailable("source_admission_deadline")
+        except Exception:
             return unavailable("refresh_outcome_unknown", compile_unconfirmed=True)
         if hasattr(answer, "model_dump"):
             answer = answer.model_dump()
         inner = _result(answer)
+        data = inner.get("data")
+        data = data if isinstance(data, dict) else {}
         if not _ok(answer) or not all(_completed_probe_envelope(v) for v in (answer, inner)):
-            data = inner.get("data")
-            if isinstance(data, dict) and data.get("reason") == "outcome_unknown":
+            compile_job = data.get("compilation")
+            native_outcome_unknown = (
+                isinstance(compile_job, dict)
+                and compile_job.get("compile_id") == compile_id
+                and compile_job.get("reason") == "compilation_trigger_outcome_unknown"
+            )
+            not_dispatched = any(
+                frame.get("dispatch") == "not_dispatched" for frame in (inner, data)
+            )
+            if not not_dispatched and (
+                data.get("reason") == "outcome_unknown" or native_outcome_unknown
+            ):
                 return unavailable("refresh_outcome_unknown", compile_unconfirmed=True)
+            return unavailable("refresh_not_confirmed")
+        if (
+            imports
+            and data.get("compile_requested") is False
+            and data.get("compilation_goal_satisfied") is not True
+        ):
             return unavailable("refresh_not_confirmed")
         imports += 1
     return unavailable("source_admission_deadline")
@@ -2182,7 +2227,12 @@ def run_utf_leg(
         freshness = start.get("source_freshness") if isinstance(start, dict) else None
         if isinstance(freshness, dict) and freshness.get("reason"):
             message += f" ({freshness['reason']})"
-            for key in ("last_observed_reason", "compile_id", "requested_compile_id"):
+            for key in (
+                "last_observed_reason",
+                "compile_id",
+                "requested_compile_id",
+                "unconfirmed_compile_id",
+            ):
                 if value := freshness.get(key):
                     message += f" [{key}={value}]"
             detail = message

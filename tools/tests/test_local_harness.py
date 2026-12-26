@@ -1458,7 +1458,20 @@ def test_utf_compilation_reobservation_refuses_without_another_write(monkeypatch
         assert evidence["reason"] == "editor_identity_changed"
 
 
-@pytest.mark.parametrize("finish", ["read_timeout", "lost_ack", "response_unknown", "refused"])
+@pytest.mark.parametrize(
+    "finish",
+    [
+        "read_timeout",
+        "lost_ack",
+        "connection_lost",
+        "response_unknown",
+        "native_unknown",
+        "refused",
+        "not_queued",
+        "accepted_goal",
+        "expired_before_send",
+    ],
+)
 def test_utf_leg_reports_timed_out_compilation_without_losing_issued_id(monkeypatch, finish):
     from types import SimpleNamespace
     from uuid import UUID
@@ -1485,6 +1498,8 @@ def test_utf_leg_reports_timed_out_compilation_without_losing_issued_id(monkeypa
                 if finish == "lost_ack":
                     clock[0] = 0.1
                     raise TimeoutError()
+                if finish == "connection_lost":
+                    raise ConnectionError("compile reply was lost")
                 if finish == "response_unknown":
                     clock[0] = 0.1
                     return {
@@ -1492,10 +1507,27 @@ def test_utf_leg_reports_timed_out_compilation_without_losing_issued_id(monkeypa
                         "hint": "inspect_state_before_retry",
                         "data": {"reason": "outcome_unknown"},
                     }
+                if finish == "native_unknown":
+                    return {
+                        "success": False,
+                        "data": {
+                            "compilation": {
+                                "compile_id": requested,
+                                "reason": "compilation_trigger_outcome_unknown",
+                            }
+                        },
+                    }
                 if finish == "refused":
                     return {
                         "status": "success",
                         "result": {"success": False, "data": {"dispatch": "not_dispatched"}},
+                    }
+                if finish == "not_queued":
+                    return {"success": True, "data": {"compile_requested": False}}
+                if finish == "accepted_goal":
+                    return {
+                        "success": True,
+                        "data": {"compile_requested": False, "compilation_goal_satisfied": True},
                     }
             return {"success": True}
         assert command == "get_compile_job" and params["compile_id"] == requested
@@ -1508,33 +1540,132 @@ def test_utf_leg_reports_timed_out_compilation_without_losing_issued_id(monkeypa
                 "status": "changed" if complete else "pending",
                 "reason": "pending_compilation" if not complete else "inputs_changed",
                 "compile_id": observed,
+                "requested_compile_id": "d" * 32,
+                "unconfirmed_compile_id": "d" * 32,
+                "last_observed_reason": "forged_reason",
                 "coverage": {"complete": complete},
             },
         }
 
     bridge = SimpleNamespace(send_command_with_retry=send)
     monkeypatch.setitem(sys.modules, "transport.legacy.unity_connection", bridge)
+    if finish == "expired_before_send":
+        bounded_send = lh._bounded_send
+
+        def expires_at_dispatch(sender, command, params, **options):
+            if command == "refresh_unity" and params["compile"] == "request":
+                clock[0] = 0.1
+            return bounded_send(sender, command, params, **options)
+
+        monkeypatch.setattr(lh, "_bounded_send", expires_at_dispatch)
     result = lh.run_utf_leg("EditMode", "owned", True, 0.1, 0, 1)
 
-    assert calls == ["get_compile_job", "refresh_unity", "get_compile_job", "refresh_unity"] + (
-        ["get_compile_job"] if finish == "read_timeout" else []
-    )
+    expected = ["get_compile_job", "refresh_unity", "get_compile_job"]
+    if finish != "expired_before_send":
+        expected.append("refresh_unity")
+    if finish in ("read_timeout", "accepted_goal"):
+        expected.append("get_compile_job")
+    assert calls == expected
     assert result.status == "fail"
     assert result.junit_suite.cases[0].failure == result.detail
-    if finish == "read_timeout":
+    assert "forged_reason" not in result.detail and "d" * 32 not in result.detail
+    assert f"[compile_id={observed}]" in result.detail
+    if finish in ("read_timeout", "accepted_goal"):
         for marker in (
             "source_admission_deadline",
             "last_observed_reason=pending_compilation",
-            f"[compile_id={observed}]",
             f"[requested_compile_id={requested}]",
         ):
             assert marker in result.detail
-    elif finish == "refused":
-        assert "refresh_not_confirmed" in result.detail and "compile_id" not in result.detail
+    elif finish in ("refused", "not_queued", "expired_before_send"):
+        reason = (
+            "source_admission_deadline"
+            if finish == "expired_before_send"
+            else "refresh_not_confirmed"
+        )
+        assert reason in result.detail
+        assert requested not in result.detail
     else:
         assert "refresh_outcome_unknown" in result.detail
-        assert f"[compile_id={requested}]" in result.detail
+        assert f"[unconfirmed_compile_id={requested}]" in result.detail
         assert "requested_compile_id" not in result.detail
+
+
+@pytest.mark.parametrize(
+    ("terminal", "issue_compile"),
+    [
+        ("compile_failed", True),
+        ("compile_failed", False),
+        ("changed", True),
+        ("incomplete", True),
+        ("unavailable", True),
+        ("connection_lost", True),
+        ("connection_lost_after_initial_read", False),
+        ("observed_current", True),
+    ],
+)
+def test_utf_source_keeps_owned_and_observed_ids_separate(monkeypatch, terminal, issue_compile):
+    from uuid import UUID
+
+    requested, observed, forged = "b" * 32, "a" * 32, "d" * 32
+    monkeypatch.setattr(lh.uuid, "uuid4", lambda: UUID(requested))
+    calls = []
+    changed = {
+        "project_id": "project",
+        "session_id": "editor",
+        "compile_id": observed,
+        "status": "changed",
+        "reason": "inputs_changed",
+        "coverage": {"complete": True},
+    }
+    last = {
+        **changed,
+        "status": terminal,
+        "reason": "terminal_source_observation",
+        "requested_compile_id": forged,
+        "last_observed_reason": "forged_reason",
+    }
+    if terminal == "incomplete":
+        last.pop("compile_id")  # Retain the previous identified observation.
+    if terminal == "observed_current":
+        last["source_token"] = "c" * 64
+
+    def send(command, params, **options):
+        calls.append(command)
+        if command == "refresh_unity":
+            assert options["max_retries"] == 0
+            if params["compile"] == "request":
+                assert params["compile_id"] == requested
+            return {"success": True}
+        assert command == "get_compile_job" and params["compile_id"] == requested
+        if terminal == "connection_lost_after_initial_read" and len(calls) > 2:
+            raise ConnectionError("editor disconnected")
+        if issue_compile and len(calls) < 5 or terminal == "connection_lost_after_initial_read":
+            return {"success": True, "source_freshness": changed}
+        if terminal == "connection_lost":
+            raise ConnectionError("editor disconnected")
+        return {"success": True, "source_freshness": last}
+
+    if terminal == "observed_current":
+        freshness = lh._utf_source(send, "owned", 0, 1, lh.time.monotonic() + 10)
+        assert freshness["source_token"] == "c" * 64
+    else:
+        job, response = lh._start_utf(send, "EditMode", "owned", None, 0, 1)
+        assert job is None and response["error"] == "source_freshness_required"
+        freshness = response["source_freshness"]
+    assert calls == ["get_compile_job"] + ["refresh_unity", "get_compile_job"] * (
+        2 if issue_compile else int(terminal == "connection_lost_after_initial_read")
+    )
+    assert freshness["compile_id"] == observed
+    assert freshness.get("requested_compile_id") == (requested if issue_compile else None)
+    assert "unconfirmed_compile_id" not in freshness
+    assert freshness.get("last_observed_reason") != "forged_reason"
+    assert (
+        last["requested_compile_id"] == forged and last["last_observed_reason"] == "forged_reason"
+    )
+    if terminal.startswith("connection_lost"):
+        assert freshness["reason"] == "source_observation_unavailable"
+        assert freshness["last_observed_reason"] == "inputs_changed"
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
