@@ -213,6 +213,7 @@ def test_loader_comparison_rechecks_saved_publication(verified_bundle, child):
     from services.verification.loader_compare import _capture
 
     build, output, manifest = verified_bundle
+    child[0][0] = "clocked:success"
     outcome = run_player(PlayerRunOptions(build, output, require_verified_payload=True))
     candidate = SimpleNamespace(
         build_id=manifest["build_id"],
