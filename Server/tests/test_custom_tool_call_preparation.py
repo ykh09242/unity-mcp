@@ -1,6 +1,7 @@
-"""Compare preparation and exact replay for published custom tool contracts."""
+"""Compare preparation and exact replay for custom tool contracts and shared routing."""
 
 from copy import deepcopy
+from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,6 +12,7 @@ import pytest
 from core.config import config
 from models.models import ToolDefinitionModel, UnityInstanceInfo
 import services.custom_tool_service as custom
+from services.registry import operation_invocation
 from services.tools import register_all_tools
 from transport.legacy import unity_connection
 from transport.unity_instance_middleware import UnityInstanceMiddleware
@@ -18,6 +20,7 @@ from transport.unity_instance_middleware import UnityInstanceMiddleware
 
 PROJECT = "Fixture@deadbeef"
 PROJECT_PORT = 6400
+OTHER_PROJECT = "Other@cafebabe"
 MODES = ["legacy", "2026-07-28"]
 
 
@@ -36,10 +39,18 @@ def _app(monkeypatch, *, project_scoped):
         port=PROJECT_PORT,
         status="running",
     )
-    pool = SimpleNamespace(discover_exact_instance=AsyncMock(return_value=[target]))
+    other = UnityInstanceInfo(
+        id=OTHER_PROJECT,
+        name="Other",
+        hash="cafebabe",
+        path="Other/Assets",
+        port=6401,
+        status="running",
+    )
+    pool = SimpleNamespace(discover_exact_instance=AsyncMock(return_value=[target, other]))
     monkeypatch.setattr(unity_connection, "get_unity_connection_pool", lambda: pool)
     monkeypatch.setattr(router, "get_active_instance", AsyncMock(return_value=PROJECT))
-    monkeypatch.setattr(router, "_discover_instances", AsyncMock(return_value=[target]))
+    monkeypatch.setattr(router, "_discover_instances", AsyncMock(return_value=[target, other]))
     app = FastMCP("custom-preparation", middleware=[router])
     register_all_tools(app, project_scoped_tools=project_scoped)
     service = custom.CustomToolService(app, project_scoped_tools=project_scoped)
@@ -178,6 +189,66 @@ async def test_prepare_uses_serving_rich_schema_after_list_projection(monkeypatc
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("owner", ["global", "project"])
+@pytest.mark.parametrize("selector", ["action", "mode"])
+async def test_rich_prepare_binds_the_described_operation(monkeypatch, mode, owner, selector):
+    app, service, send = _app(monkeypatch, project_scoped=False)
+    name = "rich_operation"
+    tool = ToolDefinitionModel(
+        name=name,
+        schema_version=1,
+        input_schema={
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                selector: {"type": "string", "enum": ["auto", "manual"], "default": "auto"},
+            },
+        },
+    )
+    if owner == "global":
+        service.register_global_tools([tool])
+    else:
+        service._register_project_tools("deadbeef", [tool])
+
+    async with Client(app, mode=mode, cache=False) as client:
+        binding = {"tool": name, "operation": "auto", "unity_instance": PROJECT}
+        described = await client.call_tool("manage_tools", {"action": "describe", **binding})
+        descriptor = described.structured_content
+        schema = descriptor["tool"]["input_schema"]
+        assert schema["properties"][selector]["const"] == "auto"
+        assert selector in schema["required"]
+        assert descriptor["operation"]["invoke"]["arguments"][selector] == "auto"
+
+        for draft in ({}, {selector: "auto"}, {selector: "auto", "unity_instance": None}):
+            send.reset_mock()
+            prepared = await _prepare(client, name, draft, operation="auto", unity_instance=PROJECT)
+            call = prepared["prepared_call"]
+            assert call == {
+                "tool": name,
+                "arguments": {selector: "auto", "unity_instance": PROJECT},
+            }
+            send.assert_not_awaited()
+            assert not (await client.call_tool(call["tool"], call["arguments"])).is_error
+            send.assert_awaited_once()
+            assert send.await_args.args[1:4] == (PROJECT, name, {selector: "auto"})
+
+        send.reset_mock()
+        for draft in ({selector: "manual"}, {selector: "manual", "unity_instance": None}):
+            conflict = await _prepare(client, name, draft, operation="auto", unity_instance=PROJECT)
+            assert conflict["ready"] is False
+            assert "prepared_call" not in conflict
+            assert conflict["validation_errors"] == [{"path": f"/{selector}", "category": "const"}]
+        send.assert_not_awaited()
+        # The conflicting value is valid for the unselected tool contract.
+        unselected = await _prepare(client, name, {selector: "manual"}, unity_instance=PROJECT)
+        call = unselected["prepared_call"]
+        assert not (await client.call_tool(call["tool"], call["arguments"])).is_error
+        send.assert_awaited_once()
+        assert send.await_args.args[1:4] == (PROJECT, name, {selector: "manual"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
 async def test_prepare_rejects_a_same_key_replacement_of_the_listed_rich_tool(monkeypatch, mode):
     app, service, send = _app(monkeypatch, project_scoped=False)
     service.register_global_tools([_rich("rich_max")])
@@ -212,7 +283,7 @@ async def test_rich_prepare_validates_nested_routing_before_stripping_it(monkeyp
     service.register_global_tools([_rich("rich_max")])
 
     async with Client(app, mode=mode, cache=False) as client:
-        for invalid in (123, 6400.0, True):
+        for invalid in (123, 6400.0, True, OTHER_PROJECT, 6401):
             result = await _prepare(
                 client, "rich_max", {"unity_instance": invalid}, unity_instance=PROJECT
             )
@@ -233,6 +304,82 @@ async def test_rich_prepare_validates_nested_routing_before_stripping_it(monkeyp
         assert not accepted.is_error
         send.assert_awaited_once()
         assert send.await_args.args[1:4] == (PROJECT, "rich_max", {"mode": "auto"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("project_scoped", [False, True])
+async def test_neutral_draft_selectors_replay_the_proved_project(monkeypatch, mode, project_scoped):
+    app, service, send = _app(monkeypatch, project_scoped=project_scoped)
+    service._register_project_tools("deadbeef", [_rich("rich_max")])
+    router = next(item for item in app.middleware if isinstance(item, UnityInstanceMiddleware))
+    name = "execute_custom_tool" if project_scoped else "rich_max"
+    draft = {"tool_name": "rich_max", "parameters": {}} if project_scoped else {}
+    async with Client(app, mode=mode, cache=False) as client:
+        control = await _prepare(client, name, draft, unity_instance=PROJECT)
+        assert control["prepared_call"] == {
+            "tool": name,
+            "arguments": {**draft, "unity_instance": PROJECT},
+        }
+        for neutral in (None, "", " \t"):
+            raw = {**draft, "unity_instance": neutral}
+            router.get_active_instance.return_value = PROJECT
+            send.reset_mock()
+            result = await client.call_tool(name, raw)
+            assert not result.is_error
+            send.assert_awaited_once()
+            assert send.await_args.args[1:4] == (PROJECT, "rich_max", {"mode": "auto"})
+
+            send.reset_mock()
+            prepared = await _prepare(client, name, raw, unity_instance=PROJECT)
+            assert prepared["ready"] is True, prepared
+            assert prepared["prepared_call"] == control["prepared_call"]
+            send.assert_not_awaited()
+            call = prepared["prepared_call"]
+            router.get_active_instance.return_value = OTHER_PROJECT
+            assert not (await client.call_tool(call["tool"], call["arguments"])).is_error
+            send.assert_awaited_once()
+            assert send.await_args.args[1:4] == (PROJECT, "rich_max", {"mode": "auto"})
+
+        send.reset_mock()
+        for invalid in (PROJECT_PORT + 1, OTHER_PROJECT, 6400.0, True):
+            refused = await _prepare(
+                client, name, {**draft, "unity_instance": invalid}, unity_instance=PROJECT
+            )
+            assert refused["ready"] is False
+            assert "prepared_call" not in refused
+        send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_builtin_prepare_binds_the_selected_action_and_project(monkeypatch, mode):
+    app, _, _ = _app(monkeypatch, project_scoped=False)
+    scene = import_module("services.tools.manage_scene")
+    built_in_send = AsyncMock(return_value={"success": True, "data": {}})
+    monkeypatch.setattr(operation_invocation, "capture_target", AsyncMock(return_value=None))
+    monkeypatch.setattr(scene, "send_with_unity_instance", built_in_send)
+    monkeypatch.setattr(scene, "preflight", AsyncMock(return_value=None))
+    async with Client(app, mode=mode, cache=False) as client:
+        name = "scene_inspect"
+        binding = {"operation": "get_active", "unity_instance": PROJECT}
+        for draft in (
+            {"action": "get_loaded_scenes", "unity_instance": ""},
+            {"action": "get_active", "unity_instance": " " * (64 * 1024)},
+        ):
+            refused = await _prepare(client, name, draft, **binding)
+            assert refused["ready"] is False and "prepared_call" not in refused
+        prepared = await _prepare(client, name, {"unity_instance": ""}, **binding)
+        call = prepared["prepared_call"]
+        assert call == {
+            "tool": name,
+            "arguments": {"action": "get_active", "unity_instance": PROJECT},
+        }
+        built_in_send.assert_not_awaited()
+        assert not (await client.call_tool(call["tool"], call["arguments"])).is_error
+        built_in_send.assert_awaited_once()
+        assert built_in_send.await_args.args[1:3] == (PROJECT, "scene_inspect")
+        assert built_in_send.await_args.args[3]["action"] == "get_active"
 
 
 @pytest.mark.asyncio

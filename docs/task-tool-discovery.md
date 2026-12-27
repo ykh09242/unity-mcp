@@ -46,6 +46,9 @@ on the same connection and project. Check `ready` and the returned `adjustments`
 Invoke the exact `prepared_call` if it matches the request. The server validates the
 live input schema and preserves the explicit project. A project named only in
 the draft must resolve to the Editor whose inventory the request is reading.
+Where the tool accepts `unity_instance`, a null or blank value in the draft
+leaves that choice to the outer request. A conflicting explicit target fails
+preparation.
 To prepare for another Editor, select it on the outer request. Annotated page sizes
 above the maximum can be reduced. Original text can be filled only from a
 verbatim request supplied by the caller. A successful preparation checks input
@@ -55,7 +58,9 @@ actual public tool and a Unity readback establish the outcome.
 
 For a named custom tool with a rich schema, preparation resolves the serving
 registration and checks the native input with the execution validator. It
-applies defaults on a copy. The prepared draft keeps omitted fields omitted.
+applies defaults on a copy. Selecting an operation supplies its action or
+input variant if omitted. A conflicting selector fails preparation even if
+the general tool schema accepts both values. Other omitted inputs stay omitted.
 If the registration changes during preparation, refresh discovery and prepare
 again. The generic `execute_custom_tool` wrapper checks its outer arguments at
 preparation time. The selected custom tool checks the nested payload at execution.

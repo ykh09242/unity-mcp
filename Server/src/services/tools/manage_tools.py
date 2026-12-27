@@ -58,6 +58,7 @@ from services.registry.call_preparation import (
     ORIGINAL_REQUEST,
     PAGE_SIZE,
     ExactTextAssertion,
+    draft_unity_selector,
     not_prepared,
     prepared_binding_execution,
     prepare_tool_call,
@@ -1419,6 +1420,7 @@ async def _prepare_binding(ctx, name, draft, original, operation, *, exact_text=
         entry = None
     schema = definition.parameters
     selected_action = None
+    input_selection = None
     if operation is not None:
         descriptor = _describe_binding(
             entry or {"name": name, "kwargs": {}}, definition, operation, visible, registered
@@ -1435,7 +1437,9 @@ async def _prepare_binding(ctx, name, draft, original, operation, *, exact_text=
         card = descriptor["operation"]
         selected_action = card["action"]
         if variant := card.get("input_variant"):
-            draft = {variant["selector"]: variant["value"], **draft}
+            input_selection = (variant["selector"], variant["value"])
+        elif selected_action is not None:
+            input_selection = ("action", selected_action)
     func = entry.get("func") if entry else None
     closed = func is not None and all(
         p.kind is not inspect.Parameter.VAR_KEYWORD
@@ -1449,7 +1453,7 @@ async def _prepare_binding(ctx, name, draft, original, operation, *, exact_text=
         if draft.get("unity_instance") is not None:
             return not_prepared("This operation does not accept a target unity_instance.")
         project = None
-    elif "unity_instance" in draft and (project is None or draft["unity_instance"] != project):
+    elif (nested_target := draft_unity_selector(draft)) is not None and nested_target != project:
         from transport.unity_instance_middleware import UnityInstanceMiddleware
 
         router = next(
@@ -1463,7 +1467,7 @@ async def _prepare_binding(ctx, name, draft, original, operation, *, exact_text=
                 return not_prepared("Select the intended project on the prepare request.")
             try:
                 target = await router._resolve_instance_value(
-                    draft["unity_instance"], ctx, allow_reconnect=False
+                    nested_target, ctx, allow_reconnect=False
                 )
             except ValueError as exc:
                 return not_prepared(str(exc))
@@ -1486,7 +1490,7 @@ async def _prepare_binding(ctx, name, draft, original, operation, *, exact_text=
         name,
         schema,
         draft,
-        operation=selected_action,
+        input_selection=input_selection,
         original=original,
         project=project,
         registered=func is not None,

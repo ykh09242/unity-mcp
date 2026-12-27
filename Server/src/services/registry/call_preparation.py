@@ -221,12 +221,18 @@ def _exact_text_error(args: dict[str, JsonValue], assertion: ExactTextAssertion)
     return "mismatch" if value != assertion.expected else None
 
 
+def draft_unity_selector(draft: dict):
+    """Treat the same neutral routing values as an omitted tool argument."""
+    value = draft.get("unity_instance")
+    return None if isinstance(value, str) and not value.strip() else value
+
+
 def prepare_tool_call(
     name,
     schema,
     draft,
     *,
-    operation=None,
+    input_selection: tuple[str, str] | None = None,
     original=None,
     project=None,
     registered=False,
@@ -242,12 +248,21 @@ def prepare_tool_call(
 
     args = dict(draft)
     fields = schema.get("properties", {})
+    if "unity_instance" in fields and draft_unity_selector(args) is None:
+        args.pop("unity_instance", None)
     if "unity_instance" in args and (project is None or args["unity_instance"] != project):
         return not_prepared("Specify the same explicit project on prepare and its target call.")
     if project is not None and "unity_instance" in fields:
         args["unity_instance"] = project
-    if operation is not None:
-        args.setdefault("action", operation)
+    if input_selection is not None:
+        selector, selected_value = input_selection
+        actual_value = args.setdefault(selector, selected_value)
+        # The serving rich schema does not include the advertised operation's constant.
+        if rich_tool is not None and actual_value != selected_value:
+            return not_prepared(
+                "The draft does not satisfy this input schema.",
+                **validation_details([((selector,), "const")], set(fields)),
+            )
 
     adjustments = []
     for field, definition in fields.items() if registered else ():
