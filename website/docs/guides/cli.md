@@ -208,12 +208,20 @@ or full hash must resolve uniquely. If an older server cannot confirm its
 default, pass the complete `--instance Name@hash` before the command.
 An unchanged edit can succeed without saving. Check `data.no_op`,
 `data.editsApplied` and `data.source_saved` before reporting a file change.
+The CLI confirms a saved text edit only when the applied count matches the
+nonempty list of submitted edits. JSON preserves the original response.
 
 ## Automate without losing errors
 
 Use `--format json` for one machine-readable stdout document; diagnostics go to stderr. Explicit Unity command failures return nonzero exit status while retaining native diagnostic data. Check both exit status and the returned payload, including failed child commands/jobs.
 
 Save returned job IDs and poll them; do not rerun a mutation when a timeout may have occurred after dispatch. Budget errors call for smaller requests, not disabled safeguards. High-impact commands still need Editor consent. Never log authentication headers or private input files into shared job artifacts.
+
+Waits and multi-page test exports keep the project selected at the start.
+If a build, package change, generation job, scene scan or test cleanup returns
+a follow-up command, use its full instance selector. If the CLI cannot verify
+the accepting project, locate the original Editor before continuing. A second
+project with the same display name can have an unrelated job with the same ID.
 
 For `editor refresh --compile`, keep the instance and compile ID together in
 `data.follow_up.next_call.arguments`. If the owner cannot be verified,
@@ -224,6 +232,9 @@ If a batch reply is lost, the CLI can return `data.unity_instance` and
 member index, read tool and requested job or compile ID. Use the returned
 instance for that read. An address alone does not establish that the member
 ran. A protected call can also supply `data.lookup` for its execution receipt.
+On a partial reply, use only the reads on individually verified members.
+Batch totals reflect each final invocation verdict. A successful request to
+start compilation can still leave the compilation goal pending.
 
 ## Explicit readiness checks
 

@@ -554,9 +554,10 @@ child whose final outcome could not be observed is marked `unknown`. Retrying th
 after restart returns this report while it remains in the history. The same 256-ID eviction
 window applies to `suite_run` after its full report expires.
 
-Native suite_run returns immediately; CLI `suite-run` explicitly waits and requires `--instance` to
-keep requests pinned to the same Editor. `--timeout-seconds` is the whole suite's execution budget,
-not a fresh budget for every child. Cancellation stops the queue, cancels the active child once, and
+Native `suite_run` returns immediately. CLI `suite-run` waits and requires `--instance`.
+The CLI resolves the selector before starting and keeps that project for polls and
+cancellation even if another project takes its name. Selection and all children
+share the execution budget in `--timeout-seconds`. Cancellation stops the queue, cancels the active child once, and
 waits for its bounded cleanup/finalization. Initial Play entry can restore the queue after reload;
 executing effects are never replayed. The CLI poll interval defaults to 0.5 seconds and its cleanup
 wait defaults to 1,860 seconds. If observation cannot finish, the exported receipt reports that limit
@@ -565,6 +566,8 @@ instead of inventing a successful terminal result.
 For a successful suite, each reported child repeat count must agree with the
 suite plan. A partial or failed iteration ledger, a failed recorded step or
 an explicit `runner_resources_released=false` invalidates a success claim.
+An explicit failure or a cleanup failure also rules out success when the
+process exits with zero and all recorded steps pass.
 The CLI checks these signals in both full reports and retained summaries
 before displaying status or exporting JUnit and HTML.
 

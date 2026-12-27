@@ -22,7 +22,9 @@ To compare actual rendered samples from a Standalone target, build each scenario
 {"job_id":"0123456789abcdef0123456789abcdef","scene":"Assets/Level/Main.unity","material":"Assets/Level/Surface.mat","sample":"center-linear-rgba8","method":"render_texture_read_pixels","device":"Direct3D11","color_space":"Linear","rgba":[55,55,55,255]}
 ```
 
-Before reading the pixel, the reader checks the native report against its launch request, process result, diagnostics, observation digest and selected scene/material/texture chain. The process IDs and exit codes must agree. Failed steps, conflicting completion records and unreleased runner resources prevent a trusted comparison. Older compact observations can omit redundant evidence. Any fields they supply must agree.
+Before reading the pixel, the reader checks the native report against its launch request, process result, diagnostics, observation digest and selected scene/material/texture chain. The process IDs and exit codes must agree. Process times must be in order and supplied progress records must match the run. When the request selects a replay seed or start delay, the requested and applied values in the report must agree with the request. A mismatch prevents attributing a changed pixel to the selected configuration.
+
+Failed steps, explicit failures, conflicting completion records and unreleased runner resources prevent a trusted comparison. Older compact observations can omit redundant evidence. Any fields they supply must agree.
 
 Without both runs, `player_observation.state` is `unavailable`. The comparison describes the selected pixel. A full screen comparison requires additional samples or image evidence.
 
