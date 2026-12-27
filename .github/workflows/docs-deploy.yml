@@ -15,20 +15,8 @@ on:
       - docs/**
       - MCPForUnity/package.json
       - MCPForUnity/Editor/Clients/Configurators/**
-      - Server/src/cli/**
-      - Server/src/unity_mcp_evidence/**
-      - Server/src/services/tools/**
-      - Server/src/services/resources/**
-      - Server/src/services/registry/**
-      - Server/src/services/verification/**
-      - Server/src/services/texture_actions.py
-      - Server/src/core/batch_limits.py
-      - Server/src/models/**
-      - Server/src/core/telemetry.py
-      - Server/src/services/declared_action_contracts.py
-      - Server/src/services/addressable_prefab.py
-      - Server/src/services/operation_permissions.py
-      - Server/src/utils/module_discovery.py
+      # Match the drift check's source boundary, including transitive schema inputs.
+      - Server/src/**
       - MCPForUnity/Editor/Services/TestJobManager.cs
       - TestProjects/VerificationProjects/Harbor/**
       - TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/PlayScenarios/Fixtures/shared-report-contract.json
@@ -49,6 +37,7 @@ on:
       - tools/check_release_evidence.py
       - tools/fork_release_tag.py
       - tools/release_association.py
+      - tools/release_execution.py
       - tools/tests/conftest.py
       - tools/tests/test_fork_documentation.py
       - tools/tests/test_cli_reference.py

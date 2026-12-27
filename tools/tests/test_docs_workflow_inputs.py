@@ -3,10 +3,10 @@
 import ast
 import fnmatch
 import json
-from pathlib import Path
 import re
 import runpy
 import shlex
+from pathlib import Path
 
 import pytest
 import yaml
@@ -17,7 +17,6 @@ from tools.tests import test_setup_labels
 from tools.tests import test_tool_reference_examples as examples
 from tools.tests.test_ci_trigger_policy import selected
 from tools.tests.test_skill_documentation import SKILLS
-
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER_SRC = ROOT / "Server/src"
@@ -57,6 +56,19 @@ def test_pages_publication_requires_authored_contracts_from_its_checkout():
     assert deploy["needs"] == "build"
     assert not build.get("continue-on-error")
     steps = build["steps"]
+    reference = yaml.safe_load(
+        (ROOT / ".github/workflows" / REFERENCE_WORKFLOW).read_text(encoding="utf-8")
+    )
+    (reference_drift,) = [
+        step
+        for step in reference["jobs"]["check"]["steps"]
+        if "generate_docs_reference.py --check" in step.get("run", "")
+    ]
+    ((drift_index, drift),) = [
+        (i, step) for i, step in enumerate(steps) if step.get("run") == reference_drift["run"]
+    ]
+    assert drift["working-directory"] == reference_drift["working-directory"] == "Server"
+    assert "if" not in drift and not drift.get("continue-on-error")
     gate_index = next(
         i for i, step in enumerate(steps) if PAGES_CONTRACTS[0] in step.get("run", "")
     )
@@ -81,12 +93,13 @@ def test_pages_publication_requires_authored_contracts_from_its_checkout():
     ]
     assert len(checkouts) == 1
     assert "ref" not in steps[checkouts[0]].get("with", {})
-    assert checkouts[0] < min(gate_index, uri_index)
+    check_indices = (drift_index, gate_index, uri_index)
+    assert checkouts[0] < min(check_indices)
     build_index = next(i for i, step in enumerate(steps) if step["name"] == "Build")
     upload_index = next(
         i for i, step in enumerate(steps) if step["name"] == "Upload Pages artifact"
     )
-    assert max(gate_index, uri_index) < build_index < upload_index
+    assert max(check_indices) < build_index < upload_index
     assert "if" not in steps[build_index]
     assert not steps[build_index].get("continue-on-error")
     assert steps[build_index]["working-directory"] == "website"
@@ -161,6 +174,7 @@ def test_pages_authored_contract_inputs_select_current_checkout_validation(event
         "tools/check_release_evidence.py",
         "tools/fork_release_tag.py",
         "tools/release_association.py",
+        "tools/release_execution.py",
         "tools/tests/conftest.py",
         f"Server/{RESOURCE_URI_SUITE}",
         "Server/tests/conftest.py",
@@ -307,15 +321,25 @@ def test_authored_example_inputs_select_the_semantic_check(workflow, job_name, e
 
 @pytest.mark.parametrize("workflow", [REFERENCE_WORKFLOW, PAGES_WORKFLOW])
 @pytest.mark.parametrize(("event", "branch"), PAGES_EVENTS)
-def test_evidence_cli_producers_select_reference_drift_check(workflow, event, branch):
+def test_server_sources_select_reference_drift_check(workflow, event, branch):
     sources = SERVER_SRC / "unity_mcp_evidence"
     expected_producers = {"commands.py", "official_command.py", "team_command.py", "formatting.py"}
     assert all((sources / name).is_file() for name in expected_producers)
-    for path in sources.rglob("*.py"):
-        assert selected(workflow, event, branch, path.relative_to(ROOT).as_posix(), "synchronize")
+    profiles = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))
+    triggers = profiles.get("on", profiles.get(True))
+    assert triggers["workflow_dispatch"] == {}
+    assert branch in triggers[event]["branches"]
+    paths = triggers[event]["paths"]
+    inputs = {
+        "Server/src/services/profiler_thresholds.py",
+        *(path.relative_to(ROOT).as_posix() for path in SERVER_SRC.rglob("*.py")),
+    }
+    missing = {path for path in inputs if not any(fnmatch.fnmatchcase(path, p) for p in paths)}
+    assert not missing, f"{len(missing)} missing inputs: {sorted(missing)[:20]}"
+    assert "Server/src/**" in paths
+    assert not selected(workflow, event, branch, "unrelated/example.txt", "synchronize")
 
-    config = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))
-    job = config["jobs"]["build" if workflow == PAGES_WORKFLOW else "check"]
+    job = profiles["jobs"]["build" if workflow == PAGES_WORKFLOW else "check"]
     (step,) = [
         step for step in job["steps"] if "generate_docs_reference.py --check" in step.get("run", "")
     ]
@@ -390,6 +414,7 @@ def test_imported_reference_input_selects_drift_check(name, event, consumer, sym
 
 def render_tool_source(path, monkeypatch):
     import services.registry
+
     from tools.generate_docs_reference import EXAMPLES_PLACEHOLDER, render_tool_page
 
     entry = {}
@@ -425,6 +450,7 @@ def test_texture_pattern_producer_changes_cli_and_mcp_reference(monkeypatch):
 
     monkeypatch.syspath_prepend(str(SERVER_SRC))
     from services import texture_actions
+
     from tools.cli_reference import render_reference
 
     def render():

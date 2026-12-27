@@ -14,23 +14,8 @@ on:
   pull_request:
     branches: [beta, main]
     paths: &reference_inputs
-      - Server/src/services/tools/**
-      - Server/src/services/resources/**
-      - Server/src/services/registry/**
-      - Server/src/services/verification/**
-      - Server/src/services/declared_action_contracts.py
-      - Server/src/services/addressable_prefab.py
-      - Server/src/services/operation_permissions.py
-      - Server/src/services/texture_actions.py
-      - Server/src/utils/module_discovery.py
-      - Server/src/cli/**
-      - Server/src/unity_mcp_evidence/**
-      # CLI ranges and registration depend on shared models; version metadata
-      # is resolved through core.telemetry and the Server project metadata.
-      - Server/src/models/**
-      - Server/src/core/batch_limits.py
-      - Server/src/core/telemetry.py
-      - Server/src/main.py
+      # Tool schemas and CLI commands can import definitions from any source module.
+      - Server/src/**
       - Server/pyproject.toml
       - Server/uv.lock
       - tools/cli_reference.py
