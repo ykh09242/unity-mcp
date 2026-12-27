@@ -789,3 +789,40 @@ def test_missing_compile_identity_cannot_confirm_cli_goal(refresh_cli):
     assert result.exit_code == 0
     assert json.loads(result.stdout)["data"]["compilation_goal_satisfied"] is False
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize("compile", [True, False])
+@pytest.mark.parametrize("delay", [0, 4.5, 5, 5.1])
+@pytest.mark.parametrize("stage", ["headers", "first", "second"])
+def test_first_refresh_spends_preparation_budget(refresh_cli, monkeypatch, compile, delay, stage):
+    invoke, requests, now = refresh_cli
+    calls = []
+    build = httpx.AsyncClient.build_request
+
+    def delayed(client, *args, **kwargs):
+        calls.append(1)
+        if (len(calls), stage) in ((1, "first"), (2, "second")):
+            now[0] += delay
+        return build(client, *args, **kwargs)
+
+    def headers(_):
+        if stage == "headers":
+            now[0] += delay
+        return {}
+
+    monkeypatch.setattr(httpx.AsyncClient, "build_request", delayed)
+    monkeypatch.setattr(connection, "_auth_headers", headers)
+    result = invoke(
+        lambda _: httpx.Response(200, json={"success": False, "error": "fixture rejection"}),
+        ["--compile"] if compile else [],
+        timeout=5,
+    )
+    assert result.exit_code == 1, result.output
+    if delay >= 5:
+        assert not requests
+        assert json.loads(result.stdout)["data"]["dispatch"] == "not_dispatched"
+    else:
+        assert len(requests) == 1
+        payload, allowance = requests[0]
+        assert payload["type"] == "refresh_unity"
+        assert payload["params"]["timeout_seconds"] == allowance == 5 - delay

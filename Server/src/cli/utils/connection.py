@@ -708,7 +708,9 @@ async def _send_command(
                 _, timeout = remaining_budget()
 
             # Only these unsigned requests own a derived native allowance.
-            refresh = observing_source and native_command == "refresh_unity"
+            refresh = (
+                deadline is not None and execution is None and native_command == "refresh_unity"
+            )
             derived = refresh or (
                 (source_admitted or native_command == "get_compile_job")
                 and execution is None
@@ -1048,6 +1050,8 @@ def run_command(
     params: Dict[str, Any],
     config: Optional[CLIConfig] = None,
     timeout: Optional[float] = None,
+    *,
+    deadline: float | None = None,
 ) -> Dict[str, Any]:
     """Synchronous wrapper for send_command.
 
@@ -1066,7 +1070,9 @@ def run_command(
     """
     # Wait loops hand off the remaining time, including selection. Keep spending
     # that allowance during client creation, header preparation and encoding.
-    if timeout is not None and command_type in (
+    if deadline is not None:
+        request = send_command(command_type, params, config, timeout, _deadline=deadline)
+    elif timeout is not None and command_type in (
         "manage_editor",
         "get_test_job",
         "manage_play_scenario",

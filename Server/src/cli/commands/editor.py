@@ -998,7 +998,9 @@ def refresh(mode: str, scope: str, compile: bool, no_wait: bool):
     if compile:
         params["compile_id"] = uuid4().hex
     try:
-        result = run_command("refresh_unity", params, config)
+        result = run_command(
+            "refresh_unity", params, config, deadline=None if no_wait else deadline
+        )
     except UnityCommandError as error:
         if not compile:
             raise
