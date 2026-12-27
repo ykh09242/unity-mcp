@@ -225,9 +225,11 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
             {
                 if (original != null)
                 {
-                    var added = OwnedGraph(controller).Where(item => !retained.Contains(item)).ToArray();
+                    var added = OwnedGraph(controller);
+                    added.ExceptWith(retained);
                     controller.layers = priorLayers;
                     controller.parameters = priorParameters;
+                    Animation.ControllerBlendTrees.KeepSharedSubAssets(controller, added);
                     RemoveGraph(controller, added);
                 }
                 throw;

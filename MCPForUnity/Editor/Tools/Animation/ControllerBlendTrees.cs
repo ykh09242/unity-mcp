@@ -15,7 +15,7 @@ namespace MCPForUnity.Editor.Tools.Animation
         // layer overrides even when no ordinary state references them.
         internal static void KeepSharedSubAssets(AnimatorController controller, HashSet<UnityEngine.Object> removing)
         {
-            bool CandidatesRemain() => removing.Any(item => item is BlendTree || item is StateMachineBehaviour);
+            bool CandidatesRemain() => removing.Count != 0;
             if (!CandidatesRemain())
                 return;
             string owner = AssetDatabase.GetAssetPath(controller);
@@ -23,7 +23,7 @@ namespace MCPForUnity.Editor.Tools.Animation
             void Preserve(UnityEngine.Object target)
             {
                 // Removing at enqueue time also breaks cycles between behaviours.
-                if ((target is StateMachineBehaviour || target is BlendTree) && removing.Remove(target))
+                if (target != null && removing.Remove(target))
                     retained.Enqueue(target);
             }
             void Inspect(UnityEngine.Object item)
@@ -35,9 +35,14 @@ namespace MCPForUnity.Editor.Tools.Animation
                     SubAssetReferences.VisitClip(clip, Preserve);
                     return;
                 }
-                if ((item is AnimatorController || item is ScriptableObject) && !SubAssetReferences.Visit(item, Preserve))
+                // States, machines and transitions have local file IDs too.
+                // Follow their serialized links when a retained peer points at them.
+                if (
+                    (item is AnimatorController or ScriptableObject or AnimatorStateMachine or AnimatorState or AnimatorTransitionBase)
+                    && !SubAssetReferences.Visit(item, Preserve)
+                )
                 {
-                    removing.RemoveWhere(candidate => candidate is BlendTree || candidate is StateMachineBehaviour);
+                    removing.Clear();
                     return;
                 }
                 if (item is AnimatorStateMachine machine)
@@ -59,6 +64,8 @@ namespace MCPForUnity.Editor.Tools.Animation
                 Inspect(tree);
             foreach (var machine in UnityEngine.Resources.FindObjectsOfTypeAll<AnimatorStateMachine>())
                 Inspect(machine);
+            foreach (var transition in UnityEngine.Resources.FindObjectsOfTypeAll<AnimatorTransitionBase>())
+                Inspect(transition);
             foreach (var other in UnityEngine.Resources.FindObjectsOfTypeAll<AnimatorController>())
                 Inspect(other);
             if (!CandidatesRemain())
@@ -82,18 +89,13 @@ namespace MCPForUnity.Editor.Tools.Animation
                     {
                         // A missing object or an unsaved edit may hide the saved
                         // reference, including one on a native state or blend tree.
-                        removing.RemoveWhere(candidate => candidate is BlendTree || candidate is StateMachineBehaviour);
+                        removing.Clear();
                         return;
                     }
                     Inspect(item);
                 }
             }
-            SubAssetReferences.KeepExternal(
-                owner,
-                removing.Where(item => item is BlendTree || item is StateMachineBehaviour).ToArray(),
-                Preserve,
-                includeScripts: false
-            );
+            SubAssetReferences.KeepExternal(owner, removing.ToArray(), Preserve, includeScripts: false);
             // A holder discovered last can restore an earlier skipped behaviour.
             while (retained.Count != 0 && CandidatesRemain())
                 Inspect(retained.Dequeue());

@@ -2376,6 +2376,45 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.That(second["diagnostics"].ToString(), Does.Contain("CONTROLLER_EXISTS"));
         }
 
+        [TestCase("state")]
+        [TestCase("machine")]
+        [TestCase("transition")]
+        public void SetupController_RebuildKeepsSerializedGraphPeer(string kind)
+        {
+            var clips = BuildClips("peer", "walk", "run");
+            Assert.IsTrue(SetupController(clips).Value<bool>("success"));
+            string path = $"{TempRoot}/Hero.controller";
+            var machine = AssetDatabase.LoadAssetAtPath<AnimatorController>(path).layers[0].stateMachine;
+            var state = machine.states[0].state;
+            var transition = state.AddTransition(state);
+            EditorUtility.SetDirty(state);
+            AssetDatabase.SaveAssetIfDirty(state);
+            var peer = ScriptableObject.CreateInstance<VerificationAsset>();
+            string other = $"{TempRoot}/GraphPeer.asset";
+            peer.reference =
+                kind == "state" ? state
+                : kind == "machine" ? machine
+                : (UnityEngine.Object)transition;
+            AssetDatabase.CreateAsset(peer, other);
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(peer.reference, out string guid, out long local));
+            Assert.AreNotEqual(0, local);
+            UnityEngine.Resources.UnloadAsset(peer);
+            AssetDatabase.ImportAsset(other, ImportAssetOptions.ForceSynchronousImport);
+            Assert.IsTrue(AssetDatabase.LoadAssetAtPath<VerificationAsset>(other).reference != null);
+            Assert.IsTrue(SetupController(clips, true).Value<bool>("success"));
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            AssetDatabase.ImportAsset(other, ImportAssetOptions.ForceSynchronousImport);
+            var saved = AssetDatabase.LoadAssetAtPath<VerificationAsset>(other).reference;
+            Assert.IsTrue(saved != null, kind);
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(saved, out string after, out long current));
+            Assert.AreEqual((guid, local), (after, current));
+            var retained =
+                saved is AnimatorStateMachine group ? group.states[0].state
+                : saved is AnimatorStateTransition edge ? edge.destinationState
+                : (AnimatorState)saved;
+            Assert.IsTrue(retained != null && retained.transitions.Any(t => t != null && t.destinationState == retained));
+        }
+
         [Test]
         public void SetupController_RebuildKeepsSharedBlendTree()
         {
