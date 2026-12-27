@@ -217,12 +217,16 @@ def has_test_start_refusal(data):
     )
 
 
+def _dispatch_unknown(frame):
+    return isinstance(frame, dict) and frame.get("dispatch") == "unknown"
+
+
 def uncertain_test_dispatch(frame):
     """Uncertain delivery cannot prove either a started job or a clean refusal."""
     return isinstance(frame, dict) and (
         frame.get("reason") == "outcome_unknown"
         or frame.get("outcome") == "unknown"
-        or frame.get("dispatch") == "unknown"
+        or _dispatch_unknown(frame)
         or frame.get("dispatch") == "dispatched"
         and frame.get("phase") == "result_delivery"
     )
@@ -262,9 +266,17 @@ def normalize_test_start_envelope(reply):
     nested = reply.get("result")
     wrapped = isinstance(nested, dict)
     handler = nested if wrapped else reply
-    if not wrapped and "success" not in reply:
+    frames = (reply, handler) if wrapped else (reply,)
+    # A reserved job may be inspected after a lost result. Explicitly unknown
+    # dispatch cannot authorize even that automatic poll, regardless of shape.
+    if any(_dispatch_unknown(value) for frame in frames for value in (frame, frame.get("data"))):
+        return test_start_recovery(None)
+    # A status-only error becomes success=False after the generic adapter has
+    # discarded top-level evidence. Check it here while both copies are intact.
+    status_only = not wrapped and "success" not in reply
+    if status_only and reply.get("status") in (None, "success"):
         return reply
-    if handler.get("success") is False:
+    if status_only or handler.get("success") is False:
         # A native refusal can authorize another start. Only a clean transport
         # can deliver that proof. Its status describes dispatch, not the handler.
         if wrapped and (
@@ -276,16 +288,16 @@ def normalize_test_start_envelope(reply):
             return test_start_recovery(None)
         if handler.get("_mcp_status") == "pending":
             return test_start_recovery(None)
-        # Verification also accepts a bare legacy error as proof of no start.
+        # A bare legacy error can also come from the transport's message fallback.
+        error = handler.get("error")
+        if not error and handler.get("status") is not None:
+            error = handler.get("message")
         if (
-            has_test_start_refusal(handler.get("data"))
-            or handler.get("error") == LEGACY_TEST_CONTROL_REFUSAL
-        ) and _contradicts_test_refusal(
-            handler, allow_busy_job=handler.get("error") == "tests_running"
-        ):
+            has_test_start_refusal(handler.get("data")) or error == LEGACY_TEST_CONTROL_REFUSAL
+        ) and _contradicts_test_refusal(handler, allow_busy_job=error == "tests_running"):
             return test_start_recovery(None)
         return handler
-    for frame in (reply, handler) if wrapped else (reply,):
+    for frame in frames:
         if not confirmed_test_dispatch(frame):
             return test_start_recovery(None)
     if wrapped:

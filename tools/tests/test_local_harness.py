@@ -1884,6 +1884,47 @@ def test_harness_keeps_manual_recovery_on_failed_transport(monkeypatch, outer):
     assert reply["data"]["unity_instance"] == "owned"
 
 
+@pytest.mark.parametrize("mode", ["EditMode", "PlayMode"])
+@pytest.mark.parametrize(
+    "layer", [None, "handler", "data", "bare", "status_error", "status_success"]
+)
+def test_unknown_dispatch_prevents_polling_a_synchronous_start_error(monkeypatch, mode, layer):
+    from types import SimpleNamespace
+
+    source = {"status": "observed_current", "session_id": "owned", "test_job_identity": True}
+    monkeypatch.setattr(lh, "_utf_source", lambda *args: {**source, "source_token": "token"})
+    calls = []
+    submitted = []
+
+    def send(command, params, **kwargs):
+        calls.append(command)
+        if command == "get_test_job":
+            result = TestTerminalJUnit.terminal([{"state": "Passed"}], 1)
+            result["data"]["job_id"] = params["job_id"]
+            return result
+        assert command == "run_tests"
+        submitted.append(params["mode"]["job_id"])
+        reply = {"error": "Failed to start test job: synchronous native error", "data": {}}
+        if layer in {"bare", "status_error", "status_success"}:
+            if layer != "bare":
+                reply["status"] = layer.removeprefix("status_")
+            return {**reply, "dispatch": "unknown"}
+        reply["success"] = False
+        if layer:
+            target = reply["data"] if layer == "data" else reply
+            target["dispatch"] = "unknown"
+        return {"status": "success", "result": reply}
+
+    bridge = SimpleNamespace(send_command_with_retry=send)
+    monkeypatch.setitem(sys.modules, "transport.legacy.unity_connection", bridge)
+    result = lh.run_utf_leg(mode, "owned", True, lh.time.monotonic() + 5, 0, 1)
+    if layer is None:
+        assert calls == ["run_tests", "get_test_job"] and result.status == "pass"
+    else:
+        assert calls == ["run_tests"] and result.status == "fail"
+        assert submitted[0] in result.junit_suite.cases[0].failure
+
+
 @pytest.mark.parametrize("wrapped", [False, True])
 @pytest.mark.parametrize("refused", [False, True])
 def test_synchronous_native_start_error_keeps_only_reserved_job(monkeypatch, wrapped, refused):

@@ -1507,8 +1507,12 @@ class UnityConnection:
                             normalize_test_start_envelope,
                         )
 
-                        if not is_test_cleanup(params) and isinstance(resp.get("result"), dict):
-                            return normalize_test_start_envelope(resp)
+                        if not is_test_cleanup(params):
+                            # Generic stdio errors retain just their text. A contradictory
+                            # refusal must not become a bare pre-start error in that step.
+                            checked = normalize_test_start_envelope(resp)
+                            if isinstance(resp.get("result"), dict) or checked is not resp:
+                                return checked
                     if (
                         wire_reply.payload.get("status") == "success"
                         and command_type

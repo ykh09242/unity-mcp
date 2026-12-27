@@ -1,11 +1,14 @@
 from copy import deepcopy
 import asyncio
+import json
 from time import monotonic
+from unittest.mock import AsyncMock
 
 import pytest
 
 from models.verification import VerificationProfile
 from services.verification.runner import VerificationRunner
+from tests.test_stdio_json_codec import reply_connection  # noqa: F401
 
 
 def freshness(status="observed_current", token="a" * 64):
@@ -467,6 +470,74 @@ async def test_legacy_refusal_requires_clean_transport(mode, owned, layer, marke
             store.create(owner, {})
     else:
         assert store.create(owner, {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["http", "stdio"])
+@pytest.mark.parametrize("owned", [True, False])
+@pytest.mark.parametrize("error", ["unsupported_native_test_control", "tests_running"])
+@pytest.mark.parametrize(
+    "marker",
+    [
+        {},
+        {"dispatch": "unknown"},
+        {"dispatch": "unknown", "success": False},
+        {"data": {"dispatch": "unknown"}},
+        {"outcome": "unknown"},
+        {"test_job_created": True},
+        "message_only",
+    ],
+)
+async def test_status_only_refusal_keeps_dispatch_evidence(
+    monkeypatch, reply_connection, transport, owned, error, marker
+):
+    from transport import unity_transport
+    from transport.legacy import unity_connection
+
+    raw = {"status": "error", "error": error}
+    if error == "tests_running":
+        raw["data"] = {"test_job_created": False}
+    if marker == "message_only":
+        raw["message"] = raw.pop("error")
+        raw["dispatch"] = "unknown"
+    elif "data" in marker:
+        raw.setdefault("data", {}).update(marker["data"])
+    else:
+        raw.update(marker)
+    monkeypatch.setattr(unity_transport.config, "transport_mode", transport)
+    send = AsyncMock(return_value=raw)
+    monkeypatch.setattr(unity_transport.PluginHub, "send_command_for_instance", send)
+    conn, sock = reply_connection(json.dumps(raw).encode())
+    io = IO()
+    for observation in io.observations:
+        observation["test_job_identity"] = owned
+    native = io.native
+    submitted = []
+
+    async def deliver(command, params, deadline):
+        if command != "run_tests":
+            return await native(command, params, deadline)
+        submitted.append(params["mode"]["job_id"] if owned else None)
+        return await unity_transport.send_with_unity_instance(
+            unity_connection._async_send_command_attempt,
+            conn.instance_id,
+            command,
+            params,
+            max_retries=0,
+        )
+
+    io.native = deliver
+    report = await run(io, test_mode="EditMode")
+    child = next(item for item in report["children"] if item["kind"] == "tests")
+    # Generic stdio errors historically expose just the error, no busy refusal data.
+    refused = not marker and (transport == "http" or error == "unsupported_native_test_control")
+    assert len(submitted) == 1
+    assert send.await_count == int(transport == "http")
+    assert len(sock.sent) == (2 if transport == "stdio" else 0)
+    assert child["dispatch"] == ("refused" if refused else "unknown")
+    assert child["job_id"] == (None if refused else submitted[0])
+    assert report["native_settled"] is refused
+    assert not any(command in {"get_test_job", "cancel_test_job"} for command, _ in io.calls)
 
 
 @pytest.mark.asyncio
