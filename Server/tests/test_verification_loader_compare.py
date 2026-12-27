@@ -16,6 +16,7 @@ from .test_verification_player_candidates import registered
 
 @pytest.fixture
 def load_runs(registered, child, tmp_path):
+    child[0][0] = "clocked:success"
     project, script, register = registered
     script.write_text(
         'using UnityEngine; class Wind { Object One() => Resources.Load("guide"); '

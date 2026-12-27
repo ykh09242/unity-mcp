@@ -55,6 +55,8 @@ def child(monkeypatch, tmp_path):
         "request=json.loads(request_path.read_text())\n"
         "manifest=json.loads(pathlib.Path(sys.argv[2]).read_text())\n"
         "mode=sys.argv[3]\n"
+        "clocked=mode.startswith('clocked:')\n"
+        "if clocked: mode=mode.removeprefix('clocked:');started=time.time_ns()//1000000\n"
         "if mode == 'slow-start': time.sleep(1.25)\n"
         "if mode == 'no-start': time.sleep(30)\n"
         "if mode == 'early-cancel': time.sleep(.25)\n"
@@ -100,6 +102,7 @@ def child(monkeypatch, tmp_path):
         "if mode == 'wrong-revision': report['reproduction']['source_revision']='other'\n"
         "if mode == 'export-error': report['report_error']='disk full'\n"
         "if mode.startswith('diagnostic:'): report.update(json.loads(mode.split(':',1)[1]))\n"
+        "if clocked: report.update(started_unix_ms=started,finished_unix_ms=time.time_ns()//1000000)\n"
         "(request_path.parent/'run.json').write_text(json.dumps(report))\n"
         "sys.exit(code)\n",
         encoding="utf-8",

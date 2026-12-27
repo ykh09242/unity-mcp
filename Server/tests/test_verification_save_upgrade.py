@@ -26,6 +26,7 @@ from pathlib import Path
 
 request_path, bundle_path = map(Path, sys.argv[1:3])
 fault = sys.argv[3]
+started = time.time_ns() // 1_000_000
 request = json.loads(request_path.read_bytes())
 bundle = json.loads(bundle_path.read_bytes())
 identity = {
@@ -83,7 +84,8 @@ report = {
     'repeat_count': request['repeat_count'], 'timeout_seconds': request['timeout_seconds'],
     'status': 'failed' if failed else 'succeeded', 'execution_environment': 'player',
     'finalization_state': 'completed', 'runner_resources_released': True,
-    'exit_code': code, 'started_unix_ms': 1, 'finished_unix_ms': 2, 'player_schema_version': 2,
+    'exit_code': code, 'started_unix_ms': started, 'finished_unix_ms': time.time_ns() // 1_000_000,
+    'player_schema_version': 2,
     'reproduction': {**identity, 'source_revision': request['source_revision'],
                       'unity_version': bundle['unity_version'],
                       'package_version': bundle['package_version'], 'payload_verification': 'launcher_admission'},

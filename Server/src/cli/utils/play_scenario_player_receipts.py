@@ -102,29 +102,63 @@ class PlayerLifetime(BaseModel):
         return self
 
 
-def validate_interval(record):
+def validate_interval(record, *, required=False):
     """Older receipts can omit the interval. Never accept partial or reversed timestamps."""
-    if "started_unix_ms" in record or "finished_unix_ms" in record:
-        PlayerLifetime.model_validate(record)
+    if required or "started_unix_ms" in record or "finished_unix_ms" in record:
+        return PlayerLifetime.model_validate(record)
+    return None
+
+
+def validate_report_interval(process, raw, *, required=False):
+    """Both clocks publish UTC milliseconds. A retained report must fit its launch."""
+    lifetime = validate_interval(process, required=required)
+    report = validate_interval(raw, required=required)
+    if (
+        lifetime is not None
+        and report is not None
+        and not (
+            lifetime.started_unix_ms
+            <= report.started_unix_ms
+            <= report.finished_unix_ms
+            <= lifetime.finished_unix_ms
+        )
+    ):
+        raise ValueError("Report lifetime is stale or unfinished")
+
+
+def validate_progress_history(history, receipt):
+    """Return whether the compact process samples independently show main-loop activity."""
+    if not isinstance(history, list) or len(history) > PROGRESS_HISTORY_LIMIT:
+        raise ValueError("Invalid progress history")
+    previous = None
+    for row in history:
+        sample = ProgressSample.model_validate(row)
+        if previous is not None and (
+            sample.sequence == previous.sequence or sample.regressed_from(previous)
+        ):
+            raise ValueError("Progress history regressed")
+        previous = sample
+    # The launcher writes process.json before one last progress read. That
+    # read can advance, but cannot contradict an earlier observation.
+    if previous is None:
+        return False
+    if ProgressSample.model_validate(receipt.sample()).regressed_from(previous):
+        raise ValueError("Final progress regressed")
+    return previous.has_heartbeat
 
 
 def _progress_matches(request, raw, process, diagnostics):
     history = process.get("progress_observations", [])
-    if not isinstance(history, list) or len(history) > PROGRESS_HISTORY_LIMIT:
-        return False
     progress = diagnostics.get("last_progress")
     if progress is None:
+        if history != []:
+            return False
         # Legacy captures may have no progress instrumentation at all.
         if "last_progress" not in diagnostics:
             heartbeat = diagnostics.get("heartbeat_observed", True)
-            return (
-                not history
-                and type(heartbeat) is bool
-                and (raw.get("status") != "succeeded" or heartbeat)
-            )
+            return type(heartbeat) is bool and (raw.get("status") != "succeeded" or heartbeat)
         return (
-            not history
-            and raw.get("status") != "succeeded"
+            raw.get("status") != "succeeded"
             and diagnostics.get("heartbeat_observed", False) is False
         )
 
@@ -155,19 +189,8 @@ def _progress_matches(request, raw, process, diagnostics):
         or (raw.get("status") == "succeeded" and not receipt.has_heartbeat)
     ):
         return False
-    # The launcher writes process.json before one last progress read. That
-    # read can advance, but cannot contradict an earlier observation.
-    previous = None
-    for row in history:
-        sample = ProgressSample.model_validate(row)
-        if previous is not None and (
-            sample.sequence == previous.sequence or sample.regressed_from(previous)
-        ):
-            return False
-        previous = sample
-    return previous is None or not ProgressSample.model_validate(receipt.sample()).regressed_from(
-        previous
-    )
+    validate_progress_history(history, receipt)
+    return True
 
 
 def native_finalized(raw, process, diagnostics, *, request=None, compact=False):
@@ -194,8 +217,7 @@ def native_finalized(raw, process, diagnostics, *, request=None, compact=False):
     request = request if request is not None else {}
     try:
         validate_replay_settings(request, raw)
-        validate_interval(process)
-        validate_interval(raw)
+        validate_report_interval(process, raw)
         if not _progress_matches(request, raw, process, diagnostics):
             return False
     except ValueError:

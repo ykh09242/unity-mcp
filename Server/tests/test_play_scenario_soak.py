@@ -271,6 +271,9 @@ def test_saved_progress_uses_the_owned_soak_bound_and_process_interval(verified_
         for name in ("request", "run", "process", "diagnostics")
     )
     assert raw["repeat_count"] == 1 and diagnostics["last_progress"]["iteration"] == 101
+    # The fixture advances the native clock by ten virtual milliseconds per
+    # iteration without sleeping. Include those ticks in the replayed lifetime.
+    process["finished_unix_ms"] = max(process["finished_unix_ms"], raw["finished_unix_ms"])
     assert native_finalized(raw, process, diagnostics, request=request)
     diagnostics["last_progress"]["iteration"] += 1
     assert not native_finalized(raw, process, diagnostics, request=request)

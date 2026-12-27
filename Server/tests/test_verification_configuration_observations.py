@@ -212,7 +212,7 @@ def test_pixel_comparison_reopens_launcher_receipts(verified_bundle, child, tmp_
     reproduction.update(
         payload_verification="launcher_admission", environment={"platform": "WindowsPlayer"}
     )
-    child[0][0] = "diagnostic:" + json.dumps({"reproduction": reproduction})
+    child[0][0] = "clocked:diagnostic:" + json.dumps({"reproduction": reproduction})
     launched = run_player(PlayerRunOptions(build, output, require_verified_payload=True))
     assert launched.exit_code == 0 and launched.diagnostics["heartbeat_observed"]
     after = launched.directory
@@ -301,6 +301,8 @@ def test_prediction_and_matched_player_measurement_are_independent(tmp_path):
         ("diagnostics", "schema_version", 1.0),
         ("process", "process_id", 12.0),
         ("process", "finished_unix_ms", 0),
+        ("process", "finished_unix_ms", 2),
+        ("process", "started_unix_ms", 2),
         ("process", "started_unix_ms", True),
         ("process", "finished_unix_ms", 2**63),
         ("run", "finished_unix_ms", 0),
