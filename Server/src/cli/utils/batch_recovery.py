@@ -2,6 +2,7 @@
 
 from cli.utils.project_context import exact_hash
 from services.batch_member_checks import requested_test_job_id
+from services.compile_projection import COMPILE_ADDRESS_FIELDS
 from services.execution_receipt_identity import HEX_ID
 from models.unity_response import result_delivery_uncertain, start_was_refused
 
@@ -45,20 +46,20 @@ def incomplete_batch(result, raw, params):
         if data.get("attemptedCount", len(rows)) != len(rows):
             return "lost"
         return "partial"
+    # A failed batch can retain useful rows without a delivery marker in data.
+    # Its summary still cannot supply another job or receipt address.
+    if (
+        isinstance(data, dict)
+        and isinstance(data.get("results"), list)
+        and (result["success"] is False or data.get("executionStatus") == "partial")
+    ):
+        return "partial"
     return None
 
 
 def without_batch_addresses(result):
     """Only an individual checked member can supply a read on a partial response."""
-    fields = {
-        "possible_reads",
-        "unity_instance",
-        "next_read",
-        "next_call",
-        "follow_up",
-        "job_id",
-        "compile_id",
-    }
+    fields = COMPILE_ADDRESS_FIELDS | {"possible_reads", "editor_target", "unityInstance"}
     return {
         **{k: v for k, v in result.items() if k not in fields},
         "data": {k: v for k, v in result["data"].items() if k not in fields},

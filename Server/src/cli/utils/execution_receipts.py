@@ -18,6 +18,7 @@ from cli.utils.input_errors import CLIInputError
 from cli.utils.project_context import exact_hash
 from models.unity_response import result_delivery_uncertain, start_was_refused
 from services import test_start_timing as timing
+from services.compile_projection import COMPILE_ADDRESS_FIELDS
 from services.execution_receipt_identity import HEX_ID, JsonValue, ReceiptInvalid, ReceiptOptions
 from services.test_selectors import is_test_cleanup, test_start_recovery
 
@@ -282,19 +283,7 @@ def _unknown(
         recovery = _recover_test(data, params, instance, options)
         # Rebuild actionable fields together. A failed reply cannot rebind
         # ownership, direct a different read or replace the original target.
-        fields = {
-            "job_id",
-            "jobId",
-            "compile_id",
-            "compileId",
-            "compilation",
-            "ownership",
-            "next_read",
-            "next_call",
-            "follow_up",
-            "unity_instance",
-            "lookup",
-        }
+        fields = COMPILE_ADDRESS_FIELDS
         response = {key: value for key, value in response.items() if key not in fields}
         data = {**recovery, **{key: value for key, value in data.items() if key not in fields}}
     data.pop("lookup", None)
