@@ -222,6 +222,7 @@ def uncertain_test_dispatch(frame):
     return isinstance(frame, dict) and (
         frame.get("reason") == "outcome_unknown"
         or frame.get("outcome") == "unknown"
+        or frame.get("dispatch") == "unknown"
         or frame.get("dispatch") == "dispatched"
         and frame.get("phase") == "result_delivery"
     )

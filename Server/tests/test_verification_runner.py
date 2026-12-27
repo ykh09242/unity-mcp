@@ -414,6 +414,8 @@ async def test_pre_dispatch_native_refusals_leave_capacity_for_another_run(refus
         {"test_job_created": True},
         {"reason": "outcome_unknown", "command": "run_tests"},
         {"dispatch": "dispatched", "phase": "result_delivery"},
+        pytest.param({"dispatch": "unknown"}, id="unknown_dispatch"),
+        "unknown_dispatch_ack",
         {"outcome": "unknown"},
         "requested_id",
         {"job_id": "foreign"},
@@ -432,12 +434,18 @@ async def test_legacy_refusal_requires_clean_transport(mode, owned, layer, marke
         if command != "run_tests":
             return await native(command, params, deadline)
         submitted.append(params["mode"]["job_id"] if owned else None)
-        handler = {"success": False, "error": "unsupported_native_test_control"}
+        if marker == "unknown_dispatch_ack":
+            job_id = submitted[0] or io.tests["job_id"]
+            io.tests["job_id"] = io.tests["native_control"]["job_id"] = job_id
+            handler = {"success": True, "data": {"job_id": job_id, "status": "running"}}
+            evidence = {"dispatch": "unknown"}
+        else:
+            handler = {"success": False, "error": "unsupported_native_test_control"}
+            evidence = {"job_id": submitted[0] or "legacy"} if marker == "requested_id" else marker
         reply = {"status": "success", "result": handler}
         target = reply if layer.startswith("outer") else handler
-        evidence = {"job_id": submitted[0] or "legacy"} if marker == "requested_id" else marker
         if layer.endswith("_data"):
-            target["data"] = evidence
+            target.setdefault("data", {}).update(evidence)
         else:
             target.update(evidence)
         return handler if layer == "flat" else reply

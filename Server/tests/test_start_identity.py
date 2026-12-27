@@ -32,6 +32,8 @@ TRANSPORT_CONFLICTS = [
     {"success": False},
     {"_mcp_status": "pending"},
     {"isError": True},
+    {"dispatch": "unknown"},
+    {"data": {"dispatch": "unknown"}},
 ]
 ENVELOPE_CONFLICTS = [
     *TRANSPORT_CONFLICTS,
@@ -41,6 +43,8 @@ START_CASES = [
     *((actual, marker) for actual in ("matching", "foreign", "missing") for marker in REFUSALS),
     *(("outer", marker) for marker in ENVELOPE_CONFLICTS),
     *(("inner", marker) for marker in ENVELOPE_CONFLICTS),
+    ("flat", {"dispatch": "unknown"}),
+    ("matching", {"dispatch": "unknown"}),
     *(("recovery", key) for key in ("job_id", "next_read", "unity_instance", "all")),
 ]
 
@@ -58,11 +62,17 @@ def acknowledgement(requested, actual, marker):
                     {"tool": "get_test_job", "job_id": FOREIGN} if key == "next_read" else FOREIGN
                 )
         return {"success": False, "error": "test_start_not_confirmed", "data": data}
-    if actual in ("outer", "inner"):
+    if actual in ("outer", "inner", "flat"):
         nested = {"success": True, "data": {"job_id": requested, "status": "running"}}
         if actual == "outer":
             return {"status": "success", "result": nested, **marker}
-        return {"status": "success", "success": True, "result": {**nested, **marker}}
+        if "data" in marker:
+            nested["data"].update(marker["data"])
+        else:
+            nested.update(marker)
+        if actual == "flat":
+            return nested
+        return {"status": "success", "success": True, "result": nested}
     data = {"status": "running", **marker}
     if actual != "missing":
         data["job_id"] = requested if actual == "matching" else FOREIGN
@@ -116,6 +126,36 @@ def test_stdio_busy_requires_clean_dispatch_before_retry(reply_connection, outer
             assert result["data"]["unity_instance"] == "Editor"
         else:
             assert result == busy
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("route", ["http", "stdio"])
+@pytest.mark.parametrize("layer", ["row", "outer", "outer_data", "handler", "handler_data", "flat"])
+async def test_unknown_member_dispatch_survives_batch_replay(
+    monkeypatch, reply_connection, operation, route, layer
+):
+    from tests.test_batch_settlement import batch, check_wrapped_decision, send_mcp_batch, start
+
+    commands = [start("A")]
+    raw = batch(commands, {"job_id": "A", "status": "running"})
+    row = raw["data"]["results"][0]
+    handler = row["result"]
+    if layer == "row":
+        row["dispatch"] = "unknown"
+    elif layer == "flat":
+        handler["dispatch"] = "unknown"
+    else:
+        row["result"] = {"status": "success", "result": handler}
+        target = row["result"] if layer.startswith("outer") else handler
+        if layer.endswith("_data"):
+            target = target.setdefault("data", {})
+        target["dispatch"] = "unknown"
+    reply = {"status": "success", "result": raw}
+    result = await send_mcp_batch(
+        monkeypatch, reply_connection, operation, route, "Editor", commands, reply
+    )
+    check_wrapped_decision(result, commands, {"dispatch": "unknown"}, "Editor")
 
 
 @pytest.mark.asyncio

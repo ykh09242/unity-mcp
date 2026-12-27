@@ -28,7 +28,15 @@ async def test_rest_rejects_contradictory_start(environment, route, marker, actu
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
-@pytest.mark.parametrize("actual,marker", [("outer", {"status": "error"}), ("recovery", "all")])
+@pytest.mark.parametrize(
+    "actual,marker",
+    [
+        ("outer", {"status": "error"}),
+        ("outer", {"dispatch": "unknown"}),
+        ("inner", {"data": {"dispatch": "unknown"}}),
+        ("recovery", "all"),
+    ],
+)
 @pytest.mark.parametrize("legacy", [False, True])
 async def test_replayed_test_start_preserves_only_original_address(
     environment, tmp_path, monkeypatch, route, actual, marker, legacy

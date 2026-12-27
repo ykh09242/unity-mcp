@@ -1758,6 +1758,8 @@ def test_contradictory_start_cannot_grant_harness_ownership(monkeypatch, marker,
         {"test_job_created": True},
         {"job_id": "foreign"},
         {"data": {"job_id": "foreign"}},
+        {"dispatch": "unknown"},
+        {"data": {"dispatch": "unknown"}},
     ],
 )
 def test_only_clean_busy_allows_second_harness_start(monkeypatch, mode, owned, outer):
@@ -1820,8 +1822,9 @@ def test_addressed_busy_diagnostic_is_never_retry_permission(monkeypatch, mode, 
 @pytest.mark.parametrize("owned", [True, False])
 @pytest.mark.parametrize("wrapped", [True, False])
 @pytest.mark.parametrize("error", ["unsupported_native_test_control", "tests_running"])
+@pytest.mark.parametrize("conflict", ["created", "unknown_dispatch", "unknown_dispatch_data"])
 def test_conflicting_handler_refusal_never_authorizes_another_start(
-    monkeypatch, mode, owned, wrapped, error
+    monkeypatch, mode, owned, wrapped, error, conflict
 ):
     source = {"status": "observed_current", "source_token": "token", "session_id": "owned"}
     monkeypatch.setattr(lh, "_utf_source", lambda *args: {**source, "test_job_identity": owned})
@@ -1832,9 +1835,15 @@ def test_conflicting_handler_refusal_never_authorizes_another_start(
     def send(command, params, **kwargs):
         assert command == "run_tests" and kwargs["max_retries"] == 0
         sent.append(params["mode"]["job_id"] if owned else None)
-        failure = {"success": False, "error": error, "test_job_created": True}
+        failure = {"success": False, "error": error}
         if error == "tests_running":
-            failure["data"] = {"test_job_created": False}
+            failure["data"] = {"test_job_created": False, "retry_after_ms": 1}
+        if conflict == "created":
+            failure["test_job_created"] = True
+        elif conflict == "unknown_dispatch":
+            failure["dispatch"] = "unknown"
+        else:
+            failure.setdefault("data", {})["dispatch"] = "unknown"
         return {"status": "success", "result": failure} if wrapped else failure
 
     job, reply = lh._start_utf(send, mode, "editor", None, 2, 50)
