@@ -1370,61 +1370,9 @@ class CustomToolService:
                             },
                             project_hash.lower(): project_id,
                         }
-                # FastMCP 4.2.10 also indexes tools by identity. Undo only owned
-                # keys through provider primitives so listing and dispatch agree.
-                missing = object()
-                delta = [(tool.key, tool, effective_owned.get(tool.name)) for tool in additions]
-                delta.extend((tool.key, None, tool) for tool in removals)
-                # A foreign replacement owns its key, even if our old declaration
-                # still exists. Never overwrite/remove it during reconciliation.
-                for component_key, _, previous_owned in delta:
-                    if components.get(component_key, missing) is not (
-                        previous_owned if previous_owned is not None else missing
-                    ):
-                        raise ValueError("Custom tool component ownership changed")
-                previous = {
-                    component_key: components.get(component_key, missing)
-                    for component_key, _, _ in delta
-                }
-                # Capture the exact prior wire schemas. A list call may have
-                # populated transformed schemas that add_tool cannot reconstruct.
-                schemas = provider._schema_cache if provider is not None else {}
-                previous_schemas = {
-                    (new or old).name: schemas.get((new or old).name, missing)
-                    for _, new, old in delta
-                }
-                attempted = []
-                try:
-                    for tool in additions:
-                        attempted.append((tool.key, tool))
-                        if self._mcp.add_tool(tool) is not tool:
-                            raise ValueError("Custom tool replacement was not published")
-                    for tool in removals:
-                        attempted.append((tool.key, None))
-                        provider._remove_component(tool.key)
-                        schemas.pop(tool.name, None)
-                    if visibility is not None:
-                        visibility[0]()
-                except BaseException:
-                    if visibility is not None:
-                        visibility[1]()
-                    for component_key, published in reversed(attempted):
-                        if components.get(component_key, missing) is (
-                            published if published is not None else missing
-                        ):
-                            old_component = previous[component_key]
-                            # Do not re-enter the instance hook that failed on publication.
-                            if published is not None:
-                                LocalProvider._remove_component(provider, component_key)
-                            if old_component is not missing:
-                                LocalProvider._add_component(provider, old_component)
-                            name = (published or old_component).name
-                            schema = previous_schemas[name]
-                            if schema is missing:
-                                schemas.pop(name, None)
-                            else:
-                                schemas[name] = schema
-                    raise
+                self._publish_components(
+                    provider, effective_owned, owned, additions, removals, visibility
+                )
                 self._sources = sources
                 self._global_tools = global_tools
                 self._global_owners = global_owners
@@ -1473,6 +1421,77 @@ class CustomToolService:
                             revision=current.revision if current else 0,
                             catalog_generation=current.generation if current else None,
                         )
+
+    def _publish_components(self, provider, previous, owned, additions, removals, visibility):
+        """Recheck SDK ownership at every mutation, including undo after callbacks."""
+        components = provider._components if provider is not None else {}
+        schemas = provider._schema_cache if provider is not None else {}
+        missing = object()
+        attempted = []
+
+        def require_owner(tool, expected):
+            if components.get(tool.key) is not expected:
+                raise ValueError("Custom tool component ownership changed")
+
+        def remove(tool):
+            require_owner(tool, tool)
+            attempted.append((tool, None, schemas.get(tool.name, missing)))
+            provider._remove_component(tool.key)
+            require_owner(tool, None)
+            schemas.pop(tool.name, None)
+
+        def rollback():
+            for old, published, schema in reversed(attempted):
+                tool = published or old
+                if components.get(tool.key) is not published:
+                    continue
+                # Keep FastMCP's identity index aligned without repeating an instance
+                # hook that failed. Restore the exact, possibly transformed list schema.
+                if published is not None:
+                    LocalProvider._remove_component(provider, tool.key)
+                if tool.key in components:
+                    continue
+                if old is not None:
+                    LocalProvider._add_component(provider, old)
+                if components.get(tool.key) is old:
+                    if schema is missing:
+                        schemas.pop(tool.name, None)
+                    else:
+                        schemas[tool.name] = schema
+
+        try:
+            for tool in additions:
+                old = previous.get(tool.name)
+                require_owner(tool, old)
+                if old is not None and provider._on_duplicate == "warn":
+                    # FastMCP logs between its duplicate check and assignment. Run
+                    # the warning before a checked removal so even a handler taking
+                    # this very key cannot be overwritten by the pending add_tool.
+                    logging.getLogger(LocalProvider.__module__).warning(
+                        "Component already exists: %s", tool.key
+                    )
+                    remove(old)
+                    old = None
+                attempted.append((old, tool, schemas.get(tool.name, missing)))
+                if self._mcp.add_tool(tool) is not tool:
+                    raise ValueError("Custom tool replacement was not published")
+                require_owner(tool, tool)
+            for tool in removals:
+                remove(tool)
+            if visibility is not None:
+                visibility[0]()
+            # A later callback can also displace an earlier or unchanged winner.
+            for tool in owned.values():
+                require_owner(tool, tool)
+            for tool in removals:
+                require_owner(tool, None)
+        except BaseException:
+            try:
+                if visibility is not None:
+                    visibility[1]()
+            finally:
+                rollback()
+            raise
 
     def _publish_global_tools(self, prepared):
         self.register_global_tools([definition for definition, _ in prepared])

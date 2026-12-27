@@ -2,7 +2,10 @@
 
 from tests.timing import await_signal, watchdog_timeout
 
+import logging
 import os
+from pathlib import Path
+import re
 import textwrap
 
 import pytest
@@ -149,6 +152,141 @@ async def test_noop_hash_refresh_and_foreign_component_ownership(monkeypatch):
     assert "a" not in service._project_tools
     assert service.get_project_id_for_hash("new") is None
     assert app._local_provider._components[component.key] is foreign_component
+
+
+def test_sdk_publication_sites_have_classified_owners():
+    """New SDK writers must account for live custom catalogs and schema ownership."""
+    src = Path(__file__).resolve().parents[1] / "src"
+    mutation = re.compile(r"\.(add_tool|_add_component|_remove_component)\s*\(")
+    callers = {}
+    for path in src.rglob("*.py"):
+        calls = mutation.findall(path.read_text(encoding="utf-8"))
+        if calls:
+            callers[path.relative_to(src).as_posix()] = sorted(calls)
+    assert callers == {
+        # The two startup-only declarations never perform a refresh.
+        "services/tools/__init__.py": ["add_tool"],
+        "transport/execution_receipts.py": ["add_tool"],
+        "services/custom_tool_service.py": [
+            "_add_component",
+            "_remove_component",
+            "_remove_component",
+            "add_tool",
+        ],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "interruption",
+    [
+        "replace",
+        "remove",
+        "new",
+        "unchanged",
+        "already_updated",
+        "same_key",
+        "removed",
+        "visibility",
+        "rollback",
+    ],
+)
+async def test_publication_preserves_components_acquired_by_sdk_callbacks(
+    monkeypatch, reverse, interruption
+):
+    from fastmcp import Client, FastMCP
+    from fastmcp.server.providers.local_provider import LocalProvider
+    from fastmcp.tools import Tool
+    from core.config import config
+    from models.models import ToolDefinitionModel
+    from services.custom_tool_service import CustomToolService
+
+    monkeypatch.setattr(config, "http_remote_hosted", False)
+    monkeypatch.setattr(CustomToolService, "_instance", None)
+    app = FastMCP("callback-ownership")
+    service = CustomToolService(app, project_scoped_tools=False)
+    provider = app._local_provider
+    names = ["first", "second"]
+    if reverse:
+        names.reverse()
+    first, second = names
+    previous = [ToolDefinitionModel(name=name, description="before") for name in names]
+    if interruption == "new":
+        previous.pop()
+    service.replace_project_catalog("a", previous)
+    before = service._sources
+    owned = dict(service._owned_tools)
+    schema = dict(provider._schema_cache)
+    update = [ToolDefinitionModel(name=name, description="after") for name in names]
+    if interruption in ("remove", "removed"):
+        update.pop()
+    if interruption == "unchanged":
+        update[-1] = previous[-1]
+
+    async def foreign(value: int) -> dict:
+        return {"foreign": value}
+
+    target = first if interruption in ("same_key", "already_updated", "rollback") else second
+    replacement = Tool.from_function(foreign, name=target)
+    trigger = second if interruption == "already_updated" else first
+    acquired = []
+
+    def acquire():
+        acquired.append(target)
+        app.add_tool(replacement)
+        assert provider._components[replacement.key] is replacement
+
+    class AcquireOnDuplicate(logging.Handler):
+        def emit(self, record):
+            if not acquired and owned[trigger].key in record.getMessage():
+                acquire()
+
+    def interrupt():
+        if interruption == "visibility":
+            acquire()
+        else:
+            raise RuntimeError("interrupted after publication")
+
+    visibility = None
+    sdk_log = logging.getLogger(LocalProvider.__module__)
+    callback = AcquireOnDuplicate()
+    if interruption in ("visibility", "rollback"):
+        visibility = (interrupt, acquire if interruption == "rollback" else lambda: None)
+    elif interruption == "removed":
+        remove = provider._remove_component
+
+        def acquire_after_removal(key):
+            remove(key)
+            if key == replacement.key:
+                acquire()
+
+        monkeypatch.setattr(provider, "_remove_component", acquire_after_removal)
+    else:
+        sdk_log.addHandler(callback)
+    try:
+        if interruption == "rollback":
+            with pytest.raises(RuntimeError, match="interrupted after publication"):
+                service.replace_project_catalog("a", update, visibility=visibility)
+        else:
+            with pytest.raises(ValueError, match="ownership"):
+                service.replace_project_catalog("a", update, visibility=visibility)
+    finally:
+        sdk_log.removeHandler(callback)
+
+    assert acquired == [target]
+    assert service._sources is before and service.catalog_revision("http", "a") == 1
+    assert provider._components[replacement.key] is replacement
+    assert provider._schema_cache[target]["required"] == ["value"]
+    for name, old in owned.items():
+        if name != target:
+            assert provider._components[old.key] is old
+            assert provider._schema_cache[name] is schema[name]
+    async with Client(app, cache=False) as client:
+        listed = {tool.name: tool for tool in await client.list_tools()}
+        assert listed[target].input_schema["required"] == ["value"]
+        assert listed[next(name for name in names if name != target)].description == "before"
+        assert (await client.call_tool(target, {"value": 7})).structured_content == {"foreign": 7}
 
 
 @pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
