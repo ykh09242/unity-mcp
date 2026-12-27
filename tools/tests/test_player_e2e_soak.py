@@ -175,7 +175,7 @@ def test_saved_soak_checks_final_snapshot_and_each_retained_report(complete, fil
 
 @pytest.mark.parametrize("filename", ["process.json", "diagnostics.json"])
 def test_soak_checks_native_progress_lifetime(complete, filename):
-    from cli.utils.play_scenario_player_progress import ProgressSample
+    from cli.utils.play_scenario_player_progress import parse_progress
 
     case, root, bundle, invocation = complete
     path = root / filename
@@ -184,7 +184,7 @@ def test_soak_checks_native_progress_lifetime(complete, filename):
     def heartbeat(timestamp):
         sample = {**invocation["progress_observations"][-1], "heartbeat_unix_ms": timestamp}
         if filename == "process.json":
-            record["progress_observations"] = [{k: sample[k] for k in ProgressSample.model_fields}]
+            record["progress_observations"] = [parse_progress(sample, 100).sample()]
         else:
             record["last_progress"] = sample
         path.write_text(json.dumps(record))
