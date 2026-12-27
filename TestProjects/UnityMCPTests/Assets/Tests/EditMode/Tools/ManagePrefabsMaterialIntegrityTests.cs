@@ -445,6 +445,103 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void RollbackRechecksAdoptionAfterPreservationWarning()
+        {
+            var other = Child(Root(), "Peer", Material(Color.blue));
+            var owner = Child(Root(), "Owner", Material(Color.green));
+            var a = assetRoot + "/First.mat";
+            var b = assetRoot + "/Second.mat";
+            Material second = null;
+            bool adopted = false;
+            void Adopt(string message, string stack, LogType type)
+            {
+                if (adopted || !message.Contains("Preserved shared runtime material") || !message.Contains(a))
+                    return;
+                adopted = true;
+                other.sharedMaterial = second;
+            }
+            Application.logMessageReceived += Adopt;
+            try
+            {
+                using var tx = new ManagePrefabs.RuntimeMaterialTransaction();
+                owner.sharedMaterial = tx.CreateMaterial(other.sharedMaterial.shader, a);
+                second = tx.CreateMaterial(other.sharedMaterial.shader, b);
+            }
+            finally
+            {
+                Application.logMessageReceived -= Adopt;
+            }
+            Assert.IsTrue(adopted);
+            Assert.IsTrue(second != null && other.sharedMaterial == second && AssetDatabase.LoadAssetAtPath<Material>(b) == second);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RollbackRetainsMaterialReferencedByPreservedSibling(bool reverse)
+        {
+            var shader = Material(Color.blue).shader;
+            var a = assetRoot + "/First.mat";
+            var b = assetRoot + "/Second.mat";
+            using (var tx = new ManagePrefabs.RuntimeMaterialTransaction())
+            {
+                var first = tx.CreateMaterial(shader, reverse ? b : a);
+                var second = tx.CreateMaterial(shader, reverse ? a : b);
+                var holder = ScriptableObject.CreateInstance<VerificationAsset>();
+                holder.reference = reverse ? second : first;
+                AssetDatabase.AddObjectToAsset(holder, b);
+                EditorUtility.SetDirty(holder);
+                AssetDatabase.SaveAssetIfDirty(holder);
+                UnityEngine.Resources.UnloadAsset(holder);
+            }
+            AssetDatabase.ImportAsset(b, ImportAssetOptions.ForceSynchronousImport);
+            var saved = System.Linq.Enumerable.Single(System.Linq.Enumerable.OfType<VerificationAsset>(AssetDatabase.LoadAllAssetsAtPath(b)));
+            Assert.IsTrue(saved.reference != null && saved.reference == AssetDatabase.LoadAssetAtPath<Material>(a));
+        }
+
+        [Test]
+        public void SlotLogCannotRedirectMaterialSaveToAReplacement()
+        {
+            var root = Root();
+            var source = Child(root, "Shared", Material(Color.red));
+            string path = null;
+            Material replacement = null;
+            void Replace(string message, string stack, LogType type)
+            {
+                if (path != null || !message.Contains("Persisted runtime material for"))
+                    return;
+                path = AssetDatabase.GetAssetPath(source.sharedMaterial);
+                replacement = new Material(source.sharedMaterial.shader);
+                AssetDatabase.DeleteAsset(path);
+                AssetDatabase.CreateAsset(replacement, path);
+                replacement.color = Color.yellow;
+                EditorUtility.SetDirty(replacement);
+            }
+            Application.logMessageReceived += Replace;
+            try
+            {
+                LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("Error creating prefab"));
+                var response = JObject.FromObject(
+                    ManagePrefabs.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "create_from_gameobject",
+                            ["target"] = root.name,
+                            ["prefabPath"] = assetRoot + "/Owner.prefab",
+                        }
+                    )
+                );
+                Assert.IsNotNull(path);
+                Assert.IsFalse((bool)response["success"], response.ToString());
+                Assert.IsTrue(replacement != null && AssetDatabase.LoadAssetAtPath<Material>(path) == replacement);
+                Assert.IsTrue(EditorUtility.IsDirty(replacement));
+            }
+            finally
+            {
+                Application.logMessageReceived -= Replace;
+            }
+        }
+
+        [Test]
         public void RollbackRechecksAdoptionAfterEarlierDeletion()
         {
             var other = Child(Root(), "Peer", Material(Color.blue));

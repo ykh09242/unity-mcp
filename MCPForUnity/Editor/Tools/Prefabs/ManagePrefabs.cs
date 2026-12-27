@@ -527,8 +527,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
 
             if (persistedPaths.Count > 0)
             {
-                foreach (string materialPath in persistedPaths)
-                    AssetDatabase.SaveAssetIfDirty(new GUID(AssetDatabase.AssetPathToGUID(materialPath)));
+                transaction.SaveCreated();
                 McpLog.Info($"[ManagePrefabs] Persisted {persistedPaths.Count} runtime material(s) before prefab save.");
             }
 
@@ -538,6 +537,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
         internal sealed class RuntimeMaterialTransaction : IDisposable
         {
             private readonly List<(Material material, string path)> created = new();
+            private readonly List<(Material material, string path, Func<string> verify)> pendingSaves = new();
             private readonly List<(Renderer renderer, int slot, Material previous, Material owned)> assignments = new();
             private readonly HashSet<string> savedDependencies = new(StringComparer.Ordinal);
             private readonly List<Material> retained = new();
@@ -553,7 +553,24 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 AssetDatabase.CreateAsset(material, path);
                 if (!EditorUtility.IsPersistent(material) || AssetDatabase.LoadAssetAtPath<Material>(path) != material)
                     throw new InvalidOperationException($"Could not persist runtime material at '{path}'.");
+                pendingSaves.Add((material, path, AssetPathUtility.CheckBeforeSave(material)));
                 return material;
+            }
+
+            internal void SaveCreated()
+            {
+                foreach (var entry in pendingSaves)
+                {
+                    // Slot logging and asset imports can change the object at this path.
+                    string problem = entry.verify();
+                    if (problem != null)
+                        throw new InvalidOperationException(problem);
+                    var contents = AssetDatabase.LoadAllAssetsAtPath(entry.path);
+                    if (contents.Length != 1 || contents[0] != entry.material || entry.material == null)
+                        throw new InvalidOperationException($"Material container '{entry.path}' changed before saving.");
+                    AssetDatabase.SaveAssetIfDirty(entry.material);
+                }
+                pendingSaves.Clear();
             }
 
             internal void Assign(Renderer renderer, int slot, Material previous, Material owned)
@@ -599,6 +616,21 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 );
                 if (published.Count == 0)
                     return;
+                // A sibling with additional contents or a replacement at its path
+                // survives rollback. Keep its entire saved dependency chain in
+                // either creation order, even if its holder has been unloaded.
+                foreach (var item in created)
+                {
+                    if (!published.Contains(item.path))
+                        continue;
+                    var contents = AssetDatabase.LoadAllAssetsAtPath(item.path);
+                    if (contents.Length == 1 && contents[0] == item.material && item.material != null)
+                        continue;
+                    savedDependencies.Add(item.path);
+                    foreach (string dependency in AssetDatabase.GetDependencies(item.path, true))
+                        if (published.Contains(dependency))
+                            savedDependencies.Add(dependency);
+                }
                 // Only on failed publication. A callback can save an unrelated
                 // asset and unload it before the renderer assignment fails.
                 var batch = new List<string>(256);
@@ -653,18 +685,15 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 }
                 if (created.Count == 0)
                     return;
-                HashSet<Material> exclusive = null;
                 foreach (var item in created)
                 {
                     if (item.material == null)
                         continue;
                     try
                     {
-                        if (exclusive == null)
-                        {
-                            RetainExternalDependencies();
-                            exclusive = MaterialLifetimeStore.ExclusiveMaterials(created.Select(candidate => candidate.material));
-                        }
+                        // Every prior warning and deletion can run adoption callbacks.
+                        RetainExternalDependencies();
+                        var exclusive = MaterialLifetimeStore.ExclusiveMaterials(created.Select(candidate => candidate.material));
                         if (
                             !exclusive.Contains(item.material)
                             || savedDependencies.Contains(item.path)
@@ -682,15 +711,11 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                                 McpLog.Warn($"[ManagePrefabs] Preserved material container '{item.path}' with additional contents.");
                                 continue;
                             }
-                            // Deletion callbacks may publish another material. A prior
-                            // ownership decision is no longer evidence after this call.
-                            exclusive = null;
                             if (!AssetDatabase.DeleteAsset(item.path))
                                 McpLog.Warn($"[ManagePrefabs] Could not remove runtime material '{item.path}'.");
                         }
                         else if (!EditorUtility.IsPersistent(item.material))
                         {
-                            exclusive = null;
                             UnityEngine.Object.DestroyImmediate(item.material);
                         }
                     }
