@@ -36,6 +36,7 @@ from services.test_selectors import (
 from transport.blender_timeout import SERVER_RESPONSE_GRACE
 from transport.command_timeout import requested_command_timeout
 from transport.execution_receipts import encode_command_response, rest_receipt_control
+from transport.followup_target import needs_followup_target
 from transport.local_http_target import (
     addresses_job,
     configured_default,
@@ -587,8 +588,7 @@ def install_http_routes(
                 or command_type.lower() in {"batch_execute", "batch_apply_preview"}
                 or command_type.lower() == "refresh_unity"
                 and addresses_job(command_type, params)
-                or command_type == "manage_packages"
-                and params.get("action") in ("list_packages", "search_packages")
+                or needs_followup_target(command_type, params)
             ):
                 # Keep the dispatch snapshot even if the response deadline interrupts the Hub.
                 budget.accepting_instance = session_details.hash

@@ -8,7 +8,7 @@ the provider call, and imports the result.
 import click
 from typing import Optional, Any
 
-from cli.utils.followup import followup_command
+from cli.utils.followup import print_job_result
 from cli.utils.config import get_config
 from cli.utils.output import format_output, print_info
 from cli.utils.connection import run_command, handle_unity_errors
@@ -22,14 +22,12 @@ def asset_gen():
 
 def _emit(result, config, verb, kind):
     """Echo the command result, then (on success with a job_id) print the status-poll hint."""
-    click.echo(format_output(result, config.format))
-    if config.format != "json" and result.get("success"):
-        job_id = (result.get("data") or {}).get("job_id")
-        if job_id:
-            command = followup_command(
-                config, ["asset-gen", "status", "--kind", kind, "--job-id", job_id]
-            )
-            print_info(f"{verb} started. Poll with: {command}")
+    print_job_result(
+        config,
+        result,
+        ["asset-gen", "status", "--kind", kind, "--job-id"],
+        f"{verb} started. Poll with: ",
+    )
 
 
 @asset_gen.command("list-models")

@@ -76,7 +76,9 @@ def test_pending_build_json_is_one_document(args):
         with patch("cli.commands.build.run_command", return_value=response):
             result = CliRunner().invoke(build, args)
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output) == response
+    parsed = json.loads(result.output)
+    assert "original Editor" in parsed.pop("hint")
+    assert parsed == response
 
 
 @pytest.mark.parametrize("args", [["run"], ["batch", "--targets", "windows64"]])
@@ -84,7 +86,11 @@ def test_text_pending_build_retains_polling_guidance(args):
     with patch("cli.commands.build.get_config", return_value=CLIConfig(format="text")):
         with patch(
             "cli.commands.build.run_command",
-            return_value={"success": True, "data": {"job_id": "fixture-build"}},
+            return_value={
+                "success": True,
+                "unity_instance": "a" * 16,
+                "data": {"job_id": "fixture-build"},
+            },
         ):
             result = CliRunner().invoke(build, args)
     assert result.exit_code == 0, result.output
@@ -149,12 +155,17 @@ def test_plan_cli_payload_and_terminal_json(args, expected):
 def test_lost_start_reply_returns_only_its_targeted_status(args):
     error = UnityCommandError({"success": False, "data": {"reason": "outcome_unknown"}})
     with patch("cli.commands.build.run_command", side_effect=error) as send:
-        with patch("cli.utils.connection.get_config", return_value=CLIConfig(format="json")):
+        config = CLIConfig(format="json", unity_instance="Fixture@aaaaaaaaaaaaaaaa")
+        with (
+            patch("cli.commands.build.get_config", return_value=config),
+            patch("cli.utils.connection.get_config", return_value=config),
+        ):
             result = CliRunner().invoke(build, args)
     assert result.exit_code == 1
     job_id = send.call_args.args[1]["build_id"]
     data = json.loads(result.output)["data"]
     assert data["job_id"] == job_id
+    assert data["next_action"]["unity_instance"] == config.unity_instance
     assert data["next_action"]["arguments"] == {"action": "status", "job_id": job_id}
 
 

@@ -446,6 +446,8 @@ async def send_command(
 async def _send_command(command_type, params, cfg, timeout=None, *, execution=None, deadline=None):
     _validate_finite_numbers(params)
     native_command = command_type.lower()
+    from cli.utils.followup import bind_followup_owner
+    from transport.followup_target import needs_followup_target
     from cli.utils.compile_projection import (
         bind_compile_target,
         is_compile_request,
@@ -470,6 +472,12 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
     )
     starting_compile = is_compile_request(native_command, params)
     executing_batch = native_command in {"batch_execute", "batch_apply_preview"}
+    submitted_job = (
+        execution is None
+        and native_command in {"manage_build", "manage_packages"}
+        and needs_followup_target(native_command, params)
+        and any(key in params for key in ("build_id", "query_id", "mutation_id"))
+    )
     starting_tests = native_command == "run_tests" and not is_test_cleanup(params)
     if starting_tests:
         require_valid_test_selectors(params)
@@ -587,6 +595,23 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
         from cli.utils.batch_recovery import missing_batch_reply
 
         return UnityCommandError(missing_batch_reply(params, recovery_instance))
+
+    def missing_job_reply(response):
+        # The named CLI retained the submitted ID. Preserve independent dispatch
+        # evidence even when the HTTP envelope cannot supply a usable receipt.
+        return UnityCommandError(
+            bind_followup_owner(
+                native_command,
+                params,
+                {
+                    "success": False,
+                    "error": "Job reply unavailable.",
+                    "data": {"reason": "outcome_unknown"},
+                },
+                cfg,
+                response.headers.get("X-Unity-MCP-Accepting-Instance"),
+            )
+        )
 
     def uncertain_test_start(reason, http_status=None):
         from services.test_selectors import test_start_recovery
@@ -731,8 +756,12 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                     raise uncertain_test_start(type(error).__name__) from error
                 if executing_batch:
                     raise uncertain_batch() from None
+                if submitted_job:
+                    raise missing_job_reply(response) from None
                 raise
             if not isinstance(raw_result, dict):
+                if submitted_job:
+                    raise missing_job_reply(response)
                 if executing_batch:
                     raise uncertain_batch()
                 if starting_tests:
@@ -852,19 +881,27 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                     timing.answer("not_dispatched")
                 elif result.get("error") != "test_start_not_confirmed":
                     timing.answer("refused")
-            if (
-                native_command == "manage_packages"
-                and params.get("action") in ("list_packages", "search_packages")
-                and isinstance(result, dict)
-                and result.get("_mcp_status") == "pending"
-                and accepting
-            ):
-                result = {**result, "unity_instance": accepting}
+            if execution is None and isinstance(result, dict):
+                result = bind_followup_owner(
+                    native_command,
+                    params,
+                    result,
+                    cfg,
+                    response.headers.get("X-Unity-MCP-Accepting-Instance"),
+                )
             return result
     except (UnityCommandError, UnityCommandTimeoutError):
         raise
     except httpx.HTTPStatusError as e:
         _raise_known_no_editor(e.response)
+        if submitted_job and e.response.status_code in {500, 502, 503, 504}:
+            _raise_known_not_dispatched(e.response)
+            try:
+                failure = e.response.json()
+            except (ValueError, RecursionError):
+                failure = None
+            if not isinstance(failure, dict) or not start_was_refused(failure):
+                raise missing_job_reply(e.response) from None
         if execution is not None or (
             (starting_tests or starting_compile or executing_batch)
             and e.response.status_code in {500, 502, 503, 504}

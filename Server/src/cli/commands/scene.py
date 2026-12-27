@@ -6,7 +6,7 @@ import click
 from typing import Optional, Any
 
 from cli.utils.config import get_config
-from cli.utils.followup import followup_command
+from cli.utils.followup import job_followup
 from cli.utils.output import format_output, print_success, print_warning
 from cli.utils.input_errors import CLIInputError
 from cli.utils.connection import run_command, handle_unity_errors
@@ -384,19 +384,23 @@ def validate(repair: bool, continuation: Optional[str]):
     if repair:
         params["autoRepair"] = True
     result = run_command("manage_scene", params, config)
+    data = result.get("data")
+    guidance = None
+    if result.get("success") and isinstance(data, dict) and data.get("scanComplete") is False:
+        token = data.get("continuation")
+        if isinstance(token, str) and re.fullmatch(r"[0-9a-fA-F]{32}", token):
+            result, guidance = job_followup(
+                config, result, ["scene", "validate", "--continuation", token], ""
+            )
     click.echo(format_output(result, config.format, complete_lists=True))
     if result.get("success") and config.format != "json":
-        data = result.get("data")
         if not isinstance(data, dict):
             return
         if data.get("scanComplete") is not True:
-            token = data.get("continuation")
             if data.get("scanComplete") is False:
                 print_warning("Scene validation is incomplete.")
-                if isinstance(token, str) and re.fullmatch(r"[0-9a-fA-F]{32}", token):
-                    click.echo(
-                        followup_command(config, ["scene", "validate", "--continuation", token])
-                    )
+                if guidance:
+                    click.echo(guidance)
             return
         total = data.get("totalIssues")
         repaired = data.get("repaired")

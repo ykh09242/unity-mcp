@@ -26,7 +26,7 @@ import httpx
     ],
 )
 def test_job_recovery_only_reports_id_for_uncertain_dispatch(failure, args, id_key):
-    config = CLIConfig(format="json")
+    config = CLIConfig(format="json", unity_instance="Fixture@aaaaaaaaaaaaaaaa")
 
     def send(*args):
         if failure in {"read_timeout", "connect_timeout"}:
@@ -48,6 +48,7 @@ def test_job_recovery_only_reports_id_for_uncertain_dispatch(failure, args, id_k
     if failure in {"read_timeout", "lost_editor_reply"}:
         assert job_id == command.call_args.args[1][id_key]
         assert response["data"]["next_action"] == {
+            "unity_instance": config.unity_instance,
             "tool": "manage_packages",
             "arguments": {"action": "status", "job_id": job_id},
         }
@@ -66,7 +67,7 @@ def test_result_capacity_identifies_only_dispatched_cli_query(args, dispatched):
         phase="result_delivery" if dispatched else "readiness",
         command_id="fixture" if dispatched else None,
     )
-    config = CLIConfig(format="json")
+    config = CLIConfig(format="json", unity_instance="Fixture@aaaaaaaaaaaaaaaa")
     with (
         patch("cli.commands.packages.get_config", return_value=config),
         patch("cli.utils.connection.get_config", return_value=config),
@@ -82,6 +83,7 @@ def test_result_capacity_identifies_only_dispatched_cli_query(args, dispatched):
             **receipt["data"],
             "job_id": job_id,
             "next_action": {
+                "unity_instance": config.unity_instance,
                 "tool": "manage_packages",
                 "arguments": {"action": "status", "job_id": job_id},
             },
@@ -157,7 +159,10 @@ def test_package_operation_json_is_one_document(args, success):
         with patch("cli.commands.packages.run_command", return_value=response):
             result = CliRunner().invoke(packages, args)
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output) == response
+    parsed = json.loads(result.output)
+    if (success or args[0] == "resolve") and not args[0].endswith("-registry"):
+        assert "original Editor" in parsed.pop("hint")
+    assert parsed == response
 
 
 def test_resolve_text_does_not_claim_completion():
@@ -192,7 +197,11 @@ def test_package_text_retains_job_polling_guidance():
     with patch("cli.commands.packages.get_config", return_value=CLIConfig(format="text")):
         with patch(
             "cli.commands.packages.run_command",
-            return_value={"success": True, "data": {"job_id": "fixture-package"}},
+            return_value={
+                "success": True,
+                "unity_instance": "a" * 16,
+                "data": {"job_id": "fixture-package"},
+            },
         ):
             result = CliRunner().invoke(packages, ["add", "com.example.fixture"])
     assert result.exit_code == 0, result.output
@@ -210,6 +219,7 @@ def isolated_shared_output_config(monkeypatch):
 def test_resolve_unknown_receipt_prints_job_and_limit_without_completion_claim():
     response = {
         "success": True,
+        "unity_instance": "a" * 16,
         "message": "Package resolution triggered; completion is unknown.",
         "data": {
             "job_id": "resolve-owned",
@@ -229,7 +239,7 @@ def test_resolve_unknown_receipt_prints_job_and_limit_without_completion_claim()
 
 
 @pytest.mark.parametrize("success", [True, False])
-def test_resolve_job_json_is_exact_native_receipt(success):
+def test_resolve_job_json_preserves_native_receipt_without_an_unbound_command(success):
     response = {
         "success": success,
         "data": {"job_id": "resolve-owned", "status": "unknown"},
@@ -237,13 +247,16 @@ def test_resolve_job_json_is_exact_native_receipt(success):
     with patch("cli.commands.packages.get_config", return_value=CLIConfig(format="json")):
         with patch("cli.commands.packages.run_command", return_value=response) as send:
             result = CliRunner().invoke(packages, ["resolve"])
-    assert json.loads(result.output) == response
+    parsed = json.loads(result.output)
+    assert "original Editor" in parsed.pop("hint")
+    assert parsed == response
     send.assert_called_once()
 
 
 def test_failed_resolve_text_exposes_receipt_without_claiming_triggered():
     response = {
         "success": False,
+        "unity_instance": "a" * 16,
         "error": "Resolve invocation did not return normally; native completion remains unknown.",
         "data": {"job_id": "resolve-failed", "status": "failed"},
     }

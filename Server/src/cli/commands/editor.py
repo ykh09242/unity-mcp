@@ -19,7 +19,7 @@ from services.test_selectors import (
     native_run_mode,
 )
 
-from cli.utils.followup import followup_command
+from cli.utils.followup import followup_command, job_followup
 from cli.utils.instance_inventory import pin_wait_editor
 from cli.utils.config import CLIConfig, get_config
 from cli.utils.output import format_output, print_error, print_success, print_info
@@ -813,6 +813,22 @@ def _poll_test_job(
             exit_code = 124
     if not result.get("success") and exit_code == 0:
         exit_code = 1
+    guidance = None
+    data = result.get("data")
+    if result.get("success") and isinstance(data, dict):
+        control = data.get("native_control")
+        if (
+            isinstance(data.get("status"), str)
+            and data["status"] in TERMINAL_TEST_STATUSES
+            and isinstance(control, dict)
+            and control.get("released") is False
+        ):
+            result, guidance = job_followup(
+                config,
+                result,
+                ["editor", "poll-test", job_id, "--wait", "0"],
+                "Native cleanup is pending. Observe it with: ",
+            )
     click.echo(format_output(result, config.format))
 
     if isinstance(result, dict) and result.get("success") and config.format != "json":
@@ -858,14 +874,8 @@ def _poll_test_job(
             completed = progress.get("completed", 0)
             total = progress.get("total", 0)
             print_info(f"Tests running: {completed}/{total}")
-        native_control = data.get("native_control")
-        if (
-            status in ("succeeded", "failed", "cancelled", "inconclusive")
-            and isinstance(native_control, dict)
-            and native_control.get("released") is False
-        ):
-            command = followup_command(config, ["editor", "poll-test", job_id, "--wait", "0"])
-            print_info(f"Native cleanup is pending. Observe it with: {command}")
+        if guidance:
+            print_info(guidance)
 
     if exit_code:
         sys.exit(exit_code)

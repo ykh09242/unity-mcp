@@ -1,13 +1,12 @@
 """Package management CLI commands."""
 
-from dataclasses import replace
 from json import JSONDecodeError
 from typing import Optional, Any
 
 import click
 import httpx
 
-from cli.utils.followup import followup_command
+from cli.utils.followup import job_followup, print_job_result, recover_job_followup
 from cli.utils.config import CLIConfig, get_config
 from cli.utils.output import format_output, print_error, print_success, print_info
 from cli.utils.connection import (
@@ -16,7 +15,6 @@ from cli.utils.connection import (
     run_command,
     handle_unity_errors,
 )
-from cli.utils.project_context import exact_hash
 from models.package_query import attach_package_job_id, recover_package_response
 
 
@@ -83,7 +81,7 @@ def _run_job(params: dict, config: CLIConfig) -> dict:
             },
             job_id,
         )
-    raise UnityCommandError(response)
+    raise UnityCommandError(recover_job_followup(config, response, "packages"))
 
 
 def _show_query_result(
@@ -98,22 +96,7 @@ def _show_query_result(
         and isinstance(job_id, str)
         and job_id
     ):
-        accepting = result.get("unity_instance")
-        instance = accepting if isinstance(accepting, str) else config.unity_instance
-        if exact_hash(instance) is not None:
-            key = "next_command"
-            next_step = followup_command(
-                replace(config, unity_instance=instance), ["packages", "status", job_id]
-            )
-            guidance = f"Poll with: {next_step}"
-        else:
-            key = "hint"
-            next_step = guidance = (
-                "Use packages status with this job ID and the accepting Editor's full "
-                "--instance hash. This server did not report that hash."
-            )
-        if config.format == "json":
-            result = {**result, key: next_step}
+        result, guidance = job_followup(config, result, ["packages", "status", job_id])
     click.echo(_format_package_result(result, config, detailed_lists=detailed_lists))
     if guidance and config.format != "json":
         print_info(guidance)
@@ -133,14 +116,13 @@ def add_package(package: str):
     """
     config = get_config()
     result = _run_job({"action": "add_package", "package": package}, config)
-    click.echo(format_output(result, config.format))
-    if result.get("success") and config.format != "json":
-        job_id = (result.get("data") or {}).get("job_id")
-        if job_id:
-            command = followup_command(config, ["packages", "status", job_id])
-            print_info(f"Installation started. Poll with: {command}")
-        else:
-            print_success(f"Package added: {package}")
+    print_job_result(
+        config,
+        result,
+        ["packages", "status"],
+        "Installation started. Poll with: ",
+        completed=f"Package added: {package}",
+    )
 
 
 @packages.command("remove")
@@ -162,14 +144,13 @@ def remove_package(package: str, force: bool):
     if force:
         params["force"] = True
     result = _run_job(params, config)
-    click.echo(format_output(result, config.format))
-    if result.get("success") and config.format != "json":
-        job_id = (result.get("data") or {}).get("job_id")
-        if job_id:
-            command = followup_command(config, ["packages", "status", job_id])
-            print_info(f"Removal started. Poll with: {command}")
-        else:
-            print_success(f"Package removed: {package}")
+    print_job_result(
+        config,
+        result,
+        ["packages", "status"],
+        "Removal started. Poll with: ",
+        completed=f"Package removed: {package}",
+    )
 
 
 @packages.command("list")
@@ -252,14 +233,13 @@ def embed_package(package: str):
     """
     config = get_config()
     result = _run_job({"action": "embed_package", "package": package}, config)
-    click.echo(format_output(result, config.format))
-    if result.get("success") and config.format != "json":
-        job_id = (result.get("data") or {}).get("job_id")
-        if job_id:
-            command = followup_command(config, ["packages", "status", job_id])
-            print_info(f"Embedding started. Poll with: {command}")
-        else:
-            print_success(f"Package embedded: {package}")
+    print_job_result(
+        config,
+        result,
+        ["packages", "status"],
+        "Embedding started. Poll with: ",
+        completed=f"Package embedded: {package}",
+    )
 
 
 @packages.command("resolve")
@@ -273,14 +253,11 @@ def resolve():
     """
     config = get_config()
     result = _run_job({"action": "resolve_packages"}, config)
-    click.echo(format_output(result, config.format))
+    print_job_result(config, result, ["packages", "status"], "Observe with: ", observe_failure=True)
     if config.format != "json":
         if result.get("success"):
             print_success("Package resolution triggered; completion is unknown")
         job_id = (result.get("data") or {}).get("job_id")
-        if job_id:
-            command = followup_command(config, ["packages", "status", job_id])
-            print_info(f"Observe with: {command}")
         if result.get("success") or job_id:
             print_info(
                 "Unknown does not establish idleness or safe retry. Receipts last only this Editor session."

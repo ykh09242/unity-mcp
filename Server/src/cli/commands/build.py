@@ -7,9 +7,9 @@ import click
 import httpx
 from typing import Optional
 
-from cli.utils.followup import followup_command
+from cli.utils.followup import print_job_result, recover_job_followup
 from cli.utils.config import get_config
-from cli.utils.output import format_output, print_info
+from cli.utils.output import format_output
 from cli.utils.parsers import refuse_blank
 from cli.utils.connection import (
     UnityCommandError,
@@ -88,7 +88,7 @@ def _start_build(params: dict, config) -> dict:
             },
             build_id,
         )
-    raise UnityCommandError(response)
+    raise UnityCommandError(recover_job_followup(config, response, "build"))
 
 
 def _build_params(
@@ -215,12 +215,7 @@ def run_build(
         params["expected_plan_sha256"] = expected_plan
 
     result = _start_build(params, config)
-    click.echo(format_output(result, config.format))
-    if result.get("success") and config.format != "json":
-        job_id = (result.get("data") or {}).get("job_id")
-        if job_id:
-            command = followup_command(config, ["build", "status", job_id])
-            print_info(f"Build started. Poll with: {command}")
+    print_job_result(config, result, ["build", "status"], "Build started. Poll with: ")
 
 
 @build.command("status")
@@ -378,12 +373,7 @@ def batch(targets, profile_paths, output_dir, development):
     if development:
         params["development"] = True
     result = _start_build(params, config)
-    click.echo(format_output(result, config.format))
-    if result.get("success") and config.format != "json":
-        job_id = (result.get("data") or {}).get("job_id")
-        if job_id:
-            command = followup_command(config, ["build", "status", job_id])
-            print_info(f"Batch started. Poll with: {command}")
+    print_job_result(config, result, ["build", "status"], "Batch started. Poll with: ")
 
 
 @build.command("cancel")

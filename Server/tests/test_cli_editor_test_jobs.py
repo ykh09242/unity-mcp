@@ -512,6 +512,7 @@ def test_partial_reload_completion_preserves_reason_and_counts(
     )
     payload = {
         "success": True,
+        "unity_instance": "Fixture@aaaaaaaaaaaaaaaa",
         "data": {
             "job_id": "job-1",
             "status": "failed",
@@ -530,7 +531,9 @@ def test_partial_reload_completion_preserves_reason_and_counts(
     result = CliRunner().invoke(editor_module.editor, ["poll-test", "job-1", "--wait", str(wait)])
     assert result.exit_code == expected_exit, result.output
     if output_format == "json":
-        assert json.loads(result.output) == payload
+        parsed = json.loads(result.output)
+        assert "poll-test job-1 --wait 0" in parsed.pop("next_command")
+        assert parsed == payload
         diagnostic.assert_not_called()
     else:
         diagnostic.assert_called_once()

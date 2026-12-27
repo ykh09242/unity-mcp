@@ -115,6 +115,10 @@ for args, expected in cases:
         except json.JSONDecodeError:
             check(False, 'single JSON/falsey data ' + repr(args) + ' (non-JSON output)')
         else:
+            if not failed and expected['action'] in ('build', 'batch', 'build_from_plan'):
+                follow = shlex.split(parsed.pop('next_command'))
+                check(parsed.pop('unity_instance') == follow[follow.index('--instance') + 1] == 'Project@fixture'
+                      and follow[-3:] == ['build', 'status', reply['data']['job_id']], 'bound JSON status')
             check(parsed == reply, 'single JSON/falsey data ' + repr(args))
         print('CLI_WIRE', json.dumps({'args': args, 'requests': sent, 'response': reply}))
 for args, identity in ((['run'], 'build-owned'), (['batch', '--targets', 'windows64,android'], 'batch-owned')):
@@ -124,7 +128,11 @@ for args, identity in ((['run'], 'build-owned'), (['batch', '--targets', 'window
             reply.update(_mcp_status='pending', _mcp_poll_interval=5.0)
         command = args if phase == 'pending' else ['status', identity]
         result = invoke(['--format', 'json', 'build', *command])
-        check(result.exit_code == 0 and json.loads(result.output) == reply, 'pending/terminal state fidelity')
+        parsed = json.loads(result.output)
+        if phase == 'pending':
+            check(parsed.pop('unity_instance') is None and 'original Editor' in parsed.pop('hint'),
+                  'headerless start requires inspection')
+        check(result.exit_code == 0 and parsed == reply, 'pending/terminal state fidelity')
         check(requests[-1]['params'].get('job_id') == (None if phase == 'pending' else identity),
               'explicit CLI polling identity')
         print('CLI_WIRE', json.dumps({'args': command, 'requests': [requests[-1]], 'response': reply}))

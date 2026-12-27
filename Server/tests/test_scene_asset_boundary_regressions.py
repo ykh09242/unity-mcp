@@ -119,7 +119,7 @@ def test_partial_validate_continues_without_a_clean_verdict(scene_http):
     data = {"totalIssues": 0, "repaired": 0, "scanComplete": False, "continuation": token}
     set_response(raw, {"success": True, "data": data}, False)
     runner = CliRunner()
-    first = runner.invoke(cli, ["scene", "validate"])
+    first = runner.invoke(cli, ["--instance", "Fixture@aaaaaaaaaaaaaaaa", "scene", "validate"])
     assert first.exit_code == 0
     assert "Scene is clean" not in first.output
     assert f"--continuation {token}" in first.output

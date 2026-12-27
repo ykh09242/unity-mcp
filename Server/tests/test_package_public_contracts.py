@@ -108,7 +108,12 @@ for args, expected in cases:
         check(result.exit_code == (1 if failed else 0), 'native diagnostic exit ' + repr(args))
         check(sent == [{'type': 'manage_packages', 'params': wire_expected, 'unity_instance': 'Project@fixture'}],
               'literal CLI values/defaults ' + repr(args))
-        check(json.loads(result.output) == reply, 'one JSON document/falsey response ' + repr(args))
+        parsed = json.loads(result.output)
+        if not failed and 'mutation_id' in wire_expected:
+            follow = shlex.split(parsed.pop('next_command'))
+            check(parsed.pop('unity_instance') == follow[follow.index('--instance') + 1] == 'Project@fixture'
+                  and follow[-3:] == ['packages', 'status', reply['data']['job_id']], 'bound JSON status')
+        check(parsed == reply, 'one JSON document/falsey response ' + repr(args))
         print('CLI_WIRE', json.dumps({'args': args, 'requests': sent, 'response': reply}))
 
 for command, initial_action in (('add', 'add_package'), ('remove', 'remove_package'), ('embed', 'embed_package')):
@@ -116,7 +121,10 @@ for command, initial_action in (('add', 'add_package'), ('remove', 'remove_packa
              'data': {'job_id': 'package-owned', 'operation': command}}
     args = [command, 'com.fixture.tool']
     result = runner.invoke(cli, ['--format', 'json', 'packages', *args])
-    check(result.exit_code == 0 and json.loads(result.output) == reply, 'pending JSON envelope')
+    parsed = json.loads(result.output)
+    check(parsed.pop('unity_instance') is None and 'original Editor' in parsed.pop('hint'),
+          'headerless start requires inspection')
+    check(result.exit_code == 0 and parsed == reply, 'pending JSON envelope')
     check(requests[-1]['params']['action'] == initial_action, 'initial package action')
     print('CLI_WIRE', json.dumps({'args': args, 'requests': [requests[-1]], 'response': reply}))
     result = runner.invoke(cli, ['--no-project-context', '--format', 'text', '--host', 'localhost',
