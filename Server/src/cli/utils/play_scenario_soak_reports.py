@@ -16,7 +16,11 @@ from unity_mcp_evidence.play_scenario_report_json import (
 )
 
 from cli.utils.play_scenario_iterations import validate_iteration_results
-from cli.utils.play_scenario_player_receipts import validate_interval, validate_replay_settings
+from cli.utils.play_scenario_player_receipts import (
+    validate_interval,
+    validate_progress_history,
+    validate_replay_settings,
+)
 from cli.utils.play_scenario_checkpoint_artifacts import _CaptureReport, admit_checkpoint_artifacts
 from cli.utils.play_scenario_reports import _duration, _properties, _xml_text
 from cli.utils.play_scenario_soak import (
@@ -52,6 +56,8 @@ class _ProcessReceipt(BaseModel):
     def supplied_lifetime(cls, value):
         if isinstance(value, dict):
             validate_interval(value)
+            if "progress_observations" in value:
+                validate_progress_history(value["progress_observations"], process=value)
         return value
 
 

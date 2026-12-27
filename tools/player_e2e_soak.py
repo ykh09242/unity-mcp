@@ -7,6 +7,7 @@ from xml.etree import ElementTree
 from player_e2e_artifacts import digest, read_json, decode_artifact, read_request
 from player_e2e_reports import check_progress, require, require_published
 from cli.utils.play_scenario_player_receipts import (
+    validate_progress_history,
     validate_replay_settings,
     validate_report_interval,
 )
@@ -257,12 +258,20 @@ def check_soak_case(directory: Path, bundle: dict, invocation: dict, case: str) 
         and report["iteration_results"][0]["iteration"] == 1,
         "Outer soak fabricated engine repeat ledger",
     )
-    check_progress(
+    receipt = check_progress(
         invocation["progress_observations"],
         request,
         native["process_id"],
         final=read_json(root / "progress.json", 16384),
+        process=native,
     )
+    last = receipt
+    if diagnostics.get("last_progress") is not None:
+        last = check_progress(
+            [diagnostics["last_progress"]], request, native["process_id"], process=native
+        )
+        require(not receipt.regressed_from(last), "Final progress contradicts soak diagnostics")
+    validate_progress_history(native.get("progress_observations", []), last, process=native)
     success = case in {
         "soak-100",
         "soak-1000",

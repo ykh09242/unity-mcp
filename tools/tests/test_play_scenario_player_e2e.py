@@ -42,7 +42,7 @@ def test_player_publication_decision_inventory():
             observed[source.relative_to(root).as_posix()] = len(matches)
     assert observed == {
         # The launcher owns process exit and the suite also checks the embedded report.
-        "Server/src/cli/utils/play_scenario_player.py": 5,
+        "Server/src/cli/utils/play_scenario_player.py": 6,
         "Server/src/cli/utils/play_scenario_player_progress.py": 2,
         "Server/src/cli/commands/play_scenario.py": 2,
         "Server/src/cli/utils/play_scenario_player_session.py": 3,
@@ -72,12 +72,12 @@ def test_player_publication_decision_inventory():
         # Soak also admits retained reports. Offline comparison requires null diagnostics.
         "Server/src/cli/utils/play_scenario_history_soak.py": 1,
         "Server/src/cli/utils/play_scenario_soak_compare_evidence.py": 1,
-        "Server/src/cli/utils/play_scenario_soak_reports.py": 9,
+        "Server/src/cli/utils/play_scenario_soak_reports.py": 10,
         # Native gates include deliberate startup, stale-report and I/O failure witnesses.
         "tools/check_play_scenario_player_evidence.py": 1,
         "tools/player_e2e_cli_evidence.py": 3,
         "tools/player_e2e_reports.py": 10,
-        "tools/player_e2e_soak.py": 9,
+        "tools/player_e2e_soak.py": 10,
     }
 
 
@@ -239,7 +239,13 @@ def test_retained_child_and_cli_checker_agree_on_lifecycle(native, change):
             (directory / f"{name}.json").write_text(json.dumps(record))
 
     publish()
-    assert check_child(directory, bundle) == report
+    assert check_child(directory, bundle, external_progress=[final]) == report
+    with pytest.raises(ValueError, match="process lifetime"):
+        check_child(
+            directory,
+            bundle,
+            external_progress=[{**final, "heartbeat_unix_ms": process["finished_unix_ms"] + 1}],
+        )
     assert native_finalized(report, process, diagnostics, request=request)
     (directory / "diagnostics.json").unlink()
     assert check_child(directory, bundle) == report
@@ -265,7 +271,7 @@ def test_retained_child_and_cli_checker_agree_on_lifecycle(native, change):
     if change == "iteration" or change == "boolean":
         final["iteration"] = sample["iteration"] = 3 if change == "iteration" else True
     elif change == "regression":
-        final.update(iteration=1, sequence=3)
+        final.update(iteration=1, sequence=3, main_loop_sequence=3)
     elif change == "same-sequence":
         final["elapsed_ms"] += 1
     elif change == "replay":
@@ -463,12 +469,23 @@ def test_missing_final_report_cannot_be_success(native):
         check_report(directory, bundle, process)
 
 
+@pytest.mark.parametrize("at", [999, 1000, 2000, 2001, 2**63])
+def test_progress_is_within_process_lifetime(native, at):
+    _, _, request, process, _ = native
+    sample = _progress(request, heartbeat_unix_ms=at)
+    if 1000 <= at <= 2000:
+        check_progress([sample], request, 123, process=process)
+    else:
+        with pytest.raises(ValueError):
+            check_progress([sample], request, 123, process=process)
+
+
 def test_progress_requires_update_not_initial_publication(native):
     _, _, request, process, _ = native
     initial = _progress(
         request,
         process_id=process["process_id"],
-        sequence=1,
+        sequence=0,
         main_loop_sequence=0,
         heartbeat_unix_ms=0,
         elapsed_ms=0,
@@ -477,13 +494,13 @@ def test_progress_requires_update_not_initial_publication(native):
         check_progress([initial], request, 123)
     observed = {
         **initial,
-        "sequence": 2,
+        "sequence": 1,
         "main_loop_sequence": 1,
         "heartbeat_unix_ms": 1200,
         "elapsed_ms": 100,
     }
     check_progress([initial, observed], request, 123)
-    for mutation in ({"sequence": 1}, {"elapsed_ms": -1}, {"job_id": "f" * 32}):
+    for mutation in ({"sequence": 0}, {"elapsed_ms": -1}, {"job_id": "f" * 32}):
         with pytest.raises(ValueError):
             check_progress([initial, {**observed, **mutation}], request, 123)
 
@@ -932,12 +949,15 @@ def test_hang_requires_actual_fixture_live_update_witness(tmp_path, witness, mod
         "build_source_revision": "trusted-build",
     }
     write_json(directory / "request.json", request)
-    progress = _progress(request, main_loop_sequence=1, heartbeat_unix_ms=1200, elapsed_ms=100)
+    progress = _progress(
+        request, sequence=1, main_loop_sequence=1, heartbeat_unix_ms=1200, elapsed_ms=100
+    )
     write_json(
         directory / "launch.json",
         {
             "process_ended": True,
             "process_id": 123,
+            "started_unix_ms": 1000,
             "finished_unix_ms": 2000,
             "forced_termination": mode != "crash",
             "live_deadline_armed": True,

@@ -127,12 +127,17 @@ def test_loader_reconciles_progress_lifetime_and_replay_before_import(load_runs)
     }
     snapshot = original[diagnostics]["last_progress"]
     # The final diagnostics read can advance after process.json was written.
-    later = {**snapshot, "sequence": snapshot["sequence"] + 1}
+    later = {
+        **snapshot,
+        "sequence": snapshot["sequence"] + 1,
+        "main_loop_sequence": snapshot["main_loop_sequence"] + 1,
+    }
     diagnostics.write_text(json.dumps({**original[diagnostics], "last_progress": later}))
     assert invoke(*load_runs).exit_code == 0
     for field, value in (
         ("iteration", 2),
         ("sequence", 0),
+        ("main_loop_sequence", snapshot["main_loop_sequence"]),
         ("heartbeat_unix_ms", 0),
         ("elapsed_ms", 0),
     ):

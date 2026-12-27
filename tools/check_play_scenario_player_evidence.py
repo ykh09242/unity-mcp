@@ -5,7 +5,14 @@ import json
 from pathlib import Path
 import re
 
-from player_e2e_artifacts import contained, digest, inventory, read_json, verify_bundle
+from player_e2e_artifacts import (
+    contained,
+    digest,
+    inventory,
+    read_json,
+    read_request,
+    verify_bundle,
+)
 from player_e2e_cli_evidence import check_cli
 from player_e2e_budget import check_budget_checks
 from player_e2e_iterations import check_iteration_case
@@ -89,8 +96,9 @@ def check_case(root: Path, case: str, bundle: dict, receipt: dict) -> None:
                 )
             check_progress(
                 process["progress_observations"],
-                read_json(directory / "request.json"),
+                read_request(directory, process),
                 process["process_id"],
+                process=process,
             )
             if case == "success":
                 updates = [
@@ -136,8 +144,9 @@ def check_case(root: Path, case: str, bundle: dict, receipt: dict) -> None:
             )
             check_progress(
                 process["progress_observations"],
-                read_json(directory / "request.json"),
+                read_request(directory, process),
                 process["process_id"],
+                process=process,
             )
             log = (directory / "process.log").read_text(encoding="utf-8", errors="replace")
             require(
@@ -156,8 +165,9 @@ def check_case(root: Path, case: str, bundle: dict, receipt: dict) -> None:
             )
             check_progress(
                 process["progress_observations"],
-                read_json(directory / "request.json"),
+                read_request(directory, process),
                 process["process_id"],
+                process=process,
             )
         case "boundary-verified":
             witness = read_json(directory / "ordinary.json", 16384)

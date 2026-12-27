@@ -175,7 +175,8 @@ if mode == 'retained':
     (root / retained[0]).write_text(json.dumps(retained_report))
 (root / 'run.json').write_text(json.dumps(projection))
 progress = dict(identity, schema_version=1, sequence=len(rows)+1, main_loop_sequence=len(rows)+1,
-    heartbeat_unix_ms=summary['finished_unix_ms'], elapsed_ms=summary['finished_unix_ms']-started, phase='finished',
+    # Only the scenario clock advances virtually. A heartbeat samples the process clock.
+    heartbeat_unix_ms=int(time.time()*1000), elapsed_ms=summary['finished_unix_ms']-started, phase='finished',
     iteration=len(rows), stage='cleanup', step_index=-1, status=summary['status'])
 publish_progress(progress)
 if mode.startswith('delayed-'): wait_for_gate('allow-native-exit')
@@ -275,6 +276,14 @@ def test_saved_progress_uses_the_owned_soak_bound_and_process_interval(verified_
     # iteration without sleeping. Include those ticks in the replayed lifetime.
     process["finished_unix_ms"] = max(process["finished_unix_ms"], raw["finished_unix_ms"])
     assert native_finalized(raw, process, diagnostics, request=request)
+    invalid = {
+        **diagnostics,
+        "last_progress": {
+            **diagnostics["last_progress"],
+            "heartbeat_unix_ms": process["finished_unix_ms"] + 1,
+        },
+    }
+    assert not native_finalized(raw, process, invalid, request=request)
     diagnostics["last_progress"]["iteration"] += 1
     assert not native_finalized(raw, process, diagnostics, request=request)
     assert analyze_history((directory / "run.json",)).groups

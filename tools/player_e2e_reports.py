@@ -14,6 +14,8 @@ from cli.utils.play_scenario_player_progress import parse_progress
 from cli.utils.play_scenario_player_receipts import (
     validate_replay_settings,
     validate_report_interval,
+    validate_heartbeat,
+    validate_interval,
 )
 from cli.utils.play_scenario_soak import SoakRequest
 from models.play_scenario_limits import MAX_REPEATS
@@ -38,7 +40,7 @@ def require_published(report: dict) -> None:
     )
 
 
-def check_progress(observations: list, request: dict, pid: int, *, final=None):
+def check_progress(observations: list, request: dict, pid: int, *, final=None, process=None):
     """Check real native snapshots. The outer soak sampler keeps one per iteration."""
     soak = request.get("soak")
     bound = request.get("repeat_count", MAX_REPEATS)
@@ -53,8 +55,11 @@ def check_progress(observations: list, request: dict, pid: int, *, final=None):
         "Missing bounded progress observations",
     )
 
+    lifetime = validate_interval(process) if process is not None else None
+
     def snapshot(value):
         receipt = parse_progress(value, bound)
+        validate_heartbeat(receipt, lifetime)
         for key in (
             "job_id",
             "definition_hash",

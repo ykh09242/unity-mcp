@@ -260,9 +260,18 @@ def test_large_inventory_and_build_bytes_round_trip(verified_bundle):
     assert parsed.payload.payload_inventory[0].size_bytes == 20 * 1024**3
 
 
-def test_cli_explains_missing_heartbeat_when_native_run_succeeded(verified_bundle, child):
+@pytest.mark.parametrize(
+    "mode,error",
+    [
+        ("missing-heartbeat", "player_heartbeat_missing"),
+        ("stale-heartbeat", "player_progress_invalid"),
+    ],
+)
+def test_cli_explains_invalid_heartbeat_when_native_run_succeeded(
+    verified_bundle, child, mode, error
+):
     build, output, _manifest = verified_bundle
-    child[0][0] = "missing-heartbeat"
+    child[0][0] = mode
     command = CliRunner().invoke(
         cli,
         [
@@ -277,7 +286,7 @@ def test_cli_explains_missing_heartbeat_when_native_run_succeeded(verified_bundl
     )
     response = json.loads(command.stdout)
     assert command.exit_code == response["launcher_exit_code"] == 1
-    assert response["success"] is False and response["client_error"] == "player_heartbeat_missing"
+    assert response["success"] is False and response["client_error"] == error
     report = response["data"]
     assert report["status"] == "succeeded" and report["exit_code"] == 0
     assert json.loads((Path(response["output_directory"]) / "run.json").read_text()) == report

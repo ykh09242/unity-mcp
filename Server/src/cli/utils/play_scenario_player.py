@@ -53,7 +53,10 @@ from cli.utils.play_scenario_player_payload import (
     verify_player_payload,
 )
 from cli.utils.play_scenario_player_progress import ProgressIdentity, ProgressObserver
-from cli.utils.play_scenario_player_receipts import validate_replay_settings
+from cli.utils.play_scenario_player_receipts import (
+    validate_progress_history,
+    validate_replay_settings,
+)
 from cli.utils.play_scenario_iterations import validate_iteration_results
 from cli.utils.play_scenario_player_platform import (
     Backend,
@@ -763,6 +766,12 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
     }
     if observer is not None:
         observer.observe(directory / "progress.json")
+        try:
+            validate_progress_history(
+                process_evidence["progress_observations"], observer.last, process=process_evidence
+            )
+        except ValueError:
+            observer.first_error = observer.first_error or "player_progress_invalid"
         diagnostics.update(observer.diagnostics())
     try:
         with verification_timing.interval("final_report_read", command.job_id):

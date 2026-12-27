@@ -14,7 +14,15 @@ import time
 from typing import Annotated, BinaryIO, Final, Iterator
 
 from models.play_scenarios import JobId, PlayScenarioCommand
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 PROGRESS_LIMIT: Final = 16384
 PROGRESS_HISTORY_LIMIT: Final = 128
@@ -98,13 +106,22 @@ class ProgressSample(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     sequence: Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
     main_loop_sequence: Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
-    heartbeat_unix_ms: Annotated[int, Field(strict=True, ge=0)]
-    elapsed_ms: Annotated[int, Field(strict=True, ge=0)]
+    heartbeat_unix_ms: Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
+    elapsed_ms: Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
     phase: Annotated[str, Field(strict=True, max_length=64)]
     iteration: Annotated[int, Field(strict=True, ge=0, le=1000)]
     stage: Annotated[str, Field(strict=True, max_length=64)]
     step_index: Annotated[int, Field(strict=True, ge=-1, le=MAX_SCENARIO_STEPS - 1)]
     status: Annotated[str, Field(strict=True, max_length=64)]
+
+    @model_validator(mode="after")
+    def publication_order(self):
+        if self.sequence == 0:
+            if self.main_loop_sequence or self.heartbeat_unix_ms or self.elapsed_ms:
+                raise ValueError("Initial progress must precede the first main-loop update")
+        elif self.sequence > self.main_loop_sequence or not self.heartbeat_unix_ms:
+            raise ValueError("Player progress lacks a matching main-loop update")
+        return self
 
     @property
     def has_heartbeat(self) -> bool:
@@ -113,7 +130,8 @@ class ProgressSample(BaseModel):
     def regressed_from(self, previous: "ProgressSample") -> bool:
         return (
             self.sequence < previous.sequence
-            or self.main_loop_sequence < previous.main_loop_sequence
+            or self.main_loop_sequence - previous.main_loop_sequence
+            < self.sequence - previous.sequence
             or self.elapsed_ms < previous.elapsed_ms
             or self.heartbeat_unix_ms < previous.heartbeat_unix_ms
             or self.iteration < previous.iteration

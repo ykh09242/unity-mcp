@@ -126,13 +126,26 @@ def validate_report_interval(process, raw, *, required=False):
         raise ValueError("Report lifetime is stale or unfinished")
 
 
-def validate_progress_history(history, receipt):
+def validate_heartbeat(sample, lifetime):
+    if (
+        sample.has_heartbeat
+        and lifetime is not None
+        and not lifetime.started_unix_ms <= sample.heartbeat_unix_ms <= lifetime.finished_unix_ms
+    ):
+        raise ValueError("Player heartbeat is outside its process lifetime")
+
+
+def validate_progress_history(history, receipt=None, *, process=None):
     """Return whether the compact process samples independently show main-loop activity."""
     if not isinstance(history, list) or len(history) > PROGRESS_HISTORY_LIMIT:
         raise ValueError("Invalid progress history")
+    lifetime = validate_interval(process) if process is not None else None
+    if receipt is not None:
+        validate_heartbeat(receipt, lifetime)
     previous = None
     for row in history:
         sample = ProgressSample.model_validate(row)
+        validate_heartbeat(sample, lifetime)
         if previous is not None and (
             sample.sequence == previous.sequence or sample.regressed_from(previous)
         ):
@@ -142,7 +155,9 @@ def validate_progress_history(history, receipt):
     # read can advance, but cannot contradict an earlier observation.
     if previous is None:
         return False
-    if ProgressSample.model_validate(receipt.sample()).regressed_from(previous):
+    if receipt is not None and ProgressSample.model_validate(receipt.sample()).regressed_from(
+        previous
+    ):
         raise ValueError("Final progress regressed")
     return previous.has_heartbeat
 
@@ -189,7 +204,7 @@ def _progress_matches(request, raw, process, diagnostics):
         or (raw.get("status") == "succeeded" and not receipt.has_heartbeat)
     ):
         return False
-    validate_progress_history(history, receipt)
+    validate_progress_history(history, receipt, process=process)
     return True
 
 

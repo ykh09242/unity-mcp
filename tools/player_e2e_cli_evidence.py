@@ -8,7 +8,9 @@ from player_e2e_reports import check_requested_report, check_progress, require, 
 from cli.utils.play_scenario_player_receipts import native_finalized, validate_progress_history
 
 
-def check_child(directory: Path, bundle: dict, *, cleanup_failure: bool = False) -> dict:
+def check_child(
+    directory: Path, bundle: dict, *, cleanup_failure: bool = False, external_progress=None
+) -> dict:
     """CLI success must be backed by its native child exit and report, not stdout."""
     process = read_json(directory / "process.json", 65536)
     request = read_request(directory, process)
@@ -19,9 +21,13 @@ def check_child(directory: Path, bundle: dict, *, cleanup_failure: bool = False)
     final = read_json(directory / "progress.json", 16384)
     # The launcher retains compact counters after its identity checks. Recheck the
     # actual final snapshot identity independently and reconcile its sequence.
-    receipt = check_progress([final], request, process["process_id"])
+    receipt = check_progress([final], request, process["process_id"], process=process)
+    if external_progress is not None:
+        check_progress(
+            external_progress, request, process["process_id"], final=final, process=process
+        )
     require(
-        validate_progress_history(snapshots, receipt),
+        validate_progress_history(snapshots, receipt, process=process),
         "CLI progress samples lack main-loop liveness",
     )
     # Older independent captures need not include the CLI diagnostics. A
@@ -34,7 +40,9 @@ def check_child(directory: Path, bundle: dict, *, cleanup_failure: bool = False)
             "CLI finalization evidence disagrees with the native result",
         )
         if diagnostics.get("last_progress") is not None:
-            last = check_progress([diagnostics["last_progress"]], request, process["process_id"])
+            last = check_progress(
+                [diagnostics["last_progress"]], request, process["process_id"], process=process
+            )
             require(not receipt.regressed_from(last), "Final progress contradicts diagnostics")
     return report
 
