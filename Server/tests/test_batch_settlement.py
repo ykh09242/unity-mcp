@@ -1688,3 +1688,63 @@ async def test_public_batch_reconciles_success_once(monkeypatch, preview, route,
         expected = deepcopy(result)
         check_raw_batch(result, {"commands": commands}, "Editor")
         assert result == expected
+
+
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("protected", [False, True])
+@pytest.mark.parametrize("conflict", [{"attemptedCount": 0}, {"executionStatus": "not_started"}])
+def test_explicit_compile_id_does_not_prove_an_attempt(
+    receipt_peer, operation, protected, conflict
+):
+    from tests.test_cli_execution_receipts import PROJECT
+
+    commands, reply = unaddressed_batch("success", PROJECT)
+    commands[0]["params"]["compile_id"] = "a" * 32
+    reply["data"].update(conflict)
+    result = click_compile_batch(receipt_peer, operation, protected, commands, reply)
+    assert result.exit_code == 1, result.output
+    checked = json.loads(result.stdout)
+    for _ in range(2):
+        row = checked["data"]["results"][0]
+        assert not checked["success"] and not row["callSucceeded"]
+        assert not row["result"]["data"]["compilation_goal_satisfied"]
+        assert "follow_up" not in row["result"]["data"]
+        checked = check_raw_batch(json.loads(json.dumps(checked)), {"commands": commands}, PROJECT)
+
+
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("state", ["failed", "succeeded"])
+@pytest.mark.parametrize("dispatch", ["unknown", "not_dispatched"])
+def test_failed_refresh_recovery_uses_final_verdict(
+    receipt_peer, operation, wrapped, state, dispatch
+):
+    from tests.test_cli_execution_receipts import PROJECT
+
+    commands, reply = unaddressed_batch("success", PROJECT)
+    commands[0]["params"]["compile_id"] = "a" * 32
+    reply.update(success=False, error="One or more commands failed.")
+    data = reply["data"]
+    data.update(callSuccessCount=0, callFailureCount=1)
+    data["outcomes"][0].update(state=state, reason="handler_failed")
+    handler = dict(success=False, error="refresh_failed", dispatch=dispatch, data={})
+    data["results"][0].update(
+        callSucceeded=False, result={"status": "success", "result": handler} if wrapped else handler
+    )
+    result = click_compile_batch(receipt_peer, operation, False, commands, reply)
+    assert result.exit_code == 1
+    checked = json.loads(result.stdout)
+    for _ in range(2):
+        data = checked["data"]
+        assert (data["callSuccessCount"], data["callFailureCount"]) == (0, 1)
+        child = data["results"][0]["result"]
+        assert not child["success"]
+        if dispatch == "unknown":
+            assert child["error"] == "refresh_failed"
+            assert child["data"]["follow_up"]["next_call"]["arguments"] == {
+                "compile_id": "a" * 32,
+                "unity_instance": PROJECT,
+            }
+        else:
+            assert "follow_up" not in child["data"]
+        checked = check_raw_batch(json.loads(json.dumps(checked)), {"commands": commands}, PROJECT)

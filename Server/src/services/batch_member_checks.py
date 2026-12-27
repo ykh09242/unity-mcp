@@ -802,6 +802,7 @@ def check_batch_members(
             nested = result.get("result")
             confirmed = (
                 aligned
+                and in_scope
                 and item.get("notExecuted", False) is False
                 and item.get("callSucceeded") is True
                 and (outcome is None or outcome.get("state") == "succeeded")
@@ -816,15 +817,19 @@ def check_batch_members(
                 # diagnostics and remove positive evidence from conflicting rows.
                 # Read the same normalized delivery evidence as the final
                 # projection before deciding whether to retain the submitted ID.
-                if result.get("success") is False:
-                    candidate = bind_refresh_dispatch(result, result)
+                handler = nested if isinstance(nested, dict) else result
+                if handler.get("success") is False:
+                    candidate = bind_refresh_dispatch(handler, result)
                 detail = candidate.get("data")
                 job = detail.get("compilation") if isinstance(detail, dict) else None
                 uncertain = (
                     aligned
                     and item.get("notExecuted", False) is False
-                    and (outcome is None or outcome.get("state") == "failed")
-                    and result.get("success") is False
+                    and in_scope
+                    # A conflicting success outcome becomes failed below. Use
+                    # that same decision for the first read and every replay.
+                    and (outcome is None or outcome.get("state") in ("failed", "succeeded"))
+                    and handler.get("success") is False
                     and isinstance(params, dict)
                     and str(params.get("compile", "request")).lower() != "none"
                     and (
@@ -838,7 +843,7 @@ def check_batch_members(
                     candidate = {**candidate, "data": {**detail, "compilation": None}}
                 else:
                     requested = None
-                if result.get("success") is not False:
+                if handler.get("success") is not False:
                     candidate = {
                         "success": False,
                         "error": "invalid_batch_compile_result",
@@ -846,7 +851,7 @@ def check_batch_members(
                     }
             # An explicit null must suppress fallback for unconfirmed or invalid rows.
             projection_params = {"compile_id": requested}
-            if confirmed and in_scope and _native_compile_request(params, result):
+            if confirmed and _native_compile_request(params, result):
                 projection_params = {}
             projected = (compile_projector or project_compile_response)(
                 candidate,
