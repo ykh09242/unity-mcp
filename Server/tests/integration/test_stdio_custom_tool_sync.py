@@ -46,10 +46,11 @@ def _make_unity_response(tools, include_extended=True):
             )
         tool_list.append(entry)
     return {
+        "success": True,
         "data": {
             "tools": tool_list,
             "groups": [],
-        }
+        },
     }
 
 

@@ -157,27 +157,46 @@ async def test_noop_hash_refresh_and_foreign_component_ownership(monkeypatch):
 def test_sdk_publication_sites_have_classified_owners():
     """New SDK writers must account for live custom catalogs and schema ownership."""
     src = Path(__file__).resolve().parents[1] / "src"
-    mutation = re.compile(r"\.(add_tool|_add_component|_remove_component)\s*\(")
+    mutation = re.compile(
+        r"\b(add_tool|_add_component|_remove_component|replace_project_catalog|"
+        r"register_tools_for_session|sync_tool_visibility_from_unity)\s*\("
+    )
     callers = {}
     for path in src.rglob("*.py"):
         calls = mutation.findall(path.read_text(encoding="utf-8"))
         if calls:
             callers[path.relative_to(src).as_posix()] = sorted(calls)
     assert callers == {
-        # The two startup-only declarations never perform a refresh.
-        "services/tools/__init__.py": ["add_tool"],
+        # Calls and definitions. Sync validates a confirmed reply for all four
+        # readers and publishes under the HTTP or stdio owner's ordering check.
+        "main.py": ["sync_tool_visibility_from_unity"],
+        "services/tools/manage_tools.py": ["sync_tool_visibility_from_unity"],
+        "transport/legacy/unity_connection.py": ["sync_tool_visibility_from_unity"],
+        "transport/unity_instance_middleware.py": ["sync_tool_visibility_from_unity"],
+        "transport/plugin_registry.py": ["register_tools_for_session"],
+        "transport/plugin_hub.py": ["register_tools_for_session", "replace_project_catalog"],
+        "services/tools/__init__.py": [
+            "add_tool",  # startup only
+            "register_tools_for_session",
+            "replace_project_catalog",
+            "sync_tool_visibility_from_unity",
+        ],
         "transport/execution_receipts.py": ["add_tool"],
         "services/custom_tool_service.py": [
             "_add_component",
             "_remove_component",
             "_remove_component",
             "add_tool",
+            "replace_project_catalog",  # manual
+            "replace_project_catalog",  # shared
+            "replace_project_catalog",  # definition
         ],
     }
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("version", [None, "1"])
 @pytest.mark.parametrize(
     "interruption",
     [
@@ -193,7 +212,7 @@ def test_sdk_publication_sites_have_classified_owners():
     ],
 )
 async def test_publication_preserves_components_acquired_by_sdk_callbacks(
-    monkeypatch, reverse, interruption
+    monkeypatch, reverse, version, interruption
 ):
     from fastmcp import Client, FastMCP
     from fastmcp.server.providers.local_provider import LocalProvider
@@ -228,12 +247,14 @@ async def test_publication_preserves_components_acquired_by_sdk_callbacks(
         return {"foreign": value}
 
     target = first if interruption in ("same_key", "already_updated", "rollback") else second
-    replacement = Tool.from_function(foreign, name=target)
+    replacement = Tool.from_function(foreign, name=target, version=version)
     trigger = second if interruption == "already_updated" else first
     acquired = []
 
     def acquire():
         acquired.append(target)
+        if version and provider._named(Tool, target):
+            provider.remove_tool(target)
         app.add_tool(replacement)
         assert provider._components[replacement.key] is replacement
 
@@ -258,7 +279,7 @@ async def test_publication_preserves_components_acquired_by_sdk_callbacks(
 
         def acquire_after_removal(key):
             remove(key)
-            if key == replacement.key:
+            if key == owned[target].key:
                 acquire()
 
         monkeypatch.setattr(provider, "_remove_component", acquire_after_removal)
@@ -287,6 +308,93 @@ async def test_publication_preserves_components_acquired_by_sdk_callbacks(
         assert listed[target].input_schema["required"] == ["value"]
         assert listed[next(name for name in names if name != target)].description == "before"
         assert (await client.call_tool(target, {"value": 7})).structured_content == {"foreign": 7}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("version", [None, "1"])
+async def test_manual_refresh_undo_survives_adopted_name_and_allows_retry(
+    monkeypatch, mode, reverse, version
+):
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from fastmcp import Client, FastMCP
+    from fastmcp.server.providers.local_provider import LocalProvider
+    from fastmcp.tools import Tool
+    from core.config import config
+    import services.custom_tool_service as custom
+
+    monkeypatch.setattr(config, "http_remote_hosted", False)
+    monkeypatch.setattr(custom.CustomToolService, "_instance", None)
+    app = FastMCP("manual-version-rollback")
+    service = custom.CustomToolService(app, project_scoped_tools=False)
+    provider = app._local_provider
+    send = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(custom, "get_unity_instance_from_context", AsyncMock(return_value="A@a"))
+    monkeypatch.setattr(custom, "resolve_project_id_for_unity_instance", lambda _: "a")
+    monkeypatch.setattr(custom, "send_with_unity_instance", send)
+    notices = AsyncMock()
+    monkeypatch.setattr(custom.PluginHub, "_notify_mcp_tool_list_changed", notices)
+    names = ["first", "second", "third"]
+    if reverse:
+        names.reverse()
+    first, second, third = names
+
+    async def foreign(value: int) -> dict:
+        return {"foreign": value}
+
+    replacement = Tool.from_function(foreign, name=second, version=version)
+
+    class AdoptOnThird(logging.Handler):
+        def emit(self, record):
+            if service._owned_tools[third].key in record.getMessage():
+                provider.remove_tool(second)
+                app.add_tool(replacement)
+
+    async def publish(selected, description, default):
+        schema = {"type": "object", "properties": {"value": {"default": default}}}
+        tools = [
+            dict(name=name, description=description, schema_version=1, input_schema=schema)
+            for name in selected
+        ]
+        return await registration.post(
+            "/register-tools", json={"project_id": "a", "replace": True, "tools": tools}
+        )
+
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app.http_app()), base_url="http://test"
+        ) as registration,
+        Client(app, mode=mode, cache=False) as client,
+    ):
+        assert (await publish(names, "before", 1)).status_code == 200
+        sdk_log = logging.getLogger(LocalProvider.__module__)
+        callback = AdoptOnThird()
+        sdk_log.addHandler(callback)
+        try:
+            assert (await publish(names, "after", True)).status_code == 400
+        finally:
+            sdk_log.removeHandler(callback)
+        assert service.catalog_revision("manual", "a") == notices.await_count == 1
+        listed = {tool.name: tool for tool in await client.list_tools()}
+        assert set(listed) == set(names)
+        assert listed[second].input_schema["required"] == ["value"]
+        assert (await client.call_tool(second, {"value": 7})).structured_content == {"foreign": 7}
+        for index, name in enumerate([first, third], 1):
+            assert listed[name].description == "before"
+            assert type(listed[name].input_schema["properties"]["value"]["default"]) is int
+            await client.call_tool(name, {})
+            assert send.await_count == index and send.await_args.args[2] == name
+            assert type(send.await_args.args[3]["value"]) is int
+        assert (await publish([first], "after", True)).status_code == 200
+        assert service.catalog_revision("manual", "a") == notices.await_count == 2
+        listed = {tool.name: tool for tool in await client.list_tools()}
+        assert set(listed) == {first, second} and listed[first].description == "after"
+        await client.call_tool(first, {})
+        assert send.await_count == 3 and send.await_args.args[3]["value"] is True
+        assert (await client.call_tool(second, {"value": 8})).structured_content == {"foreign": 8}
 
 
 @pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])

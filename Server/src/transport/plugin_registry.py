@@ -16,6 +16,34 @@ class ToolSettingsConflict(ValueError):
     """A client revision cannot replace the current live session's intent."""
 
 
+@dataclass(slots=True)
+class ToolSettingsOrder:
+    """Desired settings for one live generation, independent of visible catalog changes."""
+
+    epoch: str | None = None
+    revision: int = 0
+
+    def check(self, settings: tuple[str, int] | None, *, changed: bool) -> None:
+        if self.epoch is None:
+            return
+        if settings is None:
+            # Legacy peers may still inspect, but cannot roll back an ordered catalog.
+            if changed:
+                raise ToolSettingsConflict("missing_correlation")
+            return
+        epoch, revision = settings
+        if self.epoch != epoch:
+            raise ToolSettingsConflict("epoch_mismatch")
+        if revision < self.revision:
+            raise ToolSettingsConflict("stale_revision")
+        if revision == self.revision and changed:
+            raise ToolSettingsConflict("revision_conflict")
+
+    def commit(self, settings: tuple[str, int] | None) -> None:
+        if settings is not None:
+            self.epoch, self.revision = settings
+
+
 class HostedEditorConflict(Exception):
     """A hosted selector already has a live owner that cannot be matched to this Editor."""
 
@@ -37,13 +65,20 @@ class PluginSession:
     tools: dict[str, ToolDefinitionModel] = field(default_factory=dict)
     tools_revision: int = 0
     tools_known: bool = False
-    settings_epoch: str | None = None
-    desired_revision: int = 0
+    settings: ToolSettingsOrder = field(default_factory=ToolSettingsOrder)
     project_id: str | None = None
     # Full path to project root (for focus nudging)
     project_path: str | None = None
     user_id: str | None = None  # Associated user id (None for local mode)
     editor_generation: str | None = None  # Opaque process identity; survives domain reloads.
+
+    @property
+    def settings_epoch(self):
+        return self.settings.epoch
+
+    @property
+    def desired_revision(self):
+        return self.settings.revision
 
 
 class PluginRegistry:
@@ -266,25 +301,16 @@ class PluginRegistry:
                 if _settings is not None:
                     raise ToolSettingsConflict("stale_session")
                 return False
-            if _settings is not None:
-                epoch, revision = _settings
-                if session.settings_epoch is not None:
-                    if session.settings_epoch != epoch:
-                        raise ToolSettingsConflict("epoch_mismatch")
-                    if revision < session.desired_revision:
-                        raise ToolSettingsConflict("stale_revision")
-                    if revision == session.desired_revision and session.tools != prepared:
-                        raise ToolSettingsConflict("revision_conflict")
             changed = not session.tools_known or session.tools != prepared
+            session.settings.check(_settings, changed=changed)
             if _publish is not None:
                 _publish(session, prepared)
+            session.settings.commit(_settings)
             if changed:
                 session.tools = prepared
                 session.tools_known = True
                 session.tools_revision += 1
                 self._notify_inventory_changed()
-            if _settings is not None:
-                session.settings_epoch, session.desired_revision = _settings
             return changed
 
     async def get_catalog_snapshot(self, project_hash, user_id=None):

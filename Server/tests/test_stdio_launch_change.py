@@ -45,6 +45,7 @@ class Editor:
         self.refusals = {}
         self.drop_reply = set()
         self.replies = {}
+        self.envelopes = {}
         self.failures = []
         self.unauthenticated_bytes = bytearray()
         self.dialled_while_stopped = None
@@ -183,6 +184,7 @@ class Editor:
                         "result": self.replies.get(
                             command, {"success": True, "data": {"launch": generation}}
                         ),
+                        **self.envelopes.get(command, {}),
                     }
                 )
         except (EOFError, OSError):
@@ -699,6 +701,73 @@ async def test_reload_that_starts_under_a_command_keeps_a_reason(editor, monkeyp
     assert isinstance(reply, uc.MCPResponse) and reply.success is False, reply
     assert (reply.data or {}).get("reason") == "no_unity_session", reply
     assert editor.frames == [(A, "probe")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["startup", "list", "reconnect"])
+@pytest.mark.parametrize("reply", ["refusal", "pending", "unconfirmed", "positive", "legacy"])
+async def test_automatic_reads_need_confirmation_before_replacing_old_catalog(
+    editor, catalog_server, monkeypatch, route, reply
+):
+    import main
+    from services.tools import sync_tool_visibility_from_unity
+    from transport.plugin_hub import PluginHub
+
+    server, _, service, selected = catalog_server
+    selected["project"] = INSTANCE
+    monkeypatch.setattr(config, "transport_mode", "stdio")
+    notices = AsyncMock()
+    monkeypatch.setattr(PluginHub, "_notify_mcp_tool_list_changed", notices)
+
+    def catalog(enabled, epoch, revision):
+        return {
+            "settings_epoch": epoch,
+            "desired_revision": revision,
+            "tools": [{"name": "scene_probe", "is_built_in": True, "enabled": enabled}],
+        }
+
+    editor.replies["get_tool_states"] = {"success": True, "data": catalog(False, A, 3)}
+    assert (await sync_tool_visibility_from_unity(INSTANCE, notify=False))["synced"]
+    key = ("stdio", None, PROJECT)
+    previous = service._sources[key]
+    assert previous.tools == {}
+    editor.launch(B)
+    editor.pool.discover_all_instances(force_refresh=True)
+    handler = {"data": catalog(True, B, 1)}
+    if reply != "legacy":
+        handler["success"] = reply != "refusal"
+    editor.replies["get_tool_states"] = handler
+    if reply == "pending":
+        editor.envelopes["get_tool_states"] = {"_mcp_status": "pending"}
+    elif reply == "unconfirmed":
+        editor.envelopes["get_tool_states"] = {"dispatch": "unknown"}
+
+    def check():
+        assert editor.sent_to(B) == ["get_tool_states"]
+        current = service._sources[key]
+        if reply in ("positive", "legacy"):
+            assert current.generation != previous.generation
+            assert set(current.tools) == {"scene_probe"} and current.revision == 2
+            assert (current.settings.epoch, current.settings.revision) == (B, 1)
+            assert notices.await_count == int(route == "reconnect")
+        else:
+            assert current is previous and current.revision == 1
+            assert (current.settings.epoch, current.settings.revision) == (A, 3)
+            notices.assert_not_awaited()
+
+    if route == "startup":
+        monkeypatch.setenv("UNITY_MCP_SKIP_STARTUP_CONNECT", "0")
+        monkeypatch.setattr(main, "_unity_connection_pool", None)
+        async with main.server_lifespan(server):
+            check()
+    elif route == "list":
+        async with Client(server, mode="legacy", cache=False) as client:
+            listed = {t.name for t in await client.list_tools()}
+            assert ("scene_probe" in listed) == (reply in ("positive", "legacy"))
+            check()
+    else:
+        await uc._resync_tools_after_reconnect(INSTANCE)
+        check()
 
 
 @pytest.mark.asyncio

@@ -7,7 +7,7 @@ import logging
 import time
 from hashlib import sha256
 from threading import Lock, RLock
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from collections import OrderedDict
 from contextlib import nullcontext
 from typing import Annotated, Any, Optional
@@ -45,6 +45,7 @@ from transport.legacy.unity_connection import (
     run_discovery,
 )
 from transport.plugin_hub import PluginHub, extend_http_request_deadline
+from transport.plugin_registry import ToolSettingsOrder
 from services.tools import get_unity_instance_from_context
 from services.registry import get_registered_tools
 from services.registry.scalar_validation import strict_scalar_annotation
@@ -86,6 +87,8 @@ class _SourceCatalog:
     prepared: dict[str, Tool]
     publish_global: bool
     known: bool = True
+    # HTTP orders both pull and push in PluginRegistry. Stdio's sole owner is here.
+    settings: ToolSettingsOrder = field(default_factory=ToolSettingsOrder)
 
 
 class _CatalogAdmission:
@@ -1187,6 +1190,7 @@ class CustomToolService:
         project_hash=None,
         visibility=None,
         expected_revision=None,
+        settings: tuple[str, int] | None = None,
         withdraw=False,
     ):
         """Prepare and commit one bounded source without an async publication gap.
@@ -1207,8 +1211,19 @@ class CustomToolService:
             old = self._sources.get(key)
             try:
                 old = self._sources.get(key)
-                if expected_revision is not None and (
-                    (old.revision if old is not None else 0) != expected_revision
+                same_generation = old is not None and old.generation == generation
+                # Two ordered snapshots may finish in either order. Only the same
+                # authenticated generation can compare their desired revisions.
+                ordered = (
+                    kind == "stdio"
+                    and same_generation
+                    and old.settings.epoch is not None
+                    and settings is not None
+                )
+                if (
+                    not ordered
+                    and expected_revision is not None
+                    and (old.revision if old is not None else 0) != expected_revision
                 ):
                     diagnostic_record = False
                     raise ValueError("Custom tool catalog changed during refresh")
@@ -1269,6 +1284,8 @@ class CustomToolService:
                         and self._hash_to_project.get(project_hash.lower()) != project_id
                     )
                 )
+                if kind == "stdio" and same_generation and not withdraw:
+                    old.settings.check(settings, changed=changed)
                 if retire:
                     changed = old is not None or (
                         kind == "manual" and project_id in self._project_tools
@@ -1338,6 +1355,10 @@ class CustomToolService:
                 removals = [tool for name, tool in effective_owned.items() if name not in owned]
                 component_changed = bool(additions or removals)
                 if not changed and not component_changed and visibility is None:
+                    # Advancing only the desired revision keeps pending calls bound
+                    # to the exact same catalog object and sends no list notification.
+                    if catalog is not None:
+                        catalog.settings.commit(settings)
                     diagnostic_reason = "none"
                     return {
                         "changed": False,
@@ -1373,6 +1394,8 @@ class CustomToolService:
                 self._publish_components(
                     provider, effective_owned, owned, additions, removals, visibility
                 )
+                if catalog is not None:
+                    catalog.settings.commit(settings)
                 self._sources = sources
                 self._global_tools = global_tools
                 self._global_owners = global_owners
@@ -1429,8 +1452,15 @@ class CustomToolService:
         missing = object()
         attempted = []
 
+        def owns_slot(tool, expected):
+            # This service publishes unversioned tools. Removing that exact key
+            # does not free its schema or name if a callback adopted a version.
+            return components.get(tool.key) is expected and (
+                expected is not None or not provider._named(Tool, tool.name)
+            )
+
         def require_owner(tool, expected):
-            if components.get(tool.key) is not expected:
+            if not owns_slot(tool, expected):
                 raise ValueError("Custom tool component ownership changed")
 
         def remove(tool):
@@ -1443,17 +1473,17 @@ class CustomToolService:
         def rollback():
             for old, published, schema in reversed(attempted):
                 tool = published or old
-                if components.get(tool.key) is not published:
+                if not owns_slot(tool, published):
                     continue
                 # Keep FastMCP's identity index aligned without repeating an instance
                 # hook that failed. Restore the exact, possibly transformed list schema.
                 if published is not None:
                     LocalProvider._remove_component(provider, tool.key)
-                if tool.key in components:
+                if not owns_slot(tool, None):
                     continue
                 if old is not None:
                     LocalProvider._add_component(provider, old)
-                if components.get(tool.key) is old:
+                if owns_slot(tool, old):
                     if schema is missing:
                         schemas.pop(tool.name, None)
                     else:

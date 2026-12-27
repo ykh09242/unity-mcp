@@ -123,11 +123,12 @@ async def test_first_request_after_empty_stdio_startup(
         assert catalog in {"disabled", "enabled"}
         kwargs["_catalog_capture"].append((SimpleNamespace(instance_id=target), "socket-one"))
         return {
+            "success": True,
             "data": {
                 "tools": [
                     {"name": "scene_probe", "is_built_in": True, "enabled": catalog == "enabled"}
                 ]
-            }
+            },
         }
 
     monkeypatch.setattr("transport.unity_transport.send_with_unity_instance", read_states)
@@ -581,12 +582,13 @@ async def test_stdio_sync_retains_native_availability_and_never_promotes_groups(
         assert (instance, command) == ("First@first", "get_tool_states")
         kwargs["_catalog_capture"].append((connection, "socket-one"))
         return {
+            "success": True,
             "data": {
                 "tools": [
                     {"name": "effect_probe", "enabled": True, "is_built_in": True},
                     {"name": "texture_probe", "enabled": False, "is_built_in": True},
                 ]
-            }
+            },
         }
 
     monkeypatch.setattr("transport.unity_transport.send_with_unity_instance", send)

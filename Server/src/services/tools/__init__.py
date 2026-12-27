@@ -210,6 +210,7 @@ async def sync_tool_visibility_from_unity(
     from transport.legacy.unity_connection import async_send_command_with_retry
     from transport.plugin_hub import PluginHub
     from transport.unity_transport import send_with_unity_instance
+    from models.unity_response import checked_tool_settings
     from models.tool_diagnostics import catalog_error_message, safe_tool_name
     from services.custom_tool_service import CustomToolService, InvalidToolDeclaration
     from pydantic import ValidationError
@@ -223,6 +224,7 @@ async def sync_tool_visibility_from_unity(
     diagnostic_offending = None
     diagnostic_sequence = 0
     http_revision = None
+    http_generation = None
 
     async def record_failure():
         if service is None:
@@ -279,6 +281,9 @@ async def sync_tool_visibility_from_unity(
             session = await registry.get_session(session_id)
             http_revision = session.tools_revision if session is not None else None
             diagnostic_socket = PluginHub._connections.get(session_id)
+            http_generation = getattr(
+                getattr(diagnostic_socket, "state", None), "plugin_generation", None
+            )
 
         service = CustomToolService._instance
         captured_sources = dict(service._sources) if service is not None else {}
@@ -290,6 +295,7 @@ async def sync_tool_visibility_from_unity(
             "get_tool_states",
             {},
             retry_on_reload=False,
+            **({"_expected_generation": http_generation} if http_generation else {}),
             **({"_deadline": deadline} if deadline is not None else {}),
             **({"_catalog_capture": capture} if config.transport_mode.lower() != "http" else {}),
         )
@@ -311,18 +317,22 @@ async def sync_tool_visibility_from_unity(
                     "unsupported": True,
                 }
 
-        # Extract tool list from response
-        tools = None
-        if isinstance(response, dict):
-            # SuccessResponse wraps data in "data" key
-            data = response.get("data")
-            if isinstance(data, dict):
-                tools = data.get("tools")
-            elif isinstance(data, list):
-                tools = data
-            # Fallback: maybe tools directly in response
-            if tools is None:
-                tools = response.get("tools")
+        # A refusal can retain a complete list. Validate the delivery before
+        # treating even an empty list as authority to withdraw callable tools.
+        try:
+            correlation = checked_tool_settings(response)
+        except ValueError:
+            await record_failure()
+            return {"error": "Unity did not confirm the tool state response"}
+
+        # Older responses carry the list directly or under data. Never drop an
+        # explicit ordering field when normalizing either representation.
+        data = response.get("data")
+        tools = response.get("tools")
+        if isinstance(data, list) or isinstance(data, dict) and "tools" in data:
+            if "tools" in response:
+                raise ValueError("Ambiguous Unity catalog response")
+            tools = data if isinstance(data, list) else data["tools"]
 
         if not isinstance(tools, list):
             logger.debug(
@@ -331,13 +341,6 @@ async def sync_tool_visibility_from_unity(
             await record_failure()
             return {"error": "No tool data returned from Unity"}
 
-        from transport.models import ToolSettingsCorrelation
-
-        correlation = None
-        if isinstance(data, dict) and any(
-            key in data for key in ("settings_epoch", "desired_revision")
-        ):
-            correlation = ToolSettingsCorrelation.model_validate(data)
         settings_sync = {"status": "unconfirmed", "reason": "peer_provenance_unavailable"}
         notification_status = "not_requested" if not notify else "not_needed"
 
@@ -350,6 +353,13 @@ async def sync_tool_visibility_from_unity(
         # Validate the complete raw snapshot before filtering disabled tools.
         # Partial parsing must never turn a malformed member into a deletion.
         extended = any(isinstance(tool, dict) and "is_built_in" in tool for tool in tools)
+        if correlation is not None and tools and not extended:
+            raise ValueError("Tool settings require a complete catalog")
+        settings = (
+            (correlation.settings_epoch, correlation.desired_revision)
+            if correlation is not None
+            else None
+        )
         parsed_tools = []
         names = set()
         for tool in tools:
@@ -389,11 +399,18 @@ async def sync_tool_visibility_from_unity(
             async with hub_lock:  # pylint: disable=not-async-context-manager
                 if PluginHub._registry is not registry:
                     raise ValueError("Unity catalog owner changed")
-                session = await registry.get_session(session_id)
+                current_session = await registry.get_session(session_id)
                 if (
-                    session is None
-                    or session.tools_revision != http_revision
-                    or PluginHub._connections.get(session_id) is None
+                    current_session is None
+                    or current_session is not session
+                    or diagnostic_socket is None
+                    or PluginHub._connections.get(session_id) is not diagnostic_socket
+                    or getattr(getattr(diagnostic_socket, "state", None), "plugin_generation", None)
+                    != http_generation
+                    or (
+                        session.tools_revision != http_revision
+                        and (settings is None or session.settings_epoch is None)
+                    )
                 ):
                     raise ValueError("Unity catalog generation changed")
                 previous = captured_sources.get(("http", session.user_id, session.project_hash))
@@ -462,6 +479,7 @@ async def sync_tool_visibility_from_unity(
                     session_id,
                     enabled_models,
                     _publish=publish,
+                    _settings=settings,
                 )
             if notify:
                 try:
@@ -522,6 +540,7 @@ async def sync_tool_visibility_from_unity(
                             kind="stdio",
                             generation=generation,
                             expected_revision=previous.revision if previous is not None else 0,
+                            settings=settings,
                             known=known,
                         ),
                     )
