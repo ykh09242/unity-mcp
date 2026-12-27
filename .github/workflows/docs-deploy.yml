@@ -16,9 +16,11 @@ on:
       - MCPForUnity/package.json
       - MCPForUnity/Editor/Clients/Configurators/**
       - Server/src/cli/**
+      - Server/src/unity_mcp_evidence/**
       - Server/src/services/tools/**
       - Server/src/services/resources/**
       - Server/src/services/registry/**
+      - Server/src/services/verification/**
       - Server/src/services/texture_actions.py
       - Server/src/core/batch_limits.py
       - Server/src/models/**
@@ -26,13 +28,21 @@ on:
       - Server/src/services/declared_action_contracts.py
       - Server/src/services/addressable_prefab.py
       - Server/src/services/operation_permissions.py
+      - Server/src/utils/module_discovery.py
       - MCPForUnity/Editor/Services/TestJobManager.cs
+      - TestProjects/VerificationProjects/Harbor/**
+      - TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/PlayScenarios/Fixtures/shared-report-contract.json
+      - unity-mcp-skill/**
+      - .claude/skills/**
       - tools/generate_docs_reference.py
       - tools/public_contracts.py
       - tools/tests/test_tool_reference_examples.py
       - tools/tests/test_skill_documentation.py
       - Server/pyproject.toml
       - Server/uv.lock
+      - Server/tests/conftest.py
+      - Server/tests/fixtures/public_mcp_contracts.json
+      - Server/tests/test_resource_uri_references.py
       - tools/cli_reference.py
       - tools/cli_example_validation.py
       - tools/check_stable_install.py
@@ -94,6 +104,15 @@ jobs:
         working-directory: Server
         run: uv run --locked --python 3.14 python ../tools/generate_docs_reference.py --check
 
+      - name: Check authored resource URI references
+        working-directory: Server
+        env:
+          UNITY_MCP_DISABLE_TELEMETRY: "1"
+        run: >-
+          uv run --locked --extra dev --python 3.14 python -m pytest
+          tests/test_resource_uri_references.py::test_agent_facing_markdown_references_resources_by_uri
+          -q -W error -p no:cacheprovider -o asyncio_default_fixture_loop_scope=function
+
       - name: Check authored site contracts
         env:
           UNITY_MCP_DISABLE_TELEMETRY: "1"
@@ -103,7 +122,7 @@ jobs:
           tools/tests/test_fork_documentation.py::test_upm_install_examples_select_the_fork_subdirectory_and_release
           tools/tests/test_cli_reference.py::test_cli_guide_matches_the_timeout_option_default
           tools/tests/test_setup_labels.py::test_current_setup_guides_use_editor_labels
-          tools/tests/test_tool_reference_examples.py::test_examples_survive_regeneration
+          tools/tests/test_tool_reference_examples.py
           -q -W error -p no:cacheprovider -o asyncio_default_fixture_loop_scope=function
 
       - name: Verify the selected public stable release

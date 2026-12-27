@@ -17,16 +17,20 @@ on:
       - Server/src/services/tools/**
       - Server/src/services/resources/**
       - Server/src/services/registry/**
+      - Server/src/services/verification/**
       - Server/src/services/declared_action_contracts.py
       - Server/src/services/addressable_prefab.py
       - Server/src/services/operation_permissions.py
       - Server/src/services/texture_actions.py
+      - Server/src/utils/module_discovery.py
       - Server/src/cli/**
+      - Server/src/unity_mcp_evidence/**
       # CLI ranges and registration depend on shared models; version metadata
       # is resolved through core.telemetry and the Server project metadata.
       - Server/src/models/**
       - Server/src/core/batch_limits.py
       - Server/src/core/telemetry.py
+      - Server/src/main.py
       - Server/pyproject.toml
       - Server/uv.lock
       - tools/cli_reference.py
@@ -38,12 +42,16 @@ on:
       - website/docs/reference/**
       - unity-mcp-skill/**
       - .claude/skills/**
-      - MCPForUnity/Editor/Services/TestJobManager.cs
+      # The full resource URI suite also reads Editor source strings.
+      - MCPForUnity/Editor/**.cs
       - TestProjects/VerificationProjects/Harbor/**
       - TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/PlayScenarios/Fixtures/shared-report-contract.json
       - tools/generate_docs_reference.py
       - tools/public_contracts.py
+      - Server/tests/conftest.py
+      - Server/tests/environment.py
       - Server/tests/fixtures/public_mcp_contracts.json
+      - Server/tests/test_resource_uri_references.py
       - tools/generate_tool_capabilities.py
       - tools/generate_declared_action_contracts.py
       - tools/tests/conftest.py

@@ -25,18 +25,24 @@ BATCH_TOOL = SERVER_SRC / "services/tools/batch_execute.py"
 TEXTURE_TOOL = SERVER_SRC / "services/tools/manage_texture.py"
 TEXTURE_CLI = SERVER_SRC / "cli/commands/texture.py"
 PAGES_WORKFLOW = "docs-deploy.yml"
+REFERENCE_WORKFLOW = "docs-generate.yml"
 ONBOARDING_WORKFLOW = "onboarding-contracts.yml"
 PAGES_LAUNCH_GUIDES = (
     "website/docs/getting-started/clients.md",
     "website/docs/guides/cli.md",
 )
 INSTALL_GUIDE = "website/docs/getting-started/install.md"
+EXAMPLE_SUITE = "tools/tests/test_tool_reference_examples.py"
+RESOURCE_URI_SUITE = "tests/test_resource_uri_references.py"
+RESOURCE_URI_MARKDOWN_CHECK = (
+    f"{RESOURCE_URI_SUITE}::test_agent_facing_markdown_references_resources_by_uri"
+)
 PAGES_CONTRACTS = (
     "tools/tests/test_fork_documentation.py::test_pinned_client_and_launch_examples_match_package_source",
     "tools/tests/test_fork_documentation.py::test_upm_install_examples_select_the_fork_subdirectory_and_release",
     "tools/tests/test_cli_reference.py::test_cli_guide_matches_the_timeout_option_default",
     "tools/tests/test_setup_labels.py::test_current_setup_guides_use_editor_labels",
-    "tools/tests/test_tool_reference_examples.py::test_examples_survive_regeneration",
+    EXAMPLE_SUITE,
 )
 PAGES_EVENTS = [("push", "beta"), ("pull_request", "main"), ("pull_request", "beta")]
 
@@ -61,19 +67,32 @@ def test_pages_publication_requires_authored_contracts_from_its_checkout():
     assert all(reader in command for reader in PAGES_CONTRACTS)
     assert "if" not in check and not check.get("continue-on-error")
     assert "working-directory" not in check
+    uri_index = next(
+        i for i, step in enumerate(steps) if RESOURCE_URI_MARKDOWN_CHECK in step.get("run", "")
+    )
+    uri_check = steps[uri_index]
+    assert "if" not in uri_check and not uri_check.get("continue-on-error")
+    assert uri_check["working-directory"] == "Server"
+    assert shlex.split(uri_check["run"])[:11] == shlex.split(
+        f"uv run --locked --extra dev --python 3.14 python -m pytest {RESOURCE_URI_MARKDOWN_CHECK}"
+    )
     checkouts = [
         i for i, step in enumerate(steps) if step.get("uses", "").startswith("actions/checkout@")
     ]
     assert len(checkouts) == 1
     assert "ref" not in steps[checkouts[0]].get("with", {})
-    assert checkouts[0] < gate_index
+    assert checkouts[0] < min(gate_index, uri_index)
     build_index = next(i for i, step in enumerate(steps) if step["name"] == "Build")
     upload_index = next(
         i for i, step in enumerate(steps) if step["name"] == "Upload Pages artifact"
     )
-    assert gate_index < build_index < upload_index
+    assert max(gate_index, uri_index) < build_index < upload_index
     assert "if" not in steps[build_index]
     assert not steps[build_index].get("continue-on-error")
+    assert steps[build_index]["working-directory"] == "website"
+    assert steps[build_index]["run"] == "npm run build"
+    assert steps[upload_index]["uses"].startswith("actions/upload-pages-artifact@")
+    assert steps[upload_index]["with"]["path"] == "website/build"
     assert steps[upload_index]["if"] == deploy["if"]
     assert not re.search(r"\b(?:always|failure|cancelled)\s*\(", deploy["if"])
 
@@ -143,6 +162,9 @@ def test_pages_authored_contract_inputs_select_current_checkout_validation(event
         "tools/fork_release_tag.py",
         "tools/release_association.py",
         "tools/tests/conftest.py",
+        f"Server/{RESOURCE_URI_SUITE}",
+        "Server/tests/conftest.py",
+        "Server/tests/fixtures/public_mcp_contracts.json",
         *(reader.partition("::")[0] for reader in PAGES_CONTRACTS),
         *(path for path in test_setup_labels.SETUP_GUIDES if path.startswith("website/docs/")),
     )
@@ -240,11 +262,14 @@ def test_cli_inputs_select_canonical_reference_and_example_check(event):
     assert "generate_docs_reference.py --check" in checks
 
 
-@pytest.mark.parametrize("event", ["pull_request", "push"])
-def test_authored_example_inputs_select_the_semantic_check(event):
-    config = yaml.safe_load((ROOT / ".github/workflows/docs-generate.yml").read_text())
-    trigger = config[True][event]
-    assert set(trigger["branches"]) == ({"main", "beta"} if event == "pull_request" else {"beta"})
+@pytest.mark.parametrize(
+    ("workflow", "job_name"), [(REFERENCE_WORKFLOW, "check"), (PAGES_WORKFLOW, "build")]
+)
+@pytest.mark.parametrize(("event", "branch"), PAGES_EVENTS)
+def test_authored_example_inputs_select_the_semantic_check(workflow, job_name, event, branch):
+    config = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))
+    trigger = config.get("on", config.get(True))[event]
+    assert branch in trigger["branches"]
     target = Path(examples.__file__)
     tools_root = examples.docs.TOOLS_OUT
     arguments = examples._arguments(tools_root / "testing/manage_verification.md")
@@ -258,6 +283,8 @@ def test_authored_example_inputs_select_the_semantic_check(event):
         examples.SHARED_REPORT_FIXTURE,
         examples.VERIFICATION_FIXTURE_ROOT / script,
         (tools_root / "core" / examples.EDITING_GUIDE_LINK).resolve(),
+        SERVER_SRC / "services/verification/service.py",
+        SERVER_SRC / "services/verification/runner.py",
         *tools_root.glob("*/*.md"),
         *(page for skill in SKILLS for page in skill.rglob("*.md")),
     }
@@ -266,18 +293,50 @@ def test_authored_example_inputs_select_the_semantic_check(event):
         path for path in paths if not any(fnmatch.fnmatchcase(path, p) for p in trigger["paths"])
     }
     assert not missing, sorted(missing)
-    assert not any(fnmatch.fnmatchcase("MCPForUnity/Editor/Tool.cs", p) for p in trigger["paths"])
+    assert not selected(workflow, event, branch, "unrelated/example.txt", "synchronize")
 
-    job = config["jobs"]["check"]
+    job = config["jobs"][job_name]
     assert "if" not in job and "needs" not in job and not job.get("continue-on-error")
     reader = target.relative_to(ROOT).as_posix()
-    step = next(step for step in job["steps"] if reader in step.get("run", ""))
+    step = next(step for step in job["steps"] if reader in shlex.split(step.get("run", "")))
     assert "working-directory" not in step
     assert "if" not in step and not step.get("continue-on-error")
-    command = (
-        f"uv run --project Server --locked --extra dev --python 3.14 python -m pytest {reader}"
+    command = "uv run --project Server --locked --extra dev --python 3.14 python -m pytest"
+    assert shlex.split(step["run"])[:12] == shlex.split(command)
+
+
+@pytest.mark.parametrize("workflow", [REFERENCE_WORKFLOW, PAGES_WORKFLOW])
+@pytest.mark.parametrize(("event", "branch"), PAGES_EVENTS)
+def test_evidence_cli_producers_select_reference_drift_check(workflow, event, branch):
+    sources = SERVER_SRC / "unity_mcp_evidence"
+    expected_producers = {"commands.py", "official_command.py", "team_command.py", "formatting.py"}
+    assert all((sources / name).is_file() for name in expected_producers)
+    for path in sources.rglob("*.py"):
+        assert selected(workflow, event, branch, path.relative_to(ROOT).as_posix(), "synchronize")
+
+    config = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))
+    job = config["jobs"]["build" if workflow == PAGES_WORKFLOW else "check"]
+    (step,) = [
+        step for step in job["steps"] if "generate_docs_reference.py --check" in step.get("run", "")
+    ]
+    assert step["working-directory"] == "Server"
+    assert "if" not in step and not step.get("continue-on-error")
+
+
+@pytest.mark.parametrize(("event", "branch"), PAGES_EVENTS)
+def test_full_resource_uri_suite_inputs_select_reference_checks(event, branch):
+    for path in (
+        f"Server/{RESOURCE_URI_SUITE}",
+        "Server/tests/conftest.py",
+        "Server/tests/environment.py",
+        "Server/src/main.py",
+        "MCPForUnity/Editor/Example.cs",
+        "MCPForUnity/Editor/Tools/Example.cs",
+    ):
+        assert selected(REFERENCE_WORKFLOW, event, branch, path, "synchronize"), path
+    assert not selected(
+        PAGES_WORKFLOW, event, branch, "MCPForUnity/Editor/Tools/Example.cs", "synchronize"
     )
-    assert shlex.split(step["run"])[:13] == shlex.split(command)
 
 
 def test_stale_initialization_timeout_prose_fails_the_selected_reader(tmp_path, monkeypatch):
