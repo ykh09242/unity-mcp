@@ -674,3 +674,33 @@ def test_test_wait_timeout_names_no_refusal_after_an_answered_read(wire, monkeyp
     assert result.exit_code == 124, result.output
     assert "last_read_error" not in json.loads(result.stdout)
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize("at", [4.99, 5, 5.1])
+@pytest.mark.parametrize("initial", [True, False])
+def test_late_terminal_suite_preserves_native_outcome_without_cancelling(
+    wire, tmp_path, suite_clock, at, initial
+):
+    from xml.etree import ElementTree
+
+    calls, replies = wire
+
+    def terminal(call):
+        play_scenario_suite.sleep(at - play_scenario_suite.monotonic())
+        return receipt("succeeded", timeout_seconds=5)(call)
+
+    if not initial:
+        replies.append(receipt("running", timeout_seconds=5))
+    replies.append(terminal)
+    result = suite_run(tmp_path, "--suite-id", SUITE_ID, "--timeout-seconds", "5")
+    assert actions(calls) == (["suite_run"] if initial else ["suite_run", "suite_status"])
+    report = saved(tmp_path)
+    assert report == json.loads(result.stdout)["data"]
+    assert report["scenarios"][0]["status"] == "succeeded"
+    junit = ElementTree.parse(tmp_path / "junit.xml")
+    assert bool(junit.findall(".//error") or junit.findall(".//failure")) is (at >= 5)
+    if at >= 5:
+        assert result.exit_code == 1 and report["status"] == "failed"
+        assert report["native_status"] == "succeeded" and "deadline" in report["client_error"]
+    else:
+        assert result.exit_code == 0 and report["status"] == "succeeded"

@@ -149,6 +149,14 @@ def wait_for_suite(
         click.echo(f"Suite start was not confirmed; observing suite {suite_id}.", err=True)
     while True:
         if last.get("status") in TERMINAL:
+            # Observation can finish after a timely send. Preserve the receipt
+            # without cancelling a terminal job or claiming a timely success.
+            if client_error is None and monotonic() >= deadline:
+                return {
+                    **last,
+                    "native_status": last["status"],
+                    "client_error": "Client suite execution deadline exceeded",
+                }
             return last if client_error is None else {**last, "client_error": client_error}
         remaining = deadline - monotonic()
         first_cancel = False

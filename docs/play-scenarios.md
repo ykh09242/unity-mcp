@@ -586,6 +586,12 @@ until the suite's own history entry expires. Read it with `suite_status` and bot
 and `job_id`, or archive the referenced file alongside the exported suite for offline use.
 Ordinary child history and screenshot retention have their own limits.
 
+A terminal reply first observed at or after the execution deadline ends
+the CLI wait with a nonzero exit and an infrastructure error in JUnit.
+The CLI keeps the Editor's `native_status` and child results in `suite.json`,
+records the timeout in `client_error` and sends no cancellation for a
+finished suite.
+
 The output directory contains `suite.json` and `junit.xml`, including skipped cases, original failures,
 structured errors, environment information and evidence paths. Exit zero requires a fully successful
 suite and successful persistence/export. XML content is escaped and sanitized. Screenshot links refer
