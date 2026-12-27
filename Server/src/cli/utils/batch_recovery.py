@@ -45,24 +45,28 @@ def incomplete_batch(result, raw, params):
                 return "lost"
         if data.get("attemptedCount", len(rows)) != len(rows):
             return "lost"
-        return "partial"
-    # A failed batch can retain useful rows without a delivery marker in data.
-    # Its summary still cannot supply another job or receipt address.
-    if (
-        isinstance(data, dict)
-        and isinstance(data.get("results"), list)
-        and (result["success"] is False or data.get("executionStatus") == "partial")
-    ):
-        return "partial"
     return None
 
 
 def without_batch_addresses(result):
     """Only an individual checked member can supply a read on a partial response."""
+    # Validation can reject an apparently successful member. Decide which
+    # summary to keep only after the final row and aggregate verdicts agree.
+    data = result.get("data") if isinstance(result, dict) else None
+    if not (
+        isinstance(data, dict)
+        and isinstance(data.get("results"), list)
+        and (
+            result.get("success") is False
+            or data.get("executionStatus") == "partial"
+            or result_delivery_uncertain(data)
+        )
+    ):
+        return result
     fields = COMPILE_ADDRESS_FIELDS | {"possible_reads", "editor_target", "unityInstance"}
     return {
         **{k: v for k, v in result.items() if k not in fields},
-        "data": {k: v for k, v in result["data"].items() if k not in fields},
+        "data": {k: v for k, v in data.items() if k not in fields},
     }
 
 

@@ -119,6 +119,59 @@ def test_partial_batch_uses_only_its_own_receipt_without_delivery_detail(receipt
     assert data["results"][0]["result"]["data"]["job_id"] == JOB
 
 
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("protection", [None, "completed", "unknown"])
+@pytest.mark.parametrize("marker", [{"started": False}, {"dispatch": "unknown"}])
+@pytest.mark.parametrize("neighbor", [False, True])
+def test_final_member_rejection_strips_unverified_summary_on_first_read(
+    receipt_peer, operation, protection, marker, neighbor
+):
+    from copy import deepcopy
+    from services.batch_member_checks import check_raw_batch
+    from tests.test_batch_settlement import batch, rejected_compile_batch, unaddressed_batch
+    from tests.test_batch_target_preview import receipt
+
+    commands, raw = rejected_compile_batch(PROJECT, marker, "handler")
+    if neighbor:
+        other, accepted = unaddressed_batch("requested", PROJECT)
+        other[0]["params"]["compile_id"] = JOB
+        commands.extend(other)
+        detail = accepted["data"]["results"][0]["result"]["data"]
+        detail["compilation"]["compile_id"] = JOB
+        rejected = raw["data"]["results"][0]
+        raw = batch(commands, {}, detail)
+        raw["data"]["results"][0] = rejected
+        raw.update(compileId=FOREIGN, lookup={**LOOKUP, "idempotency_key": FOREIGN})
+    raw["data"]["jobId"] = FOREIGN
+    receipt_peer.result_updates = raw
+    receipt_peer.missing_receipt = protection is None
+    if protection:
+        receipt_peer.receipt_updates["status"] = protection
+    params = {"commands": commands}
+    if operation == "batch_apply_preview":
+        params["preview"] = receipt(commands)["data"]["preview"]
+    options = ["--no-project-context", "--instance", PROJECT, "--format", "json"]
+    args = (
+        execute_args(command=operation, params=json.dumps(params))
+        if protection
+        else [*options, "raw", operation, json.dumps(params)]
+    )
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 1, result.output
+    assert [body["type"] for _, body in receipt_peer.requests] == (
+        ["get_execution_receipt", operation] if protection else [operation]
+    )
+    reply = json.loads(result.stdout)
+    data = reply["data"]
+    assert (data["callSuccessCount"], data["callFailureCount"]) == (int(neighbor), 1)
+    assert FOREIGN not in result.stdout
+    assert data.get("lookup") == (LOOKUP if protection == "unknown" else None)
+    if neighbor:
+        read = data["results"][1]["result"]["data"]["follow_up"]["next_call"]
+        assert read["arguments"] == {"compile_id": JOB, "unity_instance": PROJECT}
+    assert check_raw_batch(deepcopy(reply), params, PROJECT) == reply
+
+
 def test_partial_batch_keeps_member_evidence_without_a_second_address(batch_transport):
     _, requests, response = batch_transport
     response.update(

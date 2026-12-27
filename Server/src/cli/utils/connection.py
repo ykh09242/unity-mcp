@@ -826,8 +826,6 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                     raise uncertain_batch()
                 if missing == "lost":
                     return missing_batch_reply(params, recovery_instance, result)
-                if missing == "partial":
-                    result = without_batch_addresses(result)
                 result = check_raw_batch(
                     result,
                     params,
@@ -835,6 +833,7 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                     original_envelope=raw_result,
                     compile_projector=project_compile_response,
                 )
+                result = without_batch_addresses(result)
             if starting_tests and (
                 not isinstance(result, dict) or type(result.get("success")) is not bool
             ):
