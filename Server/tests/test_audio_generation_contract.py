@@ -14,6 +14,7 @@ def test_audio_generation_sdk_and_cli_response_contracts():
         import sys
         from unittest.mock import AsyncMock
         import anyio
+        import httpx
         from click.testing import CliRunner
         sys.path.insert(0, "src")
         from fastmcp import FastMCP, Client
@@ -59,20 +60,42 @@ def test_audio_generation_sdk_and_cli_response_contracts():
         anyio.run(scenario)
 
         cli_targets = []
-        async def cli_send(command, params, config, timeout):
-            captured.append((command, params))
-            cli_targets.append(config.unity_instance)
-            return response
-        connection.send_command = cli_send
+        headers = {}
+        def cli_send(request):
+            body = json.loads(request.content)
+            captured.append((body["type"], body["params"]))
+            cli_targets.append(body.get("unity_instance"))
+            return httpx.Response(200, json=response, headers=headers)
+        connection._auth_headers = lambda _: {}
+        connection._http_client = lambda _: httpx.AsyncClient(transport=httpx.MockTransport(cli_send))
         runner = CliRunner()
+        for owner in (None, "a" * 16):
+            headers = {"X-Unity-MCP-Accepting-Instance": owner} if owner else {}
+            for kind, args in (
+                ("audio", ["generate-audio", "--prompt", "owned sound"]),
+                ("audio", ["generate-audio", "--prompt", "owned sound", "--duration", "0"]),
+                ("image", ["generate-image", "--prompt", "owned sound"]),
+                ("model", ["generate-model", "--prompt", "owned sound"]),
+                ("model", ["import-model", "--uid", "fixture"]),
+            ):
+                set_config(CLIConfig(format="json"))
+                result = runner.invoke(asset_gen, args)
+                assert result.exit_code == 0, result.output
+                assert cli_targets[-1] is None
+                if "--duration" in args:
+                    assert captured[-1] == ("generate_audio", {"action": "generate", "prompt": "owned sound", "duration": 0.0})
+                output = json.loads(result.output)
+                assert output.pop("unity_instance") == owner
+                if owner is None:
+                    assert "Inspect the original Editor" in output.pop("hint")
+                else:
+                    polled = runner.invoke(cli, shlex.split(output.pop("next_command"))[1:])
+                    assert polled.exit_code == 0, polled.output
+                    assert captured[-1] == ("generate_" + kind, {"action": "status", "jobId": "owned-job"})
+                    assert cli_targets[-1] == owner
+                assert output == pending, result.output
+        headers = {}
         set_config(CLIConfig(format="json"))
-        for command in ("generate-audio", "generate-image", "generate-model"):
-            result = runner.invoke(asset_gen, [command, "--prompt", "owned sound"])
-            assert result.exit_code == 0, result.output
-            assert json.loads(result.output) == pending, result.output
-        result = runner.invoke(asset_gen, ["generate-audio", "--prompt", "owned sound", "--duration", "0"])
-        assert captured[-1] == ("generate_audio", {"action": "generate", "prompt": "owned sound", "duration": 0.0})
-        assert json.loads(result.output) == pending
         response = {"success": False, "error": "Audio import did not produce a usable AudioClip."}
         result = runner.invoke(asset_gen, ["generate-audio", "--prompt", "owned sound"])
         assert result.exit_code == 1 and json.loads(result.output) == response, result.output
@@ -80,6 +103,10 @@ def test_audio_generation_sdk_and_cli_response_contracts():
         result = runner.invoke(asset_gen, ["generate-audio", "--prompt", "owned sound"])
         assert result.exit_code == 0 and json.loads(result.output) == response
         response = pending
+        set_config(CLIConfig(format="text"))
+        result = runner.invoke(asset_gen, ["generate-audio", "--prompt", "owned sound"])
+        assert result.exit_code == 0, result.output
+        assert "Inspect the original Editor" in result.output and "Poll with: " not in result.output
         set_config(CLIConfig(format="text", unity_instance="Selected@hash"))
         result = runner.invoke(asset_gen, ["generate-audio", "--prompt", "owned sound"])
         assert result.exit_code == 0, result.output
