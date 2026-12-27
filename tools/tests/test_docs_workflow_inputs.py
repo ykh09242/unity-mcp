@@ -77,6 +77,51 @@ def test_pages_publication_requires_authored_contracts_from_its_checkout():
     assert not re.search(r"\b(?:always|failure|cancelled)\s*\(", deploy["if"])
 
 
+def test_fork_pages_artifact_requires_public_release_verification():
+    config = yaml.safe_load(
+        (ROOT / ".github/workflows" / PAGES_WORKFLOW).read_text(encoding="utf-8")
+    )
+    steps = config["jobs"]["build"]["steps"]
+    checkouts = [
+        i for i, step in enumerate(steps) if step.get("uses", "").startswith("actions/checkout@")
+    ]
+    publish_event = (
+        "(github.event_name == 'push' || github.event_name == 'workflow_dispatch') && "
+        "github.ref == 'refs/heads/beta'"
+    )
+    gates = [
+        (i, step)
+        for i, step in enumerate(steps)
+        if shlex.split(step.get("run", "")) == ["python3", "tools/check_stable_install.py"]
+    ]
+    assert len(gates) == 1, "The artifact build must verify the public fork release"
+    ((gate_index, gate),) = gates
+    assert gate["if"] == f"github.repository == 'ykh09242/unity-mcp' && {publish_event}"
+    assert gate["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert "working-directory" not in gate and not gate.get("continue-on-error")
+    assert len(checkouts) == 1
+    assert "ref" not in steps[checkouts[0]].get("with", {})
+    build_index = next(i for i, step in enumerate(steps) if step["name"] == "Build")
+    upload_index = next(
+        i for i, step in enumerate(steps) if step["name"] == "Upload Pages artifact"
+    )
+    assert checkouts[0] < gate_index < build_index < upload_index
+    deploy = config["jobs"]["deploy"]
+    assert deploy["needs"] == "build"
+    assert not config["jobs"]["build"].get("continue-on-error")
+    assert not steps[upload_index].get("continue-on-error")
+    # Both publication conditions retain GitHub Actions' implicit success() check.
+    publish_condition = (
+        "(github.repository == 'CoplayDev/unity-mcp' || "
+        f"github.repository == 'ykh09242/unity-mcp') && {publish_event}"
+    )
+    assert steps[upload_index]["if"] == deploy["if"] == publish_condition
+    record = "website/current-stable-release.json"
+    assert selected(PAGES_WORKFLOW, "push", "beta", record)
+    assert selected(PAGES_WORKFLOW, "workflow_dispatch", "beta", record)
+    assert not selected(PAGES_WORKFLOW, "push", "main", record)
+
+
 @pytest.mark.parametrize(("event", "branch"), PAGES_EVENTS)
 def test_pages_authored_contract_inputs_select_current_checkout_validation(event, branch):
     inputs = (
@@ -109,6 +154,9 @@ def test_pages_authored_contract_inputs_select_current_checkout_validation(event
         (PAGES_LAUNCH_GUIDES[0], "archive", PAGES_CONTRACTS[0]),
         (PAGES_LAUNCH_GUIDES[1], "archive", PAGES_CONTRACTS[0]),
         (PAGES_LAUNCH_GUIDES[0], "executable", PAGES_CONTRACTS[0]),
+        (PAGES_LAUNCH_GUIDES[1], "entry_point", PAGES_CONTRACTS[0]),
+        (PAGES_LAUNCH_GUIDES[1], "unknown_entry_point", PAGES_CONTRACTS[0]),
+        (PAGES_LAUNCH_GUIDES[1], "argument", PAGES_CONTRACTS[0]),
         (INSTALL_GUIDE, "subdirectory", PAGES_CONTRACTS[1]),
     ],
 )
@@ -137,6 +185,15 @@ def test_either_docs_workflow_rejects_a_single_authored_launch_fault(
     elif fault == "executable":
         before, after = '"command": "uvx"', '"command": "uv"'
         message = "uvx"
+    elif fault == "entry_point":
+        before, after = "unity-mcp --help", "mcp-for-unity --help"
+        message = "mcp-for-unity"
+    elif fault == "unknown_entry_point":
+        before, after = "unity-mcp --help", "unity-mcp-server --help"
+        message = "unity-mcp-server"
+    elif fault == "argument":
+        before, after = "unity-mcp --help", "unity-mcp --unsupported-bootstrap-option"
+        message = "unsupported-bootstrap-option"
     else:
         before, after = "path=/MCPForUnity", "path=/MCPForUnyti"
         message = "install.md"

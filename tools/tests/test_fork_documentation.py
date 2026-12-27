@@ -206,23 +206,39 @@ def test_pinned_client_and_launch_examples_match_package_source() -> None:
         "--transport",
         "stdio",
     ]
-    for relative in ("Server/README.md", "website/docs/guides/cli.md"):
-        sources = []
-        for language, body in FENCES.findall(_read(ROOT / relative)):
+    launches = (
+        (
+            "Server/README.md",
+            "${UNITY_MCP_SERVER_SOURCE:?Set the installed package source first}",
+            [
+                "mcp-for-unity",
+                "--transport",
+                "http",
+                "--http-host",
+                "127.0.0.1",
+                "--http-port",
+                "8080",
+            ],
+        ),
+        ("website/docs/guides/cli.md", expected, ["unity-mcp", "--help"]),
+    )
+    for relative, source, command in launches:
+        text = _read(ROOT / relative)
+        commands = []
+        for language, body in FENCES.findall(text):
             if language != "bash":
                 continue
             for line in body.splitlines():
                 words = shlex.split(line)
                 if words and words[0] == "uvx" and "--from" in words:
-                    assert words[words.index("--python") + 1] == ">=3.11", (relative, line)
-                    sources.append(words[words.index("--from") + 1])
-        assert sources, relative
+                    commands.append(words)
+        assert commands == [["uvx", "--python", ">=3.11", "--from", source, *command]], (
+            relative,
+            commands,
+        )
         if relative == "Server/README.md":
             # Installed package metadata controls execution, including from an older archive.
-            assert sources == ["${UNITY_MCP_SERVER_SOURCE:?Set the installed package source first}"]
-            assert _read(ROOT / relative).count(expected) == 1
-        else:
-            assert all(source == expected for source in sources), (relative, sources)
+            assert text.count(expected) == 1
 
 
 def test_upm_install_examples_select_the_fork_subdirectory_and_release() -> None:

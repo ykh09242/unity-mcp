@@ -96,6 +96,15 @@ jobs:
           tools/tests/test_setup_labels.py::test_current_setup_guides_use_editor_labels
           -q -W error -p no:cacheprovider -o asyncio_default_fixture_loop_scope=function
 
+      - name: Verify the selected public stable release
+        if: >-
+          github.repository == 'ykh09242/unity-mcp' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          github.ref == 'refs/heads/beta'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/check_stable_install.py
+
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
