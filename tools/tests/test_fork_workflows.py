@@ -472,7 +472,7 @@ def test_server_workers_preserve_file_fixtures_and_fail_on_crashes() -> None:
         assert "-p pytest_ci_schedule --no-loadscope-reorder" in command
         assert "--ci-first-file=test_http_security.py" in command
         assert steps[name]["env"]["UNITY_MCP_LOG_DIR"].startswith("${{ runner.temp }}/")
-    assert job["timeout-minutes"] == 20
+    assert job["timeout-minutes"] == 30
     assert "Server/test-results-http.xml" in steps["Upload test results"]["with"]["path"]
 
 

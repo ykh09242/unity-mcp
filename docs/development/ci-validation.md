@@ -71,8 +71,9 @@ pushes, and on manual runs. The complete Python matrix continues to exercise bro
   concurrently with isolated import roots and complete, ordered diagnostics. Each group
   retains `--jobs=1` on 3.15 until dill supports the interpreter's code-object changes.
 - Server and tool jobs use four pytest-xdist workers with `--dist=loadfile`. Each file stays in one
-  worker so module fixtures remain together. Worker crashes fail without automatic restarts;
-  the job has a 20-minute limit. Mutable fixtures remain isolated per test.
+  worker so module fixtures remain together. Worker crashes fail without automatic restarts.
+  The 30-minute job limit includes installation, test execution and artifact upload.
+  Individual test deadlines are unchanged. Mutable fixtures remain isolated per test.
 - Server jobs start the measured long HTTP wrapper first with `pytest_ci_schedule` and
   `--no-loadscope-reorder --ci-first-file=test_http_security.py`. Other file groups retain
   xdist's stable descending case-count order; order within each file is unchanged.
