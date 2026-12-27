@@ -151,9 +151,6 @@ namespace MCPForUnityTests.Editor.Tools
             var request = new JObject { ["action"] = action, ["controllerPath"] = path };
             if (raw)
             {
-                request["clipPath"] = null;
-                request["stateName"] = "OwnedState";
-                request["parameterName"] = "OwnedParameter";
                 request["layerName"] = "OwnedLayer";
             }
             else

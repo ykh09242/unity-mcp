@@ -28,15 +28,14 @@ namespace MCPForUnityTests.Editor.Tools
             var originalObjects = AssetDatabase.LoadAllAssetsAtPath(path).Select(Identity).ToArray();
             byte[] before = File.ReadAllBytes(path);
             EditExternalFile();
-            var request = new JObject
+            var request = new JObject { ["action"] = action, ["controllerPath"] = path };
+            if (action == "controller_add_state")
             {
-                ["action"] = action,
-                ["controllerPath"] = path,
-                ["clipPath"] = null,
-                ["stateName"] = "OwnedState",
-                ["parameterName"] = "OwnedParameter",
-                ["layerName"] = "OwnedLayer",
-            };
+                request["stateName"] = "OwnedState";
+                request["layerName"] = "Base Layer";
+            }
+            else
+                request["parameterName"] = "OwnedParameter";
             TestContext.WriteLine("request=" + request.ToString(Newtonsoft.Json.Formatting.None));
             var response = JObject.FromObject(ManageAnimation.HandleCommand(request));
             bool dirtyMain = EditorUtility.IsDirty(controller);

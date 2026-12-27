@@ -964,6 +964,34 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase("state")]
+        [TestCase("transition")]
+        public void DeleteRefusesSerializedGraphPeer(string kind)
+        {
+            var controller = Controller(out _, out _, out _, out var transition, out _);
+            var machine = controller.layers[0].stateMachine;
+            machine.AddState("Default");
+            var state = machine.AddState("Referenced");
+            string path = AssetDatabase.GetAssetPath(controller);
+            string other = folder + "/GraphPeer.asset";
+            var peer = ScriptableObject.CreateInstance<VerificationAsset>();
+            peer.reference = kind == "state" ? (UnityEngine.Object)state : transition;
+            AssetDatabase.CreateAsset(peer, other);
+            EditorUtility.SetDirty(controller);
+            AssetDatabase.SaveAssets();
+            string expected = Id(peer.reference);
+            UnityEngine.Resources.UnloadAsset(peer);
+            string revision = (string)Graph(controller)["revision"];
+            var response = Send("controller_delete_" + kind, new JObject { [kind + "_id"] = expected, ["expected_revision"] = revision }, controllerPath: path);
+            Assert.IsFalse(response.Value<bool>("success"), response.ToString());
+            StringAssert.Contains("referenced", response.ToString());
+            Assert.AreEqual(revision, (string)Graph(controller)["revision"]);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            AssetDatabase.ImportAsset(other, ImportAssetOptions.ForceSynchronousImport);
+            Assert.AreEqual(expected, Id(AssetDatabase.LoadAssetAtPath<VerificationAsset>(other).reference));
+            Assert.AreEqual(revision, (string)Graph(AssetDatabase.LoadAssetAtPath<AnimatorController>(path))["revision"]);
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void DeleteAndUndoOnlyRemoveAnUnsharedOwnedTree(bool shared)
@@ -1355,7 +1383,9 @@ namespace MCPForUnityTests.Editor.Tools
                 foreach (string action in new[] { "controller_add_state", "controller_add_blend_tree_child" })
                 {
                     string stateName = action == "controller_add_state" ? "State" : "Tree";
-                    var properties = new JObject { ["state_name"] = stateName, ["threshold"] = 1 };
+                    var properties = new JObject { ["state_name"] = stateName };
+                    if (action == "controller_add_blend_tree_child")
+                        properties["threshold"] = 1;
                     var before = File.ReadAllBytes(path);
                     foreach (string selector in new[] { null, "9223372036854775807" })
                     {
@@ -1506,7 +1536,7 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
-        public void ClipWriteSelector_EqualAliasesRetainTopLevelPrecedence()
+        public void ClipWriteSelector_EqualAliasesMustAlsoAgreeOnEventName()
         {
             string id = Id(clip);
             var request = new JObject
@@ -1517,6 +1547,11 @@ namespace MCPForUnityTests.Editor.Tools
                 ["functionName"] = "TopLevel",
                 ["properties"] = new JObject { ["clip_file_id"] = id, ["function_name"] = "Nested" },
             };
+            var conflict = JObject.FromObject(ManageAnimation.HandleCommand(request));
+            Assert.IsFalse(conflict.Value<bool>("success"));
+            StringAssert.Contains("Conflicting aliases for functionName", conflict.Value<string>("error"));
+            Assert.IsEmpty(AnimationUtility.GetAnimationEvents(clip));
+            request["properties"]["function_name"] = "TopLevel";
             Data(JObject.FromObject(ManageAnimation.HandleCommand(request)));
             Assert.AreEqual("TopLevel", AnimationUtility.GetAnimationEvents(clip).Single().functionName);
         }

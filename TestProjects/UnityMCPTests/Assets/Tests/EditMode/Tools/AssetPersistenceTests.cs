@@ -711,22 +711,18 @@ namespace MCPForUnityTests.Editor.Tools
             else
             {
                 targetPath = action == "clip_create" ? folder + "/Target.anim" : controllerPath;
-                result = JObject.FromObject(
-                    ManageAnimation.HandleCommand(
-                        new JObject
-                        {
-                            ["action"] = action,
-                            ["controllerPath"] = controllerPath,
-                            ["clipPath"] = action == "clip_create" ? targetPath : null,
-                            ["stateName"] = "OwnedState",
-                            ["parameterName"] = "OwnedParameter",
-                            ["layerName"] =
-                                action == "controller_add_state"
-                                    ? AssetDatabase.LoadAssetAtPath<AnimatorController>(controllerPath).layers[0].name
-                                    : "OwnedLayer",
-                        }
-                    )
-                );
+                var request = new JObject { ["action"] = action };
+                request[action == "clip_create" ? "clipPath" : "controllerPath"] = targetPath;
+                if (action == "controller_add_state")
+                {
+                    request["stateName"] = "OwnedState";
+                    request["layerName"] = AssetDatabase.LoadAssetAtPath<AnimatorController>(controllerPath).layers[0].name;
+                }
+                else if (action == "controller_add_parameter")
+                    request["parameterName"] = "OwnedParameter";
+                else if (action == "controller_add_layer")
+                    request["layerName"] = "OwnedLayer";
+                result = JObject.FromObject(ManageAnimation.HandleCommand(request));
             }
             Assert.IsTrue(result.Value<bool>("success"), result.ToString());
             if (action == "asset_modify")

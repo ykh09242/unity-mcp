@@ -70,7 +70,7 @@ namespace MCPForUnity.Editor.Tools.Animation
                     foreach (Action change in changes)
                         change();
 
-                if (previous != null && (delete || previous != ((AnimatorState)node.Asset).motion))
+                if (delete || (previous != null && previous != ((AnimatorState)node.Asset).motion))
                     RetireDetachedTrees(graph.Controller, delete ? node.Asset : null, previous);
                 if (delete)
                     Undo.DestroyObjectImmediate(node.Asset);
@@ -123,16 +123,17 @@ namespace MCPForUnity.Editor.Tools.Animation
             }
         }
 
-        private static void RetireDetachedTrees(AnimatorController owner, UnityEngine.Object removedState, BlendTree root)
+        private static void RetireDetachedTrees(AnimatorController owner, UnityEngine.Object removedNode, BlendTree root)
         {
             string path = AssetDatabase.GetAssetPath(owner);
             // Newly saved embedded trees can report neither main nor sub-asset
             // until the next import. Require an exact owner file and main asset.
             if (string.IsNullOrEmpty(path) || AssetDatabase.LoadMainAssetAtPath(path) != owner)
-                return;
+                throw new ArgumentException("Cannot verify ownership of the selected graph object.");
             var candidates = new HashSet<UnityEngine.Object>();
             var pending = new Stack<BlendTree>();
-            pending.Push(root);
+            if (root != null)
+                pending.Push(root);
             while (pending.Count != 0)
             {
                 var tree = pending.Pop();
@@ -142,11 +143,11 @@ namespace MCPForUnity.Editor.Tools.Animation
                     if (child.motion is BlendTree nested)
                         pending.Push(nested);
             }
-            if (candidates.Count == 0)
-                return;
-            if (removedState != null)
-                candidates.Add(removedState);
+            if (removedNode != null)
+                candidates.Add(removedNode);
             ControllerBlendTrees.KeepSharedSubAssets(owner, candidates);
+            if (removedNode != null && !candidates.Contains(removedNode))
+                throw new ArgumentException("Cannot delete a referenced graph object. Remove its other references first.");
             foreach (var tree in candidates.OfType<BlendTree>())
                 Undo.DestroyObjectImmediate(tree);
         }
