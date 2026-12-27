@@ -228,9 +228,12 @@ def read_soak_json(path: Path, limit: int = SUMMARY_LIMIT) -> dict[str, JsonValu
     return parse_soak_json(read_soak_bytes(path, limit))
 
 
-def read_soak_journal(path: Path, identity: SoakIdentity, *, partial: bool = False) -> SoakJournal:
+def read_soak_journal(
+    path: Path, identity: SoakIdentity, *, request: SoakRequest | None = None, partial: bool = False
+) -> SoakJournal:
     """Parse ordered complete rows once; partial mode exposes only a valid durable prefix."""
     rows: list[SoakRow] = []
+    limit = request.iterations if request is not None else 1000
     byte_count = 0
     digest = sha256()
     try:
@@ -241,7 +244,7 @@ def read_soak_journal(path: Path, identity: SoakIdentity, *, partial: bool = Fal
             raise SoakContractError("Soak journal exceeds its total byte bound")
         with path.open("rb") as stream:
             while encoded := stream.readline(ROW_LIMIT + 1):
-                if len(rows) >= 1000 or len(encoded) > ROW_LIMIT or not encoded.endswith(b"\n"):
+                if len(rows) >= limit or len(encoded) > ROW_LIMIT or not encoded.endswith(b"\n"):
                     raise SoakContractError("Soak journal row is incomplete or exceeds its bound")
                 parsed = parse_soak_json(encoded)
                 row = SoakRow.model_validate(parsed)

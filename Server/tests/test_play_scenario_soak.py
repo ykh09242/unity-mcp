@@ -117,6 +117,13 @@ for index in range(1, config['iterations'] + 1):
     rows.append(row)
     reports.append(report)
     (root / filename).write_text(json.dumps(report))
+    if mode == 'stalled-after-first':
+        (root / 'iterations.jsonl').write_bytes((json.dumps(row) + '\\n').encode())
+        publish_progress(dict(identity, schema_version=1, sequence=1, main_loop_sequence=1,
+            heartbeat_unix_ms=end, elapsed_ms=end-started, phase='running', iteration=1,
+            stage='steps', step_index=0, status='running'))
+        wait_for_gate('cancel')
+        sys.exit(2)
     if status in ('timed_out', 'cancelled') or (status != 'succeeded' and config['failure_policy'] == 'stop'):
         break
 failed = [row['iteration'] for row in rows if row['started_unix_ms'] is not None and row['status'] != 'succeeded']
@@ -545,6 +552,180 @@ def test_owned_stop_records_kill_request_when_exit_wait_times_out():
     assert calls == ["record", "kill"]
     assert isinstance(error.value.__cause__, subprocess.TimeoutExpired)
     assert error.value.__cause__.timeout == 5
+
+
+@pytest.mark.parametrize(
+    "progress_error,changed_request",
+    [
+        (None, False),
+        ("player_progress_stalled", False),
+        ("player_progress_invalid", False),
+        ("player_progress_stalled", True),
+    ],
+)
+def test_incomplete_soak_retains_only_owned_journal_prefix(
+    tmp_path, monkeypatch, progress_error, changed_request
+):
+    from .play_scenario_soak_budget_fixtures import _known_evidence
+
+    source = _known_evidence(tmp_path / "source", [0, 1, 2])
+    request = json.loads((source / "request.json").read_bytes())
+    first = (source / "iterations.jsonl").read_bytes().splitlines(keepends=True)[0]
+    process = json.loads((source / "process.json").read_bytes())
+    process["actual_exit_code"] = 2
+    if progress_error:
+        process["progress_error"] = progress_error
+
+    def missing_report(options):
+        directory = options.output_directory / options.player_job_id
+        directory.mkdir()
+        for name in ("request.json", "definition.json"):
+            (directory / name).write_bytes((source / name).read_bytes())
+        (directory / "iterations.jsonl").write_bytes(first + b'{"iteration":2')
+        (directory / "process.json").write_text(json.dumps(process))
+        if changed_request:
+            (directory / "request.json").write_text(json.dumps({**request, "timeout_seconds": 301}))
+        raise player.PlayerLaunchError("player_report_missing")
+
+    monkeypatch.setattr(player, "run_player", missing_report)
+    outcome = run_player_soak(
+        PlayerRunOptions(
+            source,
+            tmp_path,
+            player_job_id=request["job_id"],
+            soak=SoakRequest.model_validate(request["soak"]),
+        )
+    )
+    assert outcome.exit_code == 1
+    summary = json.loads((outcome.directory / "client-soak.json").read_bytes())
+    assert summary == outcome.summary.model_dump(mode="json")
+    assert summary["evidence_state"] == summary["status"] == "incomplete"
+    assert summary["client_error"] == "player_report_missing"
+    suite = ElementTree.parse(outcome.directory / "junit.xml").getroot()
+    assert suite.get("tests") == "4"
+    assert suite.find("testcase[@name='soak-finalization']/error").text == summary["client_error"]
+    if changed_request:
+        assert summary["process_id"] is summary["recorded_iterations"] is None
+        assert suite.get("errors") == "4"
+    else:
+        assert summary["process_id"] == 1234
+        assert summary["recorded_iterations"] == summary["passed_iterations"] == 1
+        assert summary["unknown_iterations"] == 2
+        assert summary["journal_bytes"] == len(first)
+        assert suite.get("errors") == "3"
+        assert suite.find("testcase[@name='iteration-0001']/error") is None
+
+
+@pytest.mark.parametrize("written", [2, 3])
+def test_partial_soak_counts_and_hash_stop_at_requested_iterations(tmp_path, monkeypatch, written):
+    from hashlib import sha256
+    from .play_scenario_soak_budget_fixtures import _known_evidence
+
+    source = _known_evidence(tmp_path / "source", [0, 1, 2])
+    request = json.loads((source / "request.json").read_bytes())
+    request["soak"]["iterations"] = 2
+    encoded = json.dumps(request).encode()
+    rows = (source / "iterations.jsonl").read_bytes().splitlines(keepends=True)
+    receipt = json.loads((source / "process.json").read_bytes())
+    receipt.update(
+        actual_exit_code=2,
+        request_sha256=sha256(encoded).hexdigest(),
+        progress_error="player_progress_stalled",
+    )
+
+    def stalled(options):
+        target = options.output_directory / options.player_job_id
+        target.mkdir()
+        (target / "request.json").write_bytes(encoded)
+        (target / "process.json").write_text(json.dumps(receipt))
+        (target / "iterations.jsonl").write_bytes(b"".join(rows[:written]))
+        raise player.PlayerLaunchError("player_report_missing")
+
+    monkeypatch.setattr(player, "run_player", stalled)
+    outcome = run_player_soak(
+        PlayerRunOptions(
+            source,
+            tmp_path,
+            player_job_id=request["job_id"],
+            soak=SoakRequest.model_validate(request["soak"]),
+        )
+    )
+    saved = json.loads((outcome.directory / "client-soak.json").read_bytes())
+    assert outcome.exit_code == 1 and saved["evidence_state"] == "incomplete"
+    assert saved["client_error"] == "player_report_missing"
+    assert saved["recorded_iterations"] == saved["passed_iterations"] == 2
+    assert saved["unknown_iterations"] == 0
+    prefix = b"".join(rows[:2])
+    assert saved["journal_bytes"] == len(prefix)
+    assert saved["journal_sha256"] == sha256(prefix).hexdigest()
+    suite = ElementTree.parse(outcome.directory / "junit.xml").getroot()
+    assert suite.get("tests") == "3" and suite.get("errors") == "1"
+
+
+@pytest.mark.parametrize(
+    "artifact,field", [("request", "timeout_seconds"), ("process", "process_id")]
+)
+def test_soak_rechecks_ownership_before_publishing_admitted_rows(
+    verified_bundle, soak_child, monkeypatch, artifact, field
+):
+    build, output, _ = verified_bundle
+    launch = player.run_player
+
+    def replace_after_admission(options):
+        completed = launch(options)
+        assert completed.exit_code == 0
+        path = completed.directory / f"{artifact}.json"
+        record = json.loads(path.read_bytes())
+        record[field] += 1
+        path.write_text(json.dumps(record))
+        return completed
+
+    monkeypatch.setattr(player, "run_player", replace_after_admission)
+    outcome = run_player_soak(PlayerRunOptions(build, output, soak=SoakRequest(iterations=3)))
+    assert outcome.exit_code == 1 and outcome.summary.evidence_state == "incomplete"
+    assert outcome.summary.process_id is outcome.summary.recorded_iterations is None
+    assert ElementTree.parse(outcome.directory / "junit.xml").getroot().get("errors") == "4"
+
+
+def test_soak_stall_preserves_first_pass_after_owned_child_exit(
+    verified_bundle, soak_child, monkeypatch
+):
+    build, output, _ = verified_bundle
+    soak_child[0][0] = "stalled-after-first"
+    # Advance the stall threshold without waiting a minute for cancellation.
+    monkeypatch.setattr(player, "NO_PROGRESS_SECONDS", 0)
+    outcome = CliRunner().invoke(
+        cli,
+        [
+            "--format",
+            "json",
+            "play-scenario",
+            "player-soak",
+            str(build),
+            "--output-dir",
+            str(output),
+            "--iterations",
+            "3",
+            "--max-runtime-seconds",
+            "120",
+        ],
+    )
+    assert outcome.exit_code == 1, outcome.output
+    directory = next(output.iterdir())
+    process, diagnostics, summary = (
+        json.loads((directory / f"{name}.json").read_bytes())
+        for name in ("process", "diagnostics", "client-soak")
+    )
+    assert json.loads(outcome.stdout) == {"success": False, "data": summary}
+    assert process["actual_exit_code"] == 2
+    assert process["progress_error"] == diagnostics["progress_error"] == "player_progress_stalled"
+    assert diagnostics["cancellation_sent"] and not process["forced_termination"]
+    assert summary["process_id"] == process["process_id"] == soak_child[1][0].pid
+    assert summary["client_error"] == "player_report_missing"
+    assert summary["status"] == summary["evidence_state"] == "incomplete"
+    assert summary["recorded_iterations"] == summary["passed_iterations"] == 1
+    assert summary["unknown_iterations"] == 2
+    assert ElementTree.parse(directory / "junit.xml").getroot().get("errors") == "3"
 
 
 @pytest.mark.parametrize("cleanup_wait", [1, 2])

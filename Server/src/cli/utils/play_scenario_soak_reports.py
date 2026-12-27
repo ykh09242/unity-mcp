@@ -41,7 +41,9 @@ if TYPE_CHECKING:
     from cli.utils.play_scenario_player import PlayerRunOptions
 
 
-class _ProcessReceipt(BaseModel):
+class _OwnedProcessReceipt(BaseModel):
+    """Identify the writer of a durable journal even after the progress observer fails."""
+
     model_config = ConfigDict(frozen=True, strict=True, extra="ignore")
     schema_version: Annotated[int, Field(ge=1, le=1)]
     job_id: str
@@ -50,6 +52,10 @@ class _ProcessReceipt(BaseModel):
     process_ended: bool
     forced_termination: bool
     actual_exit_code: int | None
+
+
+class _ProcessReceipt(_OwnedProcessReceipt):
+    """Complete runs, comparisons and history additionally require valid progress."""
 
     @model_validator(mode="before")
     @classmethod
@@ -124,7 +130,7 @@ def admit_soak_run(
         validate_report_interval(process, checkpoint)
     if raw.get("soak") != checkpoint:
         raise SoakContractError("Soak run projection disagrees with native final checkpoint")
-    journal = read_soak_journal(directory / "iterations.jsonl", identity)
+    journal = read_soak_journal(directory / "iterations.jsonl", identity, request=request)
     admit_soak_summary(summary, request, identity, journal)
     selected_report = PlayerFinalReport.model_validate(raw)
     # Soak requests never include controlled single-run replay settings.
@@ -193,14 +199,16 @@ def admit_soak_run(
     return summary, journal
 
 
-def _owned_identity(directory: Path) -> SoakIdentity:
+def _owned_identity(directory: Path, *, incomplete: bool) -> SoakIdentity:
     """A persisted receipt binds the exact fresh request bytes to one owned child PID."""
     request_path = directory / "request.json"
     request_encoded = read_soak_bytes(request_path)
     request = parse_soak_json(request_encoded)
-    receipt = _ProcessReceipt.model_validate(read_soak_json(directory / "process.json"))
+    model = _OwnedProcessReceipt if incomplete else _ProcessReceipt
+    receipt = model.model_validate(read_soak_json(directory / "process.json"))
     if (
-        receipt.job_id != request.get("job_id")
+        receipt.job_id != directory.name
+        or receipt.job_id != request.get("job_id")
         or receipt.request_sha256 != sha256(request_encoded).hexdigest()
     ):
         raise SoakContractError("Soak owned process receipt does not bind the exact request")
@@ -384,11 +392,20 @@ def run_player_soak(options: "PlayerRunOptions") -> SoakOutcome:
         error = str(exc)[:2048]
     identity = None
     try:
-        identity = _owned_identity(directory)
+        identity = _owned_identity(directory, incomplete=bool(error))
+        if native is not None and any(
+            getattr(identity, key) != getattr(native, key) for key in IDENTITY_FIELDS
+        ):
+            raise SoakContractError("Soak process identity changed after journal admission")
         if journal is None:
-            journal = read_soak_journal(directory / "iterations.jsonl", identity, partial=True)
+            journal = read_soak_journal(
+                directory / "iterations.jsonl", identity, request=options.soak, partial=True
+            )
         error = error or journal.error
     except (OSError, ValueError) as exc:
+        # Even a previously read journal cannot be attributed to a replaced request.
+        identity = None
+        journal = None
         error = error or str(exc)[:2048]
     summary = _client_summary(
         options.soak, str(options.player_job_id), identity, journal, native, error

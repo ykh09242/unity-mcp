@@ -272,6 +272,11 @@ failed aggregate. A successful command requires all requested attempts to pass, 
 build identity, ordered journal counts and SHA-256, completed native finalization, released runner
 resources and a natural zero process exit. A progress heartbeat or running checkpoint cannot prove it.
 
+After an interruption, the launcher can still report verified iterations when the process receipt
+matches the exact request bytes and the journal rows belong to that run and PID. A stalled heartbeat
+leaves the run incomplete. The launcher preserves the verified rows in the client summary and JUnit,
+and counts the remaining iterations as unknown. A mismatched request cannot claim those results.
+
 Enable metrics in the saved scenario before building to observe memory across the whole soak.
 Warmup and increasing-trend counters use global iteration numbers while only the latest ten snapshots
 are retained in the aggregate. Missing measurements break a growth sequence and remain unavailable.
