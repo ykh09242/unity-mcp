@@ -220,10 +220,14 @@ def test_cli_wait_outlives_a_shorter_http_read_timeout(
 
 
 @pytest.mark.parametrize("initial_selector", [None, "Fixture"])
+@pytest.mark.parametrize("selected", ["Fixture@aaaaaaaaaaaaaaaa", "a" * 16])
 def test_cli_wait_keeps_the_editor_that_started_the_job(
-    editor_module, monkeypatch, initial_selector
+    editor_module, monkeypatch, initial_selector, selected
 ):
-    selected = "Fixture@aaaaaaaaaaaaaaaa"
+    async def unavailable(*args, **kwargs):
+        pytest.fail("An acknowledged start must not select a second owner")
+
+    monkeypatch.setattr("cli.utils.connection.list_unity_instances", unavailable)
     config = CLIConfig(format="json", unity_instance=initial_selector)
     monkeypatch.setattr(editor_module, "get_config", lambda: config)
     observed = []

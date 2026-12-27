@@ -668,7 +668,7 @@ def _start_and_observe_tests(params, config, async_mode, wait, details, failed_o
         from services import test_start_timing
 
         test_start_timing.step("wait")
-        _poll_test_job(job_id, wait, details, failed_only, config)
+        _poll_test_job(job_id, wait, details, failed_only, config, admitted=True)
         return
 
     click.echo(format_output(result, config.format))
@@ -728,6 +728,8 @@ def _poll_test_job(
     config: CLIConfig,
     page_size: int | None = None,
     cursor: str | None = None,
+    *,
+    admitted: bool = False,
 ):
     params: dict[str, Any] = {"job_id": job_id}
     if details:
@@ -753,7 +755,10 @@ def _poll_test_job(
         result = _run_test_job_command("get_test_job", params, config)
     else:
         deadline = time.monotonic() + wait
-        config = pin_wait_editor(config, deadline=deadline, clock=time.monotonic)
+        # A test start already selected its owner during source admission. Its
+        # addressed reads must keep that identity even while discovery is offline.
+        if not admitted:
+            config = pin_wait_editor(config, deadline=deadline, clock=time.monotonic)
         last_data = {"job_id": job_id}
         unanswered = None
         while (read_started := time.monotonic()) < deadline:
