@@ -25,10 +25,9 @@ def test_publication_check_uses_the_checkout_selection(tmp_path, monkeypatch, ca
     candidate.parent.mkdir()
     record = json.loads((root / STABLE_SELECTION).read_bytes())
     if wrong_commit:
-        package = json.loads((root / "MCPForUnity/package.json").read_bytes())
-        server_commit = package["mcpServerSource"].split("/archive/", 1)[1].split(".zip", 1)[0]
-        assert server_commit != record["package_commit"]
-        record["package_commit"] = server_commit
+        # Keep this case distinct even when beta and stable select the same commit.
+        selected = record["package_commit"]
+        record["package_commit"] = ("1" if selected[0] == "0" else "0") + selected[1:]
     candidate.write_text(json.dumps(record), encoding="utf-8")
     script = tmp_path / "tools/check_stable_install.py"
     script.parent.mkdir()
