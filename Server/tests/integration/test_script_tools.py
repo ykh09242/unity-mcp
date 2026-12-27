@@ -49,7 +49,10 @@ async def test_apply_text_edits_long_file(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_sequential_edits_use_precondition(monkeypatch):
+@pytest.mark.parametrize(
+    "mismatched_preview_uri", [False, True], ids=["matching-preview", "conflicting-preview-uri"]
+)
+async def test_sequential_edits_use_precondition(monkeypatch, mismatched_preview_uri):
     from services.tools.script_apply_edits import _preview_text_spans
     from tests.test_script_preparation import prepared
 
@@ -58,23 +61,40 @@ async def test_sequential_edits_use_precondition(monkeypatch):
     calls = []
     original = "class File {}\n"
     source = original
+    path = "Assets/Scripts/File.cs"
+    uri = f"mcpforunity://path/{path}"
 
     async def fake_send(cmd, params, **kwargs):
         nonlocal source
         assert cmd == "manage_script"
+        assert params["name"] == "File" and params["path"] == "Assets/Scripts"
         calls.append(params)
         assert params["precondition_sha256"] == hashlib.sha256(source.encode()).hexdigest()
         candidate = _preview_text_spans(source, params["edits"])
         if params["action"] == "preview_text_edits":
             proposal = prepared(source, candidate)
             proposal["data"].update(
-                path="Assets/Scripts/File.cs",
-                absolute_path="C:/UnityProject/Assets/Scripts/File.cs",
+                path=path,
+                uri="mcpforunity://path/Assets/Foo.cs" if mismatched_preview_uri else uri,
+                absolute_path=f"C:/UnityProject/{path}",
             )
             return proposal
         assert params["action"] == "apply_text_edits"
         source = candidate
-        return {"success": True, "data": {"sha256": hashlib.sha256(source.encode()).hexdigest()}}
+        sha = hashlib.sha256(source.encode()).hexdigest()
+        return {
+            "success": True,
+            "data": {
+                "path": path,
+                "uri": uri,
+                "source_saved": True,
+                "editsApplied": len(params["edits"]),
+                "sha256": sha,
+                "bytes_sha256": sha,
+                "scheduledRefresh": True,
+                "refresh_status": "scheduled",
+            },
+        }
 
     # Patch the send_command_with_retry function at the module level where it's imported
     import transport.legacy.unity_connection
@@ -89,19 +109,27 @@ async def test_sequential_edits_use_precondition(monkeypatch):
     edit1 = {"startLine": 1, "startCol": 0, "endLine": 1, "endCol": 0, "newText": "//header\n"}
     resp1 = await apply_edits(
         DummyContext(),
-        "mcpforunity://path/Assets/Scripts/File.cs",
+        uri,
         [edit1],
         precondition_sha256=hashlib.sha256(original.encode()).hexdigest(),
     )
+    if mismatched_preview_uri:
+        assert resp1["success"] is False, resp1
+        assert resp1["error"] == "unconfirmed_script_preview_text_edits", resp1
+        assert [params["action"] for params in calls] == ["preview_text_edits"]
+        assert source == original
+        return
+
+    assert resp1["success"] is True, resp1
     edit2 = {"startLine": 2, "startCol": 0, "endLine": 2, "endCol": 0, "newText": "//second\n"}
     resp2 = await apply_edits(
         DummyContext(),
-        "mcpforunity://path/Assets/Scripts/File.cs",
+        uri,
         [edit2],
         precondition_sha256=resp1["data"]["sha256"],
     )
 
-    assert resp1["success"] is True and resp2["success"] is True
+    assert resp2["success"] is True, resp2
     assert [params["action"] for params in calls] == [
         "preview_text_edits",
         "apply_text_edits",
