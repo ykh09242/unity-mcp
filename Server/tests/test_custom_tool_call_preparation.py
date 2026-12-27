@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 from fastmcp import Client, FastMCP
 from fastmcp.server.middleware import Middleware
+import httpx
 import pytest
 
 from core.config import config
@@ -93,6 +94,116 @@ async def _prepare(client, name, draft, **options):
         {"action": "prepare", "tool": name, "arguments": draft, **options},
     )
     return result.structured_content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "route,replace",
+    [("global", False), ("manual", False), ("manual", True), ("wrapper", False), ("wrapper", True)],
+)
+async def test_refresh_preserves_default_json_type_through_replay(
+    monkeypatch, mode, route, replace
+):
+    wrapper = route == "wrapper"
+    app, service, send = _app(monkeypatch, project_scoped=wrapper)
+    notify = AsyncMock()
+    monkeypatch.setattr(custom.PluginHub, "_notify_mcp_tool_list_changed", notify)
+    name = "rich_default"
+    target = "execute_custom_tool" if wrapper else name
+    draft = {"tool_name": name, "parameters": {}} if wrapper else {}
+    source = ("global", "shared") if route == "global" else ("manual", "deadbeef")
+    async with (
+        Client(app, mode=mode, cache=False) as client,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app.http_app()), base_url="http://test"
+        ) as registration,
+    ):
+        for revision, value in enumerate((2, 1, True, 1, False, 0, False, 0, 0.0), 1):
+            schema = {"type": "object", "properties": {"value": {"default": value}}}
+            for attempt in range(2):
+                prior_sources = service._sources
+                # Reversing the property order does not constitute a new definition.
+                if attempt:
+                    schema = dict(reversed(schema.items()))
+                tool = ToolDefinitionModel(name=name, schema_version=1, input_schema=schema)
+                if route == "global":
+                    service.register_global_tools([tool])
+                else:
+                    response = await registration.post(
+                        "/register-tools",
+                        json={
+                            "project_id": "deadbeef",
+                            "tools": [tool.model_dump()],
+                            "replace": replace,
+                        },
+                    )
+                    assert response.status_code == 200
+                    assert response.json()["replaced"] == (
+                        [name] if revision > 1 or attempt else []
+                    )
+                    assert notify.await_count == revision
+                assert service.catalog_revision(*source) == revision
+                if attempt:
+                    assert service._sources is prior_sources
+
+            listed = {tool.name: tool.input_schema for tool in await client.list_tools()}
+            if wrapper:
+                assert target in listed and name not in listed
+                [registered] = await service.list_registered_tools("deadbeef")
+                current = registered.input_schema
+            else:
+                current = listed[name]
+            default = current["properties"]["value"]["default"]
+            assert type(default) is type(value) and default == value
+            send.reset_mock()
+            prepared = await _prepare(client, target, draft, unity_instance=PROJECT)
+            assert prepared["ready"], prepared
+            send.assert_not_awaited()
+            call = prepared["prepared_call"]
+            result = await client.call_tool(call["tool"], call["arguments"])
+            assert not result.is_error
+            send.assert_awaited_once()
+            assert send.await_args.args[1:4] == (PROJECT, name, {"value": value})
+            assert type(send.await_args.args[3]["value"]) is type(value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_refresh_distinguishes_nested_input_and_output_enum_types(monkeypatch, mode):
+    app, service, send = _app(monkeypatch, project_scoped=False)
+    name = "rich_nested_enum"
+    async with Client(app, mode=mode, cache=False) as client:
+        for revision, (allowed, returned) in enumerate(
+            ((1, 0), (True, 0), (True, False), (1, False), (1, 0)), 1
+        ):
+            nested = {"type": "object", "properties": {"value": {"enum": [allowed]}}}
+            tool = ToolDefinitionModel(
+                name=name,
+                schema_version=1,
+                input_schema={"type": "object", "properties": {"nested": nested}},
+                output_data_schema={
+                    "type": "object",
+                    "properties": {"effect": {"enum": [returned]}},
+                },
+            )
+            service.register_global_tools([tool])
+            assert service.catalog_revision("global", "shared") == revision
+            listed = next(item for item in await client.list_tools() if item.name == name)
+            item = listed.input_schema["properties"]["nested"]["properties"]["value"]["enum"][0]
+            assert type(item) is type(allowed)
+            data = listed.output_schema["allOf"][0]["then"]["properties"]["data"]
+            assert type(data["properties"]["effect"]["enum"][0]) is type(returned)
+            send.reset_mock()
+            invalid = {"nested": {"value": 1 if allowed is True else True}}
+            assert not (await _prepare(client, name, invalid, unity_instance=PROJECT))["ready"]
+            valid = {"nested": {"value": allowed}}
+            call = (await _prepare(client, name, valid, unity_instance=PROJECT))["prepared_call"]
+            send.assert_not_awaited()
+            send.return_value = {"success": True, "data": {"effect": returned}}
+            assert not (await client.call_tool(call["tool"], call["arguments"])).is_error
+            send.assert_awaited_once()
+            assert type(send.await_args.args[3]["nested"]["value"]) is type(allowed)
 
 
 @pytest.mark.asyncio

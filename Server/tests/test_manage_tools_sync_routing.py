@@ -82,6 +82,42 @@ async def test_tool_sync_uses_the_configured_unity_transport(monkeypatch, mode):
 
 
 @pytest.mark.asyncio
+async def test_http_sync_revision_tracks_json_types_without_global_provider(monkeypatch):
+    monkeypatch.setattr(config, "transport_mode", "http")
+    monkeypatch.setattr(config, "http_remote_hosted", False)
+    registry = PluginRegistry()
+    await registry.register("selected", "EditorB", "hash-b", "6000")
+    monkeypatch.setattr(PluginHub, "_registry", registry)
+    monkeypatch.setattr(PluginHub, "_lock", asyncio.Lock())
+    monkeypatch.setattr(PluginHub, "_connections", {"selected": object()})
+    monkeypatch.setattr(PluginHub, "_mcp", None)
+    monkeypatch.setattr(CustomToolService, "_instance", None)
+    notification = AsyncMock()
+    monkeypatch.setattr(PluginHub, "_notify_mcp_tool_list_changed", notification)
+    send = AsyncMock()
+    monkeypatch.setattr("transport.unity_transport.send_with_unity_instance", send)
+    for revision, value in ((1, 0), (2, False), (2, False), (3, 0)):
+        tool = {
+            "name": "rich_sync",
+            "is_built_in": False,
+            "schema_version": 1,
+            "input_schema": {"type": "object", "properties": {"value": {"default": value}}},
+        }
+        data = {"tools": [tool], "settings_epoch": "1" * 32, "desired_revision": revision}
+        send.return_value = {"success": True, "data": data}
+        result = await tools.sync_tool_visibility_from_unity("EditorB@hash-b", notify=True)
+        assert result["synced"], result
+        assert result["settings_sync"]["catalog_revision"] == revision
+        assert notification.await_count == revision
+        assert notification.await_args.kwargs["catalog_revision"] == revision
+        _, stored, _, catalog = await registry.get_catalog_snapshot("hash-b")
+        assert stored == revision
+        assert type(catalog["rich_sync"].input_schema["properties"]["value"]["default"]) is type(
+            value
+        )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("missing", ["lock", "connection"])
 async def test_http_tool_sync_refuses_unowned_catalog_without_mutation(monkeypatch, missing):
     monkeypatch.setattr(config, "transport_mode", "http")

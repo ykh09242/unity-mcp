@@ -111,6 +111,26 @@ class ToolDefinitionModel(BaseModel):
     input_schema: dict[str, JsonValue] | None = None
     output_data_schema: dict[str, JsonValue] | None = None
 
+    def __eq__(self, other: object) -> bool:
+        """Use the same JSON identity for registry revisions and SDK component reuse."""
+        if self is other:
+            return True
+        if not isinstance(other, ToolDefinitionModel):
+            return NotImplemented
+        if not super().__eq__(other):
+            return False
+        # Only rich schema fields contain arbitrary JSON. Python considers True,
+        # 1 and 1.0 equal even inside a nested enum or default. Object order is immaterial.
+        for left, right in (
+            (self.input_schema, other.input_schema),
+            (self.output_data_schema, other.output_data_schema),
+        ):
+            if left is not right and json.dumps(left, sort_keys=True) != json.dumps(
+                right, sort_keys=True
+            ):
+                return False
+        return True
+
     @model_validator(mode="before")
     @classmethod
     def validate_versioned_schema(cls, value):

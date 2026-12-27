@@ -167,6 +167,26 @@ def test_sdk_receipts_match_catalog_commit_rejection_retry_and_reconnect(tmp_pat
                     fresh = await publish(second, request(2, "second"))
                     assert fresh["status"] == "applied" and fresh["session_id"] != applied["session_id"]
                     assert (await registry.get_catalog_snapshot("settings-owned"))[0] == fresh["session_id"]
+
+                    def rich(revision, value):
+                        schema = {"type": "object", "properties": {"value": {"default": value}}}
+                        tool = {"name": "settings_owned_tool", "schema_version": 1, "input_schema": schema}
+                        return {**request(revision), "tools": [tool]}
+
+                    numeric = await publish(second, rich(3, 1))
+                    conflict = await publish(second, rich(3, True))
+                    assert conflict["status"] == "rejected" and conflict["reason"] == "revision_conflict"
+                    snapshot = await registry.get_catalog_snapshot("settings-owned")
+                    assert type(snapshot[3]["settings_owned_tool"].input_schema["properties"]["value"]["default"]) is int
+                    for body in [rich(4, True), rich(4, True)]:
+                        changed = await publish(second, body)
+                        assert changed["status"] == "applied"
+                        expected = numeric["catalog_revision"] + 1
+                        assert changed["catalog_revision"] == expected
+                        assert notifications[-1][1]["catalog_revision"] == expected
+                        snapshot = await registry.get_catalog_snapshot("settings-owned")
+                        assert snapshot[1] == expected
+                        assert snapshot[3]["settings_owned_tool"].input_schema["properties"]["value"]["default"] is True
             finally:
                 PluginHub._notify_committed_catalog = original_notify
                 for task in list(PluginHub._ping_tasks.values()):
