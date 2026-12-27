@@ -538,6 +538,9 @@ async def test_interrupted_resume_keeps_same_job_without_claiming_dispatch(
         "recovery",
         "verified",
         "unknown",
+        "unknown_handler",
+        "dispatch_unknown",
+        "dispatch_unknown_handler",
     ],
 )
 async def test_dispatch_classification_precedes_any_compile_evidence(
@@ -575,6 +578,10 @@ async def test_dispatch_classification_precedes_any_compile_evidence(
             data["execution"] = "not_started"
         elif case == "verified":
             return VerifiedNotDispatched(reply)
+        elif case == "unknown_handler":
+            reply["reason"] = "outcome_unknown"
+        elif case in {"dispatch_unknown", "dispatch_unknown_handler"}:
+            (reply if case.endswith("_handler") else data)["dispatch"] = "unknown"
         elif case != "unknown":
             data["dispatch"] = "not_dispatched"
         return reply
@@ -588,12 +595,13 @@ async def test_dispatch_classification_precedes_any_compile_evidence(
     summary_peer.state_reader.assert_not_awaited()
     assert not result.success and result.error == "rejected"
     data = result.data
-    assert data["reason"] == reason
+    uncertain = "unknown" in case
+    assert data["reason"] == ("outcome_unknown" if uncertain else reason)
     assert data["compilation_goal_satisfied"] is data["source_revision_confirmed"] is False
     assert data["compilation"]["outcome"] == "unknown"
     assert data["compilation_observation_age_seconds"] is None
     assert data["last_successful_compilation"] is None
-    if case == "unknown":
+    if uncertain:
         assert data["compilation"]["reason"] == "observation_unavailable"
         assert data["follow_up"]["action"] == "poll_same_job"
         assert data["follow_up"]["next_call"]["arguments"] == {
@@ -668,6 +676,10 @@ async def test_mcp_dispatch_refusal_cannot_return_a_successful_compilation(
         "error_refusal",
         "negative_outer",
         "unknown_dispatch",
+        "negative_unknown_outer",
+        "negative_unknown_outer_data",
+        "negative_unknown_inner",
+        "negative_unknown_inner_data",
     ],
 )
 async def test_refresh_dispatch_survives_transport_unwrap(
@@ -689,6 +701,12 @@ async def test_refresh_dispatch_survives_transport_unwrap(
         raw["dispatch"] = "unknown"
     elif marker == "unknown":
         data["reason"] = "outcome_unknown"
+    elif marker.startswith("negative_unknown_"):
+        handler.update(success=False, error="rejected")
+        frame = raw if "outer" in marker else handler
+        if marker.endswith("_data"):
+            frame = frame.setdefault("data", {})
+        frame["dispatch"] = "unknown"
     elif marker != "confirmed":
         frame = raw if marker.startswith("outer") else handler
         if marker.endswith("_data"):
@@ -737,7 +755,12 @@ async def test_refresh_dispatch_survives_transport_unwrap(
     assert ready.await_count == poll.await_count == int(wait and confirmed)
     if confirmed:
         assert result.data["follow_up"]["action"] == "verify_source_freshness"
-    elif marker in {"error", "unknown", "negative_outer", "unknown_dispatch"}:
+    elif marker.startswith("negative_unknown_") or marker in {
+        "error",
+        "unknown",
+        "negative_outer",
+        "unknown_dispatch",
+    }:
         assert result.data["reason"] == "outcome_unknown"
         assert result.data["follow_up"]["action"] == "poll_same_job"
     else:

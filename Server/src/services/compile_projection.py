@@ -113,7 +113,7 @@ def _compile_evidence(data, params, instance, uncertain):
 
 
 # Neither a second spelling nor an old follow-up may rebind a request.
-_ADDRESS_FIELDS = {
+COMPILE_ADDRESS_FIELDS = {
     "job_id",
     "jobId",
     "compile_id",
@@ -130,6 +130,32 @@ _ADDRESS_FIELDS = {
 }
 
 
+def refresh_refusal(envelope):
+    """Return the refusing frame, before unwrapping can discard it."""
+    for layer in _target_layers(envelope):
+        if start_was_refused({"data": layer}):
+            return layer
+    if isinstance(envelope, dict):
+        for frame in (envelope, envelope.get("result")):
+            if not isinstance(frame, dict) or frame.get("success") is not False:
+                continue
+            data = frame.get("data")
+            # AlreadyTracked is a successful observation with the same two false flags.
+            if (
+                isinstance(data, dict)
+                and data.get("reason")
+                in ("native_job_active", "recovery_required", "preexisting_compile")
+                and data.get("compile_requested") is False
+                and data.get("refresh_triggered") is False
+            ):
+                return data
+    return None
+
+
+def _uncertain_delivery(layer):
+    return layer.get("dispatch") == "unknown" or result_delivery_uncertain(layer)
+
+
 def bind_refresh_dispatch(result, raw_result):
     """A successful handler cannot override transport refusal or uncertain delivery."""
     from services.test_selectors import completed_envelope
@@ -138,25 +164,28 @@ def bind_refresh_dispatch(result, raw_result):
         return result
     # Either protocol envelope may carry dispatch metadata directly or under data.
     layers = tuple(_target_layers(raw_result))
-    refused = next((layer for layer in layers if start_was_refused({"data": layer})), None)
+    refused = refresh_refusal(raw_result)
+    uncertain = any(_uncertain_delivery(layer) for layer in layers)
     nested = raw_result.get("result")
     if (
         result.get("success") is False
-        and (refused is None or start_was_refused({"data": result.get("data")}))
+        and refused is None
         and not (isinstance(nested, dict) and nested.get("success") is True)
     ):
-        # Ordinary failures can carry useful native diagnostics or retained observations.
+        # A failed handler may carry a retained observation. Preserve its diagnostics,
+        # but make delivery uncertainty visible to every downstream reader.
+        data = result.get("data")
+        if uncertain and not result_delivery_uncertain(data):
+            data = dict(data) if isinstance(data, dict) else {}
+            return {**result, "data": {**data, "reason": "outcome_unknown"}}
         return result
     if (
         refused is None
+        and not uncertain
         and all(
             completed_envelope(frame)
             for frame in (raw_result, nested, result)
             if isinstance(frame, dict)
-        )
-        and not any(
-            layer.get("dispatch") == "unknown" or result_delivery_uncertain(layer)
-            for layer in layers
         )
     ):
         return result
@@ -164,7 +193,7 @@ def bind_refresh_dispatch(result, raw_result):
     # Copy only the bounded response. Never reintroduce a discarded handler's job.
     data = result.get("data")
     data = dict(data) if isinstance(data, dict) else {}
-    for key in _ADDRESS_FIELDS:
+    for key in COMPILE_ADDRESS_FIELDS:
         data.pop(key, None)
     if refused is not None:
         data["dispatch"] = "not_dispatched"
@@ -179,7 +208,7 @@ def bind_refresh_dispatch(result, raw_result):
         data.update(compilation_goal_satisfied=False, source_revision_confirmed=False)
     existing_error = result.get("error")
     return {
-        **{k: v for k, v in result.items() if k not in _ADDRESS_FIELDS and k != "result"},
+        **{k: v for k, v in result.items() if k not in COMPILE_ADDRESS_FIELDS and k != "result"},
         "success": False,
         "error": existing_error if isinstance(existing_error, str) and existing_error else error,
         "data": data,
@@ -209,21 +238,21 @@ def project_compile_response(result, params, instance, *envelopes, uncertain=Fal
     # or result.data. Keep one source of evidence and only unrelated acknowledgements.
     nested = result.get("result")
     if isinstance(nested, dict) and (
-        isinstance(nested.get("data"), dict) or nested.keys() & _ADDRESS_FIELDS
+        isinstance(nested.get("data"), dict) or nested.keys() & COMPILE_ADDRESS_FIELDS
     ):
         result = {key: value for key, value in result.items() if key != "result"}
         inner = nested.get("data")
         acknowledgement = {
             key: value
             for key, value in nested.items()
-            if key not in _ADDRESS_FIELDS
+            if key not in COMPILE_ADDRESS_FIELDS
             and key not in ("data", "result", "success", "error", "status", "execution_receipt")
         }
         if "data" not in result and nested.get("success", True) is True:
             result["data"] = (
                 inner
                 if isinstance(inner, dict)
-                else {key: value for key, value in nested.items() if key in _ADDRESS_FIELDS}
+                else {key: value for key, value in nested.items() if key in COMPILE_ADDRESS_FIELDS}
             )
         if isinstance(result.get("data"), dict):
             result["data"] = {**acknowledgement, **result["data"]}
@@ -231,17 +260,17 @@ def project_compile_response(result, params, instance, *envelopes, uncertain=Fal
     data = dict(detail) if isinstance(detail, dict) else {}
     uncertain = uncertain or result_delivery_uncertain(data)
     # Legacy peers may acknowledge only the refresh. Keep that payload intact.
-    if not uncertain and not (data.keys() | result.keys()) & _ADDRESS_FIELDS:
+    if not uncertain and not (data.keys() | result.keys()) & COMPILE_ADDRESS_FIELDS:
         return result
     if detail is not None and not isinstance(detail, dict):
         data["detail"] = detail
-    projected = {key: value for key, value in data.items() if key not in _ADDRESS_FIELDS}
+    projected = {key: value for key, value in data.items() if key not in COMPILE_ADDRESS_FIELDS}
     projected.update(compilation_goal_satisfied=False, source_revision_confirmed=False)
     receipt = result.get("execution_receipt")
     refused = isinstance(receipt, dict) and receipt.get("status") == "not_dispatched"
     if not refused and not start_was_refused(result):
         projected.update(_compile_evidence(data, params, instance, uncertain))
     return {
-        **{key: value for key, value in result.items() if key not in _ADDRESS_FIELDS},
+        **{key: value for key, value in result.items() if key not in COMPILE_ADDRESS_FIELDS},
         "data": projected,
     }

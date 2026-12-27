@@ -7,8 +7,118 @@ import httpx
 import pytest
 
 from tests.test_cli_refresh_readiness import TARGET, ready_state, refresh_cli  # noqa: F401
+from tests.test_cli_receipt_projections import COMPILE_ID, INSTANCE, compile_args, invoke  # noqa: F401
 from tests.test_compile_job_contracts import native_job
 from transport.local_http_target import select_local_session
+
+
+@pytest.mark.parametrize("wait", [False, True])
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        {"status": "error"},
+        {"error": "transport failure"},
+        {"isError": True},
+        {"_mcp_status": "pending"},
+        {"success": False},
+        {},
+    ],
+)
+def test_refusal_precedes_an_unusable_wrapper(refresh_cli, wait, conflict):
+    invoke_editor, requests, _ = refresh_cli
+
+    def send(payload):
+        return httpx.Response(
+            200,
+            json={
+                "status": "success",
+                **conflict,
+                "dispatch": "not_dispatched",
+                "reason": "refused_at_source",
+                "result": {
+                    "success": True,
+                    "data": {"compilation": native_job(payload["params"]["compile_id"], "success")},
+                },
+            },
+        )
+
+    result = invoke_editor(send, ["--compile"] + ([] if wait else ["--no-wait"]))
+    assert result.exit_code == 1 and len(requests) == 1
+    detail = json.loads(result.stdout)["data"]
+    assert detail["reason"] == "refused_at_source"
+    assert detail["dispatch"] == "not_dispatched"
+    assert not detail.get("compilation_goal_satisfied")
+    assert not {"follow_up", "compilation"}.intersection(detail)
+
+
+@pytest.mark.parametrize("wait", [False, True])
+@pytest.mark.parametrize("position", ["outer", "outer_data", "handler", "handler_data"])
+@pytest.mark.parametrize("marker", [{"reason": "outcome_unknown"}, {"dispatch": "unknown"}])
+def test_negative_handler_delivery_is_checked_in_each_layer(refresh_cli, wait, position, marker):
+    invoke_editor, requests, _ = refresh_cli
+
+    def send(payload):
+        job = native_job(payload["params"]["compile_id"], "success")
+        handler = {
+            "success": False,
+            "error": "rejected",
+            "data": {"editor_target": TARGET, "compilation": job},
+        }
+        outer = {"status": "success", "result": handler}
+        layer = outer if position.startswith("outer") else handler
+        if position.endswith("_data"):
+            layer = layer.setdefault("data", {})
+        layer.update(marker)
+        return httpx.Response(200, json=outer)
+
+    result = invoke_editor(send, ["--compile"] + ([] if wait else ["--no-wait"]))
+    assert result.exit_code == 1 and len(requests) == 1
+    response = json.loads(result.stdout)
+    assert response["error"] == "rejected"
+    detail = response["data"]
+    assert detail["compilation_goal_satisfied"] is False
+    assert detail["compilation"]["outcome"] == "unknown"
+    assert detail["follow_up"]["action"] == "poll_same_job"
+    assert detail["follow_up"]["next_call"]["arguments"] == {
+        "compile_id": requests[0][0]["params"]["compile_id"],
+        "unity_instance": TARGET["instance"],
+    }
+
+
+@pytest.mark.parametrize("protected", [False, True])
+@pytest.mark.parametrize("case", ["preexisting_compile", "already_tracked", "conflict"])
+def test_raw_refresh_cannot_adopt_a_prior_cycle_after_refusal(invoke, protected, case):
+    from services.compile_projection import project_compile_response
+
+    peer, run = invoke
+    peer.wrapped = True
+    peer.failed = case == "preexisting_compile"
+    data = {
+        "compile_requested": False,
+        "refresh_triggered": False,
+        "compilation": native_job(COMPILE_ID, "success"),
+    }
+    peer.result_updates["data"] = data
+    if peer.failed:
+        data["reason"] = case
+    if case == "conflict":
+        peer.execution_envelope.update(
+            status="error", dispatch="not_dispatched", reason="refused_at_source"
+        )
+    tracked = case == "already_tracked"
+    response = json.loads(run(compile_args(protected), int(not tracked)).stdout)
+    assert len(peer.requests) == 1 + int(protected)
+    for _ in range(2):
+        result = response["data"]
+        assert result.get("compilation_goal_satisfied", False) is tracked
+        if tracked:
+            assert result["follow_up"]["action"] == "verify_source_freshness"
+        else:
+            assert result["reason"] == ("refused_at_source" if case == "conflict" else case)
+            assert not {"follow_up", "compilation", "lookup"}.intersection(result)
+        response = project_compile_response(
+            response, {"compile": "request", "compile_id": COMPILE_ID}, INSTANCE
+        )
 
 
 @pytest.mark.parametrize("position", ["outer", "outer_data", "handler", "handler_data"])

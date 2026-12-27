@@ -673,14 +673,6 @@ async def refresh_unity(
         isinstance(response, VerifiedNotDispatched)
         or start_was_refused(response_dict)
         or is_reloading_rejection(response_dict)
-        or (
-            failed
-            and isinstance(native_data, dict)
-            and native_data.get("reason")
-            in ("native_job_active", "recovery_required", "preexisting_compile")
-            and native_data.get("compile_requested") is False
-            and native_data.get("refresh_triggered") is False
-        )
     )
     uncertain = failed and result_delivery_uncertain(native_data)
     if compile_id and not compile_targets_agree(dirty_instance, response_dict):

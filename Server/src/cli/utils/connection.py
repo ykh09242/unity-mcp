@@ -452,7 +452,7 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
         project_compile_response,
     )
     from services.batch_member_checks import prepare_raw_command
-    from services.compile_projection import bind_refresh_dispatch
+    from services.compile_projection import bind_refresh_dispatch, refresh_refusal
 
     try:
         params = prepare_raw_command(native_command, params)
@@ -749,9 +749,16 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
             ):
                 if starting_tests:
                     raise uncertain_test_start("invalid_start_response")
-                if starting_compile:
+                if not starting_compile:
+                    raise UnityConnectionError("Protected request outcome unknown.")
+                if refresh_refusal(raw_result) is None:
                     raise compile_transport_failure()
-                raise UnityConnectionError("Protected request outcome unknown.")
+                # Keep the refusal without accepting the contradictory handler's
+                # result or receipt. Only the outer REST layer can issue a receipt.
+                result = bind_refresh_dispatch({}, raw_result)
+                if execution is not None and "execution_receipt" in raw_result:
+                    result["execution_receipt"] = raw_result["execution_receipt"]
+                return result
             if observing_source:
                 from services.test_selectors import normalize_capability_probe
 
@@ -872,9 +879,7 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                     timing.answer("not_dispatched")
                 raise _protected_refusal() from None
             if starting_compile:
-                raise compile_transport_failure(
-                    isinstance(rejected, dict) and start_was_refused(rejected)
-                ) from None
+                raise compile_transport_failure(refresh_refusal(rejected) is not None) from None
             if executing_batch:
                 if isinstance(rejected, dict) and start_was_refused(rejected):
                     raise UnityCommandError(
