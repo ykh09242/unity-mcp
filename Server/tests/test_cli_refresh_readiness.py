@@ -31,6 +31,7 @@ def refresh_cli(monkeypatch):
         ),
     )
     monkeypatch.setattr(state, "_now_unix_ms", lambda: 100000 + int(now[0] * 1000))
+    monkeypatch.setattr("cli.utils.source_freshness.monotonic", lambda: now[0])
     monkeypatch.setattr(connection, "_auth_headers", lambda config: {})
     client_type = httpx.AsyncClient
     requests = []
@@ -687,11 +688,25 @@ def test_cli_import_started_goal_and_same_session_history(refresh_cli, matching,
         assert len(requests) == 1
 
 
-@pytest.mark.parametrize("elapsed", [60, 350, 599.75])
-def test_compile_follow_up_borrows_only_the_unused_refresh_time(refresh_cli, elapsed):
+@pytest.mark.parametrize(
+    "elapsed, encoding",
+    [(60, 0), (60, 1.25), (299.5, 0.5), (350, 0), (599.75, 0)],
+)
+def test_compile_follow_up_borrows_only_the_unused_refresh_time(
+    refresh_cli, elapsed, encoding, monkeypatch
+):
     from tests.test_compile_job_contracts import native_job
 
     invoke, requests, now = refresh_cli
+    build = httpx.AsyncClient.build_request
+
+    def encode(*args, **kwargs):
+        request = build(*args, **kwargs)
+        if (kwargs.get("json") or {}).get("type") == "get_compile_job":
+            now[0] += encoding
+        return request
+
+    monkeypatch.setattr(httpx.AsyncClient, "build_request", encode)
 
     def send(payload):
         if payload["type"] == "refresh_unity":
@@ -713,8 +728,54 @@ def test_compile_follow_up_borrows_only_the_unused_refresh_time(refresh_cli, ela
     assert result.exit_code == 0, result.output
     payload, remaining = requests[-1]
     assert payload["type"] == "get_compile_job"
-    assert remaining == 600 - elapsed
+    assert remaining == 600 - elapsed - encoding
     assert payload["params"].get("timeout_seconds") == (remaining if remaining > 300 else None)
+
+
+@pytest.mark.parametrize("operation", ["get_editor_state", "get_compile_job"])
+@pytest.mark.parametrize("delay", [0.5, 1.0, 1.1])
+def test_refresh_observations_charge_headers_to_the_remaining_time(
+    refresh_cli, monkeypatch, operation, delay
+):
+    from tests.test_compile_job_contracts import native_job
+
+    invoke, requests, now = refresh_cli
+
+    def headers(_config):
+        if len(requests) == (1 if operation == "get_editor_state" else 2):
+            now[0] += delay
+        return {}
+
+    def send(payload):
+        if payload["type"] == "refresh_unity":
+            now[0] = 4
+            job = native_job(payload["params"]["compile_id"], "unknown")
+            job.update(state="running", finished_at_unix_ms=None, collection_complete=False)
+            return httpx.Response(
+                200, json={"success": True, "data": {**ACKNOWLEDGED["data"], "compilation": job}}
+            )
+        if payload["type"] == "get_editor_state":
+            state = ready_state()
+            state["data"]["observed_at_unix_ms"] += int(now[0] * 1000)
+            return httpx.Response(200, json=state)
+        job = native_job(payload["params"]["compile_id"], "success")
+        return httpx.Response(200, json={"success": True, "data": job})
+
+    monkeypatch.setattr(connection, "_auth_headers", headers)
+    result = invoke(send, ["--compile"], timeout=5)
+    response = json.loads(result.stdout)
+    sent = [timeout for payload, timeout in requests if payload["type"] == operation]
+    assert [payload["type"] for payload, _ in requests].count("refresh_unity") == 1
+    if delay < 1:
+        assert sent == [1 - delay]
+        assert result.exit_code == 0 and response["data"]["compilation_observation"] == "same_job"
+    elif operation == "get_editor_state":
+        assert not sent and len(requests) == 1
+        assert result.exit_code == 1 and response["error"] == "refresh_timeout_waiting_for_ready"
+    else:
+        assert not sent and result.exit_code == 0
+        assert response["data"]["compilation_observation"] == "acknowledgement"
+        assert response["data"]["compilation_observation_error"] == "observation_deadline"
 
 
 def test_missing_compile_identity_cannot_confirm_cli_goal(refresh_cli):

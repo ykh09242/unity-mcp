@@ -929,7 +929,9 @@ def _refresh_compilation(result, compile_id, config, deadline=None):
             "get_compile_job", {"compile_id": compile_id}, config, timeout=remaining
         )
     except (UnityConnectionError, UnityCommandError):
-        data["compilation_observation_error"] = "observation_unavailable"
+        data["compilation_observation_error"] = (
+            "observation_deadline" if time.monotonic() >= deadline else "observation_unavailable"
+        )
         return
     if time.monotonic() >= deadline:
         data["compilation_observation_error"] = "observation_deadline"

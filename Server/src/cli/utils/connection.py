@@ -443,7 +443,16 @@ async def send_command(
     )
 
 
-async def _send_command(command_type, params, cfg, timeout=None, *, execution=None, deadline=None):
+async def _send_command(
+    command_type,
+    params,
+    cfg,
+    timeout=None,
+    *,
+    execution=None,
+    deadline=None,
+    observing_source=False,
+):
     _validate_finite_numbers(params)
     native_command = command_type.lower()
     from cli.utils.followup import bind_followup_owner
@@ -540,11 +549,6 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
             )
         payload["expected_project"] = {"root": cfg.expected_project_root}
 
-    observing_source = (
-        deadline is not None
-        and execution is None
-        and native_command in ("get_compile_job", "refresh_unity")
-    )
     supplied_mode = params.get("mode")
     has_job_identity = isinstance(supplied_mode, dict) and (
         "job_id" in supplied_mode or "job_session" in supplied_mode
@@ -567,7 +571,9 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                 params,
                 cfg,
                 deadline=deadline,
-                send=functools.partial(_send_command, deadline=deadline),
+                # A refresh wait can read the same job under a deadline. Only
+                # a test preflight interprets that read as a capability probe.
+                send=functools.partial(_send_command, deadline=deadline, observing_source=True),
                 inventory=list_unity_instances,
             )
             payload["params"] = params
@@ -668,6 +674,8 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
             raise compile_transport_failure(refused=True)
         if observing_source:
             raise UnityCommandTimeoutError("Source observation deadline expired.")
+        if native_command in ("get_editor_state", "get_compile_job"):
+            raise UnityCommandTimeoutError("Refresh observation deadline expired.")
         if not starting_tests:
             raise UnityCommandError(
                 {
@@ -1062,6 +1070,8 @@ def run_command(
         "manage_editor",
         "get_test_job",
         "manage_play_scenario",
+        "get_editor_state",
+        "get_compile_job",
     ):
         from cli.utils.source_freshness import monotonic
 

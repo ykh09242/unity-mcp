@@ -327,6 +327,7 @@ def test_export_cannot_mix_identical_chunks_from_two_editors(route, replace):
 def test_cli_wait_loops_and_dependent_callbacks_have_a_selection_contract():
     root = Path(__file__).resolve().parents[1] / "src" / "cli" / "commands"
     callers = set()
+    timed = set()
     for path in root.glob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for function in (node for node in tree.body if isinstance(node, ast.FunctionDef)):
@@ -335,6 +336,16 @@ def test_cli_wait_loops_and_dependent_callbacks_have_a_selection_contract():
                     callers.add((path.stem, function.name, "wait"))
                 if isinstance(node, ast.Call):
                     name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+                    if name == "run_command" and (
+                        len(node.args) > 3 or any(kw.arg == "timeout" for kw in node.keywords)
+                    ):
+                        argument = node.args[0]
+                        operation = (
+                            argument.value
+                            if isinstance(argument, ast.Constant)
+                            else ast.unparse(argument)
+                        )
+                        timed.add((path.stem, function.name, operation))
                     if name in ("write_export", "wait_for_suite", "pin_wait_editor"):
                         callers.add((path.stem, function.name, name))
     # Refresh checks the acknowledged Editor process before each readiness observation.
@@ -348,4 +359,14 @@ def test_cli_wait_loops_and_dependent_callbacks_have_a_selection_contract():
         ("editor", "export_test", "pin_wait_editor"),
         ("play_scenario", "suite_run", "wait_for_suite"),
         ("play_scenario", "suite_run", "pin_wait_editor"),
+    }
+    # Blender adds a response grace period to one command. Every other
+    # timed caller hands the transport the remainder of a shared wait.
+    assert timed == {
+        ("blender", "_run", "blender_bridge"),
+        ("editor", "play", "manage_editor"),
+        ("editor", "_run_test_job_command", "command"),
+        ("editor", "_refresh_compilation", "get_compile_job"),
+        ("editor", "refresh", "get_editor_state"),
+        ("play_scenario", "suite_run", "manage_play_scenario"),
     }
