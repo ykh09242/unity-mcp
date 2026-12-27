@@ -31,11 +31,14 @@ def test_docs_versions_and_policy_at_actual_sdk_boundary():
             return 200, "<h1>Fixture</h1>", url
         docs._fetch_url_full = fetch
         middleware = UnityInstanceMiddleware()
-        async def resolve(value, ctx, *, allow_reconnect=False):
+        async def resolve(value, ctx, *, allow_reconnect=False, job_target=False):
             assert allow_reconnect is False
+            assert job_target is False
             assert value in versions
             return value
-        async def no_auto(ctx): return None
+        async def no_auto(ctx, *, job_target=False):
+            assert job_target is False
+            return None
         middleware._resolve_instance_value = resolve
         middleware._maybe_autoselect_instance = no_auto
         server = FastMCP("docs-contracts")
@@ -70,4 +73,5 @@ def test_docs_versions_and_policy_at_actual_sdk_boundary():
         [sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=90
     )
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "_inject_unity_instance failed" not in result.stderr, result.stderr
     assert "actual SDK version contracts passed" in result.stdout
