@@ -1,6 +1,7 @@
-"""Resolve a local HTTP target against a single snapshot of the visible sessions."""
+"""Classify job addresses across transports and resolve local HTTP session snapshots."""
 
 import os
+import re
 
 from core.config import config
 from transport.local_project_context import full_hash
@@ -16,6 +17,12 @@ _JOB_ACTIONS = {
     "manage_recording": {"status", "stop"},
     "manage_play_scenario": {"status", "cancel", "suite_status", "suite_cancel"},
     "manage_navigation": {"bake_status", "cancel_bake"},
+    "generate_image": {"status", "cancel"},
+    "generate_audio": {"status", "cancel"},
+    "generate_model": {"status", "cancel"},
+    "import_model": {"status", "cancel"},
+    "manage_scene": {"validate"},
+    "scene_validate": {"validate"},
 }
 
 
@@ -23,7 +30,14 @@ def _addresses_job(command, params):
     if not isinstance(command, str):
         return False
     command = command.lower()
-    if command in {"run_tests", "get_test_job", "cancel_test_job", "export_test_job"}:
+    if command in {
+        "run_tests",
+        "get_test_job",
+        "cancel_test_job",
+        "export_test_job",
+        "view_test_results",
+        "wait_for_operation",
+    }:
         return True
     if not isinstance(params, dict):
         return False
@@ -38,13 +52,17 @@ def _addresses_job(command, params):
     actions = _JOB_ACTIONS.get(command)
     if not actions:
         return False
+    identities = (
+        {"continuation"}
+        if command in {"manage_scene", "scene_validate"}
+        else {"jobid", "recordingid", "suiteid", "auditid"}
+    )
     # Legacy batch normalization accepts camelCase and empty underscore segments.
     return any(
         key.rstrip("_") == "action" and isinstance(value, str) and value.strip().lower() in actions
         for key, value in params.items()
     ) and any(
-        key.replace("_", "").lower() in {"jobid", "recordingid", "suiteid", "auditid"}
-        and value is not None
+        key.replace("_", "").lower() in identities and value is not None
         for key, value in params.items()
     )
 
@@ -64,6 +82,12 @@ def configured_default() -> str | None:
     if config.http_remote_hosted:
         return None
     return os.environ.get("UNITY_MCP_DEFAULT_INSTANCE", "").strip() or None
+
+
+def job_project_hash(value: str) -> str | None:
+    """A job address may carry a legacy eight-digit ID or a full native hash."""
+    tail = value.rsplit("@", 1)[-1]
+    return tail.lower() if re.fullmatch(r"[0-9a-fA-F]{8}", tail) else full_hash(value)
 
 
 def normalize_instance_token(instance_token: str | None) -> tuple[str | None, str | None]:
@@ -96,7 +120,7 @@ def matching_sessions(
     if not isinstance(instance_token, str) or not instance_token:
         return []
     # A recovery hash cannot turn into the literal name of another project.
-    if job_target and (target := full_hash(instance_token)):
+    if job_target and (target := job_project_hash(instance_token)):
         return [pair for pair in sessions.sessions.items() if pair[1].hash.lower() == target]
     _, instance_hash = normalize_instance_token(instance_token)
     matches = [pair for pair in sessions.sessions.items() if pair[1].hash == instance_hash]

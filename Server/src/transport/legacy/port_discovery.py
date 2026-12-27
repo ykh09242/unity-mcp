@@ -153,12 +153,12 @@ def exact_project_instance(
     return selected
 
 
-def match_bare_selector(value: str, instances: list, *, stdio: bool):
+def match_bare_selector(value: str, instances: list, *, stdio: bool, exact_hash: bool = False):
     """Resolve against one inventory; ambiguity at a higher priority cannot select a name."""
     if not value:
         return None
     matches = []
-    if stdio and (port := selector_port(value, instances)) is not None:
+    if not exact_hash and stdio and (port := selector_port(value, instances)) is not None:
         matches = [row for row in instances if getattr(row, "port", None) == port]
     if not matches:
         lookup = value.lower()
@@ -167,14 +167,16 @@ def match_bare_selector(value: str, instances: list, *, stdio: bool):
             for row in instances
             if (getattr(row, "hash", None) or "").lower().startswith(lookup)
         ]
-        if stdio or len(value) == 8 or re.fullmatch(r"[0-9a-f]{16}", lookup):
-            matches = [
+        if exact_hash or stdio or len(value) == 8 or re.fullmatch(r"[0-9a-f]{16}", lookup):
+            exact = [
                 row
                 for row in matches
                 if row.hash.lower() == lookup
                 or (stdio and getattr(row, "legacy_hash", None) == lookup)
-            ] or matches
-    if not matches and stdio:
+            ]
+            if exact or exact_hash:
+                matches = exact
+    if not matches and stdio and not exact_hash:
         matches = [row for row in instances if getattr(row, "name", None) == value]
     if len(matches) > 1:
         raise ValueError(

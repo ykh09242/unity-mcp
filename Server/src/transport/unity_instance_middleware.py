@@ -44,7 +44,12 @@ from services.execution_receipt_identity import (
     ReceiptUnavailable,
 )
 from transport.local_project_context import full_hash
-from transport.local_http_target import configured_default, select_local_session
+from transport.local_http_target import (
+    addresses_job,
+    configured_default,
+    job_project_hash,
+    select_local_session,
+)
 from transport.legacy.port_discovery import (
     exact_project_instance,
     match_bare_selector,
@@ -193,7 +198,9 @@ class _InstanceSelectionError(ValidationError, ValueError):
     """Selection failure containing only the caller-visible HTTP inventory."""
 
 
-def resolve_discovered_instance(value: str | int, instances: list, transport: str) -> str:
+def resolve_discovered_instance(
+    value: str | int, instances: list, transport: str, *, exact_hash: bool = False
+) -> str:
     """Resolve against the caller-visible catalog, retaining stdio port shorthand."""
     if type(value) is int:
         if transport == "http":
@@ -221,9 +228,13 @@ def resolve_discovered_instance(value: str | int, instances: list, transport: st
             "Read mcpforunity://instances for current sessions."
         )
 
-    selected = match_bare_selector(value, instances, stdio=transport != "http")
+    selected = match_bare_selector(
+        value, instances, stdio=transport != "http", exact_hash=exact_hash
+    )
     if selected is not None:
         return selected.id
+    if exact_hash:
+        raise _MissingLocalEditor(_TARGET_UNAVAILABLE)
     if selector_port(value, instances) is not None:
         if transport == "http":
             raise ValueError(
@@ -401,7 +412,7 @@ class UnityInstanceMiddleware(Middleware):
         return results
 
     async def _resolve_instance_value(
-        self, value: str | int, ctx, *, allow_reconnect: bool = False
+        self, value: str | int, ctx, *, allow_reconnect: bool = False, job_target: bool = False
     ) -> str:
         """
         Resolve a unity_instance selector to a validated instance identifier.
@@ -428,6 +439,9 @@ class UnityInstanceMiddleware(Middleware):
         if not value:
             raise ValueError("unity_instance value must not be empty.")
 
+        job_hash = job_project_hash(value) if job_target else None
+        if job_hash and "@" in value:
+            value = f"{value.rsplit('@', 1)[0]}@{job_hash}"
         instances = None
         # Local stdio routes through the legacy pool even when startup configured
         # the Hub. Exact IDs need fresh target metadata, not unrelated port probes.
@@ -469,22 +483,36 @@ class UnityInstanceMiddleware(Middleware):
             # Recheck the full Name@hash and tenant-visible catalog after waiting.
             instances = await self._discover_instances(ctx)
         try:
-            selected = resolve_discovered_instance(value, instances, transport)
+            selected = resolve_discovered_instance(
+                value, instances, transport, exact_hash=job_hash is not None
+            )
         except ValueError as error:
             if transport != "http":
                 raise
             raise _InstanceSelectionError(str(error)) from error
         return await self._remember_endpoint(ctx, selected, instances)
 
-    async def _maybe_autoselect_instance(self, ctx) -> str | None:
+    async def _maybe_autoselect_instance(self, ctx, *, job_target: bool = False) -> str | None:
         """
         Resolve the configured local default, or auto-select a sole Unity instance.
 
         Legacy selection follows the connection. Modern automatic selection lives
         only for this request: its SDK connection ID changes on every call.
         """
+        transport = (config.transport_mode or "stdio").lower()
+        if job_target and not config.http_remote_hosted:
+            if transport == "stdio":
+                from transport.legacy.unity_connection import get_unity_connection_pool
+
+                default = get_unity_connection_pool().default_instance_id
+            else:
+                default = configured_default()
+            if default and job_project_hash(default):
+                # Do not suppress unavailability here. Passing None to the transport
+                # would resolve the same default again with ordinary name semantics.
+                selected = await self._resolve_instance_value(default, ctx, job_target=True)
+                return await self.get_active_instance(ctx) or selected
         try:
-            transport = (config.transport_mode or "stdio").lower()
             # This implicit behavior works well for solo-users, but is dangerous for multi-user setups
             if transport == "http" and config.http_remote_hosted:
                 return None
@@ -657,6 +685,7 @@ class UnityInstanceMiddleware(Middleware):
         authenticated_user_id: str | None = None,
         allow_reconnect: bool = True,
         require_explicit: bool = False,
+        job_target: bool = False,
     ) -> None:
         """Inject active Unity instance and user_id into context if available."""
         ctx = context.fastmcp_context
@@ -675,7 +704,7 @@ class UnityInstanceMiddleware(Middleware):
                 if value != "":
                     # Raises ValueError with a user-friendly message on invalid input.
                     active_instance = await self._resolve_instance_value(
-                        value, ctx, allow_reconnect=allow_reconnect
+                        value, ctx, allow_reconnect=allow_reconnect, job_target=job_target
                     )
                     await ctx.set_state(
                         EXPLICIT_REQUEST_INSTANCE_STATE, active_instance, serializable=False
@@ -713,7 +742,7 @@ class UnityInstanceMiddleware(Middleware):
                 "a project with set_active_instance before editing, running, or testing."
             )
         if not active_instance:
-            active_instance = await self._maybe_autoselect_instance(ctx)
+            active_instance = await self._maybe_autoselect_instance(ctx, job_target=job_target)
         if active_instance:
             # If using HTTP transport (PluginHub configured), validate session
             # But for stdio transport (no PluginHub needed or maybe partially configured),
@@ -1153,6 +1182,8 @@ class UnityInstanceMiddleware(Middleware):
     ):
         ctx = context.fastmcp_context
         selection_options = {}
+        if not public_custom and addresses_job(public_name, public_params):
+            selection_options["job_target"] = True
         if config.require_explicit_target and not config.http_remote_hosted:
             reads_project_resource = (
                 public_name == "manage_tools" and public_params.get("action") == "read_resource"

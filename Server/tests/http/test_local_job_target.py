@@ -12,6 +12,8 @@ from tests.http.test_local_project_context import (
 )
 
 JOB = "c" * 32
+ASSET_TOOLS = ("generate_image", "generate_audio", "generate_model", "import_model")
+SCENE_TOOLS = ("manage_scene", "scene_validate")
 FOLLOW_UPS = [
     ("get_test_job", {"job_id": JOB}),
     ("cancel_test_job", {"job_id": JOB}),
@@ -133,3 +135,71 @@ async def test_hash_names_remain_selectable_except_for_addressed_jobs(environmen
         assert (await send(command, params)).status_code == 200
         assert neighbor.executes[-1]["name"] == command
     assert len(neighbor.executes) == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", [A_HASH, A_HASH[:8]])
+async def test_generation_and_scene_recovery_keep_their_owner_across_batch_forms(
+    environment, owner
+):
+    from tests.test_batch_settlement import batch
+
+    hub, _, a, b, server = environment
+    await a.endpoint.on_disconnect(a.websocket, 1000)
+    await b.endpoint.on_disconnect(b.websocket, 1000)
+    neighbor = await Peer(hub, b.root, B_HASH).register(project_name=owner)
+
+    async def send(command, params):
+        return await server.post(
+            "/api/command", json={"type": command, "params": params, "unity_instance": owner}
+        )
+
+    for tool, params in [
+        ("manage_scene", {"action": "validate"}),
+        ("scene_validate", {"action": "validate", "continuation": None}),
+        ("generate_model", {"action": "list_models"}),
+    ]:
+        assert (await send(tool, params)).status_code == 200
+        assert neighbor.executes[-1]["name"] == tool
+    assert len(neighbor.executes) == 3
+
+    requests = []
+    for tool, params in [
+        *(
+            (tool, {"action": action, key: JOB})
+            for tool in ASSET_TOOLS
+            for action in ("status", "cancel")
+            for key in ("jobId", "job_id")
+        ),
+        *((tool, {"action": "validate", "continuation": JOB}) for tool in SCENE_TOOLS),
+    ]:
+        requests.append((tool, params))
+        for operation in ("batch_execute", "batch_apply_preview"):
+            members = [
+                {"tool": "manage_scene", "params": {"action": "get_active"}},
+                {"tool": tool, "params": params},
+            ]
+            if operation == "batch_apply_preview":
+                members.reverse()
+            body = {"commands": members}
+            if operation == "batch_apply_preview":
+                body["preview"] = {"token": "fixture"}
+            requests.append((operation, body))
+
+    for command, params in requests:
+        refused = await send(command, params)
+        assert refused.status_code == 404, (command, params, refused.text)
+        assert refused.json()["data"]["dispatch"] == "not_dispatched"
+    assert len(neighbor.executes) == 3
+
+    restored = await Peer(hub, a.root, owner).register()
+    for command, params in requests:
+        if "commands" in params:
+            restored.reply = batch(params["commands"], {}, {})
+        else:
+            restored.reply = {"success": True, "data": {"observed": True}}
+        result = await send(command, params)
+        assert result.status_code == 200 and result.json()["success"], result.text
+        assert restored.executes[-1]["name"] == command
+    assert len(restored.executes) == len(requests)
+    assert len(neighbor.executes) == 3
