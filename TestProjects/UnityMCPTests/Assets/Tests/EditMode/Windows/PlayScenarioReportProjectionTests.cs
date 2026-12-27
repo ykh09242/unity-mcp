@@ -73,7 +73,7 @@ namespace MCPForUnityTests.Editor.Windows
         {
             Assert.IsFalse(PlayScenarioService.IsBusy, "This isolated lifecycle test must not replace an active child.");
             Assert.AreEqual(0, PlayScenarioSuiteService.ActiveSubscriptionCount, "This isolated test must not detach a live suite.");
-            Assert.IsFalse(EditorApplication.isCompiling || EditorApplication.isUpdating || EditorApplication.isPlayingOrWillChangePlaymode);
+            Assert.IsFalse(EditorApplication.isUpdating || EditorApplication.isPlayingOrWillChangePlaymode);
             Type service = typeof(PlayScenarioSuiteService);
             string[] fieldNames = { "_runner", "_finalized", "_nextPoll", "_editorProjection" };
             FieldInfo[] fields = fieldNames.Select(name => service.GetField(name, Static)).ToArray();
@@ -113,7 +113,22 @@ namespace MCPForUnityTests.Editor.Windows
                 FieldInfo owner = fields[3].FieldType.GetField("source", Instance);
                 Assert.AreSame(state.Report, owner.GetValue(fields[3].GetValue(null)), "The old evidence must actually be cached before admission.");
 
+                // A preceding script-edit fixture can leave a compilation pending until the run ends.
+                // Refusal must preserve the old projection. A ready Editor must actually admit the suite.
+                var priorRunner = fields[0].GetValue(null);
+                bool compiling = EditorApplication.isCompiling;
                 object response = PlayScenarioSuiteService.Handle(new JObject { ["action"] = "suite_run", ["name"] = name });
+                if (compiling)
+                {
+                    Assert.IsInstanceOf<ErrorResponse>(response);
+                    StringAssert.Contains("finish compiling", ((ErrorResponse)response).Error.ToString());
+                    Assert.AreSame(priorRunner, fields[0].GetValue(null));
+                    Assert.AreSame(state.Report, owner.GetValue(fields[3].GetValue(null)));
+                    Assert.AreEqual(0, PlayScenarioSuiteService.ActiveSubscriptionCount);
+                    TestContext.WriteLine("Pending compilation refused admission and retained the previous projection.");
+                    return;
+                }
+                TestContext.WriteLine("Ready Editor admission.");
                 Assert.IsInstanceOf<SuccessResponse>(response, response is ErrorResponse error ? error.Error : "Unexpected admission response.");
                 Assert.AreEqual(3, PlayScenarioSuiteService.ActiveSubscriptionCount, "Real suite admission must own its normal update subscriptions.");
                 Assert.AreNotSame(state.Report, ((PlayScenarioSuiteRunner)fields[0].GetValue(null)).State.Report);
@@ -124,7 +139,7 @@ namespace MCPForUnityTests.Editor.Windows
             }
             finally
             {
-                // Start only queues work. This synchronous test never yields or invokes Tick,
+                // Start only queues work. No yield or Tick occurs after acquiring the service,
                 // so detach before the next Editor update can request Play Mode or a child.
                 service.GetMethod("Detach", Static).Invoke(null, null);
                 for (int index = 0; index < fields.Length; index++)
@@ -136,11 +151,58 @@ namespace MCPForUnityTests.Editor.Windows
                         SessionState.EraseString(keys[index]);
                     else
                         SessionState.SetString(keys[index], saved[index]);
-                if (suiteVersion != null && suiteStore.Version(name) == suiteVersion)
-                    suiteStore.DeleteDraft(name, suiteVersion);
-                if (scenarioVersion != null && scenarioStore.Version(name) == scenarioVersion)
-                    scenarioStore.DeleteDraft(name, scenarioVersion);
+                DeleteCreatedDrafts(project, name, scenarioVersion, suiteVersion);
             }
+        }
+
+        private static void DeleteCreatedDrafts(string project, string name, string scenarioVersion, string suiteVersion)
+        {
+            var suites = new PlayScenarioSuiteStore(project);
+            var scenarios = new PlayScenarioStore(project);
+            if (suiteVersion != null && suites.Version(name) == suiteVersion)
+                suites.DeleteDraft(name, suiteVersion);
+            if (scenarioVersion != null && scenarios.Version(name) == scenarioVersion)
+                scenarios.DeleteDraft(name, scenarioVersion);
+        }
+
+        [Test]
+        public void ProjectionCleanupPreservesChangedAndNeverAcquiredDefinitions()
+        {
+            string name = "projection-" + Guid.NewGuid().ToString("N");
+            string project = Path.GetDirectoryName(Application.dataPath);
+            var scenarios = new PlayScenarioStore(project);
+            var suites = new PlayScenarioSuiteStore(project);
+            var scenario = Definition(name);
+            var suite = new PlayScenarioSuiteDefinition
+            {
+                Name = name,
+                Scenarios = new List<string> { name },
+            };
+            string current = null;
+            string currentSuite = null;
+            try
+            {
+                current = scenarios.SaveDraft(scenario, null);
+                currentSuite = suites.SaveDraft(suite, null);
+                Assert.Throws<IOException>(() => scenarios.SaveDraft(scenario, null));
+                Assert.Throws<IOException>(() => suites.SaveDraft(suite, null));
+                DeleteCreatedDrafts(project, name, null, null);
+                string prior = current;
+                string priorSuite = currentSuite;
+                scenario.Steps[0].Name = "Replacement";
+                suite.Scenarios.Add("replacement");
+                current = scenarios.SaveDraft(scenario, prior);
+                currentSuite = suites.SaveDraft(suite, priorSuite);
+                DeleteCreatedDrafts(project, name, prior, priorSuite);
+                Assert.AreEqual("Replacement", new PlayScenarioStore(project).Get(name).Steps[0].Name);
+                Assert.AreEqual("replacement", new PlayScenarioSuiteStore(project).Get(name).Scenarios.Last());
+            }
+            finally
+            {
+                DeleteCreatedDrafts(project, name, current, currentSuite);
+            }
+            Assert.IsNull(scenarios.Version(name));
+            Assert.IsNull(suites.Version(name));
         }
 
         [Test]
