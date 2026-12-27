@@ -60,6 +60,9 @@ Use the existing Python environment and relevant checks. `tools/lint_python.py` 
 - When updating a repair row, separate the assertion that still passes from the wider claim it was used to support. For a suspected regression, run the smallest distinguishing input against both revisions where possible. Identify any earlier functions substituted into the current harness and which dependencies stayed current.
 - Assign one owner to each failing decision. Cross-reference the other IDs when a single request exposes several decisions. Recompute the distinct ID count from the original record and the additions, and reconcile changes of class separately from new IDs.
 
+- When a review stops early, record its last completed check, any preliminary cases repeated by another reader and the uncovered paths. Credit only identifiable reads. If a new comparison contradicts part of a report, preserve the narrower observation and explain the difference.
+- Keep the normal test selection and each extra reproduction separate. For a failing suite, record the first failing step and run independently callable later steps where feasible. Identify which failures existed at the previous review and which appeared between two revisions.
+
 ### Same-type completion criteria
 
 These criteria extend the same-type completion check above.
@@ -85,6 +88,10 @@ These criteria extend the same-type completion check above.
 - For a selected operation, check the advertised constraints, prepared arguments and actual dispatch together. Vary a selector or default that is valid for the wider tool but conflicts with the chosen operation. Replay each returned call through the interfaces that accept it, including a different interface from the producer.
 - Compare a member's final result with its row, aggregate, exit code and retained copy on the first read and on replay. Exercise both a failed start and a failed later observation. Preserve the last reliable evidence without promoting the failed observation to a new success.
 - When an earlier decision must outlive a cache, hold a reader across expiry and across a full cache that frees a slot before the reader returns. For recovery history, combine a previously accepted absence with a restored but incomplete record and compare it with both intact restoration and continued absence.
+
+- Include standalone fixtures that extract production methods or compile selected files against substitutes. Map each production dependency to its source list or substitute and the workflow that calls it. Run each supported profile and require the intended assertion from a negative control. A matching failure exit code alone cannot establish that the control ran.
+- Derive the expected operation from the original request before comparing the returned row. Vary a missing row, an empty row, a row naming a different operation and a valid omission independently. Include alternate ways to request a preview. Reverse the order of a preview and a write to the same target and check the final saved identity.
+- For bounded evidence, introduce one invalid observation before trimming, at the retention limit and after eviction by count or size. Compare the first verdict, the published summary and a fresh reader. Capture the original request at publication and check what later readers can prove if that file changes before completion.
 
 ## Tool guidance
 
