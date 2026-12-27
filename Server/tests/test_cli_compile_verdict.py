@@ -85,6 +85,54 @@ def test_negative_handler_delivery_is_checked_in_each_layer(refresh_cli, wait, p
     }
 
 
+@pytest.mark.parametrize("route", ["wait", "no_wait", "raw", "receipt"])
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        {"status": "error"},
+        {"error": "bad delivery"},
+        {"_mcp_status": "pending"},
+        {"isError": True},
+        {},
+    ],
+)
+def test_retained_cycle_requires_delivery_of_the_negative_handler(
+    refresh_cli, invoke, route, conflict
+):
+    if route in ("wait", "no_wait"):
+        invoke_editor, requests, _ = refresh_cli
+
+        def send(payload):
+            data = {"compilation": native_job(payload["params"]["compile_id"], "success")}
+            return httpx.Response(
+                200,
+                json={
+                    "status": "success",
+                    **conflict,
+                    "result": {"success": False, "error": "rejected", "data": data},
+                },
+            )
+
+        result = invoke_editor(send, ["--compile"] + (["--no-wait"] if route == "no_wait" else []))
+        assert result.exit_code == 1 and len(requests) == 1
+        compile_id = requests[0][0]["params"]["compile_id"]
+    else:
+        peer, run = invoke
+        peer.wrapped = peer.failed = True
+        peer.execution_envelope.update(conflict)
+        peer.result_updates["data"] = {"compilation": native_job(COMPILE_ID, "success")}
+        result = run(compile_args(route == "receipt"), 1)
+        assert len(peer.requests) == 1 + int(route == "receipt")
+        compile_id = COMPILE_ID
+    detail = json.loads(result.stdout)["data"]
+    assert detail["compilation_goal_satisfied"] is (not conflict)
+    assert detail["compilation"]["compile_id"] == compile_id
+    assert detail["compilation"]["outcome"] == ("unknown" if conflict else "success")
+    assert detail["follow_up"]["action"] == (
+        "poll_same_job" if conflict else "verify_source_freshness"
+    )
+
+
 @pytest.mark.parametrize("protected", [False, True])
 @pytest.mark.parametrize("case", ["preexisting_compile", "already_tracked", "conflict"])
 def test_raw_refresh_cannot_adopt_a_prior_cycle_after_refusal(invoke, protected, case):

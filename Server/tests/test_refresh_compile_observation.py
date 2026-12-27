@@ -680,6 +680,14 @@ async def test_mcp_dispatch_refusal_cannot_return_a_successful_compilation(
         "negative_unknown_outer_data",
         "negative_unknown_inner",
         "negative_unknown_inner_data",
+        "failed_delivery_pending",
+        "failed_delivery_error",
+        "failed_delivery_status",
+        "failed_delivery_flag",
+        "failed_delivery_handler_pending",
+        "failed_delivery_handler_flag",
+        "failed_delivery_handler_status",
+        "negative_delivered",
     ],
 )
 async def test_refresh_dispatch_survives_transport_unwrap(
@@ -701,6 +709,21 @@ async def test_refresh_dispatch_survives_transport_unwrap(
         raw["dispatch"] = "unknown"
     elif marker == "unknown":
         data["reason"] = "outcome_unknown"
+    elif marker.startswith("failed_delivery_") or marker == "negative_delivered":
+        handler.update(success=False, error="rejected")
+        frame = handler if "_handler_" in marker else raw
+        frame.update(
+            {
+                "failed_delivery_pending": {"_mcp_status": "pending"},
+                "failed_delivery_error": {"error": "bad delivery"},
+                "failed_delivery_status": {"status": "error"},
+                "failed_delivery_flag": {"isError": True},
+                "failed_delivery_handler_pending": {"_mcp_status": "pending"},
+                "failed_delivery_handler_flag": {"isError": True},
+                "failed_delivery_handler_status": {"status": "error"},
+                "negative_delivered": {},
+            }[marker]
+        )
     elif marker.startswith("negative_unknown_"):
         handler.update(success=False, error="rejected")
         frame = raw if "outer" in marker else handler
@@ -750,12 +773,13 @@ async def test_refresh_dispatch_survives_transport_unwrap(
         assert len(sock.sent) == 2, result
     confirmed = marker == "confirmed"
     assert result.success is confirmed
-    assert result.data["compilation_goal_satisfied"] is confirmed
+    observed = confirmed or marker == "negative_delivered"
+    assert result.data["compilation_goal_satisfied"] is observed
     assert result.data["compilation"]["compile_id"] == compile_id
     assert ready.await_count == poll.await_count == int(wait and confirmed)
-    if confirmed:
+    if observed:
         assert result.data["follow_up"]["action"] == "verify_source_freshness"
-    elif marker.startswith("negative_unknown_") or marker in {
+    elif marker.startswith(("negative_unknown_", "failed_delivery_")) or marker in {
         "error",
         "unknown",
         "negative_outer",

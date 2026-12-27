@@ -219,10 +219,16 @@ def bind_refresh_dispatch(result, raw_result):
     if (
         result.get("success") is False
         and refused is None
-        and not (isinstance(nested, dict) and nested.get("success") is True)
+        and result.get("isError", False) is False
+        and result.get("status") in (None, "success")
+        and result.get("_mcp_status") in (None, "complete")
+        and (
+            not isinstance(nested, dict)
+            or (completed_envelope(raw_result) and nested.get("success") is not True)
+        )
     ):
-        # A failed handler may carry a retained observation. Preserve its diagnostics,
-        # but make delivery uncertainty visible to every downstream reader.
+        # A delivered negative handler may carry a retained observation. A failed
+        # outer frame cannot establish delivery, even when the handler also failed.
         data = result.get("data")
         if uncertain and not result_delivery_uncertain(data):
             data = dict(data) if isinstance(data, dict) else {}
