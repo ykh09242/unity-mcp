@@ -84,6 +84,8 @@ def observe(scenario, broken):
         "repair_wrong_detail",
         "broken_persistence",
         "repaired_persistence",
+        "repaired_failure",
+        "repaired_cleanup",
     ],
 )
 def test_nonmatching_control_cannot_qualify_a_deletion(damage):
@@ -103,6 +105,10 @@ def test_nonmatching_control_cannot_qualify_a_deletion(damage):
         broken["persistence_error"] = "save failed"
     elif damage == "repaired_persistence":
         repaired["persistence_error"] = {"stage": "final", "error": "save failed"}
+    elif damage == "repaired_failure":
+        repaired["failure"] = broken["failure"]
+    elif damage == "repaired_cleanup":
+        repaired["cleanup_failures"] = [{"code": "cleanup_failed"}]
     else:
         repaired["steps"][-1]["detail"] = 'State weather.phase: "rain"; expected: "snow".'
     assert replay.state_oracle(PlayScenario.model_validate(value), broken, repaired) is None

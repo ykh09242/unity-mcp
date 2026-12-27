@@ -6,7 +6,7 @@ from models.play_scenario_limits import MAX_REPEATS, MAX_SCENARIO_STEPS
 from collections import deque
 from dataclasses import dataclass
 import json
-from unity_mcp_evidence.play_scenario_report_json import parse_report
+from unity_mcp_evidence.play_scenario_report_json import parse_report, structured_failure_conflict
 import os
 from pathlib import Path
 import stat
@@ -157,6 +157,7 @@ class _Outcome(BaseModel):
     iteration_counts: _Counts | None = None
     iteration_results_source: Literal["native", "legacy_steps", "unavailable"] = "unavailable"
     failure: _Failure | None = None
+    cleanup_failures: list[JsonValue] | None = Field(default=None, exclude=True)
     definition_hash: Annotated[str, Field(strict=True, max_length=64)] | None = None
     build_id: Identity | None = None
     build_source_revision: Annotated[str, Field(strict=True, max_length=128)] | None = None
@@ -431,6 +432,22 @@ def _outcome_prefix(
             )
             if entry.repeat_count != expected_repeats:
                 return rows, "outcomes_plan_mismatch"
+        # Earlier launchers could publish a contradictory success. Preserve the
+        # original journal, process exit and following rows without counting passes.
+        if entry.status == "succeeded" and (
+            conflict := structured_failure_conflict(entry.failure, entry.cleanup_failures)
+        ):
+            counts = zero_iteration_counts()
+            counts["planned"] = counts["unknown"] = entry.repeat_count
+            entry = entry.model_copy(
+                update={
+                    "status": "infrastructure_error",
+                    "exit_code": 1,
+                    "client_error": conflict,
+                    "iteration_counts": _Counts.model_validate(counts),
+                    "iteration_results_source": "unavailable",
+                }
+            )
         projected = _project_outcome(header, entry, sequence)
         if (
             len(

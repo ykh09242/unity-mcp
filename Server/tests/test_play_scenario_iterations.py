@@ -44,6 +44,13 @@ def _report(rows: list[dict[str, JsonValue]]) -> dict[str, JsonValue]:
     }
 
 
+def test_offline_ledger_limit_matches_the_native_plan():
+    from models.play_scenario_limits import MAX_REPEATS
+    from unity_mcp_evidence import play_scenario_iterations
+
+    assert play_scenario_iterations.MAX_REPEATS == MAX_REPEATS
+
+
 def test_hundred_iteration_ledger_retains_the_last_completion():
     report = _report([_row(index) for index in range(1, 101)])
     report.update(status="succeeded", finished_unix_ms=2000)

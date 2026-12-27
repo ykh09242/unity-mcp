@@ -132,6 +132,7 @@ def test_oracle_matrix_through_registered_cli(tmp_path, cross, result, code):
         "missing",
         "mixed_source",
         "wrong_oracle",
+        "failed_iteration",
         "replayed",
         "other_environment",
         "candidate",
@@ -159,6 +160,18 @@ def test_each_bad_cell_remains_incomplete(tmp_path, bad):
         native = json.loads(path.read_text())
         if bad == "wrong_oracle":
             native["reproduction"]["definition_hash"] = digest("other")
+        elif bad == "failed_iteration":
+            native.update(
+                iteration_results_version=1,
+                iteration_results=[
+                    {
+                        "iteration": 1,
+                        "status": "failed",
+                        "started_unix_ms": 1,
+                        "finished_unix_ms": 2,
+                    }
+                ],
+            )
         else:
             native["reproduction"]["environment"]["architecture"] = "other"
         path.write_text(json.dumps(native))

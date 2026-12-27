@@ -219,6 +219,23 @@ def test_pixel_comparison_reopens_launcher_receipts(verified_bundle, child, tmp_
     write_pixel(after, 78)
     result = compare(observation, observation, before, after)
     assert result["player_observation"]["state"] == "changed"
+    # Current unseeded Players explicitly report null and zero. Earlier
+    # Players did not publish either key.
+    native = after / "run.json"
+    report = json.loads(native.read_bytes())
+    report["reproduction"].update(replay_seed=None, start_delay_frames=0)
+    native.write_text(json.dumps(report))
+    assert compare(observation, observation, before, after) == result
+    for unexpected in (
+        {"replay_seed": 0},
+        {"start_delay_frames": 1},
+        {"replay_seed_applied": True},
+    ):
+        changed = {**report, "reproduction": {**report["reproduction"], **unexpected}}
+        native.write_text(json.dumps(changed))
+        with pytest.raises(ValueError, match="does_not_match"):
+            compare(observation, observation, before, after)
+    native.write_text(json.dumps(report))
     path = after / "diagnostics.json"
     diagnostics = json.loads(path.read_bytes())
     diagnostics["last_progress"]["process_id"] += 1
@@ -283,6 +300,40 @@ def test_prediction_and_matched_player_measurement_are_independent(tmp_path):
         ("process", "schema_version", True),
         ("diagnostics", "schema_version", 1.0),
         ("process", "process_id", 12.0),
+        ("process", "finished_unix_ms", 0),
+        ("process", "started_unix_ms", True),
+        ("process", "finished_unix_ms", 2**63),
+        ("run", "finished_unix_ms", 0),
+        ("progress", "iteration", 2),
+        ("progress", "iteration", True),
+        ("progress", "schema_version", 2),
+        ("progress", "main_loop_sequence", 0),
+        ("progress", "heartbeat_unix_ms", 0),
+        ("progress", "elapsed_ms", -1),
+        ("progress", "sequence", 1.0),
+        ("progress", "step_index", 128),
+        ("progress", "phase", None),
+        ("progress", "status", "x" * 65),
+        ("progress", "last_observation", "x" * 513),
+        ("progress", "unexpected", None),
+        ("diagnostics", "last_progress", None),
+        ("reproduction", "requested_replay_seed", 43),
+        ("reproduction", "requested_start_delay_frames", 2),
+        ("reproduction", "replay_seed_applied", False),
+        ("reproduction", "replay_seed_applied", 1),
+        ("reproduction", "replay_seed", 43),
+        ("reproduction", "start_delay_frames", 4),
+        ("request", "replay_seed", 42.0),
+        ("request", "start_delay_frames", 3.0),
+        ("request", "replay_seed", ...),
+        ("request", "start_delay_frames", ...),
+        ("reproduction", "replay_seed_applied", ...),
+        ("reproduction", "requested_replay_seed", ...),
+        ("reproduction", "requested_start_delay_frames", ...),
+        ("reproduction", "replay_seed", ...),
+        ("reproduction", "start_delay_frames", ...),
+        ("process", "finished_unix_ms", ...),
+        ("progress", "heartbeat_unix_ms", ...),
         ("diagnostics", "process_id", 13),
         ("diagnostics", "process_id", None),
         ("diagnostics", "process_exit_code", 2),
@@ -310,6 +361,8 @@ def test_configuration_diff_reconciles_saved_player_receipts(tmp_path, document,
             source_revision="revA",
             repeat_count=1,
             timeout_seconds=30,
+            replay_seed=42,
+            start_delay_frames=3,
         )
         request_path.write_text(json.dumps(request))
         reproduction = json.loads((directory / "run.json").read_bytes())["reproduction"]
@@ -321,7 +374,17 @@ def test_configuration_diff_reconciles_saved_player_receipts(tmp_path, document,
                     "player_schema_version": 2,
                     "scenario": {"name": "menu"},
                     "timeout_seconds": 30,
-                    "reproduction": {**reproduction, "source_revision": "revA"},
+                    "reproduction": {
+                        **reproduction,
+                        "source_revision": "revA",
+                        "requested_replay_seed": 42,
+                        "requested_start_delay_frames": 3,
+                        "replay_seed_applied": True,
+                        "replay_seed": 42,
+                        "start_delay_frames": 3,
+                    },
+                    "started_unix_ms": 1,
+                    "finished_unix_ms": 3,
                     "runner_resources_released": True,
                     "repeat_count": 1,
                     "iteration_results_version": 1,
@@ -340,6 +403,8 @@ def test_configuration_diff_reconciles_saved_player_receipts(tmp_path, document,
                 {
                     "schema_version": 1,
                     "process_id": 12,
+                    "started_unix_ms": 1,
+                    "finished_unix_ms": 3,
                     "request_sha256": hashlib.sha256(request_path.read_bytes()).hexdigest(),
                 },
             ),
@@ -350,6 +415,22 @@ def test_configuration_diff_reconciles_saved_player_receipts(tmp_path, document,
                     "process_id": 12,
                     "process_exit_code": 0,
                     "deadline_reached": False,
+                    "heartbeat_observed": True,
+                    "last_progress": {
+                        **{k: v for k, v in reproduction.items() if k != "environment"},
+                        "schema_version": 1,
+                        "process_id": 12,
+                        "sequence": 2,
+                        "main_loop_sequence": 2,
+                        "heartbeat_unix_ms": 1,
+                        "elapsed_ms": 10,
+                        "phase": "running",
+                        "iteration": 1,
+                        "stage": "main",
+                        "step_index": 0,
+                        "status": "running",
+                        "last_observation": None,
+                    },
                 },
             ),
         ):
@@ -360,11 +441,22 @@ def test_configuration_diff_reconciles_saved_player_receipts(tmp_path, document,
     clean = runner.invoke(configuration_diff, args)
     assert clean.exit_code == 0, clean.output
     assert json.loads(clean.output)["player_observation"]["state"] == "changed"
-    path = after / ("run.json" if document == "reproduction" else f"{document}.json")
+    nested = {"reproduction": ("run", "reproduction"), "progress": ("diagnostics", "last_progress")}
+    filename, key = nested.get(document, (document, None))
+    path = after / f"{filename}.json"
     saved = json.loads(path.read_bytes())
-    target = saved["reproduction"] if document == "reproduction" else saved
-    target[field] = value
+    target = saved[key] if key else saved
+    if value is ...:
+        del target[field]
+    else:
+        target[field] = value
     path.write_text(json.dumps(saved))
+    if document == "request":
+        process = after / "process.json"
+        receipt = json.loads(process.read_bytes())
+        receipt["request_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        process.write_text(json.dumps(receipt))
+    assert runner.invoke(configuration_diff, args).exit_code == 1
     (after / "player.log").unlink()  # Reject the receipts before trying to read the pixel.
     rejected = runner.invoke(configuration_diff, args)
     assert rejected.exit_code == 1 and "does_not_match" in rejected.output

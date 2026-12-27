@@ -193,6 +193,25 @@ def test_repetitions_and_release_agree_across_live_and_saved_suites(
     _assert_suite_outcome(tmp_path, monkeypatch, raw, ok)
 
 
+@pytest.mark.parametrize("evidence", ["embedded", "statusless", "retained"])
+@pytest.mark.parametrize(
+    "diagnostic,ok",
+    [
+        ({"failure": None, "cleanup_failures": []}, True),
+        ({"failure": {"message": "gate missing"}}, False),
+        ({"cleanup_failures": [{"message": "cleanup failed"}]}, False),
+    ],
+)
+def test_structured_failure_agrees_across_live_and_saved_suites(
+    tmp_path, monkeypatch, evidence, diagnostic, ok
+):
+    raw = _repeated_report(evidence, 1, 1, ["passed"], True)
+    row = raw["scenarios"][0]
+    child = row["report_summary" if evidence == "retained" else "report"]
+    child.update(diagnostic)
+    _assert_suite_outcome(tmp_path, monkeypatch, raw, ok)
+
+
 def _assert_suite_outcome(tmp_path, monkeypatch, raw, ok):
     requested = raw["repeat_count"]
     monkeypatch.setattr(

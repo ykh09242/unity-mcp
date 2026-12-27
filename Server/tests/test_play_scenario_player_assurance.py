@@ -55,23 +55,47 @@ def verified_bundle(bundle):
     return build, output, manifest
 
 
+_FAILURE = {
+    "code": "condition_unmet",
+    "stage": "main",
+    "iteration": 1,
+    "step_index": 0,
+    "expected": "visible",
+    "actual": "hidden",
+    "message": "gate missing",
+}
+_FAILURE_REPORTS = [
+    {"failure": _FAILURE},
+    {"cleanup_failures": [{**_FAILURE, "stage": "cleanup"}]},
+]
+
+
 @pytest.mark.parametrize("payload", ["bundle", "verified_bundle"])
 @pytest.mark.parametrize(
-    "stage,status,ledger",
+    "stage,status,ledger,extra",
     [
-        ("main", "passed", True),
-        ("main", "failed", False),
-        ("main", "failed", True),
-        ("main", "skipped", False),
-        ("cleanup", "failed", True),
-        ("cleanup", "failed", False),
+        ("main", "passed", True, {}),
+        ("main", "passed", True, {"failure": None, "cleanup_failures": []}),
+        *(
+            ("main", "passed", ledger, data)
+            for data in _FAILURE_REPORTS
+            for ledger in (True, False)
+        ),
+        ("main", "failed", False, {}),
+        ("main", "failed", True, {}),
+        ("main", "skipped", False, {}),
+        ("cleanup", "failed", True, {}),
+        ("cleanup", "failed", False, {}),
     ],
 )
-def test_player_step_conflict_survives_export(request, child, payload, stage, status, ledger):
+def test_player_step_conflict_survives_export(
+    request, child, payload, stage, status, ledger, extra
+):
     from cli.utils.play_scenario_html import export_html
 
     build, output, manifest = request.getfixturevalue(payload)
     diagnostic = {"steps": [{"iteration": 1, "stage": stage, "status": status, "step_index": 0}]}
+    diagnostic.update(extra)
     if ledger:
         diagnostic.update(
             iteration_results_version=1,
@@ -93,7 +117,7 @@ def test_player_step_conflict_survives_export(request, child, payload, stage, st
         ],
     )
     response = json.loads(result.stdout)
-    expected = int(status != "passed")
+    expected = int(status != "passed" or any(extra.values()))
     assert result.exit_code == response["launcher_exit_code"] == expected, result.output
     assert response["success"] is (expected == 0)
     run = response["data"]
@@ -107,16 +131,19 @@ def test_player_step_conflict_survives_export(request, child, payload, stage, st
     export_html(directory / "run.json", directory / "run.html")
     html = (directory / "run.html").read_text(encoding="utf-8")
     assert ('class="status good">succeeded' in html) is (expected == 0)
-    if expected:
+    if any(extra.values()):
+        assert "failure" in response["client_error"] and "gate missing" in html
+    elif expected:
         assert "non-passed step" in response["client_error"]
         assert "non-passed step" in html
 
 
-def test_player_step_conflict_survives_session_recovery(verified_bundle, child, tmp_path):
+@pytest.mark.parametrize("failure", [{"steps": [{"status": "skipped"}]}, *_FAILURE_REPORTS])
+def test_player_step_conflict_survives_session_recovery(verified_bundle, child, tmp_path, failure):
     from cli.utils.play_scenario_session_recovery import recover_player_session
 
     build, output, _ = verified_bundle
-    child[0][0] = 'diagnostic:{"steps":[{"status":"skipped"}]}'
+    child[0][0] = "diagnostic:" + json.dumps(failure)
     summary, directory, code = run_player_session(
         PlayerSessionOptions(
             build_directory=build,
@@ -160,7 +187,8 @@ def test_persistence_failure_stops_session_even_with_continue(verified_bundle, c
 
 
 @pytest.mark.parametrize(
-    "failure", [{"persistence_error": "save failed"}, {"steps": [{"status": "failed"}]}]
+    "failure",
+    [{"persistence_error": "save failed"}, {"steps": [{"status": "failed"}]}, *_FAILURE_REPORTS],
 )
 def test_evidence_failure_reaches_regression_gate(verified_bundle, child, failure):
     from cli.utils.play_scenario_regression import run_regression
@@ -199,9 +227,10 @@ def test_loader_comparison_rechecks_saved_publication(verified_bundle, child):
         path.write_text(json.dumps({**clean, key: "save failed"}))
         with pytest.raises(ValueError, match="disagree"):
             _capture(outcome.directory, candidate)
-    path.write_text(json.dumps({**clean, "steps": [{"status": "skipped"}]}))
-    with pytest.raises(ValueError, match="disagree"):
-        _capture(outcome.directory, candidate)
+    for failure in [{"steps": [{"status": "skipped"}]}, *_FAILURE_REPORTS]:
+        path.write_text(json.dumps({**clean, **failure}))
+        with pytest.raises(ValueError, match="disagree"):
+            _capture(outcome.directory, candidate)
 
 
 def test_large_inventory_and_build_bytes_round_trip(verified_bundle):

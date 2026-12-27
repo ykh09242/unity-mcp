@@ -115,6 +115,49 @@ def test_loader_rejects_conflicting_diagnostics(load_runs, field, value):
     assert result.exit_code == 1 and "registered candidate disagree" in result.output
 
 
+def test_loader_reconciles_progress_lifetime_and_replay_before_import(load_runs):
+    directory = load_runs[3]
+    diagnostics = directory / "diagnostics.json"
+    process = directory / "process.json"
+    request = directory / "request.json"
+    report = directory / "run.json"
+    original = {
+        path: json.loads(path.read_bytes()) for path in (diagnostics, process, request, report)
+    }
+    snapshot = original[diagnostics]["last_progress"]
+    # The final diagnostics read can advance after process.json was written.
+    later = {**snapshot, "sequence": snapshot["sequence"] + 1}
+    diagnostics.write_text(json.dumps({**original[diagnostics], "last_progress": later}))
+    assert invoke(*load_runs).exit_code == 0
+    for field, value in (
+        ("iteration", 2),
+        ("sequence", 0),
+        ("heartbeat_unix_ms", 0),
+        ("elapsed_ms", 0),
+    ):
+        diagnostics.write_text(
+            json.dumps({**original[diagnostics], "last_progress": {**later, field: value}})
+        )
+        assert invoke(*load_runs).exit_code == 1, field
+    diagnostics.write_text(json.dumps(original[diagnostics]))
+    process.write_text(json.dumps({**original[process], "finished_unix_ms": 0}))
+    assert invoke(*load_runs).exit_code == 1
+
+    # Recompute the admission digest. A matching digest alone does not show
+    # that this Player applied the requested controls.
+    request.write_text(json.dumps({**original[request], "replay_seed": 0, "start_delay_frames": 0}))
+    process.write_text(
+        json.dumps(
+            {**original[process], "request_sha256": sha256(request.read_bytes()).hexdigest()}
+        )
+    )
+    assert invoke(*load_runs).exit_code == 1
+    raw = original[report]
+    raw["reproduction"].update(replay_seed=0, start_delay_frames=0)
+    report.write_text(json.dumps(raw))
+    assert invoke(*load_runs).exit_code == 0
+
+
 def test_observed_branch_and_unvisited_prediction(load_runs):
     result = invoke(*load_runs)
     assert result.exit_code == 0, result.output

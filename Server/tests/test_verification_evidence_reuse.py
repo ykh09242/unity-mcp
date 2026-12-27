@@ -281,6 +281,25 @@ def assess(options):
     return result.exit_code, json.loads(result.output)
 
 
+def test_contradictory_iteration_cannot_be_reused(pair):
+    options = pair()
+    native = json.loads(options["native"].read_bytes())
+    row = {
+        "iteration": 1,
+        "status": "passed",
+        "started_unix_ms": native["started_unix_ms"],
+        "finished_unix_ms": native["finished_unix_ms"],
+    }
+    native.update(iteration_results_version=1, iteration_results=[row])
+    write(options["native"], native)
+    assert assess(options)[0] == 0
+    row["status"] = "failed"
+    write(options["native"], native)
+    code, report = assess(options)
+    assert code == 2 and report["state"] == "new_execution_required"
+    assert "incomplete_execution" in report["reasons"]
+
+
 @pytest.mark.parametrize("state", ["passed", "failed"])
 def test_docs_commit_retains_original_observation_across_checkouts(pair, state):
     code, result = assess(pair(state=state))

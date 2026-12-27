@@ -12,7 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from cli.utils.play_scenario_analysis_io import read_bytes, read_json
 from cli.utils.play_scenario_iterations import validate_iteration_results
 from models.play_scenarios import RepeatCount, RunTimeout
-from unity_mcp_evidence.play_scenario_report_json import native_finalized, parse_report
+from cli.utils.play_scenario_player_receipts import native_finalized
+from unity_mcp_evidence.play_scenario_report_json import parse_report
 
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Name = Annotated[str, Field(min_length=1, max_length=512)]
@@ -267,11 +268,6 @@ def read_pixel(directory, snapshot):
     if (
         report.get("job_id") != directory.name
         or request.get("job_id") != directory.name
-        or any(
-            type(receipt["schema_version"]) is not int or receipt["schema_version"] != 1
-            for receipt in (process, diagnostics)
-            if "schema_version" in receipt
-        )
         or not isinstance(reproduction, dict)
         or not _matches_request(request, report, reproduction)
         or not target
@@ -279,7 +275,7 @@ def read_pixel(directory, snapshot):
         or not isinstance(reproduction.get("environment"), dict)
         or reproduction["environment"].get("platform") != target
         or process.get("request_sha256") != hashlib.sha256(request_bytes).hexdigest()
-        or not native_finalized(report, process, diagnostics, compact=compact)
+        or not native_finalized(report, process, diagnostics, request=request, compact=compact)
         or report.get("status") != "succeeded"
         or process.get("actual_exit_code") != 0
         or reproduction.get("build_source_revision") != snapshot.observation_revision

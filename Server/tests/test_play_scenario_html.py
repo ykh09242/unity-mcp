@@ -249,14 +249,24 @@ def test_parent_soak_timeout_cannot_be_hidden_by_successful_retained_iteration()
 
 
 @pytest.mark.parametrize("overall", ["timed_out", "succeeded"])
-def test_soak_selected_step_conflict_cannot_certify_success(overall):
+@pytest.mark.parametrize(
+    "change,reason",
+    [
+        ({}, "non-passed step"),
+        ({"failure": {"message": "gate missing"}}, "primary failure"),
+        ({"cleanup_failures": [{"message": "cleanup failed"}]}, "cleanup failures"),
+    ],
+)
+def test_soak_selected_step_conflict_cannot_certify_success(overall, change, reason):
     raw = report()
-    raw.update(status="succeeded", soak={"status": overall})
+    raw.update(status="succeeded", soak={"status": overall}, **change)
+    if change:
+        raw["steps"][0]["status"] = "passed"
     html = render_html(raw)
     expected = "timed_out" if overall == "timed_out" else "failed"
     assert f'class="status bad">{expected}' in html.split("Retained iteration outcome")[0]
     assert 'Retained iteration outcome: <span class="status bad">failed' in html
-    assert "non-passed step" in html
+    assert reason in html
 
 
 def test_persistence_failure_is_visible_despite_recorded_execution_success():

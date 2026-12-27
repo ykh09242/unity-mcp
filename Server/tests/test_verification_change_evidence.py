@@ -216,6 +216,100 @@ def test_failed_step_cannot_establish_a_passing_repair(tmp_path):
     assert compare_runs(before, read_run(*capture))["state"] == "incomplete"
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "legacy",
+        "passed",
+        "failed",
+        "skipped",
+        "partial",
+        "version",
+        "id",
+        "time",
+        "failure",
+        "cleanup_failures",
+    ],
+)
+def test_player_contradiction_cannot_establish_repair_or_history_baseline(tmp_path, change):
+    from unity_mcp_evidence.commands import offline_main
+    from unity_mcp_evidence.team_bundle import pack, replay
+
+    baseline = make_capture(tmp_path, 1, "failed")
+    before = read_run(*baseline)
+    capture = make_capture(tmp_path, 2, base_manifest=before.manifest, base_source=before.source)
+    native = json.loads(capture[1].read_bytes())
+    native["steps"] = [{"stage": "cleanup", "iteration": 1, "status": "passed"}]
+    row = {"iteration": 1, "status": "passed", "started_unix_ms": 1, "finished_unix_ms": 2}
+    if change != "legacy":
+        native.update(iteration_results_version=1, iteration_results=[row])
+    if change == "failed":
+        row["status"] = "failed"
+    elif change == "skipped":
+        row.update(status="skipped", started_unix_ms=None)
+    elif change == "partial":
+        del native["iteration_results_version"]
+    elif change == "version":
+        native["iteration_results_version"] = True
+    elif change == "id":
+        row["iteration"] = 2
+    elif change == "time":
+        row["finished_unix_ms"] = 0
+    elif change in ("failure", "cleanup_failures"):
+        failure = {"code": "condition_unmet", "message": "gate missing"}
+        native[change] = failure if change == "failure" else [failure]
+    original = json.dumps(native).encode()
+    capture[1].write_bytes(original)
+    valid = change in ("legacy", "passed")
+    result = CliRunner().invoke(
+        cli,
+        [
+            "--no-project-context",
+            "--format",
+            "json",
+            "verification-evidence",
+            "compare",
+            "--baseline",
+            *map(str, baseline),
+            "--candidate",
+            *map(str, capture),
+        ],
+    )
+    assert result.exit_code == (0 if valid else 2), result.output
+    data = json.loads(result.output)
+    assert data["coverage_complete"] is valid
+    assert data["state"] == ("no_new_failures" if valid else "incomplete")
+    scenario = next(r for r in data["checks"] if r["id"] == "doors")
+    assert scenario["classification"] == ("repaired" if valid else "incomplete")
+
+    builds = []
+    for pair in (capture, make_capture(tmp_path, 3, "failed")):
+        run = read_run(*pair)
+        builds.append(
+            {
+                "build_id": run.build_id,
+                "source_revision": run.source,
+                "runs": [{"verification": pair[0].name, "native": pair[1].name}],
+            }
+        )
+    history = tmp_path / "history.json"
+    history.write_text(json.dumps({"schema": "verification_build_history@1", "builds": builds}))
+    observed = CliRunner().invoke(
+        offline_main,
+        ["--format", "json", "first-failure", str(history), "--kind", "scenario", "--id", "doors"],
+    )
+    assert observed.exit_code == (1 if valid else 2), observed.output
+    window = json.loads(observed.output)
+    assert window["state"] == ("first_failure" if valid else "missing_passing_baseline")
+    assert window["last_observed_passing_build"] == (builds[0]["build_id"] if valid else None)
+
+    bundle = tmp_path / "team.json"
+    receipt = pack("change", {"baseline": baseline, "candidate": capture}, (), (), bundle)
+    replayed, code = replay(bundle, receipt["bundle_sha256"])
+    assert code == result.exit_code and replayed["state"] == data["state"]
+    assert capture[1].read_bytes() == original
+
+
 def test_mismatched_observation_types_do_not_compare_equal(tmp_path):
     captures = [make_capture(tmp_path, 1)]
     before = read_run(*captures[0])

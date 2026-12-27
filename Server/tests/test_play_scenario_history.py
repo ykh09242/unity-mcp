@@ -347,16 +347,44 @@ def test_near_cap_legacy_outcome_keeps_following_record_during_recovery(tmp_path
         for entry in rows:
             _append_record(stream, entry)
     assert len(path.read_bytes().splitlines(keepends=True)[0]) == 4096
+    original = path.read_bytes()
     result = analyze_history((directory / "session.json",))
-    assert result.status == "analyzed", result.unsupported_inputs
-    assert sum(group.counts["passed"] for group in result.groups) == 2
+    assert result.status == "incomplete" and not result.groups
     summary, recovered, _code = recover_player_session(directory, tmp_path / "recovered")
     assert summary["outcomes_recorded"] == 2
-    assert len((recovered / "outcomes.jsonl").read_bytes().splitlines()) == 2
+    assert summary["iteration_counts"]["fresh-process"]["passed"] == 1
+    assert summary["iteration_counts"]["fresh-process"]["unknown"] == 1
+    first, second = map(json.loads, (recovered / "outcomes.jsonl").read_bytes().splitlines())
+    assert first["exit_code"] == 1 and first["status"] == "infrastructure_error"
+    assert second["job_id"] == rows[1]["job_id"] and second["exit_code"] == 0
+    assert path.read_bytes() == original
     assert all(
         len(line) <= 4096
         for line in (recovered / "outcomes.jsonl").read_bytes().splitlines(keepends=True)
     )
+
+
+@pytest.mark.parametrize("field", ["failure", "cleanup_failures"])
+def test_old_session_cannot_replay_failure_as_success(tmp_path, field):
+    from cli.utils.play_scenario_session_recovery import recover_player_session
+
+    directory = _session(tmp_path / "session", ("passed", "passed"))
+    path = directory / "outcomes.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    failure = {"code": "condition_unmet", "iteration": 1}
+    rows[0][field] = failure if field == "failure" else [failure]
+    original = b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+    path.write_bytes(original)
+    result = analyze_history((directory / "session.json",))
+    assert result.status == "incomplete" and not result.groups
+    for name in ("first", "second"):
+        summary, directory, code = recover_player_session(directory, tmp_path / name)
+        assert code == 1 and summary["outcome_counts"]["errors"] == 1
+        first, second = map(json.loads, (directory / "outcomes.jsonl").read_bytes().splitlines())
+        assert first["actual_exit_code"] == 0 and first["exit_code"] == 1
+        assert first["iteration_counts"]["unknown"] == second["iteration_counts"]["passed"] == 1
+        assert second["job_id"] == rows[1]["job_id"] and second["exit_code"] == 0
+    assert path.read_bytes() == original
 
 
 @pytest.mark.parametrize(

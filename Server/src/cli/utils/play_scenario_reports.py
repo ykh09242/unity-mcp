@@ -59,6 +59,7 @@ class ReportEvidence(BaseModel):
     reproduction: dict[str, JsonValue] = Field(default_factory=dict)
     failure_diagnostics: dict[str, JsonValue] | None = None
     failure: dict[str, JsonValue] | None = None
+    cleanup_failures: list[JsonValue] | None = None
     query_counts: dict[str, JsonValue] = Field(default_factory=dict)
     timeline: list[dict[str, JsonValue]] = Field(default_factory=list, max_length=128)
     dropped_timeline_count: int = 0
@@ -122,7 +123,13 @@ class ReportEvidence(BaseModel):
                 validate_iteration_results({**ledger, "status": "succeeded"}, repeats)
             except IterationResultsError as exc:
                 return str(exc)
-        return successful_step_conflict(self.steps, repeats, limit=MAX_REPEATS)
+        return successful_step_conflict(
+            self.steps,
+            repeats,
+            failure=self.failure,
+            cleanup_failures=self.cleanup_failures,
+            limit=MAX_REPEATS,
+        )
 
     @model_validator(mode="after")
     def check_omitted_details(self) -> Self:

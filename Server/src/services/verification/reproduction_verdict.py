@@ -5,7 +5,8 @@ from hashlib import sha256
 from cli.utils.play_scenario_player import PROCESS_LOG_LIMIT, REPORT_LIMIT
 from cli.utils.play_scenario_iterations import validate_single_run_steps
 from services.verification.input_chunks import SourceSample
-from unity_mcp_evidence.play_scenario_report_json import native_finalized, parse_report
+from cli.utils.play_scenario_player_receipts import native_finalized
+from unity_mcp_evidence.play_scenario_report_json import parse_report
 from services.verification.player_runner import _state_result
 
 

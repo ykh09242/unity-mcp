@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from player_e2e_artifacts import contained, digest, read_json, decode_artifact
-from player_e2e_reports import check_report, check_progress, require
+from player_e2e_reports import check_report, check_progress, require, require_published
 
 
 def check_child(directory: Path, bundle: dict, *, cleanup_failure: bool = False) -> dict:
@@ -168,6 +168,7 @@ def check_cli(directory: Path, bundle: dict, process: dict, expected: str) -> No
             outcome.get("status") == ("succeeded" if expected == "session-succeeded" else "failed"),
             "Unexpected native session outcome",
         )
+        require_published(outcome)
         require(
             outcome.get("exit_code") == (0 if expected == "session-succeeded" else 1),
             "Session native exit mismatch",

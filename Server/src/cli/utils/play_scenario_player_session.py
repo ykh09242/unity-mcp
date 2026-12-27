@@ -27,6 +27,7 @@ from cli.utils.play_scenario_player import (
     run_player,
 )
 from cli.utils.play_scenario_player_payload import PlayerPayloadError
+from cli.utils.play_scenario_player_receipts import PlayerLifetime
 from cli.utils.play_scenario_iterations import (
     add_iteration_counts,
     iteration_counts,
@@ -87,7 +88,7 @@ class PlayerSessionOptions(BaseModel):
         return PlayScenarioCommand.check_revision(value)
 
 
-class PlayerProcessReceipt(BaseModel):
+class PlayerProcessReceipt(PlayerLifetime):
     """Bounded launcher-owned lifetime evidence retained even after child artifact eviction."""
 
     model_config = ConfigDict(frozen=True, extra="ignore")
@@ -97,14 +98,10 @@ class PlayerProcessReceipt(BaseModel):
     actual_exit_code: Annotated[int, Field(strict=True, ge=-(2**31), le=2**32 - 1)] | None
     process_ended: Annotated[bool, Field(strict=True)]
     forced_termination: Annotated[bool, Field(strict=True)]
-    started_unix_ms: Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
-    finished_unix_ms: Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
     request_sha256: Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{64}$")]
 
     @model_validator(mode="after")
     def valid_lifetime(self) -> "PlayerProcessReceipt":
-        if self.finished_unix_ms < self.started_unix_ms:
-            raise ValueError("Process receipt interval is reversed")
         if self.process_ended != (self.actual_exit_code is not None):
             raise ValueError("Process exit observation and finalization disagree")
         return self

@@ -13,6 +13,28 @@ from .play_scenario_soak_compare_fixtures import (
 
 
 @pytest.mark.parametrize(
+    "change",
+    [
+        {"failure": {"message": "gate missing"}},
+        {"cleanup_failures": [{"message": "cleanup failed"}]},
+    ],
+)
+def test_consistent_retained_and_selected_failure_cannot_certify_a_soak(tmp_path, change):
+    from cli.utils.play_scenario_history import analyze_history
+
+    baseline = _evidence(tmp_path / "left", [0, 1, 2])
+    candidate = _evidence(tmp_path / "right", [0, 1, 2])
+    selected = json.loads((candidate / "soak.json").read_bytes())["retained_report_files"][0]
+    for name in ("run.json", selected):
+        _change(candidate, name, **change)
+    with pytest.raises(SoakComparisonError, match="failure"):
+        compare_soak_metrics(baseline, candidate)
+    result = analyze_history((candidate / "run.json",))
+    assert result.status == "incomplete" and not result.groups
+    assert "failure" in result.unsupported_inputs[0]["error"]
+
+
+@pytest.mark.parametrize(
     "field,value",
     [("unity_version", "6000.1"), ("package_version", "other"), ("platform", "LinuxPlayer")],
 )

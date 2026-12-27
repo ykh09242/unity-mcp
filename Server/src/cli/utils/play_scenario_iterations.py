@@ -1,14 +1,28 @@
 """Parse native repetition ledgers and conservatively infer legacy iteration accounting."""
 
+from typing import Annotated, Final
+
 from models.play_scenario_limits import MAX_REPEATS
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from unity_mcp_evidence.play_scenario_iterations import (
+    IterationResult,
+    IterationResultsError,
+    validate_iteration_results,
+)
+from unity_mcp_evidence.play_scenario_report_json import structured_failure_conflict
 
-from typing import Annotated, Final, Literal, assert_never
-
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
-
-IterationStatus = Literal[
-    "pending", "running", "passed", "failed", "timed_out", "cancelled", "skipped"
+__all__ = [
+    "ATTEMPTED_KEYS",
+    "STATE_KEYS",
+    "IterationResult",
+    "IterationResultsError",
+    "add_iteration_counts",
+    "iteration_counts",
+    "validate_iteration_results",
+    "validate_single_run_steps",
+    "zero_iteration_counts",
 ]
+
 Timestamp = Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
 STATE_KEYS: Final = (
     "pending",
@@ -21,96 +35,6 @@ STATE_KEYS: Final = (
     "unknown",
 )
 ATTEMPTED_KEYS: Final = ("running", "passed", "failed", "timed_out", "cancelled")
-TERMINAL_RUN_STATES: Final = frozenset({"succeeded", "failed", "timed_out", "cancelled"})
-
-
-class IterationResultsError(ValueError):
-    """A report claims an iteration ledger that cannot establish truthful accounting."""
-
-
-class IterationResult(BaseModel):
-    """One strictly parsed native repetition with state-specific timestamp evidence."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    iteration: Annotated[int, Field(strict=True, ge=1, le=MAX_REPEATS)]
-    status: IterationStatus
-    started_unix_ms: Timestamp | None
-    finished_unix_ms: Timestamp | None
-
-    @model_validator(mode="after")
-    def valid_timestamps(self) -> "IterationResult":
-        """Reject untouched, active and completed states with contradictory timestamps."""
-        start, finish = self.started_unix_ms, self.finished_unix_ms
-        match self.status:
-            case "pending":
-                valid = start is None and finish is None
-            case "skipped":
-                valid = start is None
-            case "running":
-                valid = start is not None and finish is None
-            case "passed" | "failed" | "timed_out" | "cancelled":
-                valid = start is not None and finish is not None and finish >= start
-            case unreachable:
-                assert_never(unreachable)
-        if not valid:
-            raise IterationResultsError("Iteration status and timestamps disagree")
-        return self
-
-
-class _NativeLedger(BaseModel):
-    """Parse only the versioned ledger fields without narrowing the original report."""
-
-    model_config = ConfigDict(frozen=True, extra="ignore")
-    status: Annotated[str, Field(strict=True)] | None = None
-    iteration_results_version: Annotated[int, Field(strict=True, ge=1, le=1)]
-    iteration_results: list[IterationResult] = Field(
-        strict=True, min_length=1, max_length=MAX_REPEATS
-    )
-
-
-def validate_iteration_results(
-    report: dict[str, JsonValue], repeat_count: int, *, terminal: bool = False
-) -> tuple[IterationResult, ...] | None:
-    """Return a native ledger, or None only when both additive fields are absent.
-
-    JSON dictionaries are the shared report boundary; parsed rows are immutable models.
-    Explicit terminal admission also rejects active rows even if run status is missing.
-    """
-    if type(repeat_count) is not int or not 1 <= repeat_count <= MAX_REPEATS:
-        raise IterationResultsError("Iteration repeat_count must be an integer between 1 and 100")
-    fields = {"iteration_results_version", "iteration_results"} & report.keys()
-    if not fields:
-        return None
-    if len(fields) != 2:
-        raise IterationResultsError("Iteration ledger requires both version and results")
-    try:
-        ledger = _NativeLedger.model_validate(report)
-        rows = tuple(ledger.iteration_results)
-    except ValidationError as exc:
-        raise IterationResultsError("Iteration ledger fields are invalid") from exc
-    if tuple(row.iteration for row in rows) != tuple(range(1, repeat_count + 1)):
-        raise IterationResultsError("Iteration ledger must contain each planned ID in order")
-    is_terminal = terminal or ledger.status in TERMINAL_RUN_STATES
-    if is_terminal and any(row.status in {"pending", "running"} for row in rows):
-        raise IterationResultsError("Terminal iteration ledger contains unfinished rows")
-    if report.get("status") == "succeeded" and any(row.status != "passed" for row in rows):
-        raise IterationResultsError("Successful report contains non-passed iterations")
-    start, finish = report.get("started_unix_ms"), report.get("finished_unix_ms")
-    previous_finish = None
-    for row in rows:
-        if row.started_unix_ms is not None:
-            if type(start) is int and row.started_unix_ms < start:
-                raise IterationResultsError("Iteration begins before the report")
-            if previous_finish is not None and row.started_unix_ms < previous_finish:
-                raise IterationResultsError("Iteration intervals overlap or run backwards")
-        if row.finished_unix_ms is not None:
-            if type(finish) is int and row.finished_unix_ms > finish:
-                raise IterationResultsError("Iteration finishes after the report")
-            if type(start) is int and row.finished_unix_ms < start:
-                raise IterationResultsError("Iteration finishes before the report")
-        if row.started_unix_ms is not None:
-            previous_finish = row.finished_unix_ms
-    return rows
 
 
 def validate_single_run_steps(raw, admitted):
@@ -124,6 +48,10 @@ def validate_single_run_steps(raw, admitted):
         or raw["repeat_count"] != 1
     ):
         raise ValueError("reproduction_native_definition_mismatch")
+    if raw.get("status") == "succeeded" and structured_failure_conflict(
+        raw.get("failure"), raw.get("cleanup_failures")
+    ):
+        raise ValueError("reproduction_native_steps_unavailable")
     stages = (
         ("setup", definition.setup_steps),
         ("main", definition.steps),

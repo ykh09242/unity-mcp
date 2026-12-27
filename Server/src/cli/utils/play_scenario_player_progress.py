@@ -17,6 +17,7 @@ from models.play_scenarios import JobId, PlayScenarioCommand
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
 PROGRESS_LIMIT: Final = 16384
+PROGRESS_HISTORY_LIMIT: Final = 128
 
 
 @contextmanager
@@ -91,10 +92,38 @@ def read_progress_bytes(path: Path) -> bytes:
     return encoded
 
 
-class PlayerProgress(BaseModel):
-    """A scalar receipt proves only the observed runner updates, never a terminal outcome."""
+class ProgressSample(BaseModel):
+    """Scalar fields retained in process.json before the final diagnostics read."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+    sequence: Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
+    main_loop_sequence: Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
+    heartbeat_unix_ms: Annotated[int, Field(strict=True, ge=0)]
+    elapsed_ms: Annotated[int, Field(strict=True, ge=0)]
+    phase: Annotated[str, Field(strict=True, max_length=64)]
+    iteration: Annotated[int, Field(strict=True, ge=0, le=1000)]
+    stage: Annotated[str, Field(strict=True, max_length=64)]
+    step_index: Annotated[int, Field(strict=True, ge=-1, le=MAX_SCENARIO_STEPS - 1)]
+    status: Annotated[str, Field(strict=True, max_length=64)]
+
+    @property
+    def has_heartbeat(self) -> bool:
+        return self.main_loop_sequence > 0 and self.heartbeat_unix_ms > 0
+
+    def regressed_from(self, previous: "ProgressSample") -> bool:
+        return (
+            self.sequence < previous.sequence
+            or self.main_loop_sequence < previous.main_loop_sequence
+            or self.elapsed_ms < previous.elapsed_ms
+            or self.heartbeat_unix_ms < previous.heartbeat_unix_ms
+            or self.iteration < previous.iteration
+            or (self.sequence == previous.sequence and self != previous)
+        )
+
+
+class PlayerProgress(ProgressSample):
+    """A scalar receipt proves only the observed runner updates, never a terminal outcome."""
+
     schema_version: Annotated[int, Field(strict=True, ge=1, le=1)]
     job_id: JobId
     definition_hash: Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{64}$")]
@@ -102,16 +131,11 @@ class PlayerProgress(BaseModel):
     payload_hash: Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{64}$")] | None
     build_source_revision: Annotated[str, Field(strict=True, max_length=128)] | None
     process_id: Annotated[int, Field(strict=True, ge=1)]
-    sequence: Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
-    main_loop_sequence: Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
-    heartbeat_unix_ms: Annotated[int, Field(strict=True, ge=0)]
-    elapsed_ms: Annotated[int, Field(strict=True, ge=0)]
-    phase: Annotated[str, Field(strict=True, max_length=64)]
     iteration: Annotated[int, Field(strict=True, ge=0, le=MAX_REPEATS)]
-    stage: Annotated[str, Field(strict=True, max_length=64)]
-    step_index: Annotated[int, Field(strict=True, ge=-1, le=MAX_SCENARIO_STEPS - 1)]
-    status: Annotated[str, Field(strict=True, max_length=64)]
     last_observation: Annotated[str, Field(strict=True, max_length=512)] | None = None
+
+    def sample(self) -> dict[str, JsonValue]:
+        return self.model_dump(mode="json", include=set(ProgressSample.model_fields))
 
     @field_validator("build_source_revision")
     @classmethod
@@ -120,9 +144,17 @@ class PlayerProgress(BaseModel):
 
 
 class SoakPlayerProgress(PlayerProgress):
-    """Only an explicit soak request admits a global iteration beyond native repetition ten."""
+    """Only an explicit soak request admits a global iteration beyond native repetitions."""
 
     iteration: Annotated[int, Field(strict=True, ge=0, le=1000)]
+
+
+def parse_progress(value: dict[str, JsonValue], max_iteration: int) -> PlayerProgress:
+    parser = SoakPlayerProgress if max_iteration > MAX_REPEATS else PlayerProgress
+    receipt = parser.model_validate(value)
+    if receipt.iteration > max_iteration:
+        raise ValueError("progress iteration exceeds the owned request")
+    return receipt
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,7 +188,7 @@ class ProgressObserver:
         self.stale_observed = False
         self.heartbeat_observed = False
         self.unavailable_observations = 0
-        self.observations: deque[dict[str, JsonValue]] = deque(maxlen=128)
+        self.observations: deque[dict[str, JsonValue]] = deque(maxlen=PROGRESS_HISTORY_LIMIT)
 
     def observe(self, path: Path) -> None:
         """Read an atomic bounded snapshot without counting provider/object evaluations."""
@@ -164,12 +196,9 @@ class ProgressObserver:
             if path.is_symlink():
                 raise ValueError("progress is linked")
             encoded = read_progress_bytes(path)
-            parser = SoakPlayerProgress if self.max_iteration > MAX_REPEATS else PlayerProgress
             from unity_mcp_evidence.play_scenario_report_json import parse_report
 
-            receipt = parser.model_validate(parse_report(encoded))
-            if receipt.iteration > self.max_iteration:
-                raise ValueError("progress iteration exceeds the owned request")
+            receipt = parse_progress(parse_report(encoded), self.max_iteration)
         except OSError as exc:
             if isinstance(exc, FileNotFoundError) or getattr(exc, "winerror", None) in (32, 33):
                 self.unavailable_observations = min(2**31 - 1, self.unavailable_observations + 1)
@@ -191,37 +220,15 @@ class ProgressObserver:
         if observed != self.identity:
             self.first_error = self.first_error or "player_progress_identity_mismatch"
             return
-        if self.last is not None and (
-            receipt.sequence < self.last.sequence
-            or receipt.main_loop_sequence < self.last.main_loop_sequence
-            or receipt.elapsed_ms < self.last.elapsed_ms
-            or receipt.heartbeat_unix_ms < self.last.heartbeat_unix_ms
-            or receipt.iteration < self.last.iteration
-            or (receipt.sequence == self.last.sequence and receipt != self.last)
-        ):
+        if self.last is not None and receipt.regressed_from(self.last):
             self.first_error = self.first_error or "player_progress_sequence_regressed"
             return
         if self.last is None or receipt.main_loop_sequence > self.last.main_loop_sequence:
             self.last_advance = time.monotonic()
-        self.heartbeat_observed |= receipt.main_loop_sequence > 0 and receipt.heartbeat_unix_ms > 0
+        self.heartbeat_observed |= receipt.has_heartbeat
         self.stale_observed |= time.monotonic() - self.last_advance >= self.stale_seconds
         if self.last is None or receipt.sequence != self.last.sequence:
-            self.observations.append(
-                {
-                    key: getattr(receipt, key)
-                    for key in (
-                        "sequence",
-                        "main_loop_sequence",
-                        "heartbeat_unix_ms",
-                        "elapsed_ms",
-                        "phase",
-                        "iteration",
-                        "stage",
-                        "step_index",
-                        "status",
-                    )
-                }
-            )
+            self.observations.append(receipt.sample())
         while len(json.dumps(list(self.observations), ensure_ascii=True).encode("utf-8")) > 49152:
             self.observations.popleft()
         self.last = receipt

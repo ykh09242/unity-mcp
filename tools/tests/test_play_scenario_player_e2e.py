@@ -31,6 +31,8 @@ def test_player_publication_decision_inventory():
     pattern = re.compile(
         r"\brun_player\b|\bPlayerFinalReport\.model_validate\b|\bnative_finalized\("
         r"|\b(?:native|successful)_step_conflict\("
+        r"|\bstructured_failure_conflict\(|\bvalidate_iteration_results\(|\brequire_published\("
+        r"|\b(?:parse_progress|validate_replay_settings)\("
         r"""|\bnative_publication_errors\(|\bread_json\(.*["']run\.json["']"""
     )
     observed = {}
@@ -40,11 +42,15 @@ def test_player_publication_decision_inventory():
             observed[source.relative_to(root).as_posix()] = len(matches)
     assert observed == {
         # The launcher owns process exit and the suite also checks the embedded report.
-        "Server/src/cli/utils/play_scenario_player.py": 3,
+        "Server/src/cli/utils/play_scenario_player.py": 5,
+        "Server/src/cli/utils/play_scenario_player_progress.py": 2,
         "Server/src/cli/commands/play_scenario.py": 2,
         "Server/src/cli/utils/play_scenario_player_session.py": 3,
-        "Server/src/cli/utils/play_scenario_reports.py": 1,
-        "Server/src/cli/utils/play_scenario_flakiness.py": 1,
+        "Server/src/cli/utils/play_scenario_reports.py": 2,
+        "Server/src/cli/utils/play_scenario_flakiness.py": 2,
+        "Server/src/cli/utils/play_scenario_session_recovery.py": 1,
+        "Server/src/cli/utils/play_scenario_iterations.py": 3,
+        "Server/src/unity_mcp_evidence/play_scenario_iterations.py": 1,
         "Server/src/cli/utils/play_scenario_player_suite.py": 2,
         "Server/src/cli/utils/play_scenario_regression.py": 2,
         "Server/src/services/verification/player_runner.py": 2,
@@ -52,9 +58,10 @@ def test_player_publication_decision_inventory():
         "TestProjects/VerificationProjects/run_projects.py": 2,
         # Replays and comparisons independently check the native observations.
         "Server/src/unity_mcp_evidence/play_scenario_report_json.py": 7,
+        "Server/src/cli/utils/play_scenario_player_receipts.py": 6,
         "Server/src/unity_mcp_evidence/verification_change.py": 2,
-        "Server/src/cli/commands/verification_configuration.py": 2,
-        "Server/src/cli/utils/play_scenario_query_compare.py": 1,
+        "Server/src/cli/commands/verification_configuration.py": 3,
+        "Server/src/cli/utils/play_scenario_query_compare.py": 2,
         "Server/src/cli/utils/play_scenario_replay.py": 4,
         "Server/src/services/verification/loader_compare.py": 3,
         "Server/src/services/verification/reproduce.py": 2,
@@ -65,11 +72,12 @@ def test_player_publication_decision_inventory():
         # Soak also admits retained reports. Offline comparison requires null diagnostics.
         "Server/src/cli/utils/play_scenario_history_soak.py": 1,
         "Server/src/cli/utils/play_scenario_soak_compare_evidence.py": 1,
-        "Server/src/cli/utils/play_scenario_soak_reports.py": 7,
+        "Server/src/cli/utils/play_scenario_soak_reports.py": 9,
         # Native gates include deliberate startup, stale-report and I/O failure witnesses.
         "tools/check_play_scenario_player_evidence.py": 1,
-        "tools/player_e2e_reports.py": 4,
-        "tools/player_e2e_soak.py": 2,
+        "tools/player_e2e_cli_evidence.py": 1,
+        "tools/player_e2e_reports.py": 7,
+        "tools/player_e2e_soak.py": 4,
     }
 
 
@@ -748,6 +756,8 @@ def test_keyboard_interrupt_reaps_actual_owned_native_descendant(tmp_path, monke
         ({"process_ended": False}, "finalize naturally"),
         ({"process_id": 2}, "same actual process boundary"),
         ({"native_report_sha256": "bad"}, "hash shape"),
+        ({"failure": {"code": "gate_missing"}}, "primary failure"),
+        ({"cleanup_failures": [{"code": "gate_missing"}]}, "cleanup failures"),
     ],
 )
 def test_evicted_shared_row_cannot_falsify_identity_or_process(

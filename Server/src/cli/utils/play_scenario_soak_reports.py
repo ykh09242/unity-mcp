@@ -9,13 +9,14 @@ from typing import Annotated, Literal, TYPE_CHECKING
 from uuid import uuid4
 from xml.etree import ElementTree
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from unity_mcp_evidence.play_scenario_report_json import (
     native_publication_errors,
     native_step_conflict,
 )
 
 from cli.utils.play_scenario_iterations import validate_iteration_results
+from cli.utils.play_scenario_player_receipts import validate_interval, validate_replay_settings
 from cli.utils.play_scenario_checkpoint_artifacts import _CaptureReport, admit_checkpoint_artifacts
 from cli.utils.play_scenario_reports import _duration, _properties, _xml_text
 from cli.utils.play_scenario_soak import (
@@ -45,6 +46,13 @@ class _ProcessReceipt(BaseModel):
     process_ended: bool
     forced_termination: bool
     actual_exit_code: int | None
+
+    @model_validator(mode="before")
+    @classmethod
+    def supplied_lifetime(cls, value):
+        if isinstance(value, dict):
+            validate_interval(value)
+        return value
 
 
 class ClientSoakSummary(BaseModel):
@@ -111,6 +119,8 @@ def admit_soak_run(
     journal = read_soak_journal(directory / "iterations.jsonl", identity)
     admit_soak_summary(summary, request, identity, journal)
     selected_report = PlayerFinalReport.model_validate(raw)
+    # Soak requests never include controlled single-run replay settings.
+    validate_replay_settings({}, raw)
     if selected_report.scenario.metrics.enabled:
         if summary.metrics_summary is None or (
             summary.metrics_summary.warmup_iterations

@@ -314,6 +314,8 @@ def test_cli_player_suite_rejects_success_with_a_persistence_diagnostic(
     [
         {"repeat_count": 2},
         {"runner_resources_released": False},
+        {"failure": {"code": "condition_unmet", "message": "gate missing"}},
+        {"cleanup_failures": [{"code": "cleanup_failed"}]},
         {
             "steps": [
                 {"iteration": 1, "status": "failed", "started_unix_ms": 1, "finished_unix_ms": 2}

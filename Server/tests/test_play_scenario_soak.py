@@ -202,7 +202,17 @@ sys.exit(code)
         owned.append(process)
         return process
 
-    monkeypatch.setattr(player.subprocess, "Popen", start)
+    # Keep platform inspection's Windows subprocess independent of the fake Player.
+    monkeypatch.setattr(
+        player,
+        "subprocess",
+        SimpleNamespace(
+            Popen=start,
+            PIPE=subprocess.PIPE,
+            STDOUT=subprocess.STDOUT,
+            TimeoutExpired=subprocess.TimeoutExpired,
+        ),
+    )
     return modes, owned
 
 
@@ -246,6 +256,29 @@ def test_soak_cli_launches_one_owned_process_for_more_than_ten_iterations(
     assert ("loader_capture" in native) == loader
     xml = ElementTree.parse(directory / "junit.xml").getroot()
     assert xml.attrib["tests"] == "20" and xml.attrib["errors"] == "0"
+
+
+def test_saved_progress_uses_the_owned_soak_bound_and_process_interval(verified_bundle, soak_child):
+    from cli.utils.play_scenario_history import analyze_history
+    from cli.utils.play_scenario_player_receipts import native_finalized
+
+    build, output, _ = verified_bundle
+    outcome = run_player_soak(PlayerRunOptions(build, output, soak=SoakRequest(iterations=101)))
+    assert outcome.exit_code == 0
+    directory = outcome.directory
+    request, raw, process, diagnostics = (
+        json.loads((directory / f"{name}.json").read_bytes())
+        for name in ("request", "run", "process", "diagnostics")
+    )
+    assert raw["repeat_count"] == 1 and diagnostics["last_progress"]["iteration"] == 101
+    assert native_finalized(raw, process, diagnostics, request=request)
+    diagnostics["last_progress"]["iteration"] += 1
+    assert not native_finalized(raw, process, diagnostics, request=request)
+    assert analyze_history((directory / "run.json",)).groups
+    process["finished_unix_ms"] = 0
+    (directory / "process.json").write_text(json.dumps(process))
+    result = analyze_history((directory / "run.json",))
+    assert result.status == "incomplete" and not result.groups
 
 
 @pytest.mark.parametrize("policy,attempted,skipped", [("stop", 2, 3), ("continue", 5, 0)])

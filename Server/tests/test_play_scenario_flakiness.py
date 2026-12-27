@@ -132,8 +132,16 @@ def test_duplicates_and_unsupported_evidence_are_explicit(tmp_path):
     assert len(result.unsupported_inputs) == 2
 
 
-def test_failed_step_cannot_supply_a_pass_to_flakiness_history(tmp_path):
-    source = write_json(tmp_path / "run.json", report(steps=[{"status": "failed"}]))
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"steps": [{"status": "failed"}]},
+        {"failure": {"code": "condition_unmet"}},
+        {"cleanup_failures": [{"code": "condition_unmet"}]},
+    ],
+)
+def test_failed_step_cannot_supply_a_pass_to_flakiness_history(tmp_path, change):
+    source = write_json(tmp_path / "run.json", report(**change))
     result = analyze_flakiness((source,))
     assert result.status == "incomplete" and not result.groups and result.unsupported_inputs
 

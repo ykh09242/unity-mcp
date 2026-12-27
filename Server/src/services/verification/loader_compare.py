@@ -19,7 +19,7 @@ from services.verification.player_candidate import (
     parse_manifest,
 )
 from services.verification.player_runner import _reference_evidence, _resource_key
-from unity_mcp_evidence.play_scenario_report_json import native_finalized
+from cli.utils.play_scenario_player_receipts import native_finalized
 
 
 def _capture(directory, candidate):
@@ -29,7 +29,8 @@ def _capture(directory, candidate):
     report = PlayerFinalReport.model_validate(raw)
     definition = read_player_definition(directory / "definition.json")
     scenario = PlayScenario.model_validate(normalize_native_definition(decode_object(definition)))
-    process = _ProcessReceipt.model_validate(read_json(directory / "process.json"))
+    process_raw = read_json(directory / "process.json")
+    process = _ProcessReceipt.model_validate(process_raw)
     diagnostics = read_json(directory / "diagnostics.json")
     identity = dict(
         job_id=directory.name,
@@ -42,7 +43,7 @@ def _capture(directory, candidate):
         or any(request.get(k) != value for k, value in identity.items())
         or process.job_id != directory.name
         or diagnostics.get("job_id") != directory.name
-        or not native_finalized(raw, process.model_dump(), diagnostics)
+        or not native_finalized(raw, process_raw, diagnostics, request=request)
         or report.status != "succeeded"
         or report.exit_code != 0
         or request.get("repeat_count") != report.repeat_count

@@ -234,6 +234,8 @@ def test_refuses_either_invalid_side_before_any_launch(review, tmp_path, monkeyp
         "shifted",
         "wrong-definition",
         "skipped-iteration",
+        "reversed-process",
+        "invalid-progress",
     ],
 )
 def test_receipt_requires_two_fresh_native_results_and_matching_state(
@@ -320,6 +322,31 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
             "payload_verification": "launcher_admission",
             "process_exit_code": code,
         }
+        if ok:
+            diagnostics["heartbeat_observed"] = True
+            diagnostics["last_progress"] = {
+                "schema_version": 1,
+                "job_id": job,
+                "process_id": 123,
+                **{
+                    key: raw["reproduction"][key]
+                    for key in (
+                        "definition_hash",
+                        "payload_hash",
+                        "build_id",
+                        "build_source_revision",
+                    )
+                },
+                "sequence": 2,
+                "main_loop_sequence": 2,
+                "heartbeat_unix_ms": 1,
+                "elapsed_ms": 10,
+                "phase": "running",
+                "iteration": 2 if fault == "invalid-progress" else 1,
+                "stage": "main",
+                "step_index": 0,
+                "status": "running",
+            }
         write(directory / "diagnostics.json", diagnostics)
         write(
             directory / "process.json",
@@ -329,6 +356,8 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
                 "process_ended": True,
                 "forced_termination": ok and fault == "forced",
                 "actual_exit_code": code,
+                "started_unix_ms": 1,
+                "finished_unix_ms": 0 if ok and fault == "reversed-process" else 3,
                 "launch_environment": {"host_platform": "win32", "build_target": "windows64"},
             },
         )
@@ -370,6 +399,8 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
             "shifted": 2,
             "wrong-definition": 2,
             "skipped-iteration": 2,
+            "invalid-progress": 2,
+            "reversed-process": 2,
             "forced": 2,
             "persistence": 2,
         }[fault]
@@ -424,8 +455,16 @@ def test_receipt_requires_two_fresh_native_results_and_matching_state(
         assert compare(first, second, "f" * 64)["status"] == "unavailable"
         # Two passing receipts must still agree on every main-step outcome.
         candidate = again["runs"]["candidate"]
+        diagnostics = json.loads(
+            (second / candidate["artifacts"] / "diagnostics.json").read_bytes()
+        )
+        progress = diagnostics["last_progress"]
         for filename, field, value in [
             ("process.json", "process_ended", False),
+            ("process.json", "finished_unix_ms", 0),
+            ("diagnostics.json", "last_progress", {**progress, "iteration": 2}),
+            ("diagnostics.json", "last_progress", {**progress, "schema_version": 2}),
+            ("diagnostics.json", "last_progress", {**progress, "main_loop_sequence": 0}),
             ("process.json", "forced_termination", True),
             ("process.json", "actual_exit_code", 42),
             ("diagnostics.json", "process_id", 124),

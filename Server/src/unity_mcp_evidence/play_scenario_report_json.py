@@ -7,6 +7,8 @@ import stat
 from pathlib import Path
 from typing import Final, TypeAlias
 
+from .play_scenario_iterations import IterationResultsError, validate_iteration_results
+
 REPORT_LIMIT: Final = 16 * 1024 * 1024
 JsonValue: TypeAlias = str | int | float | bool | list["JsonValue"] | dict[str, "JsonValue"] | None
 
@@ -42,8 +44,21 @@ def native_publication_errors(report: dict[str, JsonValue]) -> tuple[str, ...]:
     return publication_errors(export, persistence, progress)
 
 
-def successful_step_conflict(steps, repeats, *, limit=None) -> str | None:
+def structured_failure_conflict(failure, cleanup_failures) -> str | None:
+    """A positive outcome cannot carry a primary or secondary failure."""
+    if failure is not None:
+        return "Successful report contains a primary failure."
+    if cleanup_failures is not None and cleanup_failures != []:
+        return "Successful report contains cleanup failures."
+    return None
+
+
+def successful_step_conflict(
+    steps, repeats, *, failure=None, cleanup_failures=None, limit=None
+) -> str | None:
     """Legacy reports can omit steps and positions, but cannot contradict success."""
+    if conflict := structured_failure_conflict(failure, cleanup_failures):
+        return conflict
     if not isinstance(steps, list):
         return "Successful report contains invalid step evidence."
     if repeats is not None and (type(repeats) is not int or repeats < 1):
@@ -65,74 +80,19 @@ def successful_step_conflict(steps, repeats, *, limit=None) -> str | None:
 
 def native_step_conflict(report: dict[str, JsonValue]) -> str | None:
     """Inspect the native claim, not the parent soak or launcher outcome."""
+    repeats = report.get("repeat_count")
+    if "iteration_results" in report or "iteration_results_version" in report:
+        try:
+            validate_iteration_results(report, repeats)
+        except IterationResultsError as exc:
+            return str(exc)
     if report.get("status") != "succeeded":
         return None
-    return successful_step_conflict(report.get("steps", []), report.get("repeat_count"))
-
-
-def native_finalized(raw, process, diagnostics, *, compact=False):
-    """Match an owned process to its native result, allowing old pixel receipts by opt-in."""
-    job = raw.get("job_id")
-    reproduction = raw.get("reproduction", {})
-    if (
-        not isinstance(job, str)
-        or not job
-        or process.get("job_id") != job
-        or diagnostics.get("job_id") != job
-        or not isinstance(reproduction, dict)
-        or reproduction.get("job_id", job) != job
-        or reproduction.get("payload_verification", "launcher_admission") != "launcher_admission"
-    ):
-        return False
-    # A progress snapshot is not terminal evidence, but must belong to this launch.
-    progress = diagnostics.get("last_progress")
-    if progress is not None and (
-        not isinstance(progress, dict)
-        or progress.get("job_id") != job
-        or type(progress.get("process_id")) is not int
-        or progress["process_id"] != process.get("process_id")
-        or any(
-            progress.get(key) != reproduction.get(key)
-            for key in ("build_id", "build_source_revision", "payload_hash", "definition_hash")
-        )
-    ):
-        return False
-    # Compact observations may lack both PIDs and some redundant terminal fields.
-    # A present field, even null, must agree with the other receipts.
-    if not compact or "process_id" in process or "process_id" in diagnostics:
-        pid = process.get("process_id")
-        if (
-            type(pid) is not int
-            or pid <= 0
-            or type(diagnostics.get("process_id")) is not int
-            or diagnostics["process_id"] != pid
-        ):
-            return False
-    actual = process.get("actual_exit_code")
-    native = raw.get("exit_code", actual if compact else None)
-    observed = diagnostics.get("process_exit_code", actual if compact else None)
-    return (
-        raw.get("execution_environment") == "player"
-        and raw.get("finalization_state") == "completed"
-        and raw.get("runner_resources_released", compact) is True
-        and not native_publication_errors(raw)
-        and not native_step_conflict(raw)
-        and diagnostics.get("cleanup_state") == "native_finalized"
-        and diagnostics.get("failure_code") in (None, "")
-        and diagnostics.get("payload_verification") == "launcher_admission"
-        and diagnostics.get("deadline_reached", False if compact else None) is False
-        and diagnostics.get("caller_deadline_reached", False) is False
-        and diagnostics.get("interrupted", False) is False
-        and diagnostics.get("progress_error") in (None, "")
-        and (
-            raw.get("status") != "succeeded" or diagnostics.get("heartbeat_observed", True) is True
-        )
-        and process.get("process_ended") is True
-        and process.get("forced_termination") is False
-        and type(actual) is int
-        and type(native) is int
-        and type(observed) is int
-        and actual == observed == native
+    return successful_step_conflict(
+        report.get("steps", []),
+        repeats,
+        failure=report.get("failure"),
+        cleanup_failures=report.get("cleanup_failures"),
     )
 
 
