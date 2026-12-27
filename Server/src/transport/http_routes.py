@@ -40,6 +40,7 @@ from transport.followup_target import needs_followup_target
 from transport.local_http_target import (
     addresses_job,
     configured_default,
+    job_project_hash,
     matching_sessions,
     normalize_instance_token as _normalize_instance_token,
     select_local_session as _select_local_session,
@@ -713,6 +714,7 @@ def install_http_routes(
                     if isinstance(target, JSONResponse):
                         return target
                 selected = None
+                job_selection = {}
                 if target is not None and target.expected_project_root_sha256 is not None:
                     sessions = SessionList(sessions={})
                     guarded = await capture_guarded_target(
@@ -726,9 +728,20 @@ def install_http_routes(
                 else:
                     sessions = await PluginHub.get_sessions()
                     if target is not None:
+                        default = configured_default()
                         _, selected = _select_local_session(
-                            sessions, target.unity_instance, default=configured_default()
+                            sessions, target.unity_instance, default=default
                         )
+                        if target.unity_instance is None:
+                            # A legacy hash can be a name for ordinary commands.
+                            # Report the job decision from this same snapshot.
+                            _, job = _select_local_session(
+                                sessions, None, default=default, job_target=True
+                            )
+                            digest = job_project_hash(job.hash) if job and job.hash else None
+                            job_selection["selected_job_hash"] = (
+                                digest if digest and digest == job.hash.lower() else None
+                            )
                 instances = []
                 for session_id, details in sessions.sessions.items():
                     instances.append(
@@ -740,7 +753,7 @@ def install_http_routes(
                             "connected_at": details.connected_at,
                         }
                     )
-                payload = {"success": True, "instances": instances}
+                payload = {"success": True, "instances": instances, **job_selection}
                 if target is not None:
                     payload["target_ready"] = selected is not None
                     if (

@@ -41,6 +41,7 @@ class InstanceInventory(BaseModel):
     instances: list[InstanceRow] = Field(max_length=256)
     target_ready: bool = False
     selected_hash: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{16}$")
+    selected_job_hash: str | None = Field(default=None, pattern=r"^(?:[0-9a-fA-F]{8}){1,2}$")
 
     @classmethod
     async def read(cls, response: httpx.Response) -> dict:
@@ -90,7 +91,7 @@ def pin_wait_editor(config: CLIConfig, *, deadline: float, clock: Callable[[], f
     async def select():
         remaining = min(config.timeout, deadline - clock())
         return await asyncio.wait_for(
-            pin_editor(config, list_unity_instances, allow_legacy_hash=True), remaining
+            pin_editor(config, list_unity_instances, job_target=True), remaining
         )
 
     try:
@@ -109,12 +110,12 @@ def pin_wait_editor(config: CLIConfig, *, deadline: float, clock: Callable[[], f
     )
 
 
-async def pin_editor(config: CLIConfig, inventory, *, allow_legacy_hash: bool = False) -> CLIConfig:
+async def pin_editor(config: CLIConfig, inventory, *, job_target: bool = False) -> CLIConfig:
     """Keep dependent commands on one Editor, including peers with literal-name fallback."""
     from cli.utils.connection import UnityCommandError
 
     def project_hash(value):
-        if allow_legacy_hash and value and re.fullmatch("[0-9a-fA-F]{8}", value):
+        if job_target and value and re.fullmatch("[0-9a-fA-F]{8}", value):
             return value.lower()
         return exact_hash(value)
 
@@ -136,9 +137,14 @@ async def pin_editor(config: CLIConfig, inventory, *, allow_legacy_hash: bool = 
         # Only the server knows its configured default. A GET-only peer cannot
         # distinguish a sole visible Editor from a missing configured one.
         response = await inventory(config, target={})
-        if response.get("target_ready") is not True:
+        if job_target and "selected_job_hash" in response:
+            # Explicit null is a refusal, never an invitation to try the name.
+            digest = project_hash(response["selected_job_hash"])
+            if not digest:
+                raise unavailable()
+        elif response.get("target_ready") is not True:
             raise unavailable()
-        if "selected_hash" in response:
+        elif "selected_hash" in response:
             digest = exact_hash(response["selected_hash"])
             if not digest:
                 raise unavailable()
@@ -153,6 +159,15 @@ async def pin_editor(config: CLIConfig, inventory, *, allow_legacy_hash: bool = 
         raise unavailable()
     name, value = rows[0]["project"], rows[0]["hash"]
     if not name or project_hash(value) != value.lower():
+        raise unavailable()
+    if (
+        job_target
+        and not selector
+        and "selected_job_hash" not in response
+        and re.fullmatch(r"(?:[0-9a-fA-F]{8}){1,2}", name)
+        and name.lower() != value.lower()
+    ):
+        # An older server may have selected this name for a missing hash.
         raise unavailable()
     if sum(row["hash"].lower() == value.lower() for row in response["instances"]) != 1:
         raise unavailable()

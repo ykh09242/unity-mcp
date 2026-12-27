@@ -172,3 +172,82 @@ def test_readiness_agrees_with_forwarded_local_command(
         dispatch.assert_not_awaited()
     assert ready.exit_code == (0 if expected else 1), (ready.exception, ready.output)
     assert json.loads(ready.stdout)["target_ready"] is (expected is not None)
+
+
+@pytest.mark.parametrize(
+    "default,digest,present,ordinary,job",
+    [
+        ("deadbeef", "deadbeef", False, "neighbor", None),
+        ("deadbeef", "deadbeef", True, "owner", "owner"),
+        ("DEADBEEF", "deadbeef", True, "neighbor", "owner"),
+        ("a" * 16, "a" * 16, False, None, None),
+        ("a" * 16, "a" * 16, True, "owner", "owner"),
+        ("Named", "deadbeef", True, "neighbor", "neighbor"),
+        ("Owner@deadbeef", "deadbeef", True, "owner", "owner"),
+    ],
+)
+def test_job_default_selection_matches_direct_reads_without_changing_ordinary_names(
+    selection_client, monkeypatch, default, digest, present, ordinary, job
+):
+    from tests.test_source_freshness_contracts import current
+
+    monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", default)
+    monkeypatch.delenv("UNITY_MCP_INSTANCE", raising=False)
+    sessions = SessionList(
+        sessions={
+            "neighbor": SessionDetails(
+                project=default, hash="b" * 16, unity_version="6", connected_at=""
+            )
+        }
+    )
+    if present:
+        sessions.sessions["owner"] = SessionDetails(
+            project="Owner", hash=digest, unity_version="6", connected_at=""
+        )
+    monkeypatch.setattr(PluginHub, "get_sessions", AsyncMock(return_value=sessions))
+    sent = []
+
+    async def dispatch(session, operation, params, **kwargs):
+        sent.append((session, operation))
+        if operation == "get_compile_job":
+            return {"success": True, "source_freshness": {**current(), "test_job_identity": True}}
+        if operation == "run_tests":
+            return {"success": True, "data": {"job_id": params["mode"]["job_id"]}}
+        if operation == "get_test_job":
+            return {"success": True, "data": {"job_id": params["job_id"], "status": "succeeded"}}
+        return {"success": True}
+
+    def respond(request):
+        response = selection_client.request(
+            request.method,
+            request.url.path,
+            content=request.content,
+            headers={"Content-Type": "application/json"},
+        )
+        return httpx.Response(response.status_code, json=response.json())
+
+    monkeypatch.setattr(PluginHub, "send_command", dispatch)
+    monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+
+    def invoke(*args):
+        sent.clear()
+        return CliRunner().invoke(cli, ["--no-project-context", "--format", "json", *args])
+
+    ready = invoke("status", "--ready")
+    assert json.loads(ready.stdout)["target_ready"] is bool(ordinary), ready.output
+    invoke("raw", "manage_scene", "{}")
+    assert sent == ([(ordinary, "manage_scene")] if ordinary else [])
+    for wait in ("0", "1"):
+        result = invoke("editor", "poll-test", "d" * 32, "--wait", wait)
+        assert sent == ([(job, "get_test_job")] if job else []), (wait, result.output)
+        assert result.exit_code == (0 if job else 1), result.output
+    result = invoke("editor", "tests", "--wait", "1")
+    assert sent == (
+        [(job, "get_compile_job"), (job, "run_tests"), (job, "get_test_job")] if job else []
+    ), result.output
+    assert result.exit_code == (0 if job else 1), result.output

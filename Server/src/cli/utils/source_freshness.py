@@ -8,7 +8,7 @@ from time import monotonic
 import click
 
 from cli.utils.connection import UnityCommandError, UnityCommandTimeoutError, UnityConnectionError
-from cli.utils.instance_inventory import editor_is_pinned, pin_editor
+from cli.utils.instance_inventory import has_bound_selector, pin_editor
 from cli.utils.project_context import exact_hash
 from services import test_start_timing as timing
 
@@ -28,7 +28,7 @@ async def prepare_test_start(params, config, *, deadline, send, inventory):
     if exact_hash(config.unity_instance) is None:
         try:
             selected = await asyncio.wait_for(
-                pin_editor(config, inventory), max(0, deadline - monotonic())
+                pin_editor(config, inventory, job_target=True), max(0, deadline - monotonic())
             )
         except TimeoutError:
             raise UnityCommandError(
@@ -43,10 +43,10 @@ async def prepare_test_start(params, config, *, deadline, send, inventory):
         nonlocal selected
         # Addressed probes already require the full hash. A plain import also
         # accepts literal project names, so pin it before the first such write.
-        if command == "refresh_unity" and not editor_is_pinned(selected):
+        if command == "refresh_unity" and not has_bound_selector(selected):
             try:
                 selected = await asyncio.wait_for(
-                    pin_editor(selected, inventory), max(0, deadline - monotonic())
+                    pin_editor(selected, inventory, job_target=True), max(0, deadline - monotonic())
                 )
             except (TimeoutError, UnityConnectionError, UnityCommandError):
                 return {"success": False, "dispatch": "not_dispatched"}

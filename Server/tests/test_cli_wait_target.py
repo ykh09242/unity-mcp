@@ -46,11 +46,13 @@ def route(monkeypatch, tmp_path):
     state = SimpleNamespace(
         now=0,
         selected=A,
+        primary="Same",
         replacement="Same",
         return_after=1,
         delay=0,
         event=None,
         rows=[{"project": "Same", "hash": A}],
+        selection={"target_ready": True, "selected_hash": A},
         inventory=[],
         attempts=[],
         dispatched=[],
@@ -75,8 +77,7 @@ def route(monkeypatch, tmp_path):
             return httpx.Response(
                 200,
                 json={
-                    "target_ready": True,
-                    "selected_hash": A,
+                    **state.selection,
                     "instances": state.rows,
                 },
             )
@@ -84,7 +85,7 @@ def route(monkeypatch, tmp_path):
         command, params = body["type"], body["params"]
         action = params.get("action", command)
         owner = state.selected
-        name = "Same" if owner == A else state.replacement
+        name = state.primary if owner == A else state.replacement
         inventory = SessionList(
             sessions={
                 owner: SessionDetails(project=name, hash=owner, unity_version="6", connected_at="")
@@ -203,10 +204,32 @@ def test_selection_spends_the_wait_budget(route, kind, delay):
 @pytest.mark.parametrize("kind", ["play", "tests"])
 def test_old_listing_cannot_prove_a_default(route, kind):
     route.event = "legacy"
+    route.selection = {"target_ready": True, "selected_hash": A, "selected_job_hash": A}
     result = invoke(kind, None)
     assert not route.dispatched
     assert route.inventory == ["POST", "GET"]
     assert json.loads(result.stdout)["code"] == "exact_editor_required"
+
+
+@pytest.mark.parametrize(
+    "project,selection,accepted",
+    [
+        ("Same", {"target_ready": True, "selected_hash": A}, True),
+        ("Same", {"target_ready": True}, False),
+        ("deadbeef", {"target_ready": True, "selected_hash": A}, False),
+        ("deadbeef", {"target_ready": True, "selected_job_hash": None}, False),
+        ("deadbeef", {"target_ready": True, "selected_job_hash": A}, True),
+        ("Same", {"target_ready": True, "selected_job_hash": "abcd"}, False),
+    ],
+)
+def test_legacy_inventory_requires_unambiguous_selection(route, project, selection, accepted):
+    route.rows = [{"project": project, "hash": A}, {"project": "Other", "hash": B}]
+    route.selection = selection
+    route.return_after = 0
+    route.primary = project
+    result = invoke("tests", None)
+    assert bool(route.dispatched) is accepted, result.output
+    assert (result.exit_code == 0) is accepted
 
 
 @pytest.mark.parametrize("kind", COMMANDS)

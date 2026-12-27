@@ -1110,6 +1110,7 @@ async def list_unity_instances(
                     if method == "GET":
                         data.pop("target_ready", None)
                         data.pop("selected_hash", None)
+                        data.pop("selected_job_hash", None)
                     return data
     except InventoryError:
         raise
