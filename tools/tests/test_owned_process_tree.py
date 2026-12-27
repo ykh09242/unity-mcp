@@ -182,13 +182,46 @@ def running(pid):
         finally:
             kernel.CloseHandle(handle)
     try:
-        status = Path(f"/proc/{pid}/stat")
-        if status.exists() and status.read_text().split(") ", 1)[1].startswith("Z "):
+        status = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        # The process may have exited, or procfs may be unavailable. Probe below.
+        pass
+    except ProcessLookupError:
+        return False
+    else:
+        if status.rsplit(") ", 1)[1].startswith("Z "):
             return False
+    try:
         os.kill(pid, 0)
         return True
     except ProcessLookupError:
         return False
+
+
+@pytest.mark.parametrize("alive", [True, False])
+def test_missing_proc_stat_rechecks_process_liveness(monkeypatch, alive):
+    # A process can disappear between stat and open. Other POSIX systems have no procfs.
+    status = Mock()
+    status.exists.return_value = True
+    status.read_text.side_effect = FileNotFoundError
+    probe = Mock(side_effect=None if alive else ProcessLookupError)
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "Path", Mock(return_value=status))
+    monkeypatch.setattr(module, "os", SimpleNamespace(name="posix", kill=probe))
+    assert running(123) is alive
+    status.read_text.assert_called_once()
+    probe.assert_called_once_with(123, 0)
+
+
+def test_zombie_state_follows_the_full_process_name(monkeypatch):
+    status = Mock()
+    status.read_text.return_value = "123 (launcher) copy) Z 1 2 3"
+    probe = Mock()
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "Path", Mock(return_value=status))
+    monkeypatch.setattr(module, "os", SimpleNamespace(name="posix", kill=probe))
+    assert not running(123)
+    probe.assert_not_called()
 
 
 @pytest.mark.parametrize("owner", ["player", "stripping", "warmup", "resident"])
