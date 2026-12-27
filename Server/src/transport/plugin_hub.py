@@ -4489,10 +4489,14 @@ class PluginHub(WebSocketEndpoint):
                 websocket, HEARTBEAT_CAPABILITY
             ):
                 return
-        await asyncio.wait_for(
-            websocket.send_json({"type": "pong", "challenge": payload.challenge}),
-            timeout=cls.PING_TIMEOUT,
-        )
+        await cls._send_heartbeat(websocket, {"type": "pong", "challenge": payload.challenge})
+
+    @classmethod
+    async def _send_heartbeat(cls, websocket: WebSocket, message: dict[str, Any]) -> None:
+        # On Python 3.11 wait_for can lose owner cancellation when its child
+        # finishes on the same turn. Keep the timed write in the retiring task.
+        async with asyncio.timeout(cls.PING_TIMEOUT):
+            await websocket.send_json(message)
 
     @classmethod
     async def _ping_loop(cls, session_id: str, websocket: WebSocket) -> None:
@@ -4545,10 +4549,7 @@ class PluginHub(WebSocketEndpoint):
                 # Send a ping to the client
                 try:
                     ping_msg = PingMessage(challenge=challenge)
-                    await asyncio.wait_for(
-                        websocket.send_json(ping_msg.model_dump()),
-                        timeout=cls.PING_TIMEOUT,
-                    )
+                    await cls._send_heartbeat(websocket, ping_msg.model_dump())
                     if challenge is not None and challenge_sent_at is None:
                         challenge_sent_at = time.monotonic()
                     logger.debug(f"[Ping] Sent ping to session {session_id}")

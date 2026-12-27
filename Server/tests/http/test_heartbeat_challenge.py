@@ -12,6 +12,7 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from core.config import config
+from tests.timing import await_completion, watchdog_timeout
 from transport.models import PingMessage, PongMessage
 from transport.plugin_hub import PluginHub
 from transport.plugin_registry import PluginRegistry
@@ -182,6 +183,53 @@ async def test_delayed_loop_times_challenge_from_first_completed_send(monkeypatc
     assert sent[0][1] and sent[1][1] == sent[0][1]
     assert now == 130
     evict.assert_awaited_once_with("session", "heartbeat_timeout", _expected=(registry, socket))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("direction", ["ping", "pong"])
+async def test_heartbeat_send_completion_cannot_consume_owner_cancellation(monkeypatch, direction):
+    sent = []
+    evict = AsyncMock()
+
+    async def send(message):
+        sent.append(message["type"])
+        # Retire the owner on the same turn as the successful socket write.
+        asyncio.get_running_loop().call_soon(owner.cancel)
+        monkeypatch.setattr(PluginHub, "PING_INTERVAL", 3600)
+
+    socket = SimpleNamespace(
+        state=SimpleNamespace(
+            plugin_session_id="session",
+            plugin_features=frozenset({"heartbeat_challenge_v1"}),
+            plugin_heartbeat_challenge=None,
+        ),
+        send_json=send,
+    )
+    monkeypatch.setattr(config, "http_remote_hosted", False)
+    monkeypatch.setattr(PluginHub, "_lock", asyncio.Lock())
+    monkeypatch.setattr(PluginHub, "_connections", {"session": socket})
+    monkeypatch.setattr(PluginHub, "_last_pong", {"session": 0})
+    monkeypatch.setattr(PluginHub, "_large_results", None)
+    monkeypatch.setattr(PluginHub, "_evict_connection", evict)
+    monkeypatch.setattr(PluginHub, "PING_INTERVAL", 0)
+
+    async def run():
+        if direction == "ping":
+            await PluginHub._ping_loop("session", socket)
+        else:
+            hub = PluginHub({"type": "websocket"}, receive=AsyncMock(), send=AsyncMock())
+            with pytest.raises(asyncio.CancelledError):
+                await hub._handle_heartbeat_ping(socket, PingMessage(challenge="a" * 32))
+                await asyncio.sleep(0)
+
+    owner = asyncio.create_task(run())
+    try:
+        await await_completion(owner, "heartbeat retirement", timeout=watchdog_timeout(2))
+        assert sent == [direction]
+        evict.assert_not_awaited()
+    finally:
+        owner.cancel()
+        await asyncio.gather(owner, return_exceptions=True)
 
 
 @pytest.mark.asyncio
