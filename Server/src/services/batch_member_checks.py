@@ -763,9 +763,35 @@ def check_batch_members(
                     checked_slots.add(index)
                 recount = True
             continue
-        if "refresh_unity" in {str(tool).lower(), str(command.get("tool")).lower()}:
+        member_tools = {str(tool).lower(), str(command.get("tool")).lower()}
+        if "get_compile_job" in member_tools:
+            from services.compile_projection import checked_compile_observation
+
+            result = item.get("result")
+            if not counted_success and not isinstance(result, dict):
+                continue
+            # Validate the read envelope without turning the raw ledger into
+            # a compile verdict. A failed compiler outcome is still a valid read.
+            confirmed = (
+                aligned
+                and in_scope
+                and item.get("notExecuted", False) is False
+                and item.get("callSucceeded") is True
+                and (outcome is None or outcome.get("state") == "succeeded")
+            )
+            checked = checked_compile_observation(result, item)
+            if checked.get("success") is not False:
+                if confirmed:
+                    continue
+                checked = {"success": False, "error": "invalid_batch_compile_result"}
+            item["result"] = checked
+            if counted_success:
+                _fail_member(reply, item, outcome if in_scope else None)
+                recount = True
+            continue
+        if "refresh_unity" in member_tools:
             from models.unity_response import result_delivery_uncertain
-            from services.compile_projection import project_compile_response
+            from services.compile_projection import bind_refresh_dispatch, project_compile_response
             from services.test_selectors import confirmed_test_dispatch
 
             result = item.get("result")
@@ -788,7 +814,11 @@ def check_batch_members(
             if not confirmed:
                 # No poll for a skipped or rejected refresh. Keep genuine
                 # diagnostics and remove positive evidence from conflicting rows.
-                detail = result.get("data")
+                # Read the same normalized delivery evidence as the final
+                # projection before deciding whether to retain the submitted ID.
+                if result.get("success") is False:
+                    candidate = bind_refresh_dispatch(result, result)
+                detail = candidate.get("data")
                 job = detail.get("compilation") if isinstance(detail, dict) else None
                 uncertain = (
                     aligned
@@ -805,7 +835,7 @@ def check_batch_members(
                     )
                 )
                 if uncertain:
-                    candidate = {**result, "data": {**detail, "compilation": None}}
+                    candidate = {**candidate, "data": {**detail, "compilation": None}}
                 else:
                     requested = None
                 if result.get("success") is not False:

@@ -194,19 +194,12 @@ def test_compile_failure_changes_only_its_slot_on_partial_replay(bad_index, wrap
         assert read["arguments"] == {"compile_id": "a" * 32, "unity_instance": target}
 
 
-@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
-@pytest.mark.parametrize("protected", [False, True])
-@pytest.mark.parametrize("location", ["handler", "data"])
-@pytest.mark.parametrize("marker", REJECTED_COMPILES)
-def test_click_batch_counts_final_compile_verdict(
-    receipt_peer, operation, protected, location, marker
-):
+def click_compile_batch(receipt_peer, operation, protected, commands, reply):
     from click.testing import CliRunner
     from cli.main import cli
     from tests.test_batch_target_preview import receipt
     from tests.test_cli_execution_receipts import PROJECT
 
-    commands, reply = rejected_compile_batch(PROJECT, marker, location)
     receipt_peer.missing_receipt = not protected
     receipt_peer.result_updates = reply
     params = {"commands": commands}
@@ -222,8 +215,100 @@ def test_click_batch_counts_final_compile_verdict(
     assert [body["type"] for _, body in receipt_peer.requests] == (
         ["get_execution_receipt", operation] if protected else [operation]
     )
+    return result
+
+
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("protected", [False, True])
+@pytest.mark.parametrize("location", ["handler", "data"])
+@pytest.mark.parametrize("marker", REJECTED_COMPILES)
+def test_click_batch_counts_final_compile_verdict(
+    receipt_peer, operation, protected, location, marker
+):
+    from tests.test_cli_execution_receipts import PROJECT
+
+    commands, reply = rejected_compile_batch(PROJECT, marker, location)
+    result = click_compile_batch(receipt_peer, operation, protected, commands, reply)
     assert_rejected_compile(json.loads(result.stdout), commands, PROJECT)
     assert result.exit_code == 1, result.output
+
+
+READ_CASES = [
+    ("handler", {}),
+    ("wrapper", {}),
+    ("compiler_failed", {}),
+    ("handler", {"isError": True}),
+    ("handler", {"dispatch": "unknown"}),
+    ("handler", {"_mcp_status": "pending"}),
+    ("data", {"reason": "outcome_unknown"}),
+    ("row", {"isError": True}),
+    ("wrapper", {"status": "error"}),
+    ("nested", {"dispatch": "not_dispatched"}),
+]
+
+
+def compile_read_batch(location, marker):
+    from tests.test_compile_job_contracts import native_job
+
+    requested = "a" * 32
+    commands = [{"tool": "get_compile_job", "params": {"compile_id": requested}}]
+    outcome = "failed" if location == "compiler_failed" else "success"
+    raw = batch(commands, native_job(requested, outcome))
+    row = raw["data"]["results"][0]
+    handler = row["result"]
+    if location in ("wrapper", "nested"):
+        row["result"] = {"status": "success", "result": handler}
+    layers = {"row": row, "data": handler["data"], "wrapper": row["result"]}
+    layers.get(location, handler).update(marker)
+    return commands, raw
+
+
+def assert_compile_read(reply, original, commands, marker, target):
+    if not marker:
+        assert reply["data"] == original["data"]
+    else:
+        data = reply["data"]
+        assert (data["callSuccessCount"], data["callFailureCount"]) == (0, 1)
+        assert data["outcomes"][0]["state"] == "failed"
+        row = data["results"][0]
+        assert reply["success"] is row["callSucceeded"] is row["result"]["success"] is False
+        assert "data" not in row["result"] and "result" not in row["result"]
+    assert check_raw_batch(deepcopy(reply), {"commands": commands}, target) == reply
+
+
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("protected", [False, True])
+@pytest.mark.parametrize("location,marker", READ_CASES)
+def test_click_batch_checks_compile_read_before_counting(
+    receipt_peer, operation, protected, location, marker
+):
+    from tests.test_cli_execution_receipts import PROJECT
+
+    commands, raw = compile_read_batch(location, marker)
+    result = click_compile_batch(receipt_peer, operation, protected, commands, raw)
+    assert result.exit_code == int(bool(marker)), result.output
+    assert_compile_read(json.loads(result.stdout), raw, commands, marker, PROJECT)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("route", ["http", "stdio"])
+@pytest.mark.parametrize("location,marker", READ_CASES)
+async def test_mcp_batch_checks_compile_read_before_counting(
+    monkeypatch, reply_connection, operation, route, location, marker
+):
+    target = "a" * 16
+    commands, raw = compile_read_batch(location, marker)
+    reply = await send_mcp_batch(
+        monkeypatch,
+        reply_connection,
+        operation,
+        route,
+        target,
+        commands,
+        {"status": "success", "result": deepcopy(raw)},
+    )
+    assert_compile_read(reply, raw, commands, marker, target)
 
 
 @pytest.mark.asyncio
@@ -1330,6 +1415,46 @@ def test_only_the_attempted_prefix_can_lose_a_start_row(attempted):
         if attempted:
             assert_recovery(data["results"][1]["result"], "B")
         assert data["outcomes"][2]["state"] == "not_run"
+
+
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("protected", [False, True])
+@pytest.mark.parametrize("addressed", [False, True])
+@pytest.mark.parametrize("location", ["handler", "data"])
+@pytest.mark.parametrize("marker", [{"reason": "outcome_unknown"}, {"dispatch": "unknown"}])
+def test_batch_failed_refresh_first_read_retains_only_requested_address(
+    receipt_peer, operation, protected, addressed, location, marker
+):
+    from tests.test_cli_execution_receipts import PROJECT
+
+    requested = "a" * 32
+    commands, reply = unaddressed_batch("success", PROJECT)
+    if addressed:
+        commands[0]["params"]["compile_id"] = requested
+    reply.update(success=False, error="One or more commands failed.")
+    data = reply["data"]
+    data.update(callSuccessCount=0, callFailureCount=1)
+    data["outcomes"][0].update(state="failed", reason="handler_failed")
+    row = data["results"][0]
+    row["callSucceeded"] = False
+    handler = row["result"]
+    handler.update(success=False, error="refresh_failed", data={})
+    (handler if location == "handler" else handler["data"]).update(marker)
+    result = click_compile_batch(receipt_peer, operation, protected, commands, reply)
+    assert result.exit_code == 1, result.output
+    checked = json.loads(result.stdout)
+    detail = checked["data"]["results"][0]["result"]["data"]
+    assert not detail["compilation_goal_satisfied"]
+    if addressed:
+        follow_up = detail["follow_up"]
+        assert follow_up["action"] == "poll_same_job"
+        assert follow_up["next_call"]["arguments"] == {
+            "compile_id": requested,
+            "unity_instance": PROJECT,
+        }
+    else:
+        assert "compilation" not in detail and "follow_up" not in detail
+    assert check_raw_batch(deepcopy(checked), {"commands": commands}, PROJECT) == checked
 
 
 @pytest.mark.parametrize("native", [False, True])
