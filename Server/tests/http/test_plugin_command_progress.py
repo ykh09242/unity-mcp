@@ -13,6 +13,7 @@ import inspect
 import json
 import socket
 from contextlib import asynccontextmanager, contextmanager
+from copy import deepcopy
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 from tests.transport_socket import JsonSocket, bind_json_text
@@ -28,6 +29,7 @@ from starlette.websockets import WebSocket, WebSocketState
 
 from core.config import config
 from core.local_auth import LOCAL_AUTH_HEADER
+from tests.test_batch_settlement import batch
 from tests.test_http_command_outcome import command_hub  # pylint: disable=unused-import
 from tests.test_command_progress import RecordingContext
 from tests.test_command_progress import progress_api  # pylint: disable=unused-import
@@ -44,7 +46,8 @@ COMMANDS = [
     {"tool": "manage_scene", "params": {"action": "get_hierarchy"}},
     {"tool": "manage_scene", "params": {"action": "get_hierarchy"}},
 ]
-FINAL = {"success": True, "data": {"attemptedCount": 2, "totalCommands": 2}}
+# Keep the expected indexed receipt separate from each mutable peer response.
+FINAL = batch(COMMANDS, {}, {})
 
 
 class _ReadyServer(uvicorn.Server):
@@ -200,7 +203,7 @@ async def _progress(fixture, execution, **changes):
 
 async def _complete(fixture, execution):
     await fixture.hub.endpoint._handle_command_result(
-        fixture.hub.websocket, CommandResultMessage(id=execution["id"], result=FINAL)
+        fixture.hub.websocket, CommandResultMessage(id=execution["id"], result=deepcopy(FINAL))
     )
 
 
@@ -609,6 +612,16 @@ async def _resumable_batch_progress(hub, api):
 
 async def _resume_batch_result(hub, command, state):
     waiting = state in {"queued", "executing"}
+    # CommandResumeJournal.Admission.Response sends a small state response until settlement.
+    payload = (
+        {
+            "status": "error",
+            "code": f"command_resume_{state}",
+            "error": f"Command continuation state: {state}",
+        }
+        if waiting
+        else deepcopy(FINAL)
+    )
     await hub.endpoint._handle_command_result(
         hub.websocket,
         CommandResultMessage(
@@ -627,7 +640,7 @@ async def _resume_batch_result(hub, command, state):
                         "retryable": waiting,
                         **({"reason": "operation_busy"} if waiting else {}),
                     },
-                    "payload": FINAL,
+                    "payload": payload,
                 },
             },
         ),
