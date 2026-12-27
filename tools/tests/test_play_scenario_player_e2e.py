@@ -34,6 +34,9 @@ def test_player_publication_decision_inventory():
         r"|\bstructured_failure_conflict\(|\bvalidate_iteration_results\(|\brequire_published\("
         r"|\b(?:parse_progress|validate_replay_settings|validate_progress_history|validate_report_interval)\("
         r"|\b(?:ProgressObserver|admit_soak_run|read_request|check_request_scenario|check_recorded_progress|check_progress)\("
+        r"|\b(?:check_case|check_direct_progress|check_requested_report|_check_publication_copies|_owned_identity)\("
+        r"|\b(?:_OwnedProcessReceipt|_ProcessReceipt)\b|\brun_player_soak\("
+        r"|\bread_soak_journal\(|\.regressed_from\("
         r"""|\bnative_publication_errors\(|\bread_json\(.*["']run\.json["']"""
     )
     observed = {}
@@ -44,8 +47,8 @@ def test_player_publication_decision_inventory():
     assert observed == {
         # The launcher owns process exit and the suite also checks the embedded report.
         "Server/src/cli/utils/play_scenario_player.py": 9,
-        "Server/src/cli/utils/play_scenario_player_progress.py": 2,
-        "Server/src/cli/commands/play_scenario.py": 2,
+        "Server/src/cli/utils/play_scenario_player_progress.py": 3,
+        "Server/src/cli/commands/play_scenario.py": 3,
         "Server/src/cli/utils/play_scenario_player_session.py": 3,
         "Server/src/cli/utils/play_scenario_reports.py": 2,
         "Server/src/cli/utils/play_scenario_flakiness.py": 2,
@@ -53,32 +56,34 @@ def test_player_publication_decision_inventory():
         "Server/src/cli/utils/play_scenario_iterations.py": 3,
         "Server/src/unity_mcp_evidence/play_scenario_iterations.py": 1,
         "Server/src/cli/utils/play_scenario_player_suite.py": 2,
-        "Server/src/cli/utils/play_scenario_regression.py": 2,
+        "Server/src/cli/utils/play_scenario_regression.py": 3,
         "Server/src/services/verification/player_runner.py": 2,
         "TestProjects/VerificationProjects/run_load_branches.py": 2,
         "TestProjects/VerificationProjects/run_projects.py": 2,
         # Replays and comparisons independently check the native observations.
         "Server/src/unity_mcp_evidence/play_scenario_report_json.py": 7,
-        "Server/src/cli/utils/play_scenario_player_receipts.py": 10,
+        "Server/src/cli/utils/play_scenario_player_receipts.py": 12,
         "Server/src/unity_mcp_evidence/verification_change.py": 2,
         "Server/src/cli/commands/verification_configuration.py": 3,
         "Server/src/cli/utils/play_scenario_query_compare.py": 2,
         "Server/src/cli/utils/play_scenario_replay.py": 4,
-        "Server/src/services/verification/loader_compare.py": 3,
+        "Server/src/services/verification/loader_compare.py": 5,
         "Server/src/services/verification/reproduce.py": 2,
         "Server/src/services/verification/reproduction_verdict.py": 1,
         "tools/compare_player_pair_replays.py": 1,
         "TestProjects/UnityMCPTests/Verification/run_configuration_controls.py": 2,
         "TestProjects/UnityMCPTests/Verification/run_prefab_move.py": 5,
         # Soak also admits retained reports. Offline comparison requires null diagnostics.
-        "Server/src/cli/utils/play_scenario_history_soak.py": 2,
-        "Server/src/cli/utils/play_scenario_soak_compare_evidence.py": 2,
-        "Server/src/cli/utils/play_scenario_soak_reports.py": 14,
+        "Server/src/cli/utils/play_scenario_history_soak.py": 4,
+        "Server/src/cli/utils/play_scenario_soak_compare_evidence.py": 4,
+        "Server/src/cli/utils/play_scenario_soak.py": 1,
+        "Server/src/cli/utils/play_scenario_soak_reports.py": 24,
         # Native gates include deliberate startup, stale-report and I/O failure witnesses.
-        "tools/check_play_scenario_player_evidence.py": 6,
+        "tools/check_play_scenario_player_evidence.py": 13,
+        "tools/run_play_scenario_player_e2e.py": 1,
         "tools/player_e2e_artifacts.py": 1,
-        "tools/player_e2e_cli_evidence.py": 4,
-        "tools/player_e2e_reports.py": 22,
+        "tools/player_e2e_cli_evidence.py": 5,
+        "tools/player_e2e_reports.py": 30,
         "tools/player_e2e_soak.py": 13,
     }
 
@@ -163,6 +168,117 @@ def _progress(request, **fields):
         "last_observation": None,
         **fields,
     }
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["success", "error", "cancel", "timeout", "hang", "crash", "stale-output", "missing-request"],
+)
+def test_direct_case_rechecks_published_request_and_final_progress(native, monkeypatch, case):
+    """Change files only after the simulated process ends, before the runner takes inventory."""
+    import run_play_scenario_player_e2e as runner
+
+    root, bundle, _, process, report = native
+    definition = bundle["definition"]
+    wait = dict(action="wait_state", name="ready")
+    definition.update(steps=[wait], cleanup_steps=[wait])
+    bundle.update(
+        scenario_name=definition["name"],
+        definition_json=json.dumps(definition),
+        executable="fixture.exe",
+    )
+    startup = case in {"stale-output", "missing-request"}
+
+    def execute_case(invocation):
+        directory = invocation.directory
+        path = directory / "request.json"
+        process.update(progress_observations=[], actual_exit_code=2 if startup else 1)
+        if path.exists():
+            process["request_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        log = ""
+        if not startup:
+            request = json.loads(path.read_bytes())
+            process["progress_observations"] = [
+                _progress(request, sequence=1, main_loop_sequence=1, heartbeat_unix_ms=1300),
+                _progress(request),
+            ]
+            write_json(
+                directory / "progress.json",
+                _progress(request, sequence=3, main_loop_sequence=3, heartbeat_unix_ms=1500),
+            )
+            if case in ("hang", "crash"):
+                log = "PLAYER_FIXTURE_AFTER_LIVE_UPDATES:" + case
+                process.update(forced_termination=case == "hang", live_deadline_armed=True)
+            else:
+                process.update(
+                    actual_exit_code=int(case != "success"), cancel_requested=case == "cancel"
+                )
+                report["reproduction"]["source_revision"] = request["source_revision"]
+                report.update(
+                    job_id=request["job_id"],
+                    repeat_count=request["repeat_count"],
+                    status={
+                        "success": "succeeded",
+                        "error": "failed",
+                        "cancel": "cancelled",
+                        "timeout": "timed_out",
+                    }[case],
+                    exit_code=process["actual_exit_code"],
+                    steps=[
+                        dict(wait, iteration=i + 1, stage=stage, step_index=0, status="passed")
+                        for i in range(request["repeat_count"])
+                        for stage in ("main", "cleanup")
+                    ],
+                )
+                write_json(directory / "run.json", report)
+        (directory / "process.log").write_text(log)
+        write_json(directory / "launch.json", process)
+
+    monkeypatch.setattr(runner, "execute", execute_case)
+
+    def run(output):
+        args = SimpleNamespace(output=output, session_id="f" * 32)
+        runner.run_case(args, case, bundle, (root, root))
+
+    run(root)
+    directory = root / "cases" / case
+    receipt = json.loads((directory / "receipt.json").read_bytes())
+    checker.check_case(root, case, bundle, receipt)
+    if case == "missing-request":
+        mutations = [("request", {"job_id": "0" * 32}, "request")]
+    elif startup:
+        mutations = [
+            ("request", change, "digest")
+            for change in ({"timeout_seconds": 31}, {"scenario_name": "other"})
+        ]
+        mutations.append(("launch", {}, "digest"))
+    else:
+        mutations = [
+            ("progress", {"heartbeat_unix_ms": 2001}, "process lifetime"),
+            ("progress", {"process_id": 321}, "process identity"),
+            ("progress", {"sequence": 1, "main_loop_sequence": 1}, "regressed"),
+        ]
+
+    for index, (artifact, change, message) in enumerate(mutations):
+        output = root / str(index)
+        target = output / "cases" / case
+
+        def mutate_before_inventory(path, target=target, artifact=artifact, change=change):
+            assert path == target
+            file = path / f"{artifact}.json"
+            original = json.loads(file.read_bytes()) if file.exists() else {}
+            if artifact == "launch":
+                del original["request_sha256"]
+            file.write_text(json.dumps({**original, **change}))
+            return inventory(path)
+
+        monkeypatch.setattr(runner, "inventory", mutate_before_inventory)
+        with pytest.raises(ValueError, match=message):
+            run(output)
+        assert not (target / "receipt.json").exists()
+        receipt["artifact_hashes"] = {row["path"]: row["sha256"] for row in inventory(target)}
+        with pytest.raises(ValueError, match=message):
+            checker.check_case(output, case, bundle, receipt)
 
 
 @pytest.mark.parametrize(
@@ -519,6 +635,27 @@ def test_interrupted_iteration_rechecks_supplied_diagnostics(native, case):
     check_iteration_case(directory, bundle, invocation, case)
     if case == "iteration-timeout":
         check_iteration_case(directory, bundle, {**invocation, "progress_observations": []}, case)
+    # The external cancellation witness can fall between independent launcher reads.
+    earlier = dict(last, sequence=1, main_loop_sequence=1, heartbeat_unix_ms=1300)
+    independent = {**invocation, "progress_observations": [earlier]}
+    check_iteration_case(directory, bundle, independent, case)
+    for heartbeat, iteration in ((1300, 1), (1450, 2)):
+        earlier["heartbeat_unix_ms"] = heartbeat
+        internal = dict(last, iteration=iteration)
+        (target / "process.json").write_text(
+            json.dumps(dict(process, progress_observations=[parse_progress(internal, 3).sample()]))
+        )
+        path.write_text(json.dumps(dict(diagnostics, last_progress=internal)))
+        with pytest.raises(ValueError, match="publication.*regressed"):
+            check_iteration_case(directory, bundle, independent, case)
+    for change in ({"heartbeat_unix_ms": 1401}, {"step_index": 1}, {"iteration": 1}):
+        with pytest.raises(ValueError, match="publication"):
+            check_iteration_case(
+                directory,
+                bundle,
+                {**invocation, "progress_observations": [{**last, **change}]},
+                case,
+            )
     with pytest.raises(ValueError, match="process lifetime"):
         check_iteration_case(
             directory,
@@ -762,6 +899,8 @@ def test_progress_requires_update_not_initial_publication(native):
         "elapsed_ms": 100,
     }
     check_progress([initial, observed], request, 123)
+    with pytest.raises(ValueError, match="Initial snapshot"):
+        check_progress([initial], request, 123, final=observed)
     for mutation in ({"sequence": 0}, {"elapsed_ms": -1}, {"job_id": "f" * 32}):
         with pytest.raises(ValueError):
             check_progress([initial, {**observed, **mutation}], request, 123)

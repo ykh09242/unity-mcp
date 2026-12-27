@@ -174,6 +174,36 @@ def test_saved_soak_checks_final_snapshot_and_each_retained_report(complete, fil
 
 
 @pytest.mark.parametrize("filename", ["process.json", "diagnostics.json"])
+def test_soak_external_samples_must_match_shared_publications(complete, filename):
+    from cli.utils.play_scenario_player_progress import parse_progress
+
+    case, root, bundle, invocation = complete
+    path = root / filename
+    record = json.loads(path.read_bytes())
+    external = invocation["progress_observations"]
+    # Neither stream retains every sequence. Only the earlier shared update conflicts.
+    sample = external[49]
+    if filename == "process.json":
+        record["progress_observations"] = [
+            parse_progress(row, 100).sample() for row in (sample, external[89])
+        ]
+    else:
+        record["last_progress"] = sample
+    path.write_text(json.dumps(record))
+    invocation["progress_observations"] = [sample.copy(), external[-1]]
+    check_soak_case(case, bundle, invocation, "soak-100")
+    invocation["progress_observations"][0]["step_index"] = 1
+    with pytest.raises(ValueError, match="publication"):
+        check_soak_case(case, bundle, invocation, "soak-100")
+    # Independent streams can have legal gaps, but their union must be monotone.
+    invocation["progress_observations"] = [external[19].copy(), external[-1]]
+    check_soak_case(case, bundle, invocation, "soak-100")
+    invocation["progress_observations"][0]["heartbeat_unix_ms"] = 851
+    with pytest.raises(ValueError, match="publication.*regressed"):
+        check_soak_case(case, bundle, invocation, "soak-100")
+
+
+@pytest.mark.parametrize("filename", ["process.json", "diagnostics.json"])
 def test_soak_checks_native_progress_lifetime(complete, filename):
     from cli.utils.play_scenario_player_progress import parse_progress
 

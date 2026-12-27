@@ -10,7 +10,7 @@ from player_e2e_artifacts import read_json, read_request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Server/src"))
 from unity_mcp_evidence.play_scenario_report_json import native_step_conflict
-from cli.utils.play_scenario_player_progress import parse_progress
+from cli.utils.play_scenario_player_progress import ProgressSample, parse_progress
 from cli.utils.play_scenario_player_receipts import (
     validate_replay_settings,
     validate_report_interval,
@@ -85,12 +85,36 @@ def check_progress(
                 "Progress sequence repeated or counters regressed",
             )
         previous = observed
+    if require_heartbeat:
+        require(observed.has_heartbeat, "Initial snapshot is not actual main-loop liveness")
     if final is not None:
         observed = snapshot(final)
         require(not observed.regressed_from(previous), "Final global progress regressed")
-    if require_heartbeat:
-        require(observed.has_heartbeat, "Initial snapshot is not actual main-loop liveness")
     return observed
+
+
+def _check_publication_copies(external, history, diagnostic, final):
+    """One owned process publishes each sequence once. Samplers may skip different updates."""
+    publications = {}
+    for row in (*external, *history, diagnostic, final):
+        if row is None:
+            continue
+        previous = publications.setdefault(row["sequence"], {})
+        require(
+            all(row[key] == previous[key] for key in row.keys() & previous.keys()),
+            "Conflicting copies of a Player progress publication",
+        )
+        previous.update(row)
+
+    # The CLI and the outer sampler can each miss a regression visible only in their union.
+    fields = set(ProgressSample.model_fields)
+    prior = None
+    for sequence in sorted(publications):
+        merged = publications[sequence]
+        sample = ProgressSample.model_validate({key: merged[key] for key in fields})
+        if prior is not None:
+            require(not sample.regressed_from(prior), "Player progress publications regressed")
+        prior = sample
 
 
 def check_recorded_progress(
@@ -137,9 +161,9 @@ def check_recorded_progress(
             diagnostics["heartbeat_observed"] is (last is not None and last.has_heartbeat),
             "Diagnostics heartbeat differs from recorded progress",
         )
-    live = validate_progress_history(
-        process.get("progress_observations", []), last, process=process
-    )
+    history = process.get("progress_observations", [])
+    live = validate_progress_history(history, last, process=process)
+    _check_publication_copies(external or [], history, diagnostics.get("last_progress"), final)
     if require_history:
         require(live, "CLI progress samples lack main-loop liveness")
 

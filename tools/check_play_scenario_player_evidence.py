@@ -21,7 +21,7 @@ from player_e2e_imports import CASES as IMPORT_CASES
 from player_e2e_import_evidence import check_import_case
 from player_e2e_reports import (
     require,
-    check_report,
+    check_requested_report,
     check_request_scenario,
     check_progress,
     check_preflight,
@@ -74,12 +74,24 @@ def check_case(root: Path, case: str, bundle: dict, receipt: dict) -> None:
     if expected.startswith("cli-") or expected.startswith("session-"):
         check_cli(directory, bundle, process, expected)
         return
+
+    def check_direct_progress(request):
+        path = directory / "progress.json"
+        check_progress(
+            process["progress_observations"],
+            request,
+            process["process_id"],
+            process=process,
+            final=read_json(path, 16384) if path.exists() else None,
+        )
+
     match expected:
         case "startup-progress-failed":
             check_startup_progress_failure(directory, bundle, process)
         case "succeeded" | "failed" | "timed_out" | "cancelled":
-            report = check_report(
-                directory, bundle, process, before_first_step=case == "startup-log"
+            request = read_request(directory, process)
+            report = check_requested_report(
+                directory, bundle, process, request, before_first_step=case == "startup-log"
             )
             require(report["status"] == expected, "Unexpected native outcome")
             failure_code = read_json(MANIFEST).get("failure_codes", {}).get(case)
@@ -95,12 +107,7 @@ def check_case(root: Path, case: str, bundle: dict, receipt: dict) -> None:
                     in (report.get("unexpected_log_error") or ""),
                     "Bootstrap Start error was not captured exactly once",
                 )
-            check_progress(
-                process["progress_observations"],
-                read_request(directory, process),
-                process["process_id"],
-                process=process,
-            )
+            check_direct_progress(request)
             if case == "success":
                 updates = [
                     entry
@@ -129,21 +136,25 @@ def check_case(root: Path, case: str, bundle: dict, receipt: dict) -> None:
             if case == "wrong-build":
                 check_preflight(directory, bundle, process)
             elif case == "stale-output":
+                # The deliberate stale report cannot attest to this launch's request.
+                require("request_sha256" in process, "Stale-output launch lacks request digest")
+                check_request_scenario(read_request(directory, process), bundle)
                 require(
                     read_json(directory / "run.json").get("stale_witness") is True,
                     "Stale output was replaced",
                 )
             else:
+                require(
+                    case == "missing-request"
+                    and "request_sha256" not in process
+                    and not (directory / "request.json").exists(),
+                    "Missing-request startup has unexpected request evidence",
+                )
                 require(not (directory / "run.json").exists(), "Rejected startup produced a report")
         case "owned-timeout" | "missing-final":
             request = read_request(directory, process)
             check_request_scenario(request, bundle)
-            check_progress(
-                process["progress_observations"],
-                request,
-                process["process_id"],
-                process=process,
-            )
+            check_direct_progress(request)
             log = (directory / "process.log").read_text(encoding="utf-8", errors="replace")
             if expected == "owned-timeout":
                 require(
