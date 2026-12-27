@@ -234,7 +234,11 @@ def edit(path: str, edits: str, expected_sha: str | None):
             return
         if data.get("no_op") is True and count == 0 and data.get("source_saved", False) is False:
             print_success(f"No changes to {path}")
-        elif count > 0 and data.get("source_saved") is True and data.get("no_op", False) is False:
+        elif (
+            count == len(edits_list) > 0
+            and data.get("source_saved") is True
+            and data.get("no_op", False) is False
+        ):
             print_success(f"Applied edits to: {path}")
 
 

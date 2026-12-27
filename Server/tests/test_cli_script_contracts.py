@@ -153,22 +153,30 @@ def test_script_edit_refusal_does_not_advertise_an_effect(command_sender, format
 @pytest.mark.parametrize("format_type", ["text", "table", "json"])
 @pytest.mark.parametrize("explicit", [False, True])
 @pytest.mark.parametrize(
-    "data,notice",
+    "submitted,data,notice",
     [
-        ({"no_op": True, "editsApplied": 0}, "No changes"),
-        ({"source_saved": True, "editsApplied": 1}, "Applied edits"),
-        ({"source_saved": False, "editsApplied": 1}, None),
-        ({"editsApplied": 0}, None),
-        ({"no_op": True, "editsApplied": 1, "source_saved": True}, None),
-        ({}, None),
+        (1, {"no_op": True, "editsApplied": 0}, "No changes"),
+        (1, {"source_saved": True, "editsApplied": 1}, "Applied edits"),
+        (2, {"source_saved": True, "editsApplied": 2}, "Applied edits"),
+        (0, {"source_saved": True, "editsApplied": 2}, None),
+        (1, {"source_saved": True, "editsApplied": 2}, None),
+        (2, {"source_saved": True, "editsApplied": 1}, None),
+        (1, {"source_saved": True, "editsApplied": True}, None),
+        (1, {"source_saved": False, "editsApplied": 1}, None),
+        (1, {"editsApplied": 0}, None),
+        (1, {"no_op": True, "editsApplied": 1, "source_saved": True}, None),
+        (1, {}, None),
     ],
 )
 def test_script_edit_reports_only_the_observed_effect(
-    command_sender, format_type, explicit, data, notice
+    command_sender, format_type, explicit, submitted, data, notice
 ):
     script_cli.get_config().format = format_type
-    edit = {"startLine": 1, "startCol": 1, "endLine": 1, "endCol": 2, "newText": "c"}
-    args = ["edit", "Assets/Foo.cs", "--edits", json.dumps([edit])]
+    edits = [
+        {"startLine": line, "startCol": 1, "endLine": line, "endCol": 2, "newText": "c"}
+        for line in range(1, submitted + 1)
+    ]
+    args = ["edit", "Assets/Foo.cs", "--edits", json.dumps(edits)]
     receipt = {"success": True, "data": data}
     digest = "a" * 64
     if explicit:
@@ -183,6 +191,7 @@ def test_script_edit_reports_only_the_observed_effect(
     else:
         assert ("Applied edits" in result.stdout) == (notice == "Applied edits")
         assert ("No changes" in result.stdout) == (notice == "No changes")
+    assert command_sender.call_args.args[1]["edits"] == edits
     assert command_sender.call_count == (1 if explicit else 2)
 
 
