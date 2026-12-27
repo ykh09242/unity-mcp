@@ -6,6 +6,8 @@ Use the `team` commands in the installed `unity-mcp-evidence` reader or under `u
 
 Supply the original verification and settled Player file for each side. The exporter validates them with the same ownership, source, finalization and outcome rules as `verification-evidence compare`. Output must be a new file.
 
+If an older exporter omitted execution mode or scenario identity evidence, rebuild the bundle from the original captures with the current reader. Offline replay cannot recover fields that were left out of a projection.
+
 ```sh
 unity-mcp-evidence --format json team pack-change \
   --baseline before/verification.json before/run.json \

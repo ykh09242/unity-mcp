@@ -14,7 +14,7 @@ from .test_play_scenario_player import bundle
 from .test_play_scenario_player_assurance import verified_bundle
 from .test_verification_git_draft import git
 from .test_verification_player_candidates import registered
-from .verification_artifact_fixtures import make_capture
+from .verification_artifact_fixtures import make_capture, write_player_identity
 
 
 FINISHED = 1_800_000_000_000
@@ -313,6 +313,47 @@ def test_unsupported_replay_cannot_be_reused(pair):
         code, report = assess(options)
         assert code == 2 and report["state"] == "new_execution_required"
         assert "incomplete_execution" in report["reasons"]
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        pytest.param({"soak": {"requested_iterations": 100, "status": "failed"}}, id="soak"),
+        pytest.param({"player_schema_version": 1}, id="v1"),
+    ],
+)
+def test_incompatible_unseeded_run_cannot_be_reused(pair, conflict):
+    options = pair()
+    native = json.loads(options["native"].read_bytes())
+    native["reproduction"].update(replay_seed=None, start_delay_frames=0)
+    native["player_schema_version"] = 2
+    write(options["native"], native)
+    assert assess(options)[0] == 0
+
+    write(options["native"], {**native, **conflict})
+    code, report = assess(options)
+    assert code == 2 and report["state"] == "new_execution_required"
+    assert "incomplete_execution" in report["reasons"]
+
+
+@pytest.mark.parametrize(
+    ("conflict", "message"),
+    [
+        (("child", "check_id", "other"), "contradicts native evidence"),
+        (("witness", "definition_hash", "b" * 64), "contradicts native evidence"),
+        (("reproduction", "source_revision", "b" * 64), "identities or outcomes disagree"),
+    ],
+)
+def test_conflicting_player_identity_cannot_be_reused(pair, conflict, message):
+    options = pair()
+    capture = options["verification"], options["native"]
+    write_player_identity(capture)
+    assert assess(options)[0] == 0
+
+    write_player_identity(capture, conflict=conflict)
+    code, report = assess(options)
+    assert code == 2 and report["state"] == "incomplete"
+    assert message in report["error"]
 
 
 @pytest.mark.parametrize("state", ["passed", "failed"])

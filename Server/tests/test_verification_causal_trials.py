@@ -11,6 +11,7 @@ from cli.utils.verification_causal_minimize import export_subset, minimize_chang
 from click.testing import CliRunner
 from services.verification.input_chunks import CHUNK_BYTES, encode_input_chunk, source_revision
 from tests.test_verification_change_evidence import make_capture, with_editor_check
+from tests.verification_artifact_fixtures import write_player_identity
 
 
 def digest(text):
@@ -133,8 +134,20 @@ def test_oracle_matrix_through_registered_cli(tmp_path, cross, result, code):
         (minimize_changes, "trials", "minimum_cardinality"),
     ],
 )
-def test_causal_trials_cannot_attribute_a_repair_to_an_unsupported_replay(
-    tmp_path, analyze, rows, expected
+@pytest.mark.parametrize(
+    ("seed", "mode", "identity"),
+    [
+        (0, {"player_schema_version": 1}, None),
+        (0, {"soak": {}}, None),
+        (0, {"repeat_count": 2}, None),
+        (None, {"soak": {}}, None),
+        (None, {"player_schema_version": 1}, None),
+        (None, {}, ("child", "definition_hash", "0" * 64)),
+        (None, {}, ("reproduction", "source_revision", "0" * 64)),
+    ],
+)
+def test_causal_trials_require_standalone_player_evidence(
+    tmp_path, analyze, rows, expected, seed, mode, identity
 ):
     if analyze is oracle_matrix:
         data = matrix(tmp_path, ["failed", "failed", "passed", "passed"])
@@ -147,20 +160,23 @@ def test_causal_trials_cannot_attribute_a_repair_to_an_unsupported_replay(
     for row in data["trials"]:
         path = tmp_path / row["native"]
         native = json.loads(path.read_bytes())
-        native["reproduction"].update(replay_seed=0, start_delay_frames=0)
+        native["reproduction"].update(replay_seed=seed, start_delay_frames=0)
         native["player_schema_version"] = 2
         path.write_text(json.dumps(native))
+        write_player_identity((tmp_path / row["verification"], path))
         records[path] = native
     output, code = analyze(manifest)
     assert code == 0 and output["state"] == expected
 
-    # Even identical modes across all cells cannot justify an impossible replay.
-    for mode in ({"player_schema_version": 1}, {"soak": {}}, {"repeat_count": 2}):
-        for path, native in records.items():
-            path.write_text(json.dumps({**native, **mode}))
-        output, code = analyze(manifest)
-        assert code == 2 and output["state"] == "incomplete"
-        assert all(row["state"] == "incomplete" for row in output[rows])
+    for trial in data["trials"]:
+        path = tmp_path / trial["native"]
+        if identity:
+            write_player_identity((tmp_path / trial["verification"], path), conflict=identity)
+        else:
+            path.write_text(json.dumps({**records[path], **mode}))
+    output, code = analyze(manifest)
+    assert code == 2 and output["state"] == "incomplete"
+    assert all(row["state"] == "incomplete" for row in output[rows])
 
 
 @pytest.mark.parametrize(

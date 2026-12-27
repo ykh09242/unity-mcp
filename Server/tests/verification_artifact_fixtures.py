@@ -108,3 +108,43 @@ def make_capture(
     a.write_text(json.dumps({"success": True, "data": report}), encoding="utf-8")
     b.write_text(json.dumps(native), encoding="utf-8")
     return a, b
+
+
+def write_player_identity(capture, *, selected=False, conflict=None):
+    """Add the optional standalone Player identities emitted by verification."""
+    report_path, native_path = capture
+    raw = json.loads(report_path.read_bytes())
+    report = raw["data"]
+    native = json.loads(native_path.read_bytes())
+    reproduction = native["reproduction"]
+    reproduction["source_revision"] = report["source_token"]
+    digest = reproduction["definition_hash"]
+    child = report["children"][0]
+    witness = report["executed_checks"][0]
+    child.update(check_kind=witness["kind"], check_id=witness["id"], definition_hash=digest)
+    witness["definition_hash"] = digest
+    report["selected_check_results"] = []
+    roles = {"child": child, "witness": witness, "reproduction": reproduction}
+    if selected:
+        check = {"kind": witness["kind"], "id": witness["id"]}
+        report["comparison"]["selected_checks"]["checks"].append(check)
+        evidence = {
+            "target": "standalone_player",
+            "status": native["status"],
+            "definition_hash": digest,
+            "candidate_source_revision": report["source_token"],
+        }
+        result = {
+            **check,
+            "job_id": native["job_id"],
+            "state": report["stages"][0]["state"],
+            "definition_hash": digest,
+            "evidence": evidence,
+        }
+        report["selected_check_results"].append(result)
+        roles.update(result=result, evidence=evidence)
+    if conflict:
+        role, key, value = conflict
+        roles[role][key] = value
+    report_path.write_text(json.dumps(raw), encoding="utf-8")
+    native_path.write_text(json.dumps(native), encoding="utf-8")

@@ -1,12 +1,42 @@
 """Public verification evidence cannot borrow results from another build or execution."""
 
 import json
+import re
+from pathlib import Path
 
 import pytest
 from cli.main import cli
 from cli.utils.verification_change import compare_runs, read_run
 from click.testing import CliRunner
-from tests.verification_artifact_fixtures import make_capture
+from tests.verification_artifact_fixtures import make_capture, write_player_identity
+
+
+def test_raw_and_projected_player_evidence_consumer_inventory():
+    root = Path(__file__).resolve().parents[2]
+    tools_dir = root / "tools"
+    scripts = (
+        source
+        for source in tools_dir.rglob("*.py")
+        if source.relative_to(tools_dir).parts[0] not in {"tests", "experiments"}
+    )
+    calls = re.compile(
+        r"\b(captured_run|read_run|project_run|compare_runs|CapturedRun|restore_run)\("
+    )
+    observed = {}
+    for source in (*root.joinpath("Server/src").rglob("*.py"), *scripts):
+        if matches := calls.findall(source.read_text(encoding="utf-8")):
+            observed[source.relative_to(root).as_posix()] = len(matches)
+    assert observed == {
+        # Raw capture admission is shared by compare, history, reuse and causal trials.
+        "Server/src/unity_mcp_evidence/verification_change.py": 5,
+        "Server/src/unity_mcp_evidence/commands.py": 3,
+        "Server/src/unity_mcp_evidence/verification_history.py": 1,
+        "Server/src/services/verification/evidence_reuse.py": 1,
+        "Server/src/cli/utils/verification_causal.py": 1,
+        # Team pack admits raw captures. Replay receives only the checked projection.
+        "Server/src/unity_mcp_evidence/team_bundle.py": 4,
+        "Server/src/unity_mcp_evidence/team_projection.py": 3,
+    }
 
 
 def with_editor_check(capture, kind="test", *, state="passed", digest="b" * 64):
@@ -342,28 +372,146 @@ def test_controlled_replay_requires_one_compatible_player_run(
     )
 
 
-def test_unseeded_repeat_remains_comparable(tmp_path):
+@pytest.mark.parametrize(
+    ("schema", "repeats", "mode"),
+    [
+        pytest.param(False, 1, {}, id="legacy"),
+        pytest.param(True, 2, {}, id="unseeded-repeat"),
+        pytest.param(
+            True, 1, {"soak": {"requested_iterations": 100, "status": "failed"}}, id="soak"
+        ),
+        pytest.param(True, 1, {"soak": {}}, id="empty-soak"),
+        pytest.param(False, 1, {"soak": {}}, id="legacy-with-soak"),
+        pytest.param(True, 1, {"player_suite": {"isolation": "fresh-process"}}, id="suite-child"),
+        pytest.param(True, 1, {"player_schema_version": 1}, id="v1"),
+        pytest.param(True, 1, {"player_schema_version": True}, id="boolean-schema"),
+        pytest.param(True, 1, {"player_schema_version": 2.0}, id="float-schema"),
+        pytest.param(True, 1, {"player_schema_version": None}, id="null-schema"),
+    ],
+)
+def test_unseeded_verification_requires_standalone_mode(tmp_path, schema, repeats, mode):
     baseline, capture, failed = _repair_captures(tmp_path)
     for path in (baseline[1], capture[1], failed[1]):
         native = json.loads(path.read_bytes())
-        native.update(player_schema_version=2, repeat_count=2)
-        native["reproduction"].update(replay_seed=None, start_delay_frames=0)
+        native["repeat_count"] = repeats
+        if schema:
+            native["player_schema_version"] = 2
+            native["reproduction"].update(replay_seed=None, start_delay_frames=0)
+        if path == capture[1]:
+            native.update(mode)
+            native.update(
+                steps=[
+                    {"stage": "cleanup", "iteration": i, "status": "passed"}
+                    for i in range(1, repeats + 1)
+                ],
+                iteration_results_version=1,
+                iteration_results=[
+                    {
+                        "iteration": i,
+                        "status": "passed",
+                        "started_unix_ms": 2 * i - 1,
+                        "finished_unix_ms": 2 * i,
+                    }
+                    for i in range(1, repeats + 1)
+                ],
+            )
         path.write_text(json.dumps(native))
-    _assert_repair_and_history(tmp_path, baseline, capture, failed, True)
+    _assert_repair_and_history(tmp_path, baseline, capture, failed, not mode)
+
+
+@pytest.mark.parametrize(
+    ("selected", "conflict"),
+    [
+        (selected, conflict)
+        for selected in (False, True)
+        for conflict in (
+            None,
+            ("child", "check_kind", "test"),
+            ("child", "check_id", "other"),
+            ("child", "definition_hash", "b" * 64),
+            ("witness", "definition_hash", "b" * 64),
+            ("reproduction", "source_revision", "b" * 64),
+            ("reproduction", "source_revision", None),
+        )
+    ]
+    + [
+        (True, ("result", "id", "other")),
+        (True, ("result", "kind", "test")),
+        (True, ("result", "definition_hash", "b" * 64)),
+        (True, ("evidence", "definition_hash", "b" * 64)),
+        (True, ("evidence", "candidate_source_revision", "b" * 64)),
+    ],
+)
+def test_supplied_player_identity_agrees_even_without_selection(tmp_path, selected, conflict):
+    from unity_mcp_evidence.commands import offline_main
+
+    baseline, capture, failed = _repair_captures(tmp_path)
+    write_player_identity(capture, selected=selected, conflict=conflict)
+    if conflict is None:
+        _assert_repair_and_history(tmp_path, baseline, capture, failed, True)
+        return
+
+    arguments = ["compare", "--baseline", *map(str, baseline), "--candidate", *map(str, capture)]
+    runner = CliRunner()
+    offline = runner.invoke(offline_main, ["--format", "json", *arguments])
+    online = runner.invoke(
+        cli, ["--no-project-context", "--format", "json", "verification-evidence", *arguments]
+    )
+    message = (
+        "identities or outcomes disagree"
+        if conflict[0] == "reproduction"
+        else "contradicts native evidence"
+    )
+    assert offline.exit_code == online.exit_code == 2, (offline.output, online.output)
+    verdict = json.loads(offline.output)
+    assert json.loads(online.output) == verdict
+    assert verdict["state"] == "incomplete" and message in verdict["error"]
+
+    history = tmp_path / "history.json"
+    history.write_text(
+        json.dumps(
+            {
+                "schema": "verification_build_history@1",
+                "builds": [
+                    {
+                        "build_id": f"build-{i}",
+                        "source_revision": f"{i:064x}",
+                        "runs": [{"verification": pair[0].name, "native": pair[1].name}],
+                    }
+                    for i, pair in enumerate((capture, failed), 2)
+                ],
+            }
+        )
+    )
+    result = runner.invoke(
+        offline_main,
+        ["--format", "json", "first-failure", str(history), "--kind", "scenario", "--id", "doors"],
+    )
+    assert result.exit_code == 2, result.output
+    assert json.loads(result.output) == verdict
+
+    target = tmp_path / "team.json"
+    packing = runner.invoke(
+        offline_main,
+        ["--format", "json", "team", "pack-change", *arguments[1:], "--bundle", str(target)],
+    )
+    assert packing.exit_code == 2, packing.output
+    assert json.loads(packing.output) == verdict
+    assert not target.exists()
 
 
 def _assert_repair_and_history(tmp_path, baseline, capture, failed, valid, *, failed_valid=True):
     from unity_mcp_evidence.commands import offline_main
-    from unity_mcp_evidence.team_bundle import pack, replay
 
     original = capture[1].read_bytes()
     compare = ["compare", "--baseline", *map(str, baseline), "--candidate", *map(str, capture)]
-    result = CliRunner().invoke(
+    runner = CliRunner()
+    result = runner.invoke(
         cli, ["--no-project-context", "--format", "json", "verification-evidence", *compare]
     )
     assert result.exit_code == (0 if valid else 2), result.output
     data = json.loads(result.output)
-    offline = CliRunner().invoke(offline_main, ["--format", "json", *compare])
+    offline = runner.invoke(offline_main, ["--format", "json", *compare])
     assert offline.exit_code == result.exit_code and json.loads(offline.output) == data
     assert data["coverage_complete"] is valid
     assert data["state"] == ("no_new_failures" if valid else "incomplete")
@@ -382,12 +530,18 @@ def _assert_repair_and_history(tmp_path, baseline, capture, failed, valid, *, fa
         )
     history = tmp_path / "history.json"
     history.write_text(json.dumps({"schema": "verification_build_history@1", "builds": builds}))
-    observed = CliRunner().invoke(
+    history_args = ["first-failure", str(history), "--kind", "scenario", "--id", "doors"]
+    observed = runner.invoke(
         offline_main,
-        ["--format", "json", "first-failure", str(history), "--kind", "scenario", "--id", "doors"],
+        ["--format", "json", *history_args],
     )
     assert observed.exit_code == (1 if valid else 2), observed.output
     window = json.loads(observed.output)
+    online_history = runner.invoke(
+        cli, ["--no-project-context", "--format", "json", "verification-evidence", *history_args]
+    )
+    assert online_history.exit_code == observed.exit_code
+    assert json.loads(online_history.output) == window
     expected = "first_failure" if valid else "missing_passing_baseline"
     assert window["state"] == (expected if failed_valid else "incomplete")
     assert window["last_observed_passing_build"] == (builds[0]["build_id"] if valid else None)
@@ -396,12 +550,21 @@ def _assert_repair_and_history(tmp_path, baseline, capture, failed, valid, *, fa
     )
 
     bundle = tmp_path / "team.json"
-    receipt = pack("change", {"baseline": baseline, "candidate": capture}, (), (), bundle)
+    exported = runner.invoke(
+        offline_main,
+        ["--format", "json", "team", "pack-change", *compare[1:], "--bundle", str(bundle)],
+    )
+    assert exported.exit_code == 0, exported.output
+    receipt = json.loads(exported.output)
     assert receipt["state"] == data["state"]
     projection = json.loads(bundle.read_bytes())["roles"]["candidate"]["projection"]
     assert projection["inputs_confirmed"] is valid
-    replayed, code = replay(bundle, receipt["bundle_sha256"])
-    assert code == result.exit_code and replayed["state"] == data["state"]
+    replayed = runner.invoke(
+        offline_main,
+        ["--format", "json", "team", "replay", str(bundle), "--sha256", receipt["bundle_sha256"]],
+    )
+    assert replayed.exit_code == result.exit_code
+    assert json.loads(replayed.output)["state"] == data["state"]
     assert capture[1].read_bytes() == original
 
 

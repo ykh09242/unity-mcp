@@ -19,6 +19,13 @@ project identity must agree. A deliberate source or payload change is expected
 in a PR pair. The command reads only the paths passed by the caller. An earlier
 successful run from another job cannot satisfy the candidate.
 
+Only standalone verification runs qualify. A soak or suite record makes the
+comparison incomplete even when no replay seed was requested. The reader checks
+each supplied scenario ID and definition hash in the Player child and executed
+check against the native run, including when the optional selection is absent.
+An older record can omit these optional fields. Contradictory fields invalidate
+the capture.
+
 An Editor result needs a matching selected check, execution record and
 acknowledged, settled Editor child. The records identify the check by kind,
 name and definition hash. They also bind the result to the candidate source.

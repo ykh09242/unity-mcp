@@ -224,7 +224,13 @@ def read_run(report_path: Path, native_path: Path) -> CapturedRun:
 
 
 def _replay_consistent(native: dict) -> bool:
-    """Check the original receipt before retaining only effective conditions."""
+    """Check standalone mode and replay controls before projecting conditions."""
+    # Verification launches an ordinary standalone run. A soak can embed one
+    # iteration's success even though the overall run failed.
+    # A launcher-admitted payload requires schema 2. Older receipts can omit it.
+    schema = native.get("player_schema_version", 2)
+    if type(schema) is not int or schema != 2 or "soak" in native or "player_suite" in native:
+        return False
     reproduction = native["reproduction"]
     seed = reproduction.get("replay_seed")
     delay = reproduction.get("start_delay_frames", 0)
@@ -237,14 +243,8 @@ def _replay_consistent(native: dict) -> bool:
         return False
     if seed is None:
         return not explicit and delay == 0
-    # Controlled replay requires one fresh schema-2 run. Older receipts can omit
-    # the schema but cannot contradict it or combine replay with soak.
-    schema = native.get("player_schema_version", 2)
     if (
-        type(schema) is not int
-        or schema != 2
-        or native.get("repeat_count") != 1
-        or "soak" in native
+        native.get("repeat_count") != 1
         or type(seed) is not int
         or not -(2**31) <= seed < 2**31
         or "start_delay_frames" not in reproduction
@@ -296,11 +296,12 @@ def captured_run(report: dict, native: dict) -> CapturedRun:
         reproduction.get("build_id"),
         reproduction.get("payload_hash"),
         reproduction.get("build_source_revision"),
+        reproduction.get("source_revision", source),
         comparison.get("source_revision"),
         evidence.get("build_source_revision"),
         _object(native.get("scenario"), "native scenario").get("name"),
         evidence.get("status"),
-    ) != (job, build, payload, source, source, source, scenario, status):
+    ) != (job, build, payload, source, source, source, source, scenario, status):
         raise ValueError("Verification and native Player identities or outcomes disagree")
     if reproduction.get("payload_verification") != "launcher_admission":
         raise ValueError("Expected a launcher-verified Player payload")
@@ -320,6 +321,14 @@ def captured_run(report: dict, native: dict) -> CapturedRun:
     witness = executed.get(primary, {})
     if witness.get("job_id") != job or witness.get("status") != status:
         raise ValueError("Missing native scenario execution in verification report")
+    definition_hash = _digest(reproduction.get("definition_hash"), "scenario definition hash")
+    if (
+        player.get("check_kind", "scenario") != "scenario"
+        or player.get("check_id", scenario) != scenario
+        or player.get("definition_hash", definition_hash) != definition_hash
+        or witness.get("definition_hash", definition_hash) != definition_hash
+    ):
+        raise ValueError("Player child or execution contradicts native evidence")
     state = player_stage["state"]
     if (
         type(native.get("exit_code")) is not int
@@ -350,7 +359,7 @@ def captured_run(report: dict, native: dict) -> CapturedRun:
         project=_name(report.get("project_scope"), "project scope"),
         unity_version=installed_unity,
         package_version=_name(reproduction.get("package_version"), "package version"),
-        definition_hash=_digest(reproduction.get("definition_hash"), "scenario definition hash"),
+        definition_hash=definition_hash,
         repeat_count=native.get("repeat_count"),
         timeout_seconds=native["timeout_seconds"],
         scenario=scenario,
@@ -413,17 +422,16 @@ def captured_run(report: dict, native: dict) -> CapturedRun:
     declared = _indexed_checks(selection, "checks")
     for key, row in _indexed_checks(report, "selected_check_results").items():
         data = _object(row.get("evidence"), "selected check evidence")
-        if key == primary:
+        if key == primary or data.get("target") == "standalone_player":
             if (
-                row.get("job_id") != job
+                key != primary
+                or row.get("job_id") != job
                 or row.get("state") != state
                 or data.get("target") != "standalone_player"
                 or data.get("status") != status
-                or any(
-                    item["definition_hash"] != conditions["definition_hash"]
-                    for item in (row, data, witness, player)
-                    if "definition_hash" in item
-                )
+                or row.get("definition_hash", definition_hash) != definition_hash
+                or data.get("definition_hash", definition_hash) != definition_hash
+                or data.get("candidate_source_revision", source) != source
             ):
                 raise ValueError("Selected Player check contradicts native evidence")
             continue
