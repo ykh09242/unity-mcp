@@ -29,7 +29,7 @@ _JOB_ACTIONS = {
 # The first use and replay of an ID have identical wire representations.
 # Falling back to a literal name could create the job on a different Editor.
 _START_IDENTITIES = {
-    "manage_editor": {"play": ("jobid", "waituntil")},
+    "manage_editor": {"play": ("jobid",)},
     "manage_recording": {"start": ("jobid",)},
     "manage_project_auditor": {"start": ("auditid",)},
     "manage_play_scenario": {"run": ("jobid",), "suite_run": ("suiteid",)},
@@ -45,7 +45,7 @@ _START_IDENTITIES = {
 }
 
 
-def _addresses_job(command, params):
+def _addresses_job(command, params, *, sdk=False):
     if not isinstance(command, str):
         return False
     command = command.lower()
@@ -76,7 +76,12 @@ def _addresses_job(command, params):
             key.rstrip("_") == "action"
             and isinstance(value, str)
             and (required := starts.get(value.strip().lower()))
-            and fields.issuperset(required)
+            # These direct SDK handlers assign their IDs after middleware selection.
+            and (
+                fields.issuperset(required)
+                or sdk
+                and command in ("manage_build", "manage_packages")
+            )
             for key, value in params.items()
         ):
             return True
@@ -98,7 +103,7 @@ def _addresses_job(command, params):
     )
 
 
-def addresses_job(command: str, params: dict) -> bool:
+def addresses_job(command: str, params: dict, *, sdk: bool = False) -> bool:
     """An executing batch must select one project for all of its addressed jobs."""
     if command.lower() in {"batch_execute", "batch_apply_preview"}:
         commands = params.get("commands")
@@ -106,7 +111,7 @@ def addresses_job(command: str, params: dict) -> bool:
             isinstance(member, dict) and _addresses_job(member.get("tool"), member.get("params"))
             for member in commands
         )
-    return _addresses_job(command, params)
+    return _addresses_job(command, params, sdk=sdk)
 
 
 def configured_default() -> str | None:

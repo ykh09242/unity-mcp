@@ -1182,7 +1182,7 @@ class UnityInstanceMiddleware(Middleware):
     ):
         ctx = context.fastmcp_context
         selection_options = {}
-        if not public_custom and addresses_job(public_name, public_params):
+        if not public_custom and addresses_job(public_name, public_params, sdk=True):
             selection_options["job_target"] = True
         if config.require_explicit_target and not config.http_remote_hosted:
             reads_project_resource = (

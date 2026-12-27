@@ -309,3 +309,45 @@ def test_public_job_inputs_and_generated_adapters_have_a_routing_decision():
     assert tools == {name for name, _ in cases}
     for name, params in cases:
         assert addresses_job(name, params), (name, params)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", [OWNER, OWNER[:8]])
+async def test_sdk_generated_ids_pin_the_project_before_selection(
+    routed_refresh, monkeypatch, owner
+):
+    from tests.http.test_local_job_target import STARTS
+
+    inventory = [editor(owner, OTHER)]
+    monkeypatch.setattr(
+        routed_refresh.middleware, "_discover_instances", AsyncMock(return_value=inventory)
+    )
+    modules = [import_module("services.tools.manage_" + name) for name in ("packages", "build")]
+    send = AsyncMock(return_value={"success": True})
+    for module, kind in zip(modules, ("packages", "build")):
+        routed_refresh.server.tool(getattr(module, "manage_" + kind))
+        monkeypatch.setattr(module, "_send_" + kind + "_command", send)
+    for tool, params in STARTS:
+        if tool in ("manage_packages", "manage_build"):
+            assert addresses_job(tool, {"action": params["action"]}, sdk=True)
+            assert not addresses_job(tool, {"action": params["action"]})
+    async with Client(routed_refresh.server) as client:
+        for tool, action in (
+            ("manage_packages", "list_packages"),
+            ("manage_packages", "resolve_packages"),
+            ("manage_build", "build"),
+        ):
+            args = {"action": action, "unity_instance": owner}
+            send.reset_mock()
+            refused = await client.call_tool(tool, args, raise_on_error=False)
+            assert refused.is_error
+            send.assert_not_awaited()
+            inventory.append(editor("Fixture", OWNER, port=6402, legacy_hash=OWNER[:8]))
+            await client.call_tool(tool, args, raise_on_error=False)
+            send.assert_awaited_once()
+            target, wire = send.await_args.args
+            assert target == inventory[-1].id
+            assert any(wire.get(key) for key in ("build_id", "mutation_id", "query_id"))
+            inventory.pop()
+    assert addresses_job("manage_editor", {"action": "play", "job_id": JOB})
+    assert not addresses_job("manage_editor", {"action": "play"})
