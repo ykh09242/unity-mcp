@@ -1638,6 +1638,41 @@ def _completed_probe_envelope(reply):
     )
 
 
+def _source_dispatch_failure(reply):
+    """Check dispatch metadata still visible through the installed bridge."""
+    uncertain = False
+    for frame in (reply, _result(reply)):
+        if not isinstance(frame, dict):
+            continue
+        for value in (frame, frame.get("data")):
+            if not isinstance(value, dict):
+                continue
+            if (
+                value.get("started") is False
+                or value.get("execution") == "not_started"
+                or value.get("dispatch") == "not_dispatched"
+                or value.get("reason") == "command_not_dispatched"
+            ):
+                return "not_dispatched"
+            # The legacy ledger's own outcome=unknown is valid on an unowned probe ID.
+            if (
+                value.get("dispatch") == "unknown"
+                or value.get("reason") == "outcome_unknown"
+                or (value.get("dispatch") == "dispatched" and value.get("outcome") == "unknown")
+                or (
+                    value.get("reason") == "response_payload_limit"
+                    and value.get("execution") in ("completed", "unknown")
+                    and value.get("retry_safe") is False
+                )
+                or (
+                    value.get("execution") == "completed"
+                    and value.get("native_resume_state") == "completed"
+                )
+            ):
+                uncertain = True
+    return "unknown" if uncertain else None
+
+
 class _HarnessDispatchExpired(TimeoutError):
     """The bridge call never entered the transport."""
 
@@ -1758,6 +1793,7 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
         nested = reply.get("result") if isinstance(reply, dict) else None
         if (
             not _ok(reply)
+            or _source_dispatch_failure(reply)
             or not _completed_probe_envelope(reply)
             or isinstance(nested, dict)
             and not _completed_probe_envelope(nested)
@@ -1850,19 +1886,19 @@ def _utf_source(send, instance_id, max_retries, retry_ms, deadline):
         inner = _result(answer)
         data = inner.get("data")
         data = data if isinstance(data, dict) else {}
-        if not _ok(answer) or not all(_completed_probe_envelope(v) for v in (answer, inner)):
+        failure = _source_dispatch_failure(answer)
+        if (
+            failure
+            or not _ok(answer)
+            or not all(_completed_probe_envelope(v) for v in (answer, inner))
+        ):
             compile_job = data.get("compilation")
             native_outcome_unknown = (
                 isinstance(compile_job, dict)
                 and compile_job.get("compile_id") == compile_id
                 and compile_job.get("reason") == "compilation_trigger_outcome_unknown"
             )
-            not_dispatched = any(
-                frame.get("dispatch") == "not_dispatched" for frame in (inner, data)
-            )
-            if not not_dispatched and (
-                data.get("reason") == "outcome_unknown" or native_outcome_unknown
-            ):
+            if failure != "not_dispatched" and (failure == "unknown" or native_outcome_unknown):
                 return unavailable("refresh_outcome_unknown", compile_unconfirmed=True)
             return unavailable("refresh_not_confirmed")
         if (

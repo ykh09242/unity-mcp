@@ -1344,6 +1344,112 @@ def test_utf_source_requires_the_original_editor_before_start(mode, case):
     }.get(case, [])
 
 
+@pytest.mark.parametrize("mode", ["EditMode", "PlayMode"])
+@pytest.mark.parametrize(
+    "position", ["outer", "outer_data", "handler", "handler_data", "flat", "flat_data"]
+)
+@pytest.mark.parametrize(
+    "marker",
+    [
+        {"dispatch": "unknown"},
+        {"dispatch": "not_dispatched"},
+        {"reason": "outcome_unknown"},
+        {"execution": "not_started"},
+        {},
+    ],
+)
+def test_utf_source_checks_dispatch_before_admission(mode, position, marker):
+    calls = []
+
+    def send(command, params, **options):
+        calls.append(command)
+        if command == "run_tests":
+            return {"success": True, "data": {"job_id": "owned"}}
+        assert command == "get_compile_job"
+        handler = {
+            "success": True,
+            "source_freshness": {
+                "status": "observed_current",
+                "source_token": "a" * 64,
+                "project_id": "project",
+                "session_id": "editor",
+            },
+        }
+        outer = {"status": "success", "result": handler}
+        frame = outer if position.startswith("outer") else handler
+        if position.endswith("_data"):
+            frame = frame.setdefault("data", {})
+        frame.update(marker)
+        # Older bridges may have already discarded the outer envelope.
+        return handler if position.startswith("flat") else outer
+
+    job, reply = lh._start_utf(send, mode, "owned", None, 0, 1)
+    assert calls == ["get_compile_job"] + ([] if marker else ["run_tests"])
+    assert job == (None if marker else "owned")
+    if marker:
+        assert reply["source_freshness"]["reason"] == "test_job_capability_unavailable"
+
+
+@pytest.mark.parametrize("stage", ["initial", "import", "compile", "late", "clean"])
+def test_utf_source_dispatch_preserves_only_the_previous_observation(stage):
+    calls = []
+    observed = "a" * 32
+    requested = []
+
+    def send(command, params, **options):
+        calls.append(command)
+        if command == "run_tests":
+            return {"success": True, "data": {"job_id": "owned"}}
+        if command == "refresh_unity":
+            if params["compile"] == "request":
+                requested.append(params["compile_id"])
+                return {
+                    "success": True,
+                    "dispatch": "unknown" if stage == "compile" else "dispatched",
+                }
+            if stage == "import":
+                return {"success": True, "data": {"dispatch": "not_dispatched"}}
+            return {"success": True}
+        assert command == "get_compile_job"
+        data = {
+            "schema_version": "unity-mcp/compile_job@1",
+            "compile_id": params["compile_id"],
+            "state": "finished",
+            "outcome": "unknown",
+            "reason": "result_unavailable",
+        }
+        if stage in ("initial", "clean"):
+            if stage == "initial":
+                data["dispatch"] = "unknown"
+            return {"success": True, "data": data}
+        reply = {
+            "success": True,
+            "source_freshness": {
+                "status": "observed_current" if requested else "changed",
+                "project_id": "project",
+                "session_id": "editor",
+                "compile_id": "d" * 32 if requested else observed,
+                "coverage": {"complete": True},
+                "source_token": "c" * 64,
+            },
+        }
+        if requested and stage == "late":
+            reply["data"] = {"reason": "outcome_unknown"}
+        return reply
+
+    job, reply = lh._start_utf(send, "EditMode", "owned", None, 0, 1)
+    if stage == "clean":
+        assert calls == ["get_compile_job", "run_tests"] and job == "owned"
+        return
+    assert job is None
+    expected = ["get_compile_job", "refresh_unity"] * 2 + ["get_compile_job"]
+    assert calls == expected[: {"initial": 1, "import": 2, "compile": 4, "late": 5}[stage]]
+    evidence = reply["source_freshness"]
+    assert evidence.get("compile_id") == (None if stage == "initial" else observed)
+    assert evidence.get("requested_compile_id") == (requested[0] if stage == "late" else None)
+    assert evidence.get("unconfirmed_compile_id") == (requested[0] if stage == "compile" else None)
+
+
 def test_cold_utf_source_imports_and_compiles_once_before_observing_lost_job():
     from types import SimpleNamespace
 
