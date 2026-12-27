@@ -226,10 +226,13 @@ async def test_discovery_missing_doctor_is_incomplete_not_native_success(monkeyp
 async def test_optional_inventory_deadline_preserves_completed_source_mismatch(
     command_hub, monkeypatch, owner, action, guidance
 ):
+    from types import SimpleNamespace
+
     import anyio
     from core.server_build import ServerBuild
     from cli.utils.config import CLIConfig
     import cli.utils.doctor_connection as connection
+    import cli.utils.host_tool_inventory as inventory
     import services.doctor as doctor
     from tests.http.test_doctor import doctor_server, observations, install_native_replies
 
@@ -240,22 +243,41 @@ async def test_optional_inventory_deadline_preserves_completed_source_mismatch(
     await install_native_replies(command_hub, values)
     monkeypatch.setattr(doctor, "RUNNING_SERVER", ServerBuild("1.2.0", "d" * 40, "c" * 32))
     clients = []
+    scopes = []
+
+    def inventory_timeout(remaining):
+        assert 0 < remaining <= 15
+        scope = anyio.move_on_after(remaining)
+        scopes.append(scope)
+        return scope
 
     async def slow_listing(client, **_kwargs):
         clients.append(client)
+        # Expire only the live inventory scope, after discovery and the doctor read.
+        scopes[0].deadline = anyio.current_time()
         await anyio.sleep_forever()
 
+    monkeypatch.setattr(
+        inventory,
+        "anyio",
+        SimpleNamespace(
+            current_time=anyio.current_time,
+            lowlevel=anyio.lowlevel,
+            move_on_after=inventory_timeout,
+        ),
+    )
     monkeypatch.setattr(connection.DiagnosticClient, "list_tools_mcp", slow_listing)
     trace = []
     server = doctor_server()
     server._unity_server_launch_owner = owner
     async with live_mcp(server, trace) as port:
         receipt = await connection.diagnose(
-            CLIConfig(port=port, unity_instance="Fixture@aaaa1111", timeout=1),
+            CLIConfig(port=port, unity_instance="Fixture@aaaa1111", timeout=15),
             "legacy",
             "inspect_editor_state",
         )
     assert "resources/read" in trace
+    assert len(scopes) == 1 and scopes[0].cancelled_caught
     assert len(clients) == 1 and not clients[0].is_connected()
     assert receipt.connection_verified and receipt.reason == "source_mismatch"
     assert receipt.data.source_comparison == "mismatch"
