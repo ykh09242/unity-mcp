@@ -3,6 +3,7 @@
 import asyncio
 import ast
 from importlib import import_module
+import inspect
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from services.tools.get_compile_job import get_compile_job
 from tests.test_cli_refresh_readiness import TARGET, ready_state, refresh_cli  # noqa: F401
 from tests.test_compile_job_contracts import native_job
 from tests.test_refresh_selection_budget import routed_refresh  # noqa: F401
+from tests.test_response_delivery import register_isolated
 from transport.legacy import unity_connection
 from transport.local_http_target import addresses_job
 
@@ -54,7 +56,7 @@ def test_replay_lost_start_arguments_without_the_cli_wrapper(
 
     lost = {"success": False, "data": {"reason": "outcome_unknown"}}
     module = import_module("services.tools." + tool)
-    routed_refresh.server.tool(getattr(module, tool))
+    register_isolated(routed_refresh.server, getattr(module, tool))
     send = AsyncMock(return_value=lost)
     monkeypatch.setattr(module, "send_with_unity_instance", send)
     inventory = [editor("Same", OWNER)]
@@ -132,7 +134,7 @@ def test_replay_cli_compile_call_through_mcp(
     compile_id = requests[0][0]["params"]["compile_id"]
     assert call["arguments"]["unity_instance"] == OWNER
     assert call["arguments"]["compile_id"] == compile_id
-    routed_refresh.server.tool(get_compile_job)
+    register_isolated(routed_refresh.server, get_compile_job)
     inventory = []
     monkeypatch.setattr(
         routed_refresh.middleware, "_discover_instances", AsyncMock(return_value=inventory)
@@ -174,7 +176,7 @@ async def test_job_hash_never_becomes_a_name_or_port(
     foreign_hash = "deadbeefaaaaaaaa" if selector == "deadbeef" else OTHER
     inventory = [editor(selector, foreign_hash)]
     monkeypatch.setattr(pool, "discover_fresh_inventory", AsyncMock(return_value=inventory))
-    routed_refresh.server.tool(get_compile_job)
+    register_isolated(routed_refresh.server, get_compile_job)
     send = routed_refresh.send
     send.return_value = {"success": True, "data": native_job(JOB, "success")}
     args = {"compile_id": JOB}
@@ -216,21 +218,24 @@ async def test_addressed_tools_and_mixed_batches_pin_the_selected_mcp_project(
     calls = []
     for tool in ("generate_audio", "generate_image", "generate_model", "import_model"):
         module = import_module("services.tools." + tool)
-        server.tool(getattr(module, tool))
+        register_isolated(server, getattr(module, tool))
         monkeypatch.setattr(module, "send_with_unity_instance", send)
         for action in ("status", "cancel"):
             calls.append((tool, {"action": action, "job_id": JOB}))
     scene = import_module("services.tools.manage_scene")
     capability = next(item for item in CAPABILITIES if item.name == "scene_validate")
     server.tool(register_capability(capability, scene.manage_scene))
-    server.tool(scene.manage_scene)
+    register_isolated(server, scene.manage_scene)
     monkeypatch.setattr(scene, "send_with_unity_instance", send)
     monkeypatch.setattr(scene, "preflight", AsyncMock(return_value=None))
     for tool in ("manage_scene", "scene_validate"):
         calls.append((tool, {"action": "validate", "continuation": JOB}))
 
     batches = import_module("services.tools.batch_execute")
-    server.tool(batches.batch_execute)
+    signature = inspect.signature(batches.batch_execute)
+    register_isolated(server, batches.batch_execute)
+    # Operation admission binds positional calls against the shared handler's signature.
+    assert inspect.signature(batches.batch_execute) == signature
     monkeypatch.setattr(batches, "send_with_unity_instance", send)
     settings = AsyncMock(return_value=None)
     monkeypatch.setattr(batches, "_get_max_commands_from_editor_state", settings)
@@ -325,7 +330,7 @@ async def test_sdk_generated_ids_pin_the_project_before_selection(
     modules = [import_module("services.tools.manage_" + name) for name in ("packages", "build")]
     send = AsyncMock(return_value={"success": True})
     for module, kind in zip(modules, ("packages", "build")):
-        routed_refresh.server.tool(getattr(module, "manage_" + kind))
+        register_isolated(routed_refresh.server, getattr(module, "manage_" + kind))
         monkeypatch.setattr(module, "_send_" + kind + "_command", send)
     for tool, params in STARTS:
         if tool in ("manage_packages", "manage_build"):
