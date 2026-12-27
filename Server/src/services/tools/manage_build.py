@@ -67,10 +67,9 @@ def _valid_build_options(value: object) -> bool:
 
 
 async def _send_build_command(
-    ctx: Context,
+    unity_instance: str | None,
     params_dict: dict[str, Any],
 ) -> dict[str, Any]:
-    unity_instance = await get_unity_instance_from_context(ctx)
     result = await send_with_unity_instance(
         async_send_command_with_retry, unity_instance, "manage_build", params_dict
     )
@@ -269,7 +268,7 @@ async def manage_build(
                 "code": "invalid_build_report_request",
                 "message": str(exc)[:512],
             }
-        return await _send_build_command(ctx, report_params)
+        return await _send_build_command(await get_unity_instance_from_context(ctx), report_params)
     if any(item is not None for item in report_values):
         return {
             "success": False,
@@ -392,13 +391,16 @@ async def manage_build(
     is_start = action_lower in {"build", "build_from_plan", "batch"}
     if is_start:
         params_dict["build_id"] = new_build_id(action_lower)
-    response = await _send_build_command(ctx, params_dict)
+    unity_instance = await get_unity_instance_from_context(ctx)
+    response = await _send_build_command(unity_instance, params_dict)
     from models.unity_response import checked_job_receipt
 
     response = checked_job_receipt("manage_build", params_dict, response)
     if response.get("success") is not True:
         recovered = (
-            recover_build_response(response, params_dict["build_id"]) if is_start else response
+            recover_build_response(response, params_dict["build_id"], unity_instance)
+            if is_start
+            else response
         )
         if recovered is response:
             return response

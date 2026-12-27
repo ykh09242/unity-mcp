@@ -347,6 +347,7 @@ def test_lost_job_reply_keeps_only_verified_status_addresses(
         assert copied[copied.index("--instance") + 1] == header
         assert copied[-3:] == [arguments[0], "status", issued]
         assert payload["data"]["next_action"]["unity_instance"] == header
+        assert payload["data"]["next_action"]["arguments"]["unity_instance"] == header
     else:
         assert "next_command" not in payload and "next_action" not in payload["data"]
         assert "original Editor" in payload["hint"]

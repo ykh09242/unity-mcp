@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from fastmcp import Client
+from click.testing import CliRunner
 import httpx
 import pytest
 
@@ -35,6 +36,74 @@ def editor(name, digest, port=6401, legacy_hash=None):
         path=f"/{name}",
         legacy_hash=legacy_hash,
     )
+
+
+@pytest.mark.parametrize("cli_start", [True, False])
+@pytest.mark.parametrize(
+    "tool,action,command",
+    [
+        ("manage_build", "build", ["build", "run"]),
+        ("manage_packages", "resolve_packages", ["packages", "resolve"]),
+    ],
+)
+def test_replay_lost_start_arguments_without_the_cli_wrapper(
+    routed_refresh, monkeypatch, tool, action, command, cli_start
+):
+    from cli.main import cli
+    from cli.utils import connection
+
+    lost = {"success": False, "data": {"reason": "outcome_unknown"}}
+    module = import_module("services.tools." + tool)
+    routed_refresh.server.tool(getattr(module, tool))
+    send = AsyncMock(return_value=lost)
+    monkeypatch.setattr(module, "send_with_unity_instance", send)
+    inventory = [editor("Same", OWNER)]
+    pool = unity_connection.UnityConnectionPool()
+    monkeypatch.setattr(unity_connection, "get_unity_connection_pool", lambda: pool)
+    monkeypatch.setattr(pool, "discover_exact_instance", AsyncMock(return_value=inventory))
+    monkeypatch.setattr(
+        routed_refresh.middleware, "_discover_instances", AsyncMock(return_value=inventory)
+    )
+    if cli_start:
+
+        def respond(request):
+            return httpx.Response(200, json=lost, headers={"X-Unity-MCP-Accepting-Instance": OWNER})
+
+        with monkeypatch.context() as patch:
+            patch.setattr(connection, "_auth_headers", lambda _: {})
+            patch.setattr(
+                connection,
+                "_http_client",
+                lambda _: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+            )
+            result = CliRunner().invoke(
+                cli, ["--no-project-context", "--format", "json", "--instance", "Same", *command]
+            )
+        assert result.exit_code == 1
+        reply = json.loads(result.stdout)
+
+    async def replay():
+        async with Client(routed_refresh.server) as client:
+            if cli_start:
+                data = reply["data"]
+            else:
+                response = await client.call_tool(tool, {"action": action, "unity_instance": OWNER})
+                data = response.structured_content["data"]
+                send.assert_awaited_once()
+                send.reset_mock()
+            call = data["next_action"]
+            send.return_value = {"success": True, "data": {"job_id": data["job_id"]}}
+            inventory[:] = [editor("Same", OTHER)]
+            refused = await client.call_tool(call["tool"], call["arguments"], raise_on_error=False)
+            send.assert_not_awaited()
+            assert refused.is_error
+            inventory.append(editor("Same", OWNER, port=6402))
+            await client.call_tool(call["tool"], call["arguments"])
+            send.assert_awaited_once()
+            assert send.await_args.args[1:3] == (f"Same@{OWNER}", tool)
+            assert send.await_args.args[3]["job_id"] == data["job_id"]
+
+    asyncio.run(replay())
 
 
 @pytest.mark.parametrize("wait", [False, True])

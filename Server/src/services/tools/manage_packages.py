@@ -64,10 +64,9 @@ def _has_source_credentials(value: str) -> bool:
 
 
 async def _send_packages_command(
-    ctx: Context,
+    unity_instance: str | None,
     params_dict: dict[str, Any],
 ) -> dict[str, Any]:
-    unity_instance = await get_unity_instance_from_context(ctx)
     result = await send_with_unity_instance(
         async_send_command_with_retry, unity_instance, "manage_packages", params_dict
     )
@@ -163,9 +162,10 @@ async def manage_packages(
     if problem := job_request_error("manage_packages", action_lower, params_dict):
         return {"success": False, "message": problem}
     owned_id = attach_package_job_id(params_dict)
-    response = await _send_packages_command(ctx, params_dict)
+    unity_instance = await get_unity_instance_from_context(ctx)
+    response = await _send_packages_command(unity_instance, params_dict)
     if owned_id and response.get("success") is False:
-        return recover_package_response(response, owned_id)
+        return recover_package_response(response, owned_id, unity_instance)
     from models.unity_response import checked_job_receipt
 
     response = checked_job_receipt("manage_packages", params_dict, response)

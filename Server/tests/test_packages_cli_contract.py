@@ -50,7 +50,11 @@ def test_job_recovery_only_reports_id_for_uncertain_dispatch(failure, args, id_k
         assert response["data"]["next_action"] == {
             "unity_instance": config.unity_instance,
             "tool": "manage_packages",
-            "arguments": {"action": "status", "job_id": job_id},
+            "arguments": {
+                "action": "status",
+                "job_id": job_id,
+                "unity_instance": config.unity_instance,
+            },
         }
         assert job_id in response["message"]
     else:
@@ -85,7 +89,11 @@ def test_result_capacity_identifies_only_dispatched_cli_query(args, dispatched):
             "next_action": {
                 "unity_instance": config.unity_instance,
                 "tool": "manage_packages",
-                "arguments": {"action": "status", "job_id": job_id},
+                "arguments": {
+                    "action": "status",
+                    "job_id": job_id,
+                    "unity_instance": config.unity_instance,
+                },
             },
         }
     else:

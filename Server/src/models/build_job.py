@@ -1,13 +1,15 @@
 """Identify a build start across all transport attempts for one invocation."""
 
-from models.mutation_id import new_mutation_token
+from models.mutation_id import job_status_action, new_mutation_token
 
 
 def new_build_id(action: str) -> str:
     return ("batch-" if action == "batch" else "build-") + new_mutation_token()
 
 
-def recover_build_response(response: dict, build_id: str) -> dict:
+def recover_build_response(
+    response: dict, build_id: str, unity_instance: str | None = None
+) -> dict:
     detail = response.get("data")
     if (
         response.get("success") is not False
@@ -29,9 +31,6 @@ def recover_build_response(response: dict, build_id: str) -> dict:
         "data": {
             **detail,
             "job_id": build_id,
-            "next_action": {
-                "tool": "manage_build",
-                "arguments": {"action": "status", "job_id": build_id},
-            },
+            "next_action": job_status_action("manage_build", build_id, unity_instance),
         },
     }

@@ -8,6 +8,7 @@ from dataclasses import replace
 
 from cli.utils.config import CLIConfig
 from cli.utils.project_context import exact_hash
+from models.mutation_id import job_status_action
 from transport.followup_target import needs_followup_target
 
 
@@ -129,7 +130,8 @@ def recover_job_followup(config: CLIConfig, result: dict, group: str) -> dict:
     command = followup_command(
         replace(config, unity_instance=owner), [group, "status", data["job_id"]]
     )
-    data = {**data, "next_action": {**data["next_action"], "unity_instance": owner}}
+    action = job_status_action(data["next_action"]["tool"], data["job_id"], owner)
+    data = {**data, "next_action": {**action, "unity_instance": owner}}
     return {**result, "data": data, "unity_instance": owner, "next_command": command}
 
 

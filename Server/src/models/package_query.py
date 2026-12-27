@@ -1,7 +1,7 @@
 """Correlate a Package Manager job across its transport attempts."""
 
 from uuid import uuid4
-from models.mutation_id import new_mutation_token
+from models.mutation_id import job_status_action, new_mutation_token
 
 
 def attach_package_job_id(params: dict) -> str | None:
@@ -16,7 +16,9 @@ def attach_package_job_id(params: dict) -> str | None:
     return job_id
 
 
-def recover_package_response(response: dict, job_id: str) -> dict:
+def recover_package_response(
+    response: dict, job_id: str, unity_instance: str | None = None
+) -> dict:
     detail = response.get("data")
     if (
         response.get("success") is False
@@ -39,10 +41,7 @@ def recover_package_response(response: dict, job_id: str) -> dict:
             "data": {
                 **detail,
                 "job_id": job_id,
-                "next_action": {
-                    "tool": "manage_packages",
-                    "arguments": {"action": "status", "job_id": job_id},
-                },
+                "next_action": job_status_action("manage_packages", job_id, unity_instance),
             },
         }
     return response

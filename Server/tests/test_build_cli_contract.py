@@ -166,7 +166,11 @@ def test_lost_start_reply_returns_only_its_targeted_status(args):
     data = json.loads(result.output)["data"]
     assert data["job_id"] == job_id
     assert data["next_action"]["unity_instance"] == config.unity_instance
-    assert data["next_action"]["arguments"] == {"action": "status", "job_id": job_id}
+    assert data["next_action"]["arguments"] == {
+        "action": "status",
+        "job_id": job_id,
+        "unity_instance": config.unity_instance,
+    }
 
 
 @pytest.mark.parametrize("value", ["", "a" * 63, "g" * 64, "a" * 65, " a" * 32])
