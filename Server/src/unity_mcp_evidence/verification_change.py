@@ -223,6 +223,35 @@ def read_run(report_path: Path, native_path: Path) -> CapturedRun:
     return captured_run(read_json(report_path), read_json(native_path))
 
 
+def _replay_consistent(reproduction: dict) -> bool:
+    """Check the original receipt before retaining only effective conditions."""
+    seed = reproduction.get("replay_seed")
+    delay = reproduction.get("start_delay_frames", 0)
+    explicit = {
+        "requested_replay_seed",
+        "requested_start_delay_frames",
+        "replay_seed_applied",
+    } & reproduction.keys()
+    if type(delay) is not int or not 0 <= delay <= 120:
+        return False
+    if seed is None:
+        return not explicit and delay == 0
+    if (
+        type(seed) is not int
+        or not -(2**31) <= seed < 2**31
+        or "start_delay_frames" not in reproduction
+    ):
+        return False
+    # Older captures published only effective settings.
+    return not explicit or (
+        type(reproduction.get("requested_replay_seed")) is int
+        and reproduction["requested_replay_seed"] == seed
+        and type(reproduction.get("requested_start_delay_frames")) is int
+        and reproduction["requested_start_delay_frames"] == delay
+        and reproduction.get("replay_seed_applied") is True
+    )
+
+
 def captured_run(report: dict, native: dict) -> CapturedRun:
     """Admit a verification and Player observation from their original parsed bytes."""
     if report.get("success") is True:
@@ -296,6 +325,7 @@ def captured_run(report: dict, native: dict) -> CapturedRun:
         raise ValueError("Failed Player stage contradicts its native outcome")
     native_unreliable = bool(
         native_publication_errors(native)
+        or not _replay_consistent(reproduction)
         or native_step_conflict(native)
         or evidence.get("client_error")
     )

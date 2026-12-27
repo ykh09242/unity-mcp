@@ -229,6 +229,13 @@ def test_failed_step_cannot_establish_a_passing_repair(tmp_path):
         "time",
         "failure",
         "cleanup_failures",
+        "replay_valid",
+        "replay_legacy",
+        "replay_seed",
+        "replay_delay",
+        "replay_unapplied",
+        "replay_partial",
+        "replay_bool",
     ],
 )
 def test_player_contradiction_cannot_establish_repair_or_history_baseline(tmp_path, change):
@@ -239,6 +246,31 @@ def test_player_contradiction_cannot_establish_repair_or_history_baseline(tmp_pa
     before = read_run(*baseline)
     capture = make_capture(tmp_path, 2, base_manifest=before.manifest, base_source=before.source)
     native = json.loads(capture[1].read_bytes())
+    failed = make_capture(tmp_path, 3, "failed")
+    if change.startswith("replay_"):
+        for _, path in (baseline, capture, failed):
+            record = json.loads(path.read_bytes())
+            controls = record["reproduction"]
+            controls.update(replay_seed=42, start_delay_frames=3)
+            if change != "replay_legacy":
+                controls.update(
+                    requested_replay_seed=42,
+                    requested_start_delay_frames=3,
+                    replay_seed_applied=True,
+                )
+            path.write_text(json.dumps(record))
+        native = json.loads(capture[1].read_bytes())
+        controls = native["reproduction"]
+        if change == "replay_seed":
+            controls["requested_replay_seed"] = 43
+        if change == "replay_delay":
+            controls["requested_start_delay_frames"] = 2
+        if change == "replay_unapplied":
+            controls["replay_seed_applied"] = False
+        if change == "replay_partial":
+            del controls["requested_replay_seed"]
+        if change == "replay_bool":
+            controls["replay_seed_applied"] = 1
     native["steps"] = [{"stage": "cleanup", "iteration": 1, "status": "passed"}]
     row = {"iteration": 1, "status": "passed", "started_unix_ms": 1, "finished_unix_ms": 2}
     if change != "legacy":
@@ -260,7 +292,7 @@ def test_player_contradiction_cannot_establish_repair_or_history_baseline(tmp_pa
         native[change] = failure if change == "failure" else [failure]
     original = json.dumps(native).encode()
     capture[1].write_bytes(original)
-    valid = change in ("legacy", "passed")
+    valid = change in ("legacy", "passed", "replay_valid", "replay_legacy")
     result = CliRunner().invoke(
         cli,
         [
@@ -283,7 +315,7 @@ def test_player_contradiction_cannot_establish_repair_or_history_baseline(tmp_pa
     assert scenario["classification"] == ("repaired" if valid else "incomplete")
 
     builds = []
-    for pair in (capture, make_capture(tmp_path, 3, "failed")):
+    for pair in (capture, failed):
         run = read_run(*pair)
         builds.append(
             {
