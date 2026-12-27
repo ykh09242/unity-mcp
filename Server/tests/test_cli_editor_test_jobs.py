@@ -12,7 +12,11 @@ from cli.utils.config import CLIConfig
 @pytest.fixture
 def editor_module(monkeypatch):
     module = importlib.import_module("cli.commands.editor")
-    monkeypatch.setattr(module, "get_config", lambda: CLIConfig(format="json"))
+    monkeypatch.setattr(
+        module,
+        "get_config",
+        lambda: CLIConfig(format="json", unity_instance="Fixture@aaaaaaaaaaaaaaaa"),
+    )
     monkeypatch.setattr("cli.utils.connection.get_config", lambda: CLIConfig(format="json"))
     return module
 
@@ -333,7 +337,11 @@ def test_cli_async_tests_return_job_without_polling(editor_module, monkeypatch):
 
 
 def test_cli_async_tests_keep_text_job_guidance(editor_module, monkeypatch):
-    monkeypatch.setattr(editor_module, "get_config", lambda: CLIConfig(format="text"))
+    monkeypatch.setattr(
+        editor_module,
+        "get_config",
+        lambda: CLIConfig(format="text", unity_instance="Fixture@aaaaaaaaaaaaaaaa"),
+    )
     send = Mock(return_value={"success": True, "data": {"job_id": "job-1", "status": "running"}})
     monkeypatch.setattr(editor_module, "run_command", send)
     result = CliRunner().invoke(editor_module.editor, ["tests", "--async", "--wait", "3"])
@@ -352,7 +360,11 @@ def test_wait_exit_matches_observed_completion(
     editor_module, monkeypatch, command, status, expected, output_format
 ):
     # Given an acknowledged job followed by its terminal observation.
-    monkeypatch.setattr(editor_module, "get_config", lambda: CLIConfig(format=output_format))
+    monkeypatch.setattr(
+        editor_module,
+        "get_config",
+        lambda: CLIConfig(format=output_format, unity_instance="Fixture@aaaaaaaaaaaaaaaa"),
+    )
     terminal = {"success": True, "data": {"job_id": "job-1", "status": status}}
     replies = ([{"success": True, "data": {"job_id": "job-1"}}] if command == ["tests"] else []) + [
         terminal
@@ -493,7 +505,11 @@ def test_wait_whitespace_status_is_invalid_without_sleep(editor_module, monkeypa
 def test_partial_reload_completion_preserves_reason_and_counts(
     editor_module, monkeypatch, output_format, wait, expected_exit
 ):
-    monkeypatch.setattr(editor_module, "get_config", lambda: CLIConfig(format=output_format))
+    monkeypatch.setattr(
+        editor_module,
+        "get_config",
+        lambda: CLIConfig(format=output_format, unity_instance="Fixture@aaaaaaaaaaaaaaaa"),
+    )
     payload = {
         "success": True,
         "data": {
@@ -525,7 +541,11 @@ def test_partial_reload_completion_preserves_reason_and_counts(
 
 
 def test_completed_assertion_failure_keeps_failure_count(editor_module, monkeypatch):
-    monkeypatch.setattr(editor_module, "get_config", lambda: CLIConfig(format="text"))
+    monkeypatch.setattr(
+        editor_module,
+        "get_config",
+        lambda: CLIConfig(format="text", unity_instance="Fixture@aaaaaaaaaaaaaaaa"),
+    )
     payload = {
         "success": True,
         "data": {

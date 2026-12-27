@@ -15,6 +15,7 @@ from cli.commands.play_scenario_regression import register_regression_commands
 from cli.commands.play_scenario_ui import register_ui_commands
 from cli.utils.config import get_config
 from cli.utils.connection import handle_unity_errors, run_command
+from cli.utils.instance_inventory import pin_wait_editor
 from cli.utils.output import format_output
 from core.authored_json import authored_json_bytes
 from models.play_scenarios import PlayScenario, PlayScenarioCommand, PlayScenarioSuite
@@ -489,9 +490,15 @@ def suite_run(
         )
         raise click.exceptions.Exit(1) from exc
 
+    from cli.utils import play_scenario_suite
+
+    clock = play_scenario_suite.monotonic
+    deadline = clock() + timeout_seconds
+    config = pin_wait_editor(config, deadline=deadline, clock=clock)
     report = wait_for_suite(
         request,
         command.wire_parameters(),
+        deadline=deadline,
         timeout_seconds=timeout_seconds,
         cleanup_wait_seconds=cleanup_wait_seconds,
         poll_interval_seconds=poll_interval_seconds,

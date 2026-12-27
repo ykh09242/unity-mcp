@@ -102,10 +102,22 @@ def wait_for_suite(
     cleanup_wait_seconds: int,
     poll_interval_seconds: float,
     request_timeout: int,
+    deadline: float | None = None,
 ) -> dict[str, JsonValue]:
     """Start once. Only a matching running receipt authorizes bounded cleanup."""
     suite_id = str(parameters["suite_id"])
-    deadline = monotonic() + timeout_seconds
+    now = monotonic()
+    if deadline is None:
+        deadline = now + timeout_seconds
+    if now >= deadline:
+        raise UnityCommandError(
+            {
+                "success": False,
+                "code": "suite_deadline_exceeded",
+                "error": "Suite execution deadline expired before dispatch.",
+                "data": {"dispatch": "not_dispatched"},
+            }
+        )
     unresolved: dict[str, JsonValue] = {"suite_id": suite_id, "status": "unknown", "scenarios": []}
     last = unresolved
     client_error: str | None = None
@@ -113,7 +125,7 @@ def wait_for_suite(
     cancellation_sent = False
     unanswered: str | None = None
     try:
-        last = _report(request(parameters, min(request_timeout, timeout_seconds)), parameters)
+        last = _report(request(parameters, min(request_timeout, deadline - now)), parameters)
     except UnityCommandError as exc:
         if exc.response.get("code") == "job_identity_unconfirmed":
             # Read the submitted ID first. Never cancel on an ID alone.

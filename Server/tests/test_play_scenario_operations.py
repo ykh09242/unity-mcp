@@ -353,7 +353,7 @@ def test_cli_cancels_at_deadline_when_native_suite_has_not_finalized(
     replies.extend(
         [receipt("running", timeout_seconds=1), receipt(final_status, timeout_seconds=1)]
     )
-    ticks = iter(clock_values)
+    ticks = iter([0, *clock_values])  # Selection and the first send share the deadline.
     monkeypatch.setattr(play_scenario_suite, "monotonic", lambda: next(ticks))
     # When: the one-second suite budget is exhausted.
     result = CliRunner().invoke(

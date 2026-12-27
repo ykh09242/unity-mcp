@@ -185,7 +185,10 @@ def test_cli_wait_polls_instead_of_replaying_play():
         }
 
     with (
-        patch("cli.commands.editor.get_config", return_value=CLIConfig(format="json")),
+        patch(
+            "cli.commands.editor.get_config",
+            return_value=CLIConfig(format="json", unity_instance="Fixture@aaaaaaaaaaaaaaaa"),
+        ),
         patch("cli.commands.editor.run_command", side_effect=send),
         patch("cli.commands.editor.time.sleep"),
     ):
@@ -253,7 +256,10 @@ def test_large_play_budget_is_available_to_cli():
         return {"success": True, "data": {"job_id": params["job_id"], "status": "succeeded"}}
 
     with (
-        patch("cli.commands.editor.get_config", return_value=CLIConfig(format="json")),
+        patch(
+            "cli.commands.editor.get_config",
+            return_value=CLIConfig(format="json", unity_instance="Fixture@aaaaaaaaaaaaaaaa"),
+        ),
         patch("cli.commands.editor.run_command", side_effect=send),
     ):
         result = CliRunner().invoke(

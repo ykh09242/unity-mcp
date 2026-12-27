@@ -45,6 +45,8 @@ def test_cli_export_streams_public_command_chunks(tmp_path, monkeypatch, format,
         cli,
         [
             "--no-project-context",
+            "--instance",
+            "Fixture@aaaaaaaaaaaaaaaa",
             "--format",
             stdout_format,
             "editor",
@@ -67,7 +69,11 @@ def test_cli_export_streams_public_command_chunks(tmp_path, monkeypatch, format,
 
 def test_cli_export_bad_digest_leaves_no_final_or_temporary_file(tmp_path, monkeypatch):
     editor = importlib.import_module("cli.commands.editor")
-    monkeypatch.setattr(editor, "get_config", lambda: CLIConfig(format="json"))
+    monkeypatch.setattr(
+        editor,
+        "get_config",
+        lambda: CLIConfig(format="json", unity_instance="Fixture@aaaaaaaaaaaaaaaa"),
+    )
     monkeypatch.setattr(
         editor,
         "run_command",
@@ -95,7 +101,11 @@ def test_cli_export_bad_digest_leaves_no_final_or_temporary_file(tmp_path, monke
 )
 def test_cli_export_rejects_midstream_change_and_removes_partial(tmp_path, monkeypatch, failure):
     editor = importlib.import_module("cli.commands.editor")
-    monkeypatch.setattr(editor, "get_config", lambda: CLIConfig(format="json"))
+    monkeypatch.setattr(
+        editor,
+        "get_config",
+        lambda: CLIConfig(format="json", unity_instance="Fixture@aaaaaaaaaaaaaaaa"),
+    )
     calls = []
 
     def send(*args, **kwargs):

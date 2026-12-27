@@ -20,6 +20,7 @@ from services.test_selectors import (
 )
 
 from cli.utils.followup import followup_command
+from cli.utils.instance_inventory import pin_wait_editor
 from cli.utils.config import CLIConfig, get_config
 from cli.utils.output import format_output, print_error, print_success, print_info
 from cli.utils.connection import (
@@ -76,6 +77,7 @@ def play(wait_until: str | None, timeout_seconds: int):
         job_id = uuid4().hex
         params.update(wait_until=wait_until, timeout_seconds=timeout_seconds, job_id=job_id)
         deadline = time.monotonic() + timeout_seconds
+        config = pin_wait_editor(config, deadline=deadline, clock=time.monotonic)
         result = None
         first_request = True
         while (remaining := deadline - time.monotonic()) > 0:
@@ -751,6 +753,7 @@ def _poll_test_job(
         result = _run_test_job_command("get_test_job", params, config)
     else:
         deadline = time.monotonic() + wait
+        config = pin_wait_editor(config, deadline=deadline, clock=time.monotonic)
         last_data = {"job_id": job_id}
         unanswered = None
         while (read_started := time.monotonic()) < deadline:
@@ -1234,9 +1237,15 @@ def export_test(job_id: str, export_format: str, output):
     config = get_config()
 
     def fetch(cursor):
+        nonlocal config
         params = {"job_id": job_id, "format": export_format}
         if cursor is not None:
             params["cursor"] = cursor
+        else:
+            # write_export validates the destination before asking for the first chunk.
+            config = pin_wait_editor(
+                config, deadline=time.monotonic() + config.timeout, clock=time.monotonic
+            )
         return run_command("export_test_job", params, config)
 
     try:

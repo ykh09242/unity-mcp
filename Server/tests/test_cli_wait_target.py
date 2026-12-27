@@ -1,0 +1,268 @@
+"""Click waits keep one Editor through replacement, loss and cleanup."""
+
+import ast
+import hashlib
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from click.testing import CliRunner
+
+from cli.commands import editor
+from cli.main import cli
+from cli.utils import connection, play_scenario_suite
+from tests.test_cli_wait_gaps import receipt
+from transport.local_http_target import addresses_job, select_local_session
+from transport.models import SessionDetails, SessionList
+
+A, B = "a" * 16, "b" * 16
+JOB = "d" * 32
+COMMANDS = {
+    "play": ["editor", "play", "--wait-until", "first_frame", "--timeout-seconds", "5"],
+    "tests": ["editor", "poll-test", JOB, "--wait", "5"],
+    "suite": [
+        "play-scenario",
+        "suite-run",
+        "smoke",
+        "--suite-id",
+        JOB,
+        "--timeout-seconds",
+        "5",
+        "--cleanup-wait-seconds",
+        "2",
+        "--output-dir",
+        "out",
+    ],
+    "export": ["editor", "export-test", JOB, "--output", "job.json"],
+}
+
+
+@pytest.fixture
+def route(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("UNITY_MCP_INSTANCE", raising=False)
+    state = SimpleNamespace(
+        now=0,
+        selected=A,
+        replacement="Same",
+        return_after=1,
+        delay=0,
+        event=None,
+        inventory=[],
+        attempts=[],
+        dispatched=[],
+        output=tmp_path / "job.json",
+    )
+
+    def sleep(seconds):
+        if state.event == "interrupt":
+            state.event = None
+            raise KeyboardInterrupt
+        state.now += 5 if state.event == "timeout" else seconds
+        state.event = None
+
+    def respond(request):
+        if request.url.path == "/api/instances":
+            state.inventory.append(request.method)
+            state.now += state.delay
+            if state.event == "replace_before_send":
+                state.selected = B
+            if state.event == "legacy" and request.method == "POST":
+                return httpx.Response(405)
+            return httpx.Response(
+                200,
+                json={
+                    "target_ready": True,
+                    "selected_hash": A,
+                    "instances": [{"project": "Same", "hash": A}],
+                },
+            )
+        body = json.loads(request.content)
+        command, params = body["type"], body["params"]
+        action = params.get("action", command)
+        owner = state.selected
+        name = "Same" if owner == A else state.replacement
+        inventory = SessionList(
+            sessions={
+                owner: SessionDetails(project=name, hash=owner, unity_version="6", connected_at="")
+            }
+        )
+        selected, _ = select_local_session(
+            inventory, body.get("unity_instance"), job_target=addresses_job(command, params)
+        )
+        state.attempts.append(
+            (action, body.get("unity_instance"), request.extensions["timeout"]["read"])
+        )
+        if selected is None:
+            if len(state.attempts) > state.return_after:
+                state.selected = A
+            return httpx.Response(
+                404,
+                json={
+                    "success": False,
+                    "error": "missing",
+                    "data": {"dispatch": "not_dispatched"},
+                },
+            )
+        state.dispatched.append((selected, action))
+        first = len(state.dispatched) == 1
+        if first:
+            state.selected = B if state.return_after else A
+            if state.event == "lost":
+                raise httpx.ReadError("acknowledgement lost")
+        if command == "manage_play_scenario":
+            status = (
+                "running" if first else ("cancelled" if action == "suite_cancel" else "succeeded")
+            )
+            return httpx.Response(200, json=receipt(status, timeout_seconds=5)(body))
+        if command == "export_test_job":
+            data = {
+                "generation": "same",
+                "sha256": hashlib.sha256(b"{}").hexdigest(),
+                "total_bytes": 2,
+                "content": "{" if first else "}",
+                "has_more": first,
+                "next_cursor": "next" if first else None,
+            }
+        else:
+            data = {"job_id": params["job_id"], "status": "running" if first else "succeeded"}
+        return httpx.Response(200, json={"success": True, "data": data})
+
+    clock = SimpleNamespace(monotonic=lambda: state.now, sleep=sleep)
+    monkeypatch.setattr(editor, "time", clock)
+    monkeypatch.setattr(play_scenario_suite, "monotonic", clock.monotonic)
+    monkeypatch.setattr(play_scenario_suite, "sleep", sleep)
+    monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+    return state
+
+
+def invoke(kind, selector="Same"):
+    args = ["--no-project-context", "--format", "json"]
+    if selector:
+        args.extend(["--instance", selector])
+    return CliRunner().invoke(cli, [*args, *COMMANDS[kind]])
+
+
+@pytest.mark.parametrize("kind", ["play", "suite", "tests"])
+@pytest.mark.parametrize("selector", ["Same", "Same@" + A, A])
+@pytest.mark.parametrize("return_after", [0, 1, 1000])
+def test_wait_never_accepts_a_namesakes_job(route, kind, selector, return_after):
+    route.return_after = return_after
+    route.replacement = A if selector == A else "Same"
+    result = invoke(kind, selector)
+    assert all(owner == A for owner, _ in route.dispatched), route.dispatched
+    assert len(route.dispatched) == (1 if return_after == 1000 else 2)
+    assert (result.exit_code == 0) == (return_after != 1000), (result.output, result.exception)
+    assert len(route.inventory) <= 1
+    if return_after != 1000:
+        assert json.loads(result.stdout)["data"]["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("event", ["interrupt", "timeout"])
+def test_only_the_returning_owner_can_receive_cleanup(route, event):
+    route.event = event
+    result = invoke("suite")
+    assert route.dispatched == [(A, "suite_run"), (A, "suite_cancel")]
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout)["data"]["status"] == "cancelled"
+    assert route.inventory == ["GET"]
+
+
+@pytest.mark.parametrize("kind", ["play", "suite"])
+def test_lost_start_acknowledgement_never_reselects_or_restarts(route, kind):
+    route.event = "lost"
+    result = invoke(kind)
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert [owner for owner, _ in route.dispatched] == [A, A]
+    assert route.dispatched[0][1] != route.dispatched[1][1]
+
+
+@pytest.mark.parametrize("kind", ["play", "tests", "suite"])
+@pytest.mark.parametrize("delay", [1, 5])
+def test_selection_spends_the_wait_budget(route, kind, delay):
+    route.delay = delay
+    route.return_after = 0
+    result = invoke(kind, "Same" if kind == "suite" else None)
+    assert route.inventory == (["GET"] if kind == "suite" else ["POST"])
+    if delay == 5:
+        assert not route.dispatched
+        assert result.exit_code != 0 and json.loads(result.stdout)["success"] is False
+    else:
+        assert result.exit_code == 0, result.output
+        assert route.attempts[0][2] == 4
+
+
+@pytest.mark.parametrize("kind", ["play", "tests"])
+def test_old_listing_cannot_prove_a_default(route, kind):
+    route.event = "legacy"
+    result = invoke(kind, None)
+    assert not route.dispatched
+    assert route.inventory == ["POST", "GET"]
+    assert json.loads(result.stdout)["code"] == "exact_editor_required"
+
+
+@pytest.mark.parametrize("kind", COMMANDS)
+@pytest.mark.parametrize("selector", ["Same", A])
+def test_selecting_an_owner_does_not_authorize_a_replacement_before_send(route, kind, selector):
+    route.event = "replace_before_send"
+    route.replacement = A if selector == A else "Same"
+    route.return_after = 1000
+    result = invoke(kind, selector)
+    assert result.exit_code != 0
+    assert not route.dispatched
+    assert route.inventory == ["GET"]
+    assert {address for _, address, _ in route.attempts} == {"Same@" + A}
+
+
+@pytest.mark.parametrize("kind", ["play", "tests"])
+def test_wait_keeps_the_server_default_selected_before_the_first_send(route, kind):
+    result = invoke(kind, None)
+    assert result.exit_code == 0, result.output
+    assert route.inventory == ["POST"]
+    assert [owner for owner, _ in route.dispatched] == [A, A]
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_export_cannot_mix_identical_chunks_from_two_editors(route, replace):
+    route.return_after = int(replace)
+    result = invoke("export")
+    assert route.dispatched == [(A, "export_test_job")] * (1 if replace else 2)
+    assert result.exit_code == int(replace), result.output
+    if replace:
+        assert not list(route.output.parent.iterdir())
+    else:
+        assert route.output.read_bytes() == b"{}"
+
+
+def test_cli_wait_loops_and_dependent_callbacks_have_a_selection_contract():
+    root = Path(__file__).resolve().parents[1] / "src" / "cli" / "commands"
+    callers = set()
+    for path in root.glob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for function in (node for node in tree.body if isinstance(node, ast.FunctionDef)):
+            for node in ast.walk(function):
+                if isinstance(node, ast.While):
+                    callers.add((path.stem, function.name, "wait"))
+                if isinstance(node, ast.Call):
+                    name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+                    if name in ("write_export", "wait_for_suite", "pin_wait_editor"):
+                        callers.add((path.stem, function.name, name))
+    # Refresh checks the acknowledged Editor process before each readiness observation.
+    assert callers == {
+        ("editor", "refresh", "wait"),
+        ("editor", "play", "wait"),
+        ("editor", "play", "pin_wait_editor"),
+        ("editor", "_poll_test_job", "wait"),
+        ("editor", "_poll_test_job", "pin_wait_editor"),
+        ("editor", "export_test", "write_export"),
+        ("editor", "export_test", "pin_wait_editor"),
+        ("play_scenario", "suite_run", "wait_for_suite"),
+        ("play_scenario", "suite_run", "pin_wait_editor"),
+    }

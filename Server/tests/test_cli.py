@@ -1622,7 +1622,10 @@ class TestEditorEnhancedCommands:
             },
         }
         with patch("cli.commands.editor.run_command", return_value=poll_response):
-            result = runner.invoke(cli, ["editor", "poll-test", "test-job-123"])
+            result = runner.invoke(
+                cli,
+                ["--instance", "Fixture@aaaaaaaaaaaaaaaa", "editor", "poll-test", "test-job-123"],
+            )
             assert result.exit_code == 0
 
 

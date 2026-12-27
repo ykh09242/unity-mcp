@@ -1,5 +1,7 @@
 """Bound and validate public local HTTP discovery before CLI presentation."""
 
+import asyncio
+from collections.abc import Callable
 from dataclasses import replace
 
 import httpx
@@ -63,6 +65,45 @@ def editor_is_pinned(config: CLIConfig) -> bool:
     if not selector or not exact_hash(selector):
         return False
     return config.expected_project_root is not None or bool(selector.rpartition("@")[0])
+
+
+def has_bound_selector(config: CLIConfig) -> bool:
+    """The guarded route and complete Name@hash pairs never fall back to a name.
+
+    A legacy peer may use a non-native hash. Its composite still matches both
+    fields exactly. A bare hash can be a literal project name on that peer.
+    """
+    if config.expected_project_root is not None:
+        return editor_is_pinned(config)
+    name, _, digest = (config.unity_instance or "").rpartition("@")
+    return bool(name.strip() and digest.strip())
+
+
+def pin_wait_editor(config: CLIConfig, *, deadline: float, clock: Callable[[], float]) -> CLIConfig:
+    """Resolve once, before the first dependent command, inside the caller's wait."""
+    from cli.utils.connection import UnityCommandError, list_unity_instances
+
+    if has_bound_selector(config):
+        return config
+
+    async def select():
+        remaining = min(config.timeout, deadline - clock())
+        return await asyncio.wait_for(pin_editor(config, list_unity_instances), remaining)
+
+    try:
+        selected = asyncio.run(select())
+        if clock() < deadline:
+            return selected
+    except TimeoutError:
+        pass
+    raise UnityCommandError(
+        {
+            "success": False,
+            "code": "editor_selection_unavailable",
+            "error": "Editor selection deadline expired before dispatch.",
+            "data": {"dispatch": "not_dispatched"},
+        }
+    )
 
 
 async def pin_editor(config: CLIConfig, inventory) -> CLIConfig:
