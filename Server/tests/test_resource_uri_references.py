@@ -7,15 +7,15 @@ by name alone sends the reader to build `mcpforunity://<name>`, which 404s.
 """
 
 import re
+import sys
 import typing
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
-
 import services.resources as resources_pkg
 import services.tools as tools_pkg
-from services.registry import get_registered_resources, get_registered_tools
-from services.registry import TOOL_GROUPS
+from services.registry import TOOL_GROUPS, get_registered_resources, get_registered_tools
 from utils.module_discovery import discover_modules
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -80,13 +80,19 @@ def _offenders(
                 for value in re.finditer(r"""(['"])(\w+)\1""", literal[1]):
                     enum_positions.add((base + value.start(2), base + value.end(2)))
         for name, uri in uris_by_name.items():
-            if uri in line:
-                continue
-            tool_spans = []
+            # A valid URI can only justify the name occurrences inside that URI.
+            allowed_spans = (
+                [
+                    match.span()
+                    for match in re.finditer(rf"(?<![\w:/]){re.escape(uri)}(?![\w/%-])", line)
+                ]
+                if uri in line
+                else []
+            )
             if name in tool_names:
                 # Tool catalogs link the actual registered tool page; the rest of
                 # the line is still checked for an ambiguous resource instruction.
-                tool_spans = [
+                allowed_spans += [
                     match.span()
                     for match in re.finditer(
                         rf"\[`?{re.escape(name)}`?\]\(\./(?:(?:{groups})/)?{re.escape(name)}\.md\)",
@@ -96,14 +102,16 @@ def _offenders(
                 if tool_document == name:
                     if line.strip() in {f"title: {name}", f"sidebar_label: {name}", f"# `{name}`"}:
                         continue
-                    tool_spans += [
+                    allowed_spans += [
                         match.span()
                         for match in re.finditer(rf"`services\.tools\.{re.escape(name)}`", line)
                     ]
             for match in re.finditer(rf"\b{re.escape(name)}\b", line):
                 if match.span() in enum_positions:
                     continue
-                if any(start <= match.start() and match.end() <= end for start, end in tool_spans):
+                if any(
+                    start <= match.start() and match.end() <= end for start, end in allowed_spans
+                ):
                     continue
                 if name in tool_names and (
                     re.search(r"\btool\s+`?$", line[: match.start()])
@@ -269,3 +277,82 @@ def test_only_registered_tool_page_metadata_and_links_are_exempt():
             text, "unregistered doc", mapping, tool_names=set(), tool_document="get_tests"
         )
     assert _offenders("# `get_tests`", "resource prose", mapping, tool_names={"get_tests"})
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "invalid"),
+    [
+        ("mcpforunity://editor/state", "mcpforunity://editor/state", False),
+        ("mcpforunity://editor/state", "mcpforunity://editor_state", True),
+        ("mcpforunity://editor_state", "mcpforunity://editor/state", True),
+        ("mcpforunity://editor/state", "editor_state", True),
+        ("editor_state", "mcpforunity://editor/state", True),
+    ],
+)
+@pytest.mark.parametrize(
+    "surface",
+    [
+        "instructions",
+        "scoped instructions",
+        "resource description",
+        "tool description",
+        "tool docstring",
+        "parameter metadata",
+        "native result",
+        "skill",
+        "tool page",
+    ],
+)
+def test_each_resource_reference_is_checked(surface, left, right, invalid, tmp_path, monkeypatch):
+    uri = "mcpforunity://editor/state"
+    uris = {"editor_state": uri}
+    text = f"Read `{left}`, then poll `{right}`."
+    module = sys.modules[__name__]
+    expected = (
+        pytest.raises(AssertionError, match="'editor_state' without") if invalid else nullcontext()
+    )
+    with expected:
+        if surface in {"instructions", "scoped instructions"}:
+            test_server_instructions_reference_resources_by_uri(
+                surface == "scoped instructions", lambda _scoped: text, uris
+            )
+        elif surface == "resource description":
+            resource = {"name": "editor_state", "uri": uri, "description": text}
+            monkeypatch.setattr(module, "get_registered_resources", lambda: [resource])
+            test_resource_descriptions_reference_resources_by_uri(uris)
+        elif surface in {"tool description", "tool docstring", "parameter metadata"}:
+
+            def tool(param: str) -> None:
+                pass
+
+            if surface == "tool docstring":
+                tool.__doc__ = text
+            elif surface == "parameter metadata":
+                tool.__annotations__["param"] = typing.Annotated[str, text]
+            description = text if surface == "tool description" else None
+            tools = [{"name": "sample_tool", "description": description, "func": tool}]
+            monkeypatch.setattr(module, "get_registered_tools", lambda: tools)
+            test_tool_descriptions_reference_resources_by_uri(uris)
+        elif surface == "native result":
+            monkeypatch.setattr(module, "REPO_ROOT", tmp_path)
+            monkeypatch.setattr(module, "UNITY_EDITOR_DIR", tmp_path)
+            (tmp_path / "Tool.cs").write_text(f'var hint = "{text}";\n', encoding="utf-8")
+            test_unity_tool_result_strings_reference_resources_by_uri(uris)
+        else:
+            monkeypatch.setattr(module, "REPO_ROOT", tmp_path)
+            skill = tmp_path / "unity-mcp-skill/SKILL.md"
+            page = tmp_path / "website/docs/reference/tools/core/overview.md"
+            for target, target_surface in ((skill, "skill"), (page, "tool page")):
+                target.parent.mkdir(parents=True)
+                target.write_text(
+                    text if surface == target_surface else "# Overview", encoding="utf-8"
+                )
+            test_agent_facing_markdown_references_resources_by_uri(uris)
+
+
+def test_only_the_registered_uri_span_exempts_a_resource_name():
+    uri = "mcpforunity://custom/example_resource"
+    options = {"tool_names": set()}
+    uris = {"example_resource": uri}
+    assert not _offenders(f"Read `{uri}` twice: `{uri}`.", "test", uris, **options)
+    assert _offenders(f"Read `{uri}/invalid`.", "test", uris, **options)
