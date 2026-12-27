@@ -3,20 +3,22 @@
 import re
 from pathlib import Path
 
-from player_e2e_artifacts import contained, digest, read_json, decode_artifact
-from player_e2e_reports import check_report, check_progress, require, require_published
+from player_e2e_artifacts import contained, digest, read_json, decode_artifact, read_request
+from player_e2e_reports import check_requested_report, check_progress, require, require_published
 from cli.utils.play_scenario_player_receipts import native_finalized, validate_progress_history
 
 
 def check_child(directory: Path, bundle: dict, *, cleanup_failure: bool = False) -> dict:
     """CLI success must be backed by its native child exit and report, not stdout."""
     process = read_json(directory / "process.json", 65536)
-    report = check_report(directory, bundle, process, cleanup_failure=cleanup_failure)
+    request = read_request(directory, process)
+    report = check_requested_report(
+        directory, bundle, process, request, cleanup_failure=cleanup_failure
+    )
     snapshots = process.get("progress_observations", [])
     final = read_json(directory / "progress.json", 16384)
     # The launcher retains compact counters after its identity checks. Recheck the
     # actual final snapshot identity independently and reconcile its sequence.
-    request = read_json(directory / "request.json")
     receipt = check_progress([final], request, process["process_id"])
     require(
         validate_progress_history(snapshots, receipt),

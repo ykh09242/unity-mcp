@@ -57,7 +57,26 @@ def portable(relative: str) -> None:
             raise ValueError("Environment payload files are forbidden")
 
 
-def read_json(path: Path, limit: int = JSON_LIMIT) -> dict:
+_UNRECORDED = object()
+
+
+def read_request(directory: Path, process: dict) -> dict:
+    """Bind the exact bytes that will be parsed, including on older CLI runs."""
+    request = read_json(
+        directory / "request.json",
+        16384,
+        expected_digest=process.get("request_sha256", _UNRECORDED),
+    )
+    if "job_id" in process and (
+        not isinstance(process["job_id"], str)
+        or not process["job_id"]
+        or process["job_id"] != request.get("job_id")
+    ):
+        raise ValueError("Process job differs from the Player request")
+    return request
+
+
+def read_json(path: Path, limit: int = JSON_LIMIT, *, expected_digest=_UNRECORDED) -> dict:
     """Read a regular bounded object; reject links and trailing/truncated JSON."""
     portable(path.name)
     if (
@@ -71,6 +90,11 @@ def read_json(path: Path, limit: int = JSON_LIMIT) -> dict:
         payload = stream.read(limit + 1)
     if len(payload) > limit:
         raise ValueError("Artifact grew beyond its byte bound")
+    if (
+        expected_digest is not _UNRECORDED
+        and hashlib.sha256(payload).hexdigest() != expected_digest
+    ):
+        raise ValueError("Process request digest does not match request bytes")
     value = decode_artifact(payload)
     if not isinstance(value, dict):
         raise ValueError(f"Artifact must be an object: {path.name}")

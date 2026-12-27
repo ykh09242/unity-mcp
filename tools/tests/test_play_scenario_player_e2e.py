@@ -243,6 +243,25 @@ def test_retained_child_and_cli_checker_agree_on_lifecycle(native, change):
     assert native_finalized(report, process, diagnostics, request=request)
     (directory / "diagnostics.json").unlink()
     assert check_child(directory, bundle) == report
+    if change == "iteration":
+        import hashlib
+
+        digest = hashlib.sha256((directory / "request.json").read_bytes()).hexdigest()
+        for with_diagnostics in (False, True):
+            if with_diagnostics:
+                (directory / "diagnostics.json").write_text(json.dumps(diagnostics))
+            for field, bad in (
+                ("request_sha256", None),
+                ("request_sha256", "f" * 64),
+                ("job_id", "f" * 32),
+            ):
+                record = {**process, "request_sha256": digest}
+                (directory / "process.json").write_text(json.dumps(record))
+                assert check_child(directory, bundle) == report
+                record[field] = bad
+                (directory / "process.json").write_text(json.dumps(record))
+                with pytest.raises(ValueError, match="Process (job|request digest)"):
+                    check_child(directory, bundle)
     if change == "iteration" or change == "boolean":
         final["iteration"] = sample["iteration"] = 3 if change == "iteration" else True
     elif change == "regression":

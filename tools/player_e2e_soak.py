@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 from xml.etree import ElementTree
 
-from player_e2e_artifacts import digest, read_json, decode_artifact
+from player_e2e_artifacts import digest, read_json, decode_artifact, read_request
 from player_e2e_reports import check_progress, require, require_published
 from cli.utils.play_scenario_player_receipts import (
     validate_replay_settings,
@@ -98,8 +98,8 @@ def check_soak_case(directory: Path, bundle: dict, invocation: dict, case: str) 
         len(roots) == 1 and roots[0].is_dir(), "Soak must own exactly one native output directory"
     )
     root = roots[0]
-    request = read_json(root / "request.json", 16384)
     native = read_json(root / "process.json", 65536)
+    request = read_request(root, native)
     client = read_json(root / "client-soak.json", 65536)
     diagnostics = read_json(root / "diagnostics.json", 65536)
     require(

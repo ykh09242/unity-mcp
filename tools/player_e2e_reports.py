@@ -6,7 +6,7 @@ import json
 import sys
 from xml.etree import ElementTree
 
-from player_e2e_artifacts import read_json
+from player_e2e_artifacts import read_json, read_request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Server/src"))
 from unity_mcp_evidence.play_scenario_report_json import native_step_conflict
@@ -125,7 +125,27 @@ def check_report(
     require_cleanup: bool = True,
 ) -> dict:
     """Require identity, terminal state, cleanup and actual native exit agreement."""
-    request = read_json(directory / "request.json", 16384)
+    return check_requested_report(
+        directory,
+        bundle,
+        process,
+        read_request(directory, process),
+        cleanup_failure=cleanup_failure,
+        before_first_step=before_first_step,
+        require_cleanup=require_cleanup,
+    )
+
+
+def check_requested_report(
+    directory: Path,
+    bundle: dict,
+    process: dict,
+    request: dict,
+    *,
+    cleanup_failure=False,
+    before_first_step=False,
+    require_cleanup=True,
+) -> dict:
     report = read_json(directory / "run.json")
     if "build_target" in bundle:
         environment = report.get("reproduction", {}).get("environment", {})
@@ -241,7 +261,7 @@ def check_report(
 
 def check_preflight(directory: Path, bundle: dict, process: dict) -> None:
     """A parsed wrong-build request receives an attributed, wholly skipped native report."""
-    request = read_json(directory / "request.json", 16384)
+    request = read_request(directory, process)
     report = read_json(directory / "run.json")
     require(request.get("build_id") != bundle.get("build_id"), "Wrong-build request did not differ")
     require(
@@ -315,9 +335,9 @@ def check_startup_progress_failure(directory: Path, bundle: dict, process: dict)
     children = list((directory / "cli-output").iterdir())
     require(len(children) == 1 and children[0].is_dir(), "Startup case requires one native child")
     child = children[0]
-    request = read_json(child / "request.json", 16384)
-    report = read_json(child / "run.json")
     native = read_json(child / "process.json", 65536)
+    request = read_request(child, native)
+    report = read_json(child / "run.json")
     diagnostics = read_json(child / "diagnostics.json", 65536)
     output = json.loads((directory / "process.log").read_text(encoding="utf-8"))
     require(
