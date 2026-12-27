@@ -233,9 +233,9 @@ def resolve_discovered_instance(
     )
     if selected is not None:
         return selected.id
-    if exact_hash:
+    if exact_hash and transport != "http":
         raise _MissingLocalEditor(_TARGET_UNAVAILABLE)
-    if selector_port(value, instances) is not None:
+    if not exact_hash and selector_port(value, instances) is not None:
         if transport == "http":
             raise ValueError(
                 f"Port-based targeting ('{value}') is not supported in HTTP transport mode. "

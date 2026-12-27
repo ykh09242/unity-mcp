@@ -3,6 +3,7 @@
 import pytest
 
 from models.unity_response import JOB_COMMANDS
+from tests.test_http_command_outcome import command_hub  # noqa: F401
 from tests.http.test_local_project_context import (
     A_HASH,
     B_HASH,
@@ -203,3 +204,34 @@ async def test_generation_and_scene_recovery_keep_their_owner_across_batch_forms
         assert restored.executes[-1]["name"] == command
     assert len(restored.executes) == len(requests)
     assert len(neighbor.executes) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", ["deadbeef", "00006401"])
+async def test_http_mcp_legacy_job_hash_cannot_select_a_longer_prefix(command_hub, owner):
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+    from tests.http.test_http_request_deadline import request_server
+    from tests.test_compile_job_contracts import native_job
+    from transport.models import CommandResultMessage
+
+    async def reply(message):
+        command_hub.sent.append(message)
+        await command_hub.endpoint._handle_command_result(
+            command_hub.websocket,
+            CommandResultMessage(
+                id=message["id"], result={"success": True, "data": native_job(JOB, "success")}
+            ),
+        )
+
+    command_hub.websocket.send_json = reply
+    args = {"unity_instance": owner, "compile_id": JOB}
+    await command_hub.registry.register("session", owner, owner + "cccccccc", "6000")
+    async with Client(request_server(), mode="legacy") as client:
+        with pytest.raises(ToolError, match="No running Unity instance"):
+            await client.call_tool("get_compile_job", args)
+        assert not command_hub.sent
+        await command_hub.registry.register("session", "Original", owner, "6000")
+        result = await client.call_tool("get_compile_job", args)
+        assert result.structured_content["data"]["outcome"] == "success"
+        assert [frame["name"] for frame in command_hub.sent] == ["get_compile_job"]
