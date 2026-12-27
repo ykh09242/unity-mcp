@@ -248,7 +248,7 @@ def test_player_contradiction_cannot_establish_repair_or_history_baseline(tmp_pa
     native = json.loads(capture[1].read_bytes())
     failed = make_capture(tmp_path, 3, "failed")
     if change.startswith("replay_"):
-        for _, path in (baseline, capture, failed):
+        for path in (baseline[1], capture[1], failed[1]):
             record = json.loads(path.read_bytes())
             controls = record["reproduction"]
             controls.update(replay_seed=42, start_delay_frames=3)
