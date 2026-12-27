@@ -128,6 +128,40 @@ def normalize_unity_response(response: Any, *, command: tuple[str, dict] | None 
             # A generic result unwrap would hide conflicts from the job owner.
             response = normalize_test_start_envelope(response)
 
+    if command and command[0].lower() == "manage_script" and isinstance(command[1], dict):
+        params = command[1]
+        action = params.get("action")
+        if action in ("get_sha", "apply_text_edits"):
+            from services.test_selectors import confirmed_test_dispatch
+            from utils.script_paths import observed_script_path
+
+            normalized = _unwrap_response(response)
+            if normalized.get("success") is False:
+                return normalized
+            # Check the wrapper before dropping its delivery and path evidence.
+            # Older Editors can omit the path on a successful response.
+            frames = [response, normalized]
+            if isinstance(response.get("result"), dict):
+                frames.append(response["result"])
+            name, directory = params.get("name"), params.get("path") or ""
+            if normalized.get("success") is not True or any(
+                not confirmed_test_dispatch(frame)
+                or isinstance(frame.get("data"), dict)
+                and "path" in frame["data"]
+                and (
+                    not isinstance(name, str)
+                    or not isinstance(directory, str)
+                    or not observed_script_path(name, directory, frame)
+                )
+                for frame in frames
+            ):
+                return {
+                    "success": False,
+                    "error": f"unconfirmed_script_{action}",
+                    "message": "Could not confirm the script result. Check the file before retrying.",
+                }
+            return normalized
+
     if command and command[0].lower() == "get_compile_job":
         from services.compile_projection import checked_compile_observation
 

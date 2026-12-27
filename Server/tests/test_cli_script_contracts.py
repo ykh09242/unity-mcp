@@ -414,3 +414,84 @@ getattr(module, sys.argv[1]).main(args=['read', 'Assets/Foo.cs', '-s', '2', '-n'
         assert json.loads(process.stdout) == {"success": True, "data": {"contents": "한😀\r\n"}}
     else:
         assert process.stdout == "한😀\r\n".encode("utf-8") + b"\n"
+
+
+@pytest.mark.parametrize("format_type", ["text", "table", "json"])
+@pytest.mark.parametrize(
+    "phase,explicit", [("get_sha", False), ("apply_text_edits", False), ("apply_text_edits", True)]
+)
+@pytest.mark.parametrize(
+    "case",
+    [
+        "clean",
+        "legacy",
+        "pending",
+        "error",
+        "unknown",
+        "missing",
+        "wrong_path",
+        "handler_error",
+        "wrapper_path",
+    ],
+)
+def test_script_edit_binds_both_confirmations(monkeypatch, format_type, phase, explicit, case):
+    from cli.utils import connection
+
+    config = CLIConfig(format=format_type, unity_instance="Owned@" + "a" * 16)
+    monkeypatch.setattr(script_cli, "get_config", lambda: config)
+    monkeypatch.setattr(connection, "get_config", lambda: config)
+    monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
+    actions = []
+
+    def respond(request):
+        params = json.loads(request.content)["params"]
+        action = params["action"]
+        actions.append(action)
+        data = (
+            {"sha256": "a" * 64}
+            if action == "get_sha"
+            else {"source_saved": True, "editsApplied": 1}
+        )
+        handler = {"success": True, "data": data}
+        reply = {"status": "success", "result": handler}
+        if action == phase:
+            if case != "legacy":
+                data["path"] = "Assets/Foo.cs"
+            if case == "pending":
+                reply["_mcp_status"] = "pending"
+            elif case == "error":
+                reply["status"] = "error"
+            elif case == "unknown":
+                reply["dispatch"] = "unknown"
+            elif case == "wrong_path":
+                data["path"] = "Assets/Other.cs"
+            elif case == "wrapper_path":
+                reply["data"] = {"path": "Assets/Other.cs"}
+            elif case == "handler_error":
+                handler["error"] = "unconfirmed"
+            elif case == "missing":
+                reply = {"data": data}
+        return httpx.Response(200, json=reply)
+
+    monkeypatch.setattr(
+        connection,
+        "_http_client",
+        lambda _: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+    args = [
+        "edit",
+        "Assets/Foo.cs",
+        "--edits",
+        '[{"startLine":1,"startCol":1,"endLine":1,"endCol":1,"newText":"// "}]',
+    ]
+    if explicit:
+        args.extend(["--expected-sha", "a" * 64])
+    result = CliRunner().invoke(script_cli.script, args)
+    ok = case in ("clean", "legacy")
+    assert result.exit_code == (0 if ok else 1), result.output
+    assert actions.count("get_sha") == int(not explicit)
+    assert actions.count("apply_text_edits") == int(ok or phase != "get_sha")
+    if format_type == "json":
+        assert json.loads(result.stdout)["success"] is ok
+    else:
+        assert ("Applied edits" in result.output) is ok

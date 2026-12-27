@@ -203,7 +203,7 @@ def edit(path: str, edits: str, expected_sha: str | None):
         sha_result = run_command(
             "manage_script", {"action": "get_sha", "name": name, "path": directory}, config
         )
-        data = sha_result.get("data")
+        data = sha_result.get("data") if sha_result.get("success") is True else None
         sha = data.get("sha256") if isinstance(data, dict) else None
     if (
         not isinstance(sha, str)
