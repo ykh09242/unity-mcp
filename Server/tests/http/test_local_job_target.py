@@ -15,6 +15,28 @@ from tests.http.test_local_project_context import (
 JOB = "c" * 32
 ASSET_TOOLS = ("generate_image", "generate_audio", "generate_model", "import_model")
 SCENE_TOOLS = ("manage_scene", "scene_validate")
+STARTS = [
+    ("manage_recording", {"action": "start", "job_id": JOB}),
+    ("manage_recording", {"action": "start", "jobId": JOB}),
+    ("manage_editor", {"action": "play", "wait_until": "first_frame", "job_id": JOB}),
+    ("manage_project_auditor", {"action": "start", "audit_id": JOB}),
+    ("manage_play_scenario", {"action": "run", "name": "fixture", "job_id": JOB}),
+    ("manage_play_scenario", {"action": "suite_run", "name": "fixture", "suite_id": JOB}),
+    *(
+        ("manage_build", {"action": action, "build_id": JOB})
+        for action in ("build", "batch", "build_from_plan")
+    ),
+    *(
+        ("manage_packages", {"action": action, key: JOB})
+        for action in ("list_packages", "search_packages")
+        for key in ("query_id", "queryId")
+    ),
+    *(
+        ("manage_packages", {"action": action, key: JOB})
+        for action in ("add_package", "remove_package", "embed_package", "resolve_packages")
+        for key in ("mutation_id", "mutationId")
+    ),
+]
 FOLLOW_UPS = [
     ("get_test_job", {"job_id": JOB}),
     ("cancel_test_job", {"job_id": JOB}),
@@ -130,7 +152,7 @@ async def test_hash_names_remain_selectable_except_for_addressed_jobs(environmen
         ("owned_mutation", {}),
         ("refresh_unity", {"compile": "none"}),
         ("manage_build", {"action": "status"}),
-        ("manage_packages", {"action": "list_packages", "query_id": JOB}),
+        ("manage_packages", {"action": "list_packages"}),
         ("get_compile_job", {"observe_source": True}),
     ]:
         assert (await send(command, params)).status_code == 200
@@ -235,3 +257,46 @@ async def test_http_mcp_legacy_job_hash_cannot_select_a_longer_prefix(command_hu
         result = await client.call_tool("get_compile_job", args)
         assert result.structured_content["data"]["outcome"] == "success"
         assert [frame["name"] for frame in command_hub.sent] == ["get_compile_job"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", [A_HASH, A_HASH[:8]])
+async def test_identical_job_start_never_retargets_a_literal_name(environment, owner):
+    hub, _, a, b, server = environment
+    if owner != A_HASH:
+        await a.endpoint.on_disconnect(a.websocket, 1000)
+        a = await Peer(hub, a.root, owner).register()
+    await b.endpoint.on_disconnect(b.websocket, 1000)
+    neighbor = await Peer(hub, b.root, B_HASH).register(project_name=owner)
+
+    async def issue(selected):
+        for tool, params in STARTS:
+            members = [
+                {"tool": "manage_scene", "params": {"action": "get_active"}},
+                {"tool": tool, "params": params},
+            ]
+            for command, payload in (
+                (tool, params),
+                ("batch_execute", {"commands": members}),
+                ("batch_apply_preview", {"commands": members, "preview": {"token": "fixture"}}),
+            ):
+                response = await server.post(
+                    "/api/command",
+                    json={"type": command, "params": payload, "unity_instance": owner},
+                )
+                if selected:
+                    assert selected.executes[-1]["name"] == command, response.text
+                else:
+                    assert (
+                        response.status_code == 404
+                        and response.json()["data"]["dispatch"] == "not_dispatched"
+                    ), (tool, params, response.text)
+                assert not neighbor.executes
+        if selected:
+            assert len(selected.executes) == len(STARTS) * 3
+
+    await issue(a)
+    await a.endpoint.on_disconnect(a.websocket, 1000)
+    await issue(None)
+    restored = await Peer(hub, a.root, owner).register()
+    await issue(restored)

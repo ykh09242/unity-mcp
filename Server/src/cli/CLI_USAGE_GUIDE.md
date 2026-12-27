@@ -435,6 +435,9 @@ Use the global `--instance` option before the command, or set
 `UNITY_MCP_INSTANCE` in your shell. Copy the complete `Name@hash` from
 `unity-mcp status` or `unity-mcp instance list`. If the project name contains
 `@`, the last `@` separates the name from the hash.
+Use that complete pair for a name that looks like an eight- or sixteen-digit
+hex hash. Job starts carrying an ID, including automatic build and package
+IDs, use the same exact project hash rule as a retry.
 
 ```bash
 # Read the full instance catalog, including identifiers

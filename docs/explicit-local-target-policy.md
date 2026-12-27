@@ -23,6 +23,11 @@ Read `mcpforunity://instances`, identify the intended project, and either:
   the same session for subsequent operations. Sessionless clients must pass
   `unity_instance` on every call that requires an explicit target.
 
+A start with a job identifier can also be a retry. Local routing treats a bare
+eight- or sixteen-digit hex selector as a project hash for these requests,
+including automatically assigned build and package IDs and executing batches.
+If a project name itself looks like a hash, use its complete `Name@hash`.
+
 Existing selector formats remain available, including unique hash prefixes and
 local stdio port selectors. Prefer the complete `Name@hash` from discovery for a
 durable project choice. A missing or disconnected explicit target is an error;

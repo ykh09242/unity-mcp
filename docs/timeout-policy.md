@@ -193,6 +193,10 @@ project hash if supplied. A default or a project name can point elsewhere on
 the next call. If a peer gives no exact target, verify it before polling.
 Local REST refuses to use a different Editor whose name happens to equal an
 offline project's hash for test starts and addressed job operations.
+This includes recording, Play waits, scenario and suite runs, audits, builds
+and package operations carrying an ID, even on first use. A retry has the
+same wire format. A matching hash is required for the entire executing batch
+if any member addresses a job by hash.
 
 ## Test discovery and native startup
 

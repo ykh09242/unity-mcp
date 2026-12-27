@@ -271,9 +271,19 @@ async def test_addressed_tools_and_mixed_batches_pin_the_selected_mcp_project(
 
 def test_public_job_inputs_and_generated_adapters_have_a_routing_decision():
     """A new addressed parameter must be classified before it can reuse name fallback."""
-    from tests.http.test_local_job_target import ASSET_TOOLS, FOLLOW_UPS, SCENE_TOOLS
+    from tests.http.test_local_job_target import ASSET_TOOLS, FOLLOW_UPS, SCENE_TOOLS, STARTS
 
-    keys = {"job_id", "compile_id", "recording_id", "suite_id", "audit_id", "continuation"}
+    keys = {
+        "job_id",
+        "compile_id",
+        "recording_id",
+        "suite_id",
+        "audit_id",
+        "continuation",
+        "build_id",
+        "query_id",
+        "mutation_id",
+    }
     tools = {item.name for item in CAPABILITIES if keys.intersection(item.parameters)}
     root = Path(__file__).resolve().parents[1] / "src/services/tools"
     for path in root.rglob("*.py"):
@@ -290,6 +300,7 @@ def test_public_job_inputs_and_generated_adapters_have_a_routing_decision():
                         tools.add(node.name)
     cases = [
         *FOLLOW_UPS,
+        *STARTS,
         *((name, {"action": "status", "job_id": JOB}) for name in ASSET_TOOLS),
         *((name, {"action": "validate", "continuation": JOB}) for name in SCENE_TOOLS),
         ("view_test_results", {"job_id": JOB}),

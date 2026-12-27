@@ -26,6 +26,25 @@ _JOB_ACTIONS = {
 }
 
 
+# The first use and replay of an ID have identical wire representations.
+# Falling back to a literal name could create the job on a different Editor.
+_START_IDENTITIES = {
+    "manage_editor": {"play": ("jobid", "waituntil")},
+    "manage_recording": {"start": ("jobid",)},
+    "manage_project_auditor": {"start": ("auditid",)},
+    "manage_play_scenario": {"run": ("jobid",), "suite_run": ("suiteid",)},
+    "manage_build": {action: ("buildid",) for action in ("build", "batch", "build_from_plan")},
+    "manage_packages": {
+        "list_packages": ("queryid",),
+        "search_packages": ("queryid",),
+        "add_package": ("mutationid",),
+        "remove_package": ("mutationid",),
+        "embed_package": ("mutationid",),
+        "resolve_packages": ("mutationid",),
+    },
+}
+
+
 def _addresses_job(command, params):
     if not isinstance(command, str):
         return False
@@ -49,6 +68,18 @@ def _addresses_job(command, params):
     if command == "get_compile_job":
         # compile_follow_up can request source evidence for the same cycle.
         return "compile_id" in params
+    if starts := _START_IDENTITIES.get(command):
+        fields = {
+            key.replace("_", "").lower() for key, value in params.items() if value is not None
+        }
+        if any(
+            key.rstrip("_") == "action"
+            and isinstance(value, str)
+            and (required := starts.get(value.strip().lower()))
+            and fields.issuperset(required)
+            for key, value in params.items()
+        ):
+            return True
     actions = _JOB_ACTIONS.get(command)
     if not actions:
         return False
