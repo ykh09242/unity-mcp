@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Tools;
 using MCPForUnity.Editor.Tools.Build;
@@ -75,8 +77,108 @@ internal static class BuildPreflightHarness
             );
     }
 
+    private static void CheckGuardAliasesAndCheckpoint()
+    {
+        Reset();
+        // A date-normalizing reader changes the signed bytes and prevents recovery.
+        const string version = "2026-11-20T12:00:00.000+09:00";
+        PlayerSettings.bundleVersion = version;
+        string hash = PlanHash(PlanRequest());
+        string id = "build-" + Guid.NewGuid().ToString("N");
+        var request = PlanRequest();
+        request["action"] = "build_from_plan";
+        request["build_id"] = id;
+        request["expectedPlanSha256"] = hash;
+        request["expected_plan_sha256"] = new string('0', 64);
+        var conflict = Call(request);
+        Check((string)conflict["error"] == "Conflicting aliases for expected_plan_sha256." && ReadOnly(), "conflicting plan hashes refuse before enqueue");
+        request.Remove("expected_plan_sha256");
+        var started = Call(request);
+        Check((string)started.SelectToken("data.job_id") == id && request["expected_plan_sha256"] == null, "alias queues without changing caller");
+        var journal = new BuildQueueJournal(
+            () => SessionState.GetString(BuildQueueCheckpoint.StorageKey, ""),
+            _ => throw new InvalidOperationException("read-only journal"),
+            () => SessionState.GetBool(BuildQueueCheckpoint.WritingKey, false),
+            _ => throw new InvalidOperationException("read-only journal"),
+            Path.GetFullPath(Path.Combine(UnityEngine.Application.dataPath, ".."))
+        );
+        var entry = journal.Load().Single();
+        var child = entry.Children.Single();
+        var observedVersion = child.PlanData.SelectToken("observed.bundle_version");
+        Check(
+            entry.Id == id && child.PlanHash == hash && observedVersion?.Type == JTokenType.String && (string)observedVersion == version,
+            "fresh journal retains guarded identity and exact version text"
+        );
+        request["expected_plan_sha256"] = hash;
+        foreach (var replay in new[] { request, new JObject(request.Properties().Reverse()) })
+            Check((string)Call(replay).SelectToken("data.job_id") == id, "equal plan aliases replay in either order");
+        request.Remove("expectedPlanSha256");
+        Check(
+            (string)Call(request).SelectToken("data.job_id") == id && Store("_buildJobs").Count == 1 && BuildPipeline.Builds == 0,
+            "canonical retry reuses the same queued job"
+        );
+    }
+
+    private static void CheckCleanupDispatch()
+    {
+        Reset();
+        BuildOutputCleaner.Busy = true;
+        foreach (string action in new[] { "build", "build_from_plan", "batch", "platform", "clean_output" })
+        {
+            var refused = Call(new JObject { ["action"] = action });
+            Check(
+                (string)refused["error"] == "Build-output cleanup is in progress." && BuildOutputCleaner.Calls == 0 && ReadOnly(),
+                "busy cleanup refuses " + action
+            );
+        }
+        Check(PlanHash(PlanRequest())?.Length == 64 && ReadOnly(), "busy cleanup permits read-only planning");
+        BuildOutputCleaner.Busy = false;
+        var request = new JObject
+        {
+            ["action"] = "clean_output",
+            ["output_path"] = "Builds/Fixture",
+            ["dryRun"] = false,
+        };
+        request["dry_run"] = true;
+        Check((string)Call(request)["error"] == "Conflicting aliases for dry_run." && BuildOutputCleaner.Calls == 0, "conflicting cleanup aliases rejected");
+        request.Remove("dry_run");
+        var refusedCleanup = Call(request);
+        var first = BuildOutputCleaner.Last;
+        Check(
+            !refusedCleanup.Value<bool>("success")
+                && (string)refusedCleanup["error"] == "Filesystem cleanup is outside this fixture."
+                && BuildOutputCleaner.Calls == 1
+                && !first.DryRun
+                && !first.Active
+                && !first.Cooperative
+                && first.Token == CancellationToken.None
+                && first.Path == "Builds/Fixture"
+                && first.Root == Path.GetFullPath(Path.Combine(UnityEngine.Application.dataPath, ".."))
+                && request["dry_run"] == null
+                && request["dryRun"] != null
+                && ReadOnly(),
+            "synchronous cleanup relays explicit false without touching files"
+        );
+        request.Remove("dryRun");
+        Call(new JObject { ["action"] = "build" });
+        using var cancellation = new CancellationTokenSource();
+        var result = JObject.FromObject(ManageBuild.HandleCommand(request, cancellation.Token).GetAwaiter().GetResult());
+        var last = BuildOutputCleaner.Last;
+        Check(
+            !result.Value<bool>("success")
+                && BuildOutputCleaner.Calls == 2
+                && last.DryRun
+                && last.Active
+                && last.Cooperative
+                && last.Token == cancellation.Token,
+            "cooperative cleanup forwards pending job, default preview and cancellation"
+        );
+    }
+
     private static void Reset()
     {
+        BuildOutputCleaner.Busy = false;
+        BuildOutputCleaner.Calls = 0;
         Store("_buildJobs").Clear();
         Store("_batchJobs").Clear();
         EditorApplication.update = null;
@@ -156,6 +258,8 @@ internal static class BuildPreflightHarness
         {
             var unsafeRequest = (JObject)request.DeepClone();
             unsafeRequest["action"] = "build";
+            unsafeRequest.Remove("expected_plan_sha256");
+            unsafeRequest.Remove("expectedPlanSha256");
             return JObject.FromObject(ManageBuild.HandleCommand(unsafeRequest));
         }
         return JObject.FromObject(ManageBuild.HandleCommand(request));
@@ -464,6 +568,8 @@ internal static class BuildPreflightHarness
     private static int RunFixture(string[] args)
     {
         outputRoot = Path.Combine(Path.GetFullPath(args[0]), "never-created-output");
+        CheckGuardAliasesAndCheckpoint();
+        CheckCleanupDispatch();
         foreach (string action in new[] { "build", "batch", "build_from_plan" })
         {
             CheckStartReplay(action);
@@ -528,17 +634,21 @@ internal static class BuildPreflightHarness
         foreach (JToken subtarget in new JToken[] { "sevrer", "123", "", " ", 123, new JObject(), new JArray("player") })
         foreach (string action in new[] { "build", "platform" })
         foreach (string target in new[] { "windows64", "android" })
-            Reject(
-                new JObject
-                {
-                    ["action"] = action,
-                    ["target"] = target,
-                    ["scenes"] = new JArray(),
-                    ["subtarget"] = subtarget.DeepClone(),
-                    ["scripting_backend"] = "il2cpp",
-                },
-                "subtarget"
-            );
+        {
+            var request = new JObject
+            {
+                ["action"] = action,
+                ["target"] = target,
+                ["subtarget"] = subtarget.DeepClone(),
+            };
+            if (action == "build")
+            {
+                request["scenes"] = new JArray();
+                request["scripting_backend"] = "il2cpp";
+            }
+            Reject(request, "subtarget");
+        }
+        Reject(JObject.Parse("{action:'platform',target:'android',scripting_backend:'il2cpp'}"), "scripting_backend");
 
         foreach (string name in new[] { "strict_mdoe", "", " ", null })
         {
@@ -647,6 +757,7 @@ internal static class BuildPreflightHarness
         {
             Reset();
             EditorUserBuildSettings.standaloneBuildSubtarget = StandaloneBuildSubtarget.Server;
+            EditorUserBuildSettings.SubtargetWrites = 0;
             var response = JObject.FromObject(
                 ManageBuild.HandleCommand(
                     new JObject
@@ -657,10 +768,17 @@ internal static class BuildPreflightHarness
                     }
                 )
             );
-            Check(response.Value<bool>("success") && EditorUserBuildSettings.Switches == 1, "valid platform switch");
-            var expected =
-                subtarget.Type == JTokenType.Null || subtarget.Value<string>() == "SERVER" ? StandaloneBuildSubtarget.Server : StandaloneBuildSubtarget.Player;
-            Check(EditorUserBuildSettings.standaloneBuildSubtarget == expected, "valid platform subtarget/default preserved");
+            if (subtarget.Value<string>() == "SERVER")
+                Check(
+                    !response.Value<bool>("success") && response.Value<string>("error").Contains("Standalone") && EditorUserBuildSettings.Switches == 0,
+                    "Android rejects a server subtarget before switching"
+                );
+            else
+                Check(response.Value<bool>("success") && EditorUserBuildSettings.Switches == 1, "Android accepts default and player");
+            Check(
+                EditorUserBuildSettings.standaloneBuildSubtarget == StandaloneBuildSubtarget.Server && EditorUserBuildSettings.SubtargetWrites == 0,
+                "Android leaves standalone subtarget untouched"
+            );
         }
         foreach (var previous in new[] { StandaloneBuildSubtarget.Player, StandaloneBuildSubtarget.Server })
         foreach (var requested in new[] { StandaloneBuildSubtarget.Player, StandaloneBuildSubtarget.Server })
@@ -1280,9 +1398,18 @@ namespace MCPForUnity.Editor.Tools.Build
         internal static void Complete(BatchJob job) { }
     }
 
-    public static class BuildOutputCleaner
+    internal static class BuildOutputCleaner
     {
-        public static object Clean(string root, string path, bool dryRun, bool busy) => throw new InvalidOperationException("Unused seam");
+        internal static bool Busy;
+        internal static int Calls;
+        internal static (string Root, string Path, bool DryRun, bool Active, CancellationToken Token, bool Cooperative) Last;
+
+        internal static Task<object> CleanAsync(string root, string path, bool dryRun, Func<bool> active, CancellationToken token, bool cooperative)
+        {
+            Calls++;
+            Last = (root, path, dryRun, active(), token, cooperative);
+            throw new InvalidOperationException("Filesystem cleanup is outside this fixture.");
+        }
     }
 
     public static class BuildSettingsHelper

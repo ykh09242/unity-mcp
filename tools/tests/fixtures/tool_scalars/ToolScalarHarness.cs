@@ -141,6 +141,16 @@ internal static class ToolScalarHarness
             );
             Require(!ParamCoercion.ValidateNumericField(new JObject { ["inTangent"] = double.NaN }, "inTangent", out _), "NaN tangent accepted");
         });
+        const string dateText = "2026-11-20T12:00:00.000+09:00";
+        string encoded = new JArray(dateText).ToString(Newtonsoft.Json.Formatting.None);
+        foreach (var input in new JToken[] { encoded, new JArray(encoded) })
+        {
+            Check("serialized array preserves date-like text " + input.Type, () =>
+            {
+                var parameters = new ToolParams(new JObject { ["names"] = input });
+                Require(parameters.GetStringArray("names").Single() == dateText, "Date-like string changed");
+            });
+        }
         if (args.Length == 0 || args[0] != "--skip-nunit")
             RunNUnitFixtures();
         Console.WriteLine("RESULT: " + (cases - failures) + "/" + cases + " passed; failures=" + failures);

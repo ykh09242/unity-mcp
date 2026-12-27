@@ -32,6 +32,9 @@ try {
     $arguments += $scalarCore
     Write-Output ('JsonScalarConversion.cs_SHA256: ' + (Get-FileHash -LiteralPath $scalarCore -Algorithm SHA256).Hash)
     $arguments += @((Join-Path $root 'MCPForUnity/Editor/Helpers/StringCaseUtility.cs'), (Join-Path $root 'MCPForUnity/Editor/Helpers/Response.cs'),
+        (Join-Path $root 'MCPForUnity/Editor/Services/Transport/TransportJson.cs'),
+        (Join-Path $root 'MCPForUnity/Editor/Models/Command.cs'),
+        (Join-Path $root 'tools/tests/fixtures/TransportJsonBoundary.cs'),
         (Join-Path $PSScriptRoot 'ToolScalarHarness.cs'))
     if (!$SkipNUnit) {
         $tests = Join-Path $root 'TestProjects/UnityMCPTests/Assets/Tests/EditMode/Helpers'

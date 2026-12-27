@@ -36,12 +36,32 @@ $arguments += @(
     'MCPForUnity/Editor/Tools/Build/BuildProfileApi.cs',
     'MCPForUnity/Editor/Tools/Build/BuildQueueCheckpoint.cs',
     'MCPForUnity/Editor/Helpers/ToolParams.cs',
+    'MCPForUnity/Editor/Services/Transport/TransportJson.cs',
+    'MCPForUnity/Editor/Models/Command.cs',
+    'tools/tests/fixtures/TransportJsonBoundary.cs',
     'MCPForUnity/Editor/Helpers/MutationIdentity.cs',
     'MCPForUnity/Editor/Helpers/ParamCoercion.cs',
     'MCPForUnity/Editor/Helpers/StringCaseUtility.cs',
     'MCPForUnity/Runtime/Serialization/JsonScalarConversion.cs',
     'MCPForUnity/Editor/Helpers/Response.cs'
 ) | ForEach-Object { Join-Path $repository $_ }
+# Compile the real alias resolver without the scene editing surface of ManageGameObject.
+$gameObjectSource = Join-Path $repository 'MCPForUnity/Editor/Tools/GameObjects/ManageGameObject.cs'
+$resolver = [regex]::Matches([IO.File]::ReadAllText($gameObjectSource), '(?ms)^(?<indent> +)internal static void ResolveParameterAlias\(.*?^\k<indent>\}')
+if ($resolver.Count -ne 1) { throw 'Expected one production ResolveParameterAlias method.' }
+$aliasSource = Join-Path $WorkPath 'BuildParameterAlias.cs'
+[IO.File]::WriteAllText($aliasSource, @"
+using System;
+using Newtonsoft.Json.Linq;
+namespace MCPForUnity.Editor.Tools.GameObjects
+{
+    internal static class ManageGameObject
+    {
+$($resolver[0].Value)
+    }
+}
+"@)
+$arguments += $aliasSource
 $arguments += Join-Path $PSScriptRoot 'BuildPreflightHarness.cs'
 Write-Output ('UNITY_DEFINES: ' + $UnityDefines)
 & $DotnetPath @arguments
