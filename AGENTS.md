@@ -55,6 +55,8 @@ Use the existing Python environment and relevant checks. `tools/lint_python.py` 
 - Reconcile the starting inventory against the final rows in both directions. List IDs added, extended or transferred to another owner and explain any overlapping counts. Keep fixture failures, setup errors and reruns separate. Report a missing investigation and its replacement coverage explicitly.
 - For each broad claim in the latest repair entry, read the actual parameter sets and assertions. Record which combinations genuinely ran together. If a claim joins separate passing cases, run the missing intersection and narrow only that claim in the new entry. Keep the original evidence intact.
 - Give a reader enough information to repeat a finding without the reviewer's session. Name the fixture or public command, the one change from the control, where a double replaces a real component and the observable outcome at the last consumer. Keep preliminary reports from interrupted assignments identifiable through reconciliation.
+- When updating a repair row, separate the assertion that still passes from the wider claim it was used to support. For a suspected regression, run the smallest distinguishing input against both revisions where possible. Identify any earlier functions substituted into the current harness and which dependencies stayed current.
+- Assign one owner to each failing decision. Cross-reference the other IDs when a single request exposes several decisions. Recompute the distinct ID count from the original record and the additions, and reconcile changes of class separately from new IDs.
 
 ### Same-type completion criteria
 
@@ -75,6 +77,9 @@ These criteria extend the same-type completion check above.
 - For a multi-request operation, change the selected owner between each prerequisite and its dependent action. Give both owners identical content and identifiers where possible. Check which owner receives each read and write, including automatic work and copied follow-ups, after disconnection, reassignment and return. A matching content digest alone cannot establish ownership.
 - Replay the exact output of each producer through every consumer that can act on it. Remove one optional field at a time, add a default only where the real consumer does, and vary the response body independently of its headers. Check that the published address, status and effect count survive a second read. Keep evidence of refusal separate from missing evidence.
 - Include callbacks during apparently harmless operations such as logging, enumeration and validation in the ownership scan. Recheck the right to replace or remove an object at the last irreversible action. Exercise a competing creation or adoption after the earlier check, then verify the surviving contents and references from a fresh reader.
+- For a selected operation, check the advertised constraints, prepared arguments and actual dispatch together. Vary a selector or default that is valid for the wider tool but conflicts with the chosen operation. Replay each returned call through the interfaces that accept it, including a different interface from the producer.
+- Compare a member's final result with its row, aggregate, exit code and retained copy on the first read and on replay. Exercise both a failed start and a failed later observation. Preserve the last reliable evidence without promoting the failed observation to a new success.
+- When an earlier decision must outlive a cache, hold a reader across expiry and across a full cache that frees a slot before the reader returns. For recovery history, combine a previously accepted absence with a restored but incomplete record and compare it with both intact restoration and continued absence.
 
 ## Tool guidance
 
