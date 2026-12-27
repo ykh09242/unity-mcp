@@ -128,6 +128,14 @@ def normalize_unity_response(response: Any, *, command: tuple[str, dict] | None 
             # A generic result unwrap would hide conflicts from the job owner.
             response = normalize_test_start_envelope(response)
 
+    if command and command[0].lower() == "get_compile_job":
+        from services.compile_projection import checked_compile_observation
+
+        return checked_compile_observation(_unwrap_response(response), response)
+    return _unwrap_response(response)
+
+
+def _unwrap_response(response: dict) -> dict:
     status = response.get("status")
     result = response.get("result")
 

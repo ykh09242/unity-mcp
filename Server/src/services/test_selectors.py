@@ -117,7 +117,7 @@ def _normalize_completed_probe(reply, error, *, command=None):
 
 def normalize_capability_probe(reply):
     error = "invalid_test_capability_response"
-    normalized = _normalize_completed_probe(reply, error)
+    normalized = _normalize_completed_probe(reply, error, command=("get_compile_job", {}))
     if normalized.get("success") is True:
         for envelope in (reply, reply.get("result")):
             if (

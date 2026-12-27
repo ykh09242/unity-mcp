@@ -12,6 +12,7 @@ from cli.utils.config import CLIConfig
 from services import source_freshness
 from services.tools import run_tests
 from tests.http.test_local_project_context import environment, hub_environment, payload  # noqa: F401
+from tests.test_compile_target_transport import FAILED_OBSERVATIONS
 from tests.test_source_freshness_contracts import current
 from tests.timing import watchdog_timeout
 
@@ -125,6 +126,25 @@ async def test_preflight_pins_generation_before_settling_children(wrapped, chang
     assert (result.status == "observed_current") is (changed_at == "none")
     assert len(observed) == {"import": 1, "read": 2, "none": 3}[changed_at]
     assert send.await_count == (2 if changed_at == "import" else 3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
+@pytest.mark.parametrize("case", FAILED_OBSERVATIONS)
+async def test_rest_failed_probe_cannot_authorize_unbound_start(environment, route, case):
+    _, _, peer, other, client = environment
+    body = payload(peer.root, command="run_tests", params={"mode": "EditMode"})
+    if route == "/api/command":
+        body.pop("expected_project")
+    peer.reply = {
+        "status": "success",
+        "result": probe("current", "matching", "Fixture@" + peer.project_hash),
+        **FAILED_OBSERVATIONS[case],
+    }
+    result = (await client.post(route, json=body)).json()
+    assert [frame["name"] for frame in peer.executes] == ["get_compile_job"]
+    assert not other.executes
+    assert not result["success"] and result["data"]["test_job_created"] is False
 
 
 @pytest.mark.asyncio

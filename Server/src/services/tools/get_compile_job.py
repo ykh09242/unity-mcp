@@ -12,7 +12,7 @@ from models import MCPResponse
 from models.evidence_diagnostics import EvidenceDiagnostics
 from models.native_recovery import NativeRecovery, RecoveryAction, parse_recovery, recovery_action
 from models.source_freshness import SOURCE_OBSERVATION_REQUIRED, SourceFreshness, parse_freshness
-from services.compile_projection import compile_targets_agree
+from services.compile_projection import compile_observation_confirmed, compile_targets_agree
 from services.registry import mcp_for_unity_tool
 from services.registry.action_catalog import OBSERVATION_META, COMPILE_JOB_OBSERVATION
 from services.tools import get_unity_instance_from_context
@@ -277,6 +277,8 @@ async def read_compile_job(
         ):
             return unknown_compile_job(compile_id, "observation_unavailable")
         return unknown_compile_job(compile_id, "observation_rejected")
+    if not compile_observation_confirmed(value):
+        return unknown_compile_job(compile_id, "observation_unavailable")
     if value.get("data") is None:
         return unknown_compile_job(
             compile_id, "invalid_evidence", EvidenceDiagnostics(code="invalid_shape")

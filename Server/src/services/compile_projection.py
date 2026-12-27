@@ -156,6 +156,55 @@ def _uncertain_delivery(layer):
     return layer.get("dispatch") == "unknown" or result_delivery_uncertain(layer)
 
 
+def compile_observation_confirmed(*envelopes):
+    """A completed read needs both protocol frames and uncontradicted delivery.
+
+    A ledger's own status or unknown outcome is business data, not transport status.
+    Dispatch markers can appear on either frame or directly in its data.
+    """
+    from services.test_selectors import completed_envelope
+
+    for envelope in envelopes:
+        if not completed_envelope(envelope):
+            return False
+        handler = envelope.get("result")
+        if isinstance(handler, dict) and not completed_envelope(handler):
+            return False
+        if any(
+            start_was_refused({"data": layer}) or _uncertain_delivery(layer)
+            for layer in _target_layers(envelope)
+        ):
+            return False
+    return True
+
+
+def checked_compile_observation(result, raw_result):
+    """Retain genuine read errors, never a successful job from a failed read."""
+    if isinstance(result, dict) and result.get("success") is False and "result" not in result:
+        return result
+    if compile_observation_confirmed(raw_result, result):
+        return result
+    # Raw callers also read legacy progress. Keep that notification only if it
+    # has no job or source evidence and the enclosing transport succeeded.
+    if isinstance(result, dict) and result.get("_mcp_status") == "pending":
+        data = result.get("data")
+        progress = {key: value for key, value in result.items() if key != "_mcp_status"}
+        outer = (
+            {key: value for key, value in raw_result.items() if key != "result"}
+            if raw_result is not result
+            else {}
+        )
+        if (
+            isinstance(data, dict)
+            and data.get("state") in ("requested", "running")
+            and data.keys() <= {"state", "progress", "message"}
+            and progress.keys() <= {"success", "message", "data"}
+            and compile_observation_confirmed(outer, progress)
+        ):
+            return result
+    return {"success": False, "error": "invalid_job_observation_response"}
+
+
 def bind_refresh_dispatch(result, raw_result):
     """A successful handler cannot override transport refusal or uncertain delivery."""
     from services.test_selectors import completed_envelope

@@ -55,9 +55,10 @@ class VerificationTarget:
 
 
 def compile_child_settled(response, compile_id):
+    from services.compile_projection import compile_observation_confirmed
     from services.tools.get_compile_job import CompileCoordination, CompileJob
 
-    if not isinstance(response, dict) or response.get("success") is not True:
+    if not compile_observation_confirmed(response) or response.get("success") is not True:
         return False
     try:
         job = CompileJob.model_validate(response.get("data"))

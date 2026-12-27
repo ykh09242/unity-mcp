@@ -1517,7 +1517,6 @@ class UnityConnection:
                             "cancel_test_job",
                             "run_tests",
                             "get_editor_state",
-                            "get_compile_job",
                         }
                         and any(
                             key in wire_reply.payload
@@ -1562,8 +1561,12 @@ class UnityConnection:
                         raise Exception(err)
                     result = resp.get("result", {})
                     if command_type == "get_compile_job":
-                        from services.compile_projection import bind_compile_envelope
+                        from services.compile_projection import (
+                            bind_compile_envelope,
+                            checked_compile_observation,
+                        )
 
+                        result = checked_compile_observation(result, resp)
                         return bind_compile_envelope(result, resp, self.instance_id)
                     return result
                 except (CommandResumeAbandoned, CommandResumeInterrupted, _StdioTargetUnavailable):

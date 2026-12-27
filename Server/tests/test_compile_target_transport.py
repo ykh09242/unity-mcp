@@ -1,6 +1,9 @@
 """Preserve original Editor ownership through transport normalization."""
 
+import ast
+from collections import Counter
 import json
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
@@ -13,6 +16,113 @@ from tests.test_compile_job_contracts import native_job
 from tests.test_stdio_json_codec import reply_connection  # noqa: F401
 from transport import unity_transport
 from transport.legacy import unity_connection
+
+
+FAILED_OBSERVATIONS = {
+    "status": {"status": "error"},
+    "error": {"error": "failed read"},
+    "is_error": {"isError": True},
+    "pending": {"_mcp_status": "pending"},
+    "refused": {"data": {"dispatch": "not_dispatched"}},
+    "unknown": {"data": {"reason": "outcome_unknown"}},
+    "unknown_dispatch": {"dispatch": "unknown"},
+}
+
+
+def test_compile_read_callers_are_classified():
+    """Classify each dispatch or permission check before accepting a new reader."""
+    root = Path(__file__).resolve().parents[1] / "src"
+    calls = Counter()
+    for path in root.rglob("*.py"):
+        source = path.read_text(encoding="utf-8-sig")
+        if "get_compile_job" not in source:
+            continue
+        for call in ast.walk(ast.parse(source)):
+            if not isinstance(call, ast.Call):
+                continue
+            values = [*call.args, *(keyword.value for keyword in call.keywords)]
+            if any(
+                isinstance(arg, ast.Constant) and arg.value == "get_compile_job" for arg in values
+            ):
+                name = getattr(call.func, "id", None) or getattr(call.func, "attr", None)
+                calls[path.relative_to(root).as_posix(), name] += 1
+    assert calls == {
+        ("cli/commands/editor.py", "run_command"): 1,
+        ("services/script_quality/service.py", "_send"): 1,
+        ("services/source_freshness.py", "permitted"): 1,
+        ("services/source_freshness.py", "dispatch"): 1,
+        ("services/test_selectors.py", "dispatch"): 1,
+        ("services/tools/get_compile_job.py", "send_job_observation"): 1,
+        ("services/verification/service.py", "native"): 1,
+    }
+
+
+@pytest.mark.parametrize("case", FAILED_OBSERVATIONS)
+def test_raw_compile_read_does_not_expose_an_unconfirmed_cycle(invoke, case):
+    peer, run = invoke
+    peer.wrapped = True
+    peer.execution_envelope.update(FAILED_OBSERVATIONS[case])
+    peer.result_updates["data"] = native_job(COMPILE_ID, "success")
+    result = run(
+        [
+            "--no-project-context",
+            "--format",
+            "json",
+            "--instance",
+            INSTANCE,
+            "raw",
+            "get_compile_job",
+            json.dumps({"compile_id": COMPILE_ID}),
+        ],
+        1,
+    )
+    assert len(peer.requests) == 1
+    response = json.loads(result.stdout)
+    assert response["success"] is False and "result" not in response
+    assert not response.get("data")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [*FAILED_OBSERVATIONS, "clean"])
+@pytest.mark.parametrize("placement", ["outer", "handler"])
+@pytest.mark.parametrize("transport", ["http", "stdio"])
+async def test_public_compile_read_requires_complete_delivery(
+    monkeypatch, reply_connection, transport, placement, case
+):
+    from services.tools import get_compile_job as status
+    from tests.test_source_freshness_contracts import current
+
+    handler = {
+        "success": True,
+        "data": native_job(COMPILE_ID, "success"),
+        "source_freshness": current(),
+    }
+    raw = {"status": "success", "result": handler}
+    layer = raw if placement == "outer" else handler
+    if case != "clean":
+        for key, value in FAILED_OBSERVATIONS[case].items():
+            if key == "data":
+                layer.setdefault("data", {}).update(value)
+            else:
+                layer[key] = value
+    monkeypatch.setattr(status, "get_unity_instance_from_context", AsyncMock(return_value=INSTANCE))
+    monkeypatch.setattr(unity_transport, "_is_http_transport", lambda: transport == "http")
+    if transport == "http":
+        send = AsyncMock(return_value=raw)
+        monkeypatch.setattr(unity_transport.PluginHub, "send_command_for_instance", send)
+    else:
+        conn, sock = reply_connection(json.dumps(raw).encode())
+        conn.instance_id = INSTANCE
+        monkeypatch.setattr(unity_connection, "_unity_connection_pool", None)
+        monkeypatch.setattr(unity_connection, "_select_connection", AsyncMock(return_value=conn))
+    response = await status.get_compile_job(None, COMPILE_ID, observe_source=True)
+    if transport == "http":
+        send.assert_awaited_once()
+    else:
+        assert len(sock.sent) == 2
+    assert response.data["compile_id"] == COMPILE_ID
+    assert response.data["outcome"] == ("success" if case == "clean" else "unknown")
+    assert (response.source_freshness is not None) is (case == "clean")
 
 
 @pytest.mark.parametrize("matches", [True, False])
@@ -84,6 +194,14 @@ def compile_reply(command, params, placement, matches):
     if command == "refresh_unity":
         job = native_job(compile_id, "unknown")
         job.update(state="running", finished_at_unix_ms=None, collection_complete=False)
+        if placement in FAILED_OBSERVATIONS:
+            job.update(
+                state="requested",
+                attribution="unconfirmed",
+                generation=None,
+                candidate_generations=[],
+                started_at_unix_ms=None,
+            )
         if placement == "initial":
             return {
                 "status": "success",
@@ -97,6 +215,8 @@ def compile_reply(command, params, placement, matches):
     assert command == "get_compile_job"
     target = TARGET if matches else {**TARGET, "generation": "c" * 32}
     result = {"success": True, "data": native_job(compile_id, "success")}
+    if placement in FAILED_OBSERVATIONS:
+        return {"status": "success", "result": result, **FAILED_OBSERVATIONS[placement]}
     if placement in {"handler", "initial"}:
         result["editor_target"] = target
         return {"status": "success", "result": result}
@@ -108,8 +228,14 @@ def compile_reply(command, params, placement, matches):
     }
 
 
-@pytest.mark.parametrize("placement", ["handler", "outer", "outer_data", "initial"])
-@pytest.mark.parametrize("matches", [False, True])
+READ_CASES = [
+    (placement, matches)
+    for placement in ("handler", "outer", "outer_data", "initial")
+    for matches in (False, True)
+] + [(case, True) for case in FAILED_OBSERVATIONS]
+
+
+@pytest.mark.parametrize("placement,matches", READ_CASES)
 def test_cli_refresh_checks_the_generation_of_the_final_poll(refresh_cli, placement, matches):
     invoke_editor, requests, _ = refresh_cli
 
@@ -127,6 +253,13 @@ def test_cli_refresh_checks_the_generation_of_the_final_poll(refresh_cli, placem
         "get_compile_job",
     ]
     data = json.loads(result.stdout)["data"]
+    if placement in FAILED_OBSERVATIONS:
+        assert data["compilation_observation_error"] == "observation_unavailable"
+        assert data["compilation"]["state"] == "requested"
+        assert data["compilation_goal_satisfied"] is False
+        assert data["follow_up"]["action"] == "poll_same_job"
+        assert data["compilation"]["compile_id"] == requests[0][0]["params"]["compile_id"]
+        return
     assert data["compilation"]["outcome"] == ("success" if matches else "unknown")
     assert data.get("compilation_observation_error") == (None if matches else "unverified_job")
     assert data["compilation"]["compile_id"] == requests[0][0]["params"]["compile_id"]
@@ -134,8 +267,7 @@ def test_cli_refresh_checks_the_generation_of_the_final_poll(refresh_cli, placem
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transport", ["http", "stdio"])
-@pytest.mark.parametrize("placement", ["handler", "outer", "outer_data", "initial"])
-@pytest.mark.parametrize("matches", [False, True])
+@pytest.mark.parametrize("placement,matches", READ_CASES)
 async def test_mcp_refresh_checks_the_generation_of_the_final_poll(
     monkeypatch, reply_connection, transport, placement, matches
 ):
@@ -170,6 +302,16 @@ async def test_mcp_refresh_checks_the_generation_of_the_final_poll(
     data = result.data
     assert result.success
     assert calls == [("refresh_unity", calls[0][1]), ("get_compile_job", calls[0][1])]
+    if placement in FAILED_OBSERVATIONS:
+        assert data["compilation_observation_error"] in (
+            "observation_unavailable",
+            "observation_rejected",
+        )
+        assert data["compilation"]["state"] == "requested"
+        assert data["compilation_goal_satisfied"] is False
+        assert data["follow_up"]["action"] == "poll_same_job"
+        assert data["compilation"]["compile_id"] == calls[0][1]
+        return
     assert data["compilation"]["outcome"] == ("success" if matches else "unknown")
     assert data.get("compilation_observation_error") == (
         None if matches else "observation_unavailable"

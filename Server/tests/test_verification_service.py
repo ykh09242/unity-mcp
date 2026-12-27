@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from services.verification.service import VerificationService
+from tests.test_compile_target_transport import FAILED_OBSERVATIONS
 
 
 @pytest.fixture
@@ -1191,6 +1192,97 @@ async def test_verification_binds_source_and_late_reads_to_the_negotiated_editor
                 )
                 assert native.await_args.kwargs["_expected_generation"] == "socket-3"
             assert native.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["preflight", "late"])
+@pytest.mark.parametrize("case", FAILED_OBSERVATIONS)
+async def test_unconfirmed_compile_read_cannot_authorize_work_or_release_capacity(
+    service, monkeypatch, stage, case
+):
+    from tests.test_compile_coordination_contract import NATIVE_IDLE, native_evidence
+    from tests.test_source_freshness_contracts import current
+    from transport import unity_transport
+
+    subject, ctx, target, native = service
+    subject.store.max_active_per_scope = 1
+    instance = "Fixture@" + "a" * 16
+    target.resume_generation = "3" * 32
+    target.transport_generation = "socket-1"
+    monkeypatch.setattr(
+        "services.verification.service.get_unity_instance_from_context",
+        AsyncMock(return_value=instance),
+    )
+    native.return_value["data"]["document"]["profiles"]["local"] = {
+        "analysis_required": False,
+        "impact": "off",
+    }
+    monkeypatch.setattr(unity_transport, "_is_http_transport", lambda: True)
+    writes = []
+    reads = []
+    late_reads = []
+
+    async def peer(selected, command, params, **options):
+        assert selected == instance
+        assert options["_expected_generation"] == target.transport_generation
+        envelope = {"status": "success"}
+        if command == "refresh_unity":
+            writes.append(params["compile"])
+            compiling = params["compile"] == "request"
+            data = {"refresh_triggered": not compiling, "compile_requested": compiling}
+            return {**envelope, "result": {"success": True, "data": data}}
+        assert command == "get_compile_job"
+        reads.append(params["compile_id"])
+        reply = {"success": True, "source_freshness": current()}
+        if len(writes) < 2:
+            reply["source_freshness"]["status"] = "changed"
+            if stage == "preflight":
+                envelope.update(FAILED_OBSERVATIONS[case])
+        else:
+            reply.update(
+                data={**native_evidence("success"), "compile_id": params["compile_id"]},
+                native_coordination=NATIVE_IDLE,
+            )
+            if params.get("observe_source"):
+                envelope["editor_target"] = {"instance": instance, "generation": "7" * 32}
+            else:
+                late_reads.append(params["compile_id"])
+                if len(late_reads) <= 2:
+                    envelope.update(FAILED_OBSERVATIONS[case])
+        return {**envelope, "result": reply}
+
+    monkeypatch.setattr(unity_transport.PluginHub, "send_command_for_instance", peer)
+    options = {"profile_id": "local", "paths": ["Assets/X.cs"], "wait_seconds": 5}
+    report = (await subject.execute(ctx, "run", options))["data"]
+    assert report["state"] == "incomplete"
+    if stage == "preflight":
+        # Verification also samples final freshness with refresh_policy="never".
+        assert len(set(reads)) == len(reads) == 2 and not writes and not report["children"]
+        assert report["native_settled"] is True
+        return
+    child = report["children"][-1]
+    assert child["dispatch"] == "acknowledged" and not child["settled"]
+    assert writes == ["none", "request"]
+    target.transport_generation = "socket-2"
+    target.scope.generation = "socket-2:reloaded"
+    monkeypatch.setattr(
+        "services.verification.service.send_with_unity_instance",
+        unity_transport.send_with_unity_instance,
+    )
+    for count in (1, 2, 3):
+        status = await subject.execute(ctx, "status", {"run_id": report["run_id"]})
+        assert status["data"]["native_settled"] is (count == 3)
+        retained = subject.store.read(report["run_id"], target.scope.key)
+        assert retained["children"][-1]["settled"] is (count == 3)
+        assert retained["state"] == "incomplete"
+        assert late_reads == [child["job_id"]] * count
+        if count < 3:
+            with monkeypatch.context() as patch:
+                patch.setattr("services.verification.service.send_with_unity_instance", native)
+                blocked = await subject.execute(ctx, "run", options)
+                assert blocked["code"] == "verification_capacity"
+    assert writes == ["none", "request"]
+    assert subject.store.create(target.scope.key, {"state": "running"})
 
 
 @pytest.mark.asyncio
