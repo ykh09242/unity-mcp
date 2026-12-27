@@ -131,7 +131,13 @@ async def pin_editor(config: CLIConfig, inventory, *, job_target: bool = False) 
             }
         )
 
-    if config.expected_project_root is not None or (selector and "@" in selector):
+    if config.expected_project_root is not None:
+        raise unavailable()
+    if selector and "@" in selector:
+        name, _, suffix = selector.rpartition("@")
+        if job_target and name.strip() and (owner := project_hash(suffix)):
+            # Keep the same exact pair on an import, which is not a job read.
+            return replace(config, unity_instance=f"{name}@{owner}")
         raise unavailable()
     if not selector:
         # Only the server knows its configured default. A GET-only peer cannot

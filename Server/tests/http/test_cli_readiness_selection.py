@@ -251,3 +251,24 @@ def test_job_default_selection_matches_direct_reads_without_changing_ordinary_na
         [(job, "get_compile_job"), (job, "run_tests"), (job, "get_test_job")] if job else []
     ), result.output
     assert result.exit_code == (0 if job else 1), result.output
+
+    if present and default == "deadbeef":
+        # The same legacy address must also survive a non-job import. Leave
+        # the namesake online after the first probe loses its owner.
+        for disconnect in (False, True):
+
+            async def changed(session, operation, params, *, remove=disconnect, **kwargs):
+                if operation == "get_compile_job" and not sent:
+                    sent.append((session, operation))
+                    if remove:
+                        sessions.sessions.pop("owner")
+                    return {"success": True, "source_freshness": {**current(), "status": "changed"}}
+                return await dispatch(session, operation, params, **kwargs)
+
+            monkeypatch.setattr(PluginHub, "send_command", changed)
+            result = invoke("--instance", "Owner@DEADBEEF", "editor", "tests", "--wait", "1")
+            expected = ["get_compile_job"]
+            if not disconnect:
+                expected.extend(["refresh_unity", "get_compile_job", "run_tests", "get_test_job"])
+            assert sent == [("owner", operation) for operation in expected], result.output
+            assert result.exit_code == int(disconnect), result.output
