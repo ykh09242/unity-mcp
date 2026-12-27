@@ -942,7 +942,11 @@ async def test_detached_wait_reuses_ordinary_response_limits_before_persistence(
     command_hub.websocket.send_json = answer
     monkeypatch.setattr(PluginHub, "COMMAND_TIMEOUT", 5)
     async with bound_http(tmp_path, monkeypatch) as (client, runtime):
-        params = {"name": "get_test_job", "arguments": {"job_id": "ceiling", "wait_timeout": 1}}
+        # Use the command budget so a one-second wait cannot mask the size decision.
+        params = {
+            "name": "get_test_job",
+            "arguments": {"job_id": "ceiling", "wait_timeout": PluginHub.COMMAND_TIMEOUT},
+        }
         ordinary = (await bound_call(client, "tools/call", params))["result"]
         created = await completed_wait(client, runtime, params)
         final = created["result"]
