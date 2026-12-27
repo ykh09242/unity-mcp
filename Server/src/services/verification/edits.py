@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from functools import partial
 from pathlib import PurePosixPath, PureWindowsPath
 
+from models.script_response import legacy_zero_edits
 from services.registry.operation_context import active_operation, after_operation as after_admission
 from services.verification.service import BoundContext, VerificationService, VerificationTarget
 
@@ -134,7 +135,7 @@ async def complete_edit(
     if mode == "off" or not isinstance(response, dict) or None in paths:
         return response
     data = response.get("data") or {}
-    if not isinstance(data, dict) or data.get("no_op") is True:
+    if not isinstance(data, dict) or data.get("no_op") is True or legacy_zero_edits(data):
         return response
     confirmed = (
         bool(expected_sources) or data.get("source_saved") is True or data.get("applied") is True

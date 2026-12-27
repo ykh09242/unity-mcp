@@ -435,6 +435,13 @@ getattr(module, sys.argv[1]).main(args=['read', 'Assets/Foo.cs', '-s', '2', '-n'
         "not_started",
         "truncated",
         "wrapper_path",
+        "wrong_uri",
+        "matching_uri",
+        "negative_status",
+        "negative_success",
+        "wrong_outer_sha",
+        "preview",
+        "unapplied",
     ],
 )
 def test_script_edit_binds_both_confirmations(monkeypatch, format_type, phase, explicit, case):
@@ -470,6 +477,21 @@ def test_script_edit_binds_both_confirmations(monkeypatch, format_type, phase, e
                 data["path"] = "Assets/Other.cs"
             elif case == "wrapper_path":
                 reply["data"] = {"path": "Assets/Other.cs"}
+            elif case == "wrong_uri":
+                data["uri"] = "mcpforunity://path/Assets/Other.cs"
+            elif case == "matching_uri":
+                data["uri"] = "mcpforunity://path-v2/Assets/Foo.cs"
+            elif case == "negative_status":
+                data["status"] = "error"
+            elif case == "negative_success":
+                data["success"] = False
+            elif case == "wrong_outer_sha":
+                data["sha256"] = "a" * 64
+                reply["data"] = {"sha256": "b" * 64}
+            elif case == "preview":
+                data["preview"] = True
+            elif case == "unapplied":
+                data["applied"] = False
             elif case == "refusal":
                 data["started"] = False
             elif case == "not_started":
@@ -498,7 +520,8 @@ def test_script_edit_binds_both_confirmations(monkeypatch, format_type, phase, e
     if explicit:
         args.extend(["--expected-sha", "a" * 64])
     result = CliRunner().invoke(script_cli.script, args)
-    ok = case in ("clean", "legacy")
+    # A SHA read has no requested write. A legacy applied=false flag is harmless there.
+    ok = case in ("clean", "legacy", "matching_uri") or case == "unapplied" and phase == "get_sha"
     assert result.exit_code == (0 if ok else 1), result.output
     assert actions.count("get_sha") == int(not explicit)
     assert actions.count("apply_text_edits") == int(ok or phase != "get_sha")

@@ -180,7 +180,14 @@ def _script_frames(response: dict):
         yield response["result"]
 
 
-def script_delivery_unconfirmed(response: object) -> bool:
+PREPARED_COMMIT_CONFLICTS = (
+    "displaced_bytes_changed",
+    "postcommit_bytes_changed",
+    "postcommit_observation_failed",
+)
+
+
+def script_delivery_unconfirmed(response: object, *, prepared_commit: bool = False) -> bool:
     """Distinguish a refused or lost observation from an older unsupported action."""
     from services.test_selectors import has_test_start_refusal, uncertain_test_dispatch
 
@@ -188,6 +195,17 @@ def script_delivery_unconfirmed(response: object) -> bool:
         return True
     for frame in _script_frames(response):
         for value in (frame, frame.get("data")):
+            # ManageScript forbids repeating a replacement that displaced another
+            # writer. Preserve its diagnostic while checking every delivery signal.
+            if (
+                prepared_commit
+                and isinstance(value, dict)
+                and value is frame.get("data")
+                and value.get("applied") is True
+                and value.get("confirmation") in PREPARED_COMMIT_CONFLICTS
+                and value.get("retry_safe") is False
+            ):
+                value = {key: item for key, item in value.items() if key != "retry_safe"}
             if isinstance(value, dict) and (
                 value.get("_mcp_status") not in (None, "complete")
                 or value.get("status") == "pending"
@@ -209,63 +227,13 @@ def script_delivery_unconfirmed(response: object) -> bool:
     return False
 
 
-def normalize_script_response(response: dict, params: dict) -> dict:
-    """Check both script envelopes while the originally requested action and file are available."""
-    from services.test_selectors import completed_envelope
-    from utils.script_paths import missing_script_path, observed_script_path
+def normalize_script_response(response: dict, params: dict, *, batch_frames=()) -> dict:
+    """Validate script effects while the transport and handler are still available."""
+    from models.script_response import checked_script_response
 
-    action = str(params.get("action", "")).lower()
-    normalized = _unwrap_response(response)
-    failed = normalized.get("success") is False
-    uncertain = script_delivery_unconfirmed(response)
-    name, directory = params.get("name"), params.get("path") or ""
-    missing = missing_script_path(normalized)
-    paths = [missing] if missing is not None else []
-    confirmed = (
-        failed
-        or normalized.get("success") is True
-        and (
-            "success" in response
-            or isinstance(response.get("result"), dict)
-            and bool(response["result"])
-        )
+    return checked_script_response(
+        response, params, _unwrap_response(response), batch_frames=batch_frames
     )
-    for frame in _script_frames(response):
-        # A handler failure may still confirm a save followed by a failed refresh.
-        # It may also prove absence for a subsequent creation or deletion check.
-        if not (failed and frame is normalized):
-            confirmed = confirmed and completed_envelope(frame)
-        for value in (frame, frame.get("data")):
-            if not isinstance(value, dict):
-                continue
-            if "action" in value and str(value["action"]).lower() != action:
-                confirmed = False
-            if "path" in value:
-                paths.append(value["path"])
-    # Older Editors omit paths. Two independently plausible file spellings
-    # cannot identify one target if the wrapper and the handler disagree.
-    if paths and (
-        not isinstance(name, str)
-        or not isinstance(directory, str)
-        or any(path != paths[0] for path in paths)
-        or not observed_script_path(name, directory, {"data": {"path": paths[0]}})
-    ):
-        confirmed = False
-    if confirmed:
-        if not uncertain:
-            return normalized
-        if failed and missing is None and script_delivery_unconfirmed(normalized):
-            # Keep diagnostics when the reduced failure still carries its refusal.
-            # Never turn an uncertain failure into evidence of a completed phase.
-            data = normalized.get("data")
-            if not isinstance(data, dict) or not (data.get("applied") or data.get("source_saved")):
-                return normalized
-    return {
-        "success": False,
-        "error": f"unconfirmed_script_{action}",
-        "message": "Could not confirm the script result. Check the file before retrying.",
-        "data": {"outcome": "unknown", "retry_safe": False},
-    }
 
 
 def normalize_unity_response(response: Any, *, command: tuple[str, dict] | None = None) -> Any:

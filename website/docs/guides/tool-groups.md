@@ -93,6 +93,8 @@ Search names, IDs, descriptions and groups, or filter enabled and disabled tools
 
 The confirmation below the controls distinguishes saved settings from settings actually received by the server. After changing Editor toggles, use `manage_tools(action="sync")` for a local connection and refresh the client inventory.
 
+Sync checks the selected Editor connection and the same settings order used for automatic registration. A failed discovery, an older revision or a conflicting snapshot leaves the last accepted catalog in place. Reconnect after an Editor restart to establish the new settings session.
+
 ## Tool inventory and model context
 
 The server keeps standard `tools/list` responses and full schemas for visible tools. A smaller visible catalog can reduce definitions a host sends to its model, but the host decides which definitions enter model context.

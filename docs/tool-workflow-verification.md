@@ -23,6 +23,8 @@ Script creation, text edits, structured edits and deletion use `verification="au
 
 Use `verification="off"` when collecting several edits for one final check. `script_change_set` and `batch_execute` preserve their default apply-only behavior. Select the change set's verification option or `batch_execute(verification="scripts")` to verify the final confirmed source selection once. Partial batches keep each mutation outcome and exclude unconfirmed writes from the final scope.
 
+For each path, the batch verifies the last confirmed save, including a prepared script applied after an earlier edit. A preview or a no-op leaves that selection intact. The batch checks the limit of 256 distinct script targets before dispatch. A change-set ID alone cannot establish this scope, and a recovered result can describe an earlier write. A batch with `verification="scripts"` therefore rejects `apply_change_set` and `recover_change_set` before sending any command. Use `script_change_set` directly for these operations.
+
 `manage_verification(action="run")` accepts `paths` or `change_set_id` directly in `options`, with an optional `profile_id`. It prepares the selection internally. A requested pre-edit comparison still uses `prepare` with `capture_baseline` before editing. Returned source hashes describe raw saved bytes, including encoding markers and line endings.
 
 ```json

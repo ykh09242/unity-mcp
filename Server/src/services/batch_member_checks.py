@@ -1191,7 +1191,7 @@ def check_batch_members(
             if not counted_success and ("result" not in item or item.get("notExecuted") is True):
                 # Native exceptions and admission refusals supply no write receipt.
                 continue
-            failure = "unconfirmed_script_result"
+            failure = {"success": False, "error": "unconfirmed_script_result"}
             if (
                 aligned
                 and in_scope
@@ -1208,7 +1208,7 @@ def check_batch_members(
                     outcome=outcome,
                 )
             if failure:
-                item["result"] = {"success": False, "error": failure}
+                item["result"] = failure
             if failure or counted_success and item.get("callSucceeded") is False:
                 _fail_member(reply, item, outcome)
                 recount = True

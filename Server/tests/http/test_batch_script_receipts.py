@@ -4,7 +4,7 @@ import pytest
 
 from services import batch_member_checks
 from tests.http.test_local_project_context import environment, hub_environment, payload  # noqa: F401
-from tests.test_batch_final_verification import saved, script
+from tests.test_batch_final_verification import SHA, ordered_commit, saved, script
 from tests.test_batch_settlement import batch
 from tests.test_execution_receipt_integration import options
 from transport.execution_receipts import ExecutionReceipts, execute_receipted_rest
@@ -14,8 +14,9 @@ from transport.execution_receipts import ExecutionReceipts, execute_receipted_re
 @pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
 @pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
 @pytest.mark.parametrize("case", ["historical", "pending", "saved"])
+@pytest.mark.parametrize("ordered", [False, True])
 async def test_checked_script_receipt_survives_store_reopen(
-    environment, tmp_path, monkeypatch, route, operation, case
+    environment, tmp_path, monkeypatch, route, operation, case, ordered
 ):
     import main
 
@@ -29,10 +30,18 @@ async def test_checked_script_receipt_survives_store_reopen(
 
     monkeypatch.setattr(main, "execute_receipted_rest", execute)
     try:
-        commands = [script("create")]
-        body = saved(refresh_status="failed", refresh_confirmation="unknown")
+        if ordered:
+            command, body = ordered_commit(True)
+        else:
+            command, body = (
+                script("create"),
+                saved(refresh_status="failed", refresh_confirmation="unknown"),
+            )
+        commands = [command]
         confirmed = case == "saved"
-        if not confirmed:
+        if case == "historical" and ordered:
+            body["bytes_sha256"] = SHA
+        elif not confirmed:
             body["_mcp_status"] = "pending"
         a.reply = batch(commands, body)
         params = {"commands": commands}

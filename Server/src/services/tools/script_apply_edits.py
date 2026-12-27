@@ -16,6 +16,7 @@ from typing import Annotated, Any, Callable, TypeVar, Union
 from core.config import config
 from fastmcp import Context
 from mcp.types import ToolAnnotations
+from models.script_response import checked_prepared_edit, legacy_zero_edits, prepared_digests_agree
 from models.unity_response import script_delivery_unconfirmed
 from services.registry import mcp_for_unity_tool
 from services.reference_graph.csharp_lexing import (
@@ -1365,6 +1366,7 @@ async def _apply_script_edits(
         resp_struct = await send_mutation(
             ctx, unity_instance, "manage_script", params_struct, verify_after_disconnect=_verify
         )
+        resp_struct = checked_prepared_edit(resp_struct, recovery)
         return _with_norm(
             resp_struct
             if isinstance(resp_struct, dict)
@@ -1439,6 +1441,13 @@ async def _apply_script_edits(
         result["data"] = dict(native_data) if isinstance(native_data, dict) else {}
         if not mixed:
             return _with_norm(result, normalized_for_echo, routing=routing)
+        if result.get("success") is True and legacy_zero_edits(result["data"]):
+            result.update(
+                success=False,
+                code="unconfirmed_script_edit",
+                message="The Editor reported zero edits without confirming a no-op. Inspect the script before continuing.",
+            )
+            result["data"].update(outcome="unknown", retry_safe=False)
         phase_results.append({"phase": phase, "response": {**result, "data": dict(result["data"])}})
         committed = [
             entry
@@ -1601,14 +1610,15 @@ async def _apply_script_edits(
         response = await send_mutation(
             ctx, unity_instance, "manage_script", params_text, verify_after_disconnect=_verify_text
         )
-        response = phase_result("text", response)
-        if not (isinstance(response, dict) and response.get("success")):
-            return response
-        if not mixed:
-            return _with_norm(response, normalized_for_echo, routing=routing)
+        response = checked_prepared_edit(response, recovery)
+        if not mixed or not isinstance(response, dict) or not response.get("success"):
+            return phase_result("text", response)
         # The structural phase must not verify against changes from the text phase.
         text_data = response.get("data")
-        sha = text_data.get("sha256") if isinstance(text_data, dict) else None
+        text_data = text_data if isinstance(text_data, dict) else {}
+        if legacy_zero_edits(text_data):
+            return phase_result("text", response)
+        sha = text_data.get("sha256")
         if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", sha):
             sha = None
             try:
@@ -1620,18 +1630,32 @@ async def _apply_script_edits(
                 )
             except Exception:
                 sha_response = None
-            if script_delivery_unconfirmed(sha_response):
-                return phase_result(
-                    "structured",
-                    _err(
-                        "unconfirmed_script_get_sha",
-                        "Could not confirm the saved script digest. Inspect the source before continuing.",
-                    ),
-                )
-            sha_data = sha_response.get("data") if sha_response.get("success") is True else None
+            sha_data = (
+                sha_response.get("data")
+                if isinstance(sha_response, dict) and sha_response.get("success") is True
+                else None
+            )
             candidate_sha = sha_data.get("sha256") if isinstance(sha_data, dict) else None
             if isinstance(candidate_sha, str) and re.fullmatch(r"[0-9a-fA-F]{64}", candidate_sha):
                 sha = candidate_sha
+            if script_delivery_unconfirmed(sha_response) or (
+                text_expected_sha is not None
+                and (sha is None or not prepared_digests_agree(sha_data, recovery))
+            ):
+                failure = _err(
+                    "unconfirmed_script_get_sha",
+                    "Could not confirm the saved script digest. Inspect the source before continuing.",
+                    extra={"execution_status": "unknown", "retry_safe": False},
+                )
+                # A later observation cannot erase an explicit save. A count
+                # alone cannot prove one when its dependent read disagrees.
+                if text_data.get("source_saved") is True or text_data.get("applied") is True:
+                    phase_result("text", response)
+                    return phase_result("structured", failure)
+                return phase_result("text", failure)
+        response = phase_result("text", response)
+        if not response.get("success"):
+            return response
         if sha is not None:
             sha = sha.lower()
 
@@ -1700,7 +1724,7 @@ async def _apply_script_edits(
             # Tool boundary: a later transport/verification failure must not erase a known commit.
             logger.exception("Structured phase failed after mixed text publication")
             response = _err("edit_unconfirmed", str(exc), extra={"execution_status": "unknown"})
-        return phase_result("structured", response)
+        return phase_result("structured", checked_prepared_edit(response, recovery))
 
     return _with_norm(
         {"success": True, "message": "Applied text edits (no structured ops)"},

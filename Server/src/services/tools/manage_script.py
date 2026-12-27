@@ -10,6 +10,7 @@ from urllib.parse import urlparse, unquote
 from fastmcp import FastMCP, Context
 from mcp.types import ToolAnnotations
 from pydantic import Field
+from models.script_response import checked_prepared_edit
 from models.unity_response import script_delivery_unconfirmed
 
 from services.registry import mcp_for_unity_tool
@@ -737,6 +738,7 @@ async def apply_text_edits(
     resp = await send_mutation(
         ctx, unity_instance, "manage_script", params, verify_after_disconnect=_verify_edit
     )
+    resp = checked_prepared_edit(resp, recovery)
     if isinstance(resp, dict):
         data = resp.setdefault("data", {})
         data.setdefault("normalizedEdits", normalized_edits)

@@ -116,6 +116,7 @@ async def test_opt_out_and_failed_write_never_start_verification(monkeypatch):
         ({"success": True}, "off"),
         ({"success": False}, "auto"),
         ({"success": True, "data": {"no_op": True}}, "auto"),
+        ({"success": True, "data": {"editsApplied": 0, "scheduledRefresh": False}}, "auto"),
     ]:
         assert (
             await complete_edit(ctx, "Editor@project", response, ["Assets/A.cs"], mode=mode)

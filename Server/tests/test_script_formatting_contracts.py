@@ -1,6 +1,7 @@
 """Literal Python edit payloads and preview must agree with the Unity wire."""
 
 import difflib
+from hashlib import sha256
 import importlib
 from unittest.mock import AsyncMock
 
@@ -46,12 +47,19 @@ async def test_literal_boundary_payload_survives_each_route(wire, mixed, source,
     edits = [{"op": op, "text": payload}]
     if mixed:
         edits.append({"op": "replace_method", "methodName": "M", "replacement": "void M() {}"})
+        expected = payload + source if op == "prepend" else source + payload
+        digest = sha256(expected.encode()).hexdigest()
+        writer.side_effect = [
+            {"success": True, "data": {"source_saved": True, "editsApplied": 1, "sha256": digest}},
+            {"success": True},
+        ]
     result = await tools.script_apply_edits(AsyncMock(), "Foo", "Assets", edits)
     assert result["success"] is True
     params = writer.await_args_list[0].args[3]
     assert params["action"] == "apply_text_edits"
     assert params["edits"][0]["newText"] == payload
     if mixed:
+        assert writer.await_args_list[1].args[3]["precondition_sha256"] == digest
         assert writer.await_args_list[1].args[3]["edits"][0]["replacement"] == "void M() {}"
 
 

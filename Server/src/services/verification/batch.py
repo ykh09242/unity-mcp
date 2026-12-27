@@ -6,7 +6,11 @@ import posixpath
 from models.script_quality import MAX_SELECTED_SCRIPTS
 from models.unity_response import script_delivery_unconfirmed
 from services.batch_member_checks import batch_member_in_scope, indexed_outcome_matches
-from services.script_member_checks import script_member_decision, script_write_action
+from services.script_member_checks import (
+    CHANGE_SET_WRITES,
+    script_member_decision,
+    script_write_action,
+)
 from services.verification.edits import complete_edit
 from utils.script_paths import legacy_script_filename
 
@@ -69,11 +73,18 @@ def _check_script_selectors(selectors):
 
 
 def require_script_verification_capacity(commands):
-    writes = [
-        (index, cmd["params"])
-        for index, cmd in enumerate(commands)
-        if script_write_action(cmd["tool"], cmd["params"])
-    ]
+    writes = []
+    for index, cmd in enumerate(commands):
+        action = script_write_action(cmd["tool"], cmd["params"])
+        if action in CHANGE_SET_WRITES:
+            # The manifest is only known to the Editor. Recovery may also
+            # return a prior applied/compensated state without a new write.
+            raise ValueError(
+                f"Command at index {index}: verification='scripts' cannot admit {action} "
+                "by ID alone. Use script_change_set directly or verification='off'."
+            )
+        if action:
+            writes.append((index, cmd["params"]))
     if len(writes) < 2:
         return
     # Unity's Path.GetDirectoryName follows the peer's OS. Both interpretations

@@ -198,7 +198,9 @@ async def batch_execute(
     ] = None,
     verification: Annotated[
         Literal["off", "scripts"],
-        "scripts verifies confirmed writes after the batch settles and admits up to 256 distinct script targets.",
+        "scripts verifies confirmed writes after the batch settles and admits up to 256 distinct "
+        "script targets. It rejects apply_change_set and recover_change_set before dispatch. "
+        "Use script_change_set directly for those ID-only operations.",
     ] = "off",
 ) -> dict[str, Any]:
     """Execute sequentially, or request a read-only action-name preview.

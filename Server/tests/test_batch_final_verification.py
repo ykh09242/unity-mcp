@@ -43,6 +43,33 @@ def saved(**changes):
     return {"path": PATH, "source_saved": True, "sha256": SHA, "bytes_sha256": SHA, **changes}
 
 
+def ordered_commit(bom=False, *, no_op=False, **overrides):
+    def raw(text):
+        return sha256((b"\xef\xbb\xbf" if bom else b"") + text.encode()).hexdigest()
+
+    candidate = ORIGINAL if no_op else CANDIDATE
+    command = script(
+        "apply_prepared_script",
+        original_bytes_sha256=raw(ORIGINAL),
+        candidate_contents=candidate,
+        candidate_bytes_sha256=raw(candidate),
+        bom=bom,
+        options={"refresh": "debounced", "validate": "standard"},
+    )
+    body = {
+        "path": PATH,
+        "applied": not no_op,
+        "no_op": no_op,
+        "editsApplied": int(not no_op),
+        "sha256": sha256(candidate.encode()).hexdigest(),
+        "bytes_sha256": raw(candidate),
+        "bom": bom,
+        "scheduledRefresh": not no_op,
+        **overrides,
+    }
+    return command, body
+
+
 def preview():
     # ManageScript.ScriptPreviewResponse retains the original text identity.
     return {
@@ -95,20 +122,307 @@ def test_each_native_single_script_action_has_a_batch_selection_contract():
     )
     native = set(re.findall(r'case\s+"(\w+)"\s*:', switch))
     read_only = {"read", "validate", "validate_edit", "get_sha"}
-    ordered = {"preview_script_buffer", "apply_prepared_script"}
+    ordered = {"preview_script_buffer"}
     previews = {"preview_edit", "preview_text_edits"}
-    writes = {"create", "update", "edit", "delete", "apply_text_edits"}
+    writes = {"create", "update", "edit", "delete", "apply_text_edits", "apply_prepared_script"}
     assert native == read_only | ordered | previews | writes
     for action in native:
         params = {"action": action}
-        assert takes_script_receipt("manage_script", params) == (action in previews | writes)
+        assert takes_script_receipt("manage_script", params)
         assert script_write_action("manage_script", params) == (
             action if action in writes else None
         )
         params["options"] = {"preview": True}
         assert bool(script_write_action("manage_script", params)) == (
-            action in {"create", "update", "delete"}
+            action in {"create", "update", "delete", "apply_prepared_script"}
         )
+    routed = set(
+        re.findall(r'action == "(\w+_change_set)"', source.read_text(encoding="utf-8-sig"))
+    )
+    assert routed == {
+        "prepare_change_set",
+        "get_change_set",
+        "apply_change_set",
+        "recover_change_set",
+    }
+    for action in ("prepare_change_set", "get_change_set"):
+        module.require_script_verification_capacity([script(action)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["get_sha", "read", "apply_text_edits"])
+@pytest.mark.parametrize("case", ["valid", "row", "outcome", "wrapper", "data", "receipt"])
+async def test_script_identity_survives_batch_rows_and_replay(monkeypatch, action, case):
+    commands = [script(action)]
+    body = {"path": PATH, "sha256": SHA}
+    if action == "apply_text_edits":
+        body.update(source_saved=True, editsApplied=1)
+    if action == "read":
+        body.update(contents=ORIGINAL)
+    reply = batch(commands, body)
+    row = reply["data"]["results"][0]
+    outcome = reply["data"]["outcomes"][0]
+    row["result"] = wrapper = {"status": "success", "result": row["result"]}
+    if case in {"row", "outcome", "wrapper"}:
+        {"row": row, "outcome": outcome, "wrapper": wrapper}[case]["uri"] = (
+            "mcpforunity://path/Assets/Scripts/B.cs"
+        )
+    elif case == "data":
+        body["success"] = False
+    elif case == "receipt":
+        wrapper["execution_receipt"] = {"status": "not_dispatched"}
+    result, start = await execute(monkeypatch, commands, reply)
+    ok = case == "valid"
+    assert result["success"] is ok
+    assert result["data"]["callSuccessCount"] == int(ok)
+    assert result["data"]["callFailureCount"] == int(not ok)
+    assert start.await_count == int(ok and action == "apply_text_edits")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("position", ["only", "before", "after"])
+@pytest.mark.parametrize("bom", [False, True])
+async def test_ordered_commit_selects_the_last_saved_bytes(monkeypatch, position, bom):
+    command, body = ordered_commit(bom)
+    commands, bodies = [command], [body]
+    if position != "only":
+        index = 0 if position == "after" else 1
+        commands.insert(index, script("create" if index == 0 else "update"))
+        bodies.insert(index, saved())
+    result, start = await execute(monkeypatch, commands, batch(commands, *bodies))
+    assert result["success"] is True
+    selection = result["data"]["batch_verification_selection"]
+    assert selection["selected_command_indices"] == list(range(len(commands)))
+    start.assert_awaited_once()
+    expected = start.await_args.kwargs["expected_sources"]
+    final = bodies[-1]
+    assert expected == {PATH: {key: final[key] for key in ("bytes_sha256", "sha256")}}
+    text = ORIGINAL if position == "before" else CANDIDATE
+    for actual_bom in (bom, not bom) if position != "before" else (False, True):
+        actual_bytes = (b"\xef\xbb\xbf" if actual_bom else b"") + text.encode()
+        actual = {
+            "path": PATH,
+            "sha256": final["sha256"],
+            "bytes_sha256": sha256(actual_bytes).hexdigest(),
+        }
+        observed = {}
+        owner = SimpleNamespace(
+            expected_sources=expected,
+            check=AsyncMock(),
+            until=lambda _: 5,
+            io=SimpleNamespace(native=AsyncMock(return_value={"success": True, "data": actual})),
+            stage=lambda name, state, _rows, result=observed: result.update({name: state}),
+        )
+        await VerificationRunner.observe_saved_sources(owner, "saved_source_final")
+        matched = actual_bom == (bom and position != "before")
+        assert observed == {"saved_source_final": "passed" if matched else "stale"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("only", [False, True])
+async def test_ordered_no_op_does_not_replace_a_real_save(monkeypatch, only):
+    command, body = ordered_commit(no_op=True)
+    commands, bodies = ([command], [body]) if only else ([script(), command], [saved(), body])
+    result, start = await execute(monkeypatch, commands, batch(commands, *bodies))
+    assert result["success"] is True
+    assert result["data"]["batch_verification_selection"]["selected_command_indices"] == (
+        [] if only else [0]
+    )
+    assert start.await_count == int(not only)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "marker",
+    [
+        {"preview": True},
+        {"bytes_sha256": SHA},
+        {"sha256": SHA},
+        {"bom": True},
+        {"applied": False},
+        {"no_op": True, "applied": False, "editsApplied": 0},
+        {"editsApplied": 2},
+        {"outcome": "conflict", "confirmation": "postcommit_bytes_changed"},
+        {"confirmation": "postcommit_observation_failed"},
+    ],
+)
+async def test_ordered_commit_requires_the_requested_candidate(monkeypatch, marker):
+    command, body = ordered_commit()
+    body.update(marker)
+    result, start = await execute(monkeypatch, [command], batch([command], body))
+    assert result["success"] is False
+    assert result["data"]["callFailureCount"] == 1
+    assert result["data"]["batch_verification_selection"]["selected_commands"] == 0
+    start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "confirmation,backup",
+    [
+        ("displaced_bytes_changed", "C:/Project/"),
+        ("postcommit_bytes_changed", None),
+        ("postcommit_observation_failed", "/home/project/"),
+        ("postcommit_observation_failed", None),
+    ],
+)
+@pytest.mark.parametrize(
+    "fault", [None, "path", "digest", "bom", "dispatch", "backup", "root", "neighbor"]
+)
+async def test_prepared_conflict_keeps_only_bound_recovery_on_replay(
+    monkeypatch, confirmation, backup, fault
+):
+    command, body = ordered_commit(True)
+    body.pop("editsApplied")
+    body.pop("no_op")
+    body.update(
+        confirmation=confirmation,
+        refresh_status="not_requested",
+        scheduledRefresh=False,
+        recovery_action="unrelated",
+    )
+    if confirmation != "postcommit_observation_failed":
+        body["outcome"] = "conflict"
+    if backup:
+        body["recovery_backup"] = backup + PATH + "." + "a" * 32 + ".prepared.bak"
+    elif confirmation == "postcommit_observation_failed":
+        body["recovery_backup"] = None
+    if fault == "path":
+        body["path"] = "Assets/Scripts/B.cs"
+    elif fault == "digest":
+        body["bytes_sha256"] = SHA
+    elif fault == "bom":
+        body["bom"] = False
+    elif fault == "dispatch":
+        body["dispatch"] = "unknown"
+    elif fault == "backup":
+        body["recovery_backup"] = "/project/../" + PATH + "." + "a" * 32 + ".prepared.bak"
+    elif fault == "root":
+        command["params"]["path"] = "C:/Project/Assets/Scripts"
+        body["recovery_backup"] = "C:/Other/" + PATH + "." + "a" * 32 + ".prepared.bak"
+    elif fault == "neighbor":
+        body["recovery_backup"] = "C:/Project/Assets/Scripts/B.cs." + "a" * 32 + ".prepared.bak"
+    reply = batch([command], body)
+    if confirmation == "displaced_bytes_changed":
+        body["retry_safe"] = False
+        reply.update(success=False, error="One or more commands failed.")
+        data = reply["data"]
+        data.update(callSuccessCount=0, callFailureCount=1)
+        data["outcomes"][0].update(state="failed", reason="handler_failed")
+        row = data["results"][0]
+        row["callSucceeded"] = False
+        row["result"].update(success=False, code="external_writer", error="Replacement conflicted")
+    result, start = await execute(monkeypatch, [command], reply)
+    checked = result["data"]
+    assert result["success"] is False
+    assert (checked["callSuccessCount"], checked["callFailureCount"]) == (0, 1)
+    assert checked["batch_verification_selection"]["selected_command_indices"] == []
+    start.assert_not_awaited()
+    failure = checked["results"][0]["result"]
+    assert failure["success"] is False
+    if fault in ("path", "digest", "bom", "dispatch"):
+        assert "data" not in failure
+        return
+    retained = failure["data"]
+    assert retained["confirmation"] == confirmation
+    assert retained["retry_safe"] is False and retained["applied"] is True
+    assert retained["path"] == PATH and retained["bytes_sha256"] == body["bytes_sha256"]
+    assert "recovery_action" not in retained
+    assert retained.get("recovery_backup") == (
+        body.get("recovery_backup") if fault is None else None
+    )
+
+
+@pytest.mark.asyncio
+async def test_partial_ordered_commit_keeps_acknowledged_bytes_on_refresh_failure(monkeypatch):
+    command, body = ordered_commit(True, refresh_status="failed", refresh_attempted=True)
+    body.pop("no_op")
+    body["scheduledRefresh"] = None
+    commands = [command, script("delete")]
+    reply = batch(commands, body)
+    reply.update(success=False, error="One or more commands failed.")
+    data = reply["data"]
+    data.update(callSuccessCount=0, callFailureCount=1)
+    data["outcomes"][0].update(state="failed", reason="handler_failed")
+    row = data["results"][0]
+    row["callSucceeded"] = False
+    row["result"].update(success=False, error="Refresh failed")
+    result, start = await execute(monkeypatch, commands, reply)
+    assert result["success"] is False
+    assert result["data"]["batch_verification_selection"]["selected_command_indices"] == [0]
+    start.assert_awaited_once()
+    assert start.await_args.kwargs["expected_sources"][PATH]["bytes_sha256"] == body["bytes_sha256"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["apply_change_set", "recover_change_set"])
+@pytest.mark.parametrize("position", ["only", "before", "after"])
+@pytest.mark.parametrize("guarded", [False, True])
+async def test_id_only_changes_require_separate_verification_before_any_dispatch(
+    monkeypatch, action, position, guarded
+):
+    tool = import_module("services.tools.batch_execute")
+    select = AsyncMock(return_value="Editor")
+    monkeypatch.setattr(tool, "get_unity_instance_from_context", select)
+    monkeypatch.setattr(tool, "_get_max_commands_from_editor_state", AsyncMock(return_value=1000))
+    commands = [{"tool": "manage_script", "params": {"action": action, "change_set_id": "a" * 32}}]
+    bodies = [
+        {
+            "change_set_id": "a" * 32,
+            "phase": "applied",
+            "files": [
+                {
+                    "path": PATH,
+                    "state": "confirmed",
+                    "recorded_state": "confirmed",
+                    "replace_returned": True,
+                    "candidate_bytes_sha256": CANDIDATE_SHA,
+                    "observed_bytes_sha256": CANDIDATE_SHA,
+                }
+            ],
+        }
+    ]
+    if position != "only":
+        index = int(position == "before")
+        commands.insert(index, script())
+        bodies.insert(index, saved())
+    send = AsyncMock(return_value=batch(commands, *bodies))
+    monkeypatch.setattr(tool, "send_with_unity_instance", send)
+    start = AsyncMock()
+    monkeypatch.setattr(VerificationService, "start_edit", start)
+    ctx = SimpleNamespace(fastmcp=SimpleNamespace())
+    preview_guard = {"token": "fixture"} if guarded else None
+    with pytest.raises(ValueError, match="script_change_set"):
+        await tool.batch_execute(ctx, commands, verification="scripts", preview=preview_guard)
+    select.assert_not_awaited()
+    send.assert_not_awaited()
+    result = await tool.batch_execute(ctx, commands, verification="off", preview=preview_guard)
+    assert result["success"] is True
+    assert "batch_verification_selection" not in result["data"]
+    send.assert_awaited_once()
+    assert send.await_args.args[2] == ("batch_apply_preview" if guarded else "batch_execute")
+    start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ordered_commit_counts_toward_distinct_script_capacity(monkeypatch):
+    tool = import_module("services.tools.batch_execute")
+    command, body = ordered_commit()
+    command["params"].update(action="Apply_Prepared_Script", options={"preview": True})
+    targets = [script(name=f"Script{i}") for i in range(module.MAX_SELECTED_SCRIPTS)]
+    commands = [*targets[:-1], script(), command]
+    bodies = [saved(path=f"Assets/Scripts/Script{i}.cs") for i in range(len(targets) - 1)]
+    result, start = await execute(monkeypatch, commands, batch(commands, *bodies, saved(), body))
+    assert result["success"] is True
+    assert result["data"]["batch_verification_selection"]["selected_commands"] == 257
+    expected = start.await_args.kwargs["expected_sources"]
+    assert len(expected) == 256
+    assert expected[PATH]["bytes_sha256"] == CANDIDATE_SHA
+    select = AsyncMock()
+    monkeypatch.setattr(tool, "get_unity_instance_from_context", select)
+    with pytest.raises(ValueError, match="distinct script"):
+        await tool.batch_execute(None, [*targets, command], verification="scripts")
+    select.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -332,13 +646,23 @@ async def test_no_op_and_real_write_remain_separate(monkeypatch):
 @pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
 @pytest.mark.parametrize("protected", [False, True])
 @pytest.mark.parametrize("confirmed", [False, True])
+@pytest.mark.parametrize("ordered", [False, True])
 def test_cli_batch_script_verdict_and_counts_survive_replay(
-    receipt_peer, operation, protected, confirmed
+    receipt_peer, operation, protected, confirmed, ordered
 ):
-    commands = [script("create")]
-    body = saved(refresh_status="failed", refresh_confirmation="unknown")
+    if ordered:
+        command, body = ordered_commit(True)
+    else:
+        command, body = (
+            script("create"),
+            saved(refresh_status="failed", refresh_confirmation="unknown"),
+        )
+    commands = [command]
     if not confirmed:
-        body["reason"] = "outcome_unknown"
+        if ordered:
+            body["bytes_sha256"] = SHA
+        else:
+            body["reason"] = "outcome_unknown"
     result = click_compile_batch(
         receipt_peer, operation, protected, commands, batch(commands, body)
     )
