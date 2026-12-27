@@ -62,6 +62,8 @@ Use the existing Python environment and relevant checks. `tools/lint_python.py` 
 
 - When a review stops early, record its last completed check, any preliminary cases repeated by another reader and the uncovered paths. Credit only identifiable reads. If a new comparison contradicts part of a report, preserve the narrower observation and explain the difference.
 - Keep the normal test selection and each extra reproduction separate. For a failing suite, record the first failing step and run independently callable later steps where feasible. Identify which failures existed at the previous review and which appeared between two revisions.
+- Before carrying forward a coverage total, rebuild it from the recorded roots, exclusions and read list at the original revision. State how unmatched paths and duplicate names are handled. If the rule and table disagree, publish a reproducible denominator for the new entry and preserve the old one.
+- For a claimed gate, distinguish what the local investigator ran from the commands the workflow invokes. Name any separately executed profile and the assertion a green workflow would still leave unchecked. When a written contract gives two outcomes for the same input, record both clauses and the deciding test before counting a regression.
 
 ### Same-type completion criteria
 
@@ -92,6 +94,9 @@ These criteria extend the same-type completion check above.
 - Include standalone fixtures that extract production methods or compile selected files against substitutes. Map each production dependency to its source list or substitute and the workflow that calls it. Run each supported profile and require the intended assertion from a negative control. A matching failure exit code alone cannot establish that the control ran.
 - Derive the expected operation from the original request before comparing the returned row. Vary a missing row, an empty row, a row naming a different operation and a valid omission independently. Include alternate ways to request a preview. Reverse the order of a preview and a write to the same target and check the final saved identity.
 - For bounded evidence, introduce one invalid observation before trimming, at the retention limit and after eviction by count or size. Compare the first verdict, the published summary and a fresh reader. Capture the original request at publication and check what later readers can prove if that file changes before completion.
+- Cross the normal operation with an operation outside the specialized validator list. Remove the optional row that ordinarily triggers a check while leaving conflicting evidence in the remaining records. Compare a direct failure with that same failure inside a successful envelope. For repeated references in one document, test valid and invalid occurrences together in both orders.
+- Where several channels update one catalog, interleave newer, older and equal revisions across channels. Change the generation separately. Interrupt rollback at a same-name entry with a different storage key and verify every earlier entry through discovery and an actual call.
+- Separate evidence that identifies an operation from evidence that certifies its success. On interruption, keep independently verified partial results attributable without qualifying the run. Compare the last live sample, the final file and every retained copy of the same sequence, including a valid stall and a conflicting sample.
 
 ## Tool guidance
 
