@@ -313,6 +313,96 @@ def test_interrupted_inheritance_retries_before_collection(tmp_path, monkeypatch
     _probe_in_child(tmp_path, "receiver", False)
 
 
+@pytest.mark.parametrize("history", ["absent", "intact", "restart_policy_inputs", "restart_from"])
+def test_acknowledging_absence_does_not_cover_a_restored_policy(tmp_path, history):
+    origin = _open(tmp_path, "origin")
+    origin.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
+    path = origin.store.path
+    del origin
+    saved = path.rename(path.with_suffix(".saved"))
+    witness = _open(tmp_path, "witness")
+    assert witness.restart_policy_pending
+    witness.set_policy({"exclude": []}, expected_version=0)
+    absent = witness.state("restart_policy_inputs")[path.stem]
+
+    if history == "absent":
+        assert _open(tmp_path, "next").admitted("Assets/Private/file.asset")
+        return
+    saved.rename(path)
+    pending = history != "intact"
+    if pending:
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("INSERT OR REPLACE INTO graph_state(key,value) VALUES (?, '[]')", (history,))
+    original = path.read_bytes()
+    for instance in ("current", "current", "next"):
+        _probe_in_child(tmp_path, instance, pending)
+        assert _open(tmp_path, instance).state("restart_policy_inputs")[path.stem] != absent
+    assert path.read_bytes() == original
+
+
+def test_incomplete_history_acknowledgement_is_specific_to_the_observed_policy(tmp_path):
+    origin = _open(tmp_path, "origin")
+    origin.set_policy({"exclude": ["Assets/Old/**"]}, expected_version=0)
+    path = origin.store.path
+    del origin
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT OR REPLACE INTO graph_state VALUES ('restart_policy_inputs', '[]')")
+    witness = _open(tmp_path, "witness")
+    assert witness.restart_policy_pending
+    witness.set_policy({"exclude": []}, expected_version=0)
+    assert _open(tmp_path, "unchanged").admitted("Assets/Old/file.asset")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE graph_state SET value=replace(value,'Old','Private') WHERE key='policy'")
+    _probe_in_child(tmp_path, "changed", True)
+
+
+@pytest.mark.asyncio
+async def test_service_rechecks_legacy_loss_after_a_partial_restore(tmp_path, monkeypatch):
+    from services.reference_graph.service import ReferenceGraphService
+    from tests.test_reference_graph_service import Context, Sender
+
+    service = ReferenceGraphService(tmp_path, send=Sender())
+    monkeypatch.setattr(service, "start", lambda *_args, **_kwargs: None)
+    ctx = Context(service)
+    try:
+        # Use the service's actual scope owner for the earlier Editors.
+        entry, _ = await service.resolve(ctx, "status")
+        scope = entry.workspace.store.scope
+        origin = entry.workspace
+        origin.set_policy({"exclude": ["Assets/Private/**"]}, expected_version=0)
+    finally:
+        await service.aclose()
+
+    path = origin.store.path
+    saved = path.rename(path.with_suffix(".saved"))
+    witness = open_workspace(tmp_path, GraphScope(scope.user_id, "witness", scope.project_id))
+    witness.set_policy({"exclude": []}, expected_version=0)
+    candidates, _ = witness.store._budget.previous_files(scope.project_id)
+    legacy = _hash(("observed-loss", candidates[path.name]))
+    with witness.store._connect(write=True) as db:
+        witness._set(db, "restart_policy_inputs", {scope.key: legacy})
+    saved.rename(path)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT OR REPLACE INTO graph_state VALUES ('restart_policy_inputs', '[]')")
+
+    service = ReferenceGraphService(tmp_path, send=Sender())
+    monkeypatch.setattr(service, "start", lambda *_args, **_kwargs: None)
+    ctx = Context(service, instance="next")
+    try:
+        for action in ("policy", "status"):
+            response = await service.execute(ctx, action, {})
+            assert response["data"]["graph_status"]["policy_choice_required"]
+        with pytest.raises(RevisionConflict, match="set_policy"):
+            await service.execute(ctx, "query", {"node": "asset:example"})
+        await service.execute(
+            ctx, "set_policy", {"expected_version": 0, "config": {"exclude": ["Assets/Private/**"]}}
+        )
+    finally:
+        await service.aclose()
+    reopened = open_workspace(tmp_path, GraphScope(scope.user_id, "later", scope.project_id))
+    assert not reopened.admitted("Assets/Private/file.asset")
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("change", ["restore", "intact", "same_policy", "legacy"])
 def test_exact_policy_acknowledgement_across_scopes(tmp_path, reverse, change):

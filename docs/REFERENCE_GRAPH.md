@@ -280,6 +280,9 @@ scope still propagate.
 A prior Editor can supersede an exclusion only for the exact policy revision
 and content it saw. Restoring a database can reuse a revision number. Older
 numeric acknowledgements cannot clear a restored restriction on their own.
+An explicit choice made while a file was absent does not cover a restored
+copy with incomplete history. If a previous release recorded a loss without
+distinguishing those cases, the next Editor may ask for that choice again.
 Exclusions may therefore reappear after an upgrade. Check the current policy
 before explicitly clearing it. If the complete acknowledgement history exceeds
 the read budget, the new Editor requires a choice and saves no partial history.

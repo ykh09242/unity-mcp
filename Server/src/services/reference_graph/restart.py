@@ -212,6 +212,7 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, _History
         path = store.path.with_name(name)
         key = name[:-7]
         generation = _published_generation(path, generation)
+        policy = None
         try:
             with _prior_snapshot(path, scope, key) as (db, previous):
                 # A claimed foreign project can only be skipped after both
@@ -286,13 +287,21 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, _History
         except (OSError, ValueError, RecursionError, sqlite3.DatabaseError) as error:
             # Unknown prior policy must remain repairable without treating the
             # damaged candidate as permission to collect. Preserve its bytes.
-            # If this scope was repaired and disappeared again, an earlier
-            # acknowledgement of absence must not cover the second loss.
-            decisions[key] = (
-                _hash(("archived", key))
-                if candidates[name] is None and isinstance(error, FileNotFoundError)
-                else _loss_identity(store, name, generation)
-            )
+            # A restore can change policy without advancing the ledger. Keep
+            # what we read before a history failure. Older undifferentiated
+            # loss tokens cannot establish which of these states was seen.
+            if policy is not None:
+                decisions[key] = _loss_identity(
+                    store, name, generation, "incomplete", policy.identity
+                )
+            elif isinstance(error, FileNotFoundError):
+                decisions[key] = (
+                    _hash(("archived", key))
+                    if candidates[name] is None
+                    else _loss_identity(store, name, generation, "absent")
+                )
+            else:
+                decisions[key] = _loss_identity(store, name, generation, "unreadable")
             unresolved.add(key)
     # Independent current decisions must agree on the exact revision. An
     # acknowledgement of absence (-1) cannot mask a restored or later edit.
