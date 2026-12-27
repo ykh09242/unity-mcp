@@ -23,3 +23,27 @@ async def test_cleanup_blocks_old_focus_after_rest_dispatch(
         assert response["success"] is True, response
     assert [frame["name"] for frame in a.executes] == [operation] and not b.executes
     policy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
+@pytest.mark.parametrize("operation", ["run_tests", "batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize(
+    "marker", [{"dispatch": "unknown"}, {"_mcp_status": "pending"}, {"isError": True}, {}]
+)
+async def test_cleanup_dispatch_agrees_with_focus_retirement(
+    policy, environment, monkeypatch, route, operation, marker
+):
+    _, _, a, _, client = environment
+    params, a.reply = cleanup_command(operation, True)
+    if operation == "run_tests":
+        a.reply = {"status": "success", "result": a.reply, **marker}
+    else:
+        a.reply["data"]["results"][0].update(marker)
+    request = payload(a.root, a.project_hash, operation, params)
+    if route == "/api/command":
+        request.pop("expected_project")
+    async with delayed_first_read(monkeypatch, f"Same@{a.project_hash}", pressure="expired"):
+        response = (await client.post(route, json=request)).json()
+        assert response.get("result", response)["success"] is (not marker), response
+    assert policy.await_count == int(bool(marker))

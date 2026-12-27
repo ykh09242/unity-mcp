@@ -1513,23 +1513,23 @@ class UnityConnection:
                             checked = normalize_test_start_envelope(resp)
                             if isinstance(resp.get("result"), dict) or checked is not resp:
                                 return checked
-                    if (
-                        wire_reply.payload.get("status") == "success"
-                        and command_type
-                        in {
-                            "get_test_job",
-                            "cancel_test_job",
-                            "run_tests",
-                            "get_editor_state",
-                        }
-                        and any(
-                            key in wire_reply.payload
-                            for key in ("_mcp_status", "error", "success", "isError")
+                    if wire_reply.payload.get("status") == "success" and command_type in {
+                        "get_test_job",
+                        "cancel_test_job",
+                        "run_tests",
+                        "get_editor_state",
+                    }:
+                        from services.test_selectors import (
+                            completed_envelope,
+                            confirmed_test_dispatch,
                         )
-                    ):
-                        from services.test_selectors import completed_envelope
 
-                        if not completed_envelope(wire_reply.payload):
+                        check = (
+                            completed_envelope
+                            if command_type == "get_editor_state"
+                            else confirmed_test_dispatch
+                        )
+                        if not check(wire_reply.payload):
                             return {"success": False, "error": "invalid_job_observation_response"}
                     if reply is not wire_reply:
                         return resp

@@ -2092,8 +2092,8 @@ def _poll_utf(
                 continue
         if (
             not _ok(poll)
-            or not _completed_probe_envelope(poll)
-            or not _completed_probe_envelope(inner)
+            or not contract["confirmed_test_dispatch"](poll)
+            or not contract["confirmed_test_dispatch"](inner)
         ):
             return {
                 "success": False,

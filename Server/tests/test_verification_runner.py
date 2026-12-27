@@ -783,3 +783,28 @@ async def test_supported_lost_test_start_preserves_requested_id_and_skips_foreig
     child = next(row for row in report["children"] if row["kind"] == "tests")
     assert [child["job_id"]] == starts and child["job_id"] != "f" * 32
     assert child["dispatch"] == "unknown" and not child["settled"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "marker", [{"dispatch": "unknown"}, {"dispatch": "not_dispatched"}, {"outcome": "unknown"}, {}]
+)
+async def test_job_observation_requires_consistent_delivery(marker):
+    io = IO()
+    native = io.native
+    reads = []
+
+    async def observe(command, params, deadline):
+        if command == "get_test_job":
+            if reads:
+                raise TimeoutError
+            reads.append(command)
+            return {"success": True, "data": {**io.tests, **marker}}
+        return await native(command, params, deadline)
+
+    io.native = observe
+    report = await run(io, test_mode="EditMode")
+    assert reads and report["native_settled"] is (not marker), report
+    assert any(
+        stage["name"] == "tests" and stage["state"] == "passed" for stage in report["stages"]
+    ) is (not marker)

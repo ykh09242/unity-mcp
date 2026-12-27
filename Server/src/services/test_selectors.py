@@ -97,13 +97,23 @@ def completed_envelope(reply):
     )
 
 
-def _normalize_completed_probe(reply, error, *, command=None):
+def confirmed_job_observation(reply):
+    """Delivery and completion must agree before any job result can be used."""
+    nested = reply.get("result") if isinstance(reply, dict) else None
+    return confirmed_test_dispatch(reply) and (
+        not isinstance(nested, dict) or confirmed_test_dispatch(nested)
+    )
+
+
+def _normalize_completed_probe(reply, error, *, command=None, job=False):
     """Keep a rejected outer or inner envelope from becoming a successful legacy observation."""
     from models.unity_response import normalize_unity_response
 
     normalized = normalize_unity_response(reply, command=command)
     if isinstance(normalized, dict) and normalized.get("success") is False:
         return normalized
+    if job and not (confirmed_job_observation(reply) and confirmed_job_observation(normalized)):
+        return {"success": False, "error": error}
     nested = reply.get("result") if isinstance(reply, dict) else None
     if (
         completed_envelope(reply)
@@ -133,13 +143,13 @@ def normalize_capability_probe(reply):
 
 
 def normalize_job_probe(reply):
-    return _normalize_completed_probe(reply, "invalid_job_observation_response")
+    return _normalize_completed_probe(reply, "invalid_job_observation_response", job=True)
 
 
 def normalize_requested_job(reply, params, *, command="get_test_job"):
     requested = params.get("job_id", params.get("jobId"))
     result = _normalize_completed_probe(
-        reply, "invalid_job_observation_response", command=(command, params)
+        reply, "invalid_job_observation_response", command=(command, params), job=True
     )
     if result.get("success") is True and (not isinstance(requested, str) or not requested.strip()):
         return {"success": False, "error": "invalid_requested_job_id"}

@@ -260,6 +260,9 @@ class SelectedChecks:
             )
         except (OSError, RuntimeError, ValueError):
             return None
+        from services.test_selectors import normalize_job_probe
+
+        response = normalize_job_probe(response)
         data = response.get("data")
         if (
             response.get("success") is not True

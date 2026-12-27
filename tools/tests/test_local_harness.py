@@ -2256,3 +2256,19 @@ def test_cancelled_bound_job_ignores_supplementary_result_from_another_job():
     outcome = lh._outcome_from_terminal("leg", "EditMode", terminal, True)
     assert outcome.exit_code == 1 and "cancelled" in outcome.detail
     assert [case.name for case in outcome.junit_suite.cases] == ["EditMode.job"]
+
+
+@pytest.mark.parametrize("layer", ["outer", "handler", "outer_data", "data"])
+@pytest.mark.parametrize(
+    "marker", [{"dispatch": "unknown"}, {"dispatch": "not_dispatched"}, {"outcome": "unknown"}, {}]
+)
+def test_utf_poll_requires_consistent_delivery(layer, marker):
+    data = {"job_id": "A", "status": "succeeded"}
+    handler = {"success": True, "data": data}
+    outer = {"status": "success", "result": handler, "data": {}}
+    {"outer": outer, "handler": handler, "outer_data": outer["data"], "data": data}[layer].update(
+        marker
+    )
+    result = lh._poll_utf(lambda *a, **kw: outer, "A", "editor", lh.time.monotonic() + 1, 0, 1)
+    assert result["success"] is (not marker)
+    assert result["data"]["job_id"] == "A"

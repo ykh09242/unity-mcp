@@ -355,8 +355,10 @@ class VerificationRunner:
                         "status", {"job_id": child["job_id"], "page_size": 500}, deadline
                     )
                 else:
-                    response = await self.io.native(
-                        "get_test_job", {"job_id": child["job_id"]}, deadline
+                    from services.test_selectors import normalize_job_probe
+
+                    response = normalize_job_probe(
+                        await self.io.native("get_test_job", {"job_id": child["job_id"]}, deadline)
                     )
             except ConnectionError:
                 with interval("child_poll_sleep"):
@@ -570,7 +572,11 @@ class VerificationRunner:
                 "page_size": 1,
             }
             try:
-                response = await self.io.native("get_test_job", page_parameters, deadline)
+                from services.test_selectors import normalize_job_probe
+
+                response = normalize_job_probe(
+                    await self.io.native("get_test_job", page_parameters, deadline)
+                )
                 detail = response.get("data") or {}
                 page = detail.get("result_page") or {}
                 if response.get("success") is True and detail.get("job_id") == child["job_id"]:

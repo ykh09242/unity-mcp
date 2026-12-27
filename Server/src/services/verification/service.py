@@ -910,8 +910,12 @@ class VerificationService:
                         and response.get("settled_job_id") == child["job_id"]
                     )
                 elif child["kind"] == "tests":
-                    response = await runner.io.native(
-                        "get_test_job", {"job_id": child["job_id"]}, deadline
+                    from services.test_selectors import normalize_job_probe
+
+                    response = normalize_job_probe(
+                        await runner.io.native(
+                            "get_test_job", {"job_id": child["job_id"]}, deadline
+                        )
                     )
                     data = response.get("data") or {}
                     confirmed = (

@@ -512,7 +512,7 @@ def requested_test_job_id(command: object) -> str | None:
 
 
 def _check_test_start(
-    command, item, outcome, aligned, counted_success, instance, *, requires_result
+    command, item, outcome, aligned, counted_success, instance, *, requires_result, in_scope=False
 ):
     """Project recovery even for existing failures. Flag rows that need a failure decision."""
     from services.test_selectors import confirmed_test_dispatch, is_test_cleanup, project_test_start
@@ -524,8 +524,27 @@ def _check_test_start(
         and item.get("notExecuted", False) is False
         and (outcome is None or outcome.get("state") in ("succeeded", "failed"))
     )
-    if attempted and is_test_cleanup(params):
-        return False
+    if is_test_cleanup(params):
+        from services.test_selectors import normalize_job_probe
+
+        if not counted_success:
+            return False
+        checked = normalize_job_probe(item.get("result"))
+        if (
+            in_scope
+            and attempted
+            and item.get("callSucceeded") is True
+            and confirmed_test_dispatch(item)
+            and (outcome is None or outcome.get("state") == "succeeded")
+            and checked.get("success") is True
+        ):
+            return False
+        item["result"] = (
+            checked
+            if checked.get("success") is False
+            else {"success": False, "error": "invalid_job_observation_response"}
+        )
+        return True
     mode, valid_mode = _batch_option(params, "mode")
     requested = mode.get("job_id") if valid_mode and isinstance(mode, dict) else None
     result = item.get("result")
@@ -757,6 +776,7 @@ def check_batch_members(
                 counted_success,
                 instance,
                 requires_result=requires_result,
+                in_scope=in_scope,
             ):
                 _fail_member(reply, item, outcome)
                 if outcome is not None and str(command.get("tool")).lower() == "run_tests":
@@ -897,15 +917,25 @@ def check_batch_members(
                 recount = True
             continue
         if str(tool).lower() in ("get_test_job", "cancel_test_job"):
-            from services.test_selectors import normalize_requested_job
+            from services.test_selectors import normalize_requested_job, confirmed_test_dispatch
 
-            if item.get("notExecuted") is True or item.get("callSucceeded") is not True:
+            if not counted_success:
                 continue
             checked = normalize_requested_job(
                 item.get("result"),
                 command.get("params") or {} if aligned else {},
                 command=tool.lower(),
             )
+            if checked.get("success") is True and (
+                not aligned
+                or not in_scope
+                or not confirmed_test_dispatch(item)
+                or item.get("notExecuted", False) is not False
+                or item.get("callSucceeded") is not True
+                or outcome is not None
+                and outcome.get("state") != "succeeded"
+            ):
+                checked = {"success": False, "error": "invalid_job_observation_response"}
             if checked.get("success") is not True:
                 item["result"] = checked
                 _fail_member(reply, item, outcome if aligned else None)

@@ -124,9 +124,12 @@ def normalize_unity_response(response: Any, *, command: tuple[str, dict] | None 
     if command and command[0].lower() == "run_tests":
         from services.test_selectors import is_test_cleanup, normalize_test_start_envelope
 
-        if not is_test_cleanup(command[1]):
-            # A generic result unwrap would hide conflicts from the job owner.
-            response = normalize_test_start_envelope(response)
+        if is_test_cleanup(command[1]):
+            from services.test_selectors import normalize_job_probe
+
+            return normalize_job_probe(response)
+        # A generic result unwrap would hide conflicts from the job owner.
+        response = normalize_test_start_envelope(response)
 
     if command and command[0].lower() == "manage_script" and isinstance(command[1], dict):
         params = command[1]

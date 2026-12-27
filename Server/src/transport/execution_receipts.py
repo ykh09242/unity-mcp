@@ -1129,8 +1129,17 @@ def _checked_rest_replay(command, params, project_hash, value):
         from services.batch_member_checks import check_raw_batch
 
         return check_raw_batch(value, params, project_hash)
+    if command in ("get_test_job", "cancel_test_job"):
+        from services.test_selectors import normalize_requested_job
+
+        checked = normalize_requested_job(value, params, command=command)
+        return value if checked.get("success") else checked
     if command == "run_tests":
-        from services.test_selectors import is_test_cleanup, project_test_start
+        from services.test_selectors import is_test_cleanup, project_test_start, normalize_job_probe
+
+        if is_test_cleanup(params):
+            checked = normalize_job_probe(value)
+            return value if checked.get("success") else checked
 
         if not is_test_cleanup(params):
             mode = params.get("mode")

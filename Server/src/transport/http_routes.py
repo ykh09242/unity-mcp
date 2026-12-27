@@ -693,6 +693,12 @@ def install_http_routes(
                 checked = normalize_requested_job(result, params, command=command_type.lower())
                 if not checked.get("success"):
                     result = checked
+            if command_type.lower() == "run_tests" and is_test_cleanup(params):
+                from services.test_selectors import normalize_job_probe
+
+                checked = normalize_job_probe(result)
+                if not checked.get("success"):
+                    result = checked
             if test_start:
                 reply = normalize_unity_response(result, command=(command_type, params))
                 projected = project_test_start(

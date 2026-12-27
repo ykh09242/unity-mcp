@@ -1748,3 +1748,51 @@ def test_failed_refresh_recovery_uses_final_verdict(
         else:
             assert "follow_up" not in child["data"]
         checked = check_raw_batch(json.loads(json.dumps(checked)), {"commands": commands}, PROJECT)
+
+
+@pytest.mark.parametrize("command", ["run_tests", "get_test_job", "cancel_test_job"])
+@pytest.mark.parametrize("placement", ["row", "outer", "outer_data", "handler", "data", "control"])
+@pytest.mark.parametrize(
+    "marker",
+    [
+        {"dispatch": "unknown"},
+        {"outcome": "unknown"},
+        {"dispatch": "not_dispatched"},
+        {"_mcp_status": "pending"},
+    ],
+)
+def test_job_observation_requires_consistent_delivery_on_replay(command, placement, marker):
+    from transport.execution_receipts import _checked_rest_replay
+    from tests.test_cli_execution_receipts import PROJECT
+
+    cleanup = command == "run_tests"
+    params = {"clear_stuck": True} if cleanup else {"job_id": "a" * 32}
+    data = {"cleared": True} if cleanup else {"job_id": "a" * 32, "status": "succeeded"}
+    commands = [{"tool": command, "params": params}]
+    raw = batch(commands, data)
+    row = raw["data"]["results"][0]
+    handler = row["result"]
+    row["result"] = outer = {"status": "success", "result": handler}
+    if placement != "control":
+        {
+            "row": row,
+            "outer": outer,
+            "outer_data": outer.setdefault("data", {}),
+            "handler": handler,
+            "data": data,
+        }[placement].update(marker)
+    valid = placement == "control" or (
+        "_mcp_status" in marker and placement in ("outer_data", "data")
+    )
+    for _ in range(2):
+        raw = _checked_rest_replay("batch_execute", {"commands": commands}, PROJECT, raw)
+        detail = raw["data"]
+        assert raw["success"] is valid
+        assert detail["results"][0]["callSucceeded"] is valid
+        assert (detail["callSuccessCount"], detail["callFailureCount"]) == (
+            int(valid),
+            int(not valid),
+        )
+        assert detail["outcomes"][0]["state"] == ("succeeded" if valid else "failed")
+        if not valid:
+            assert detail["results"][0]["result"]["success"] is False

@@ -321,7 +321,11 @@ def _observe_nudge(unity_instance, user_id, job_id, data, observation_order, *, 
 
 def _passive_job_observer(instance, user_id, command, params):
     """Bind a passive read before dispatch. Do not add focus fields to its reply."""
-    from services.test_selectors import normalize_requested_job, normalize_job_probe
+    from services.test_selectors import (
+        normalize_requested_job,
+        normalize_job_probe,
+        confirmed_test_dispatch,
+    )
 
     commands = (
         params.get("commands") if command in ("batch_execute", "batch_apply_preview") else None
@@ -388,7 +392,11 @@ def _passive_job_observer(instance, user_id, command, params):
             if (
                 tool != member.get("tool")
                 or member.get("callSucceeded") is not True
-                or member.get("notExecuted") is True
+                or member.get("notExecuted", False) is not False
+                or not confirmed_test_dispatch(member)
+                or data.get("executionStatus") == "not_started"
+                or "attemptedCount" in data
+                and (type(data["attemptedCount"]) is not int or index >= data["attemptedCount"])
             ):
                 continue
             if outcomes is not None and not (
@@ -396,6 +404,7 @@ def _passive_job_observer(instance, user_id, command, params):
                 and index < len(outcomes)
                 and isinstance(outcomes[index], dict)
                 and outcomes[index].get("index") == index
+                and outcomes[index].get("state", "succeeded") == "succeeded"
             ):
                 continue
             observe(tool, request.get("params"), member.get("result"), order)
@@ -885,11 +894,11 @@ async def run_tests(
             "run_tests",
             {"clear_stuck": True},
         )
+        from services.test_selectors import normalize_job_probe
+
         if isinstance(response, MCPResponse):
-            return response
-        if isinstance(response, dict):
-            return MCPResponse(**response)
-        return MCPResponse(success=False, error=str(response))
+            response = response.model_dump(exclude_none=True)
+        return MCPResponse(**normalize_job_probe(response))
 
     if init_timeout is not None and not 0 < init_timeout <= 2**31 - 1:
         return MCPResponse(

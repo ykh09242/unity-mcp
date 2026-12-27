@@ -1865,3 +1865,25 @@ async def test_unknown_import_requires_a_later_successful_command_on_its_bound_p
     )
     assert report["state"] == "incomplete"
     assert [call.args[2] for call in send.await_args_list] == ["get_project_info"] * 2
+
+
+@pytest.mark.asyncio
+async def test_late_test_job_settlement_waits_for_confirmed_delivery():
+    from tests.test_verification_runner import IO
+
+    subject = VerificationService()
+    data = IO().tests
+    child = {"kind": "tests", "job_id": data["job_id"], "settled": False}
+    reply = {"success": True, "data": data}
+    runner = SimpleNamespace(
+        report={"children": [child]},
+        io=SimpleNamespace(
+            native=AsyncMock(
+                side_effect=[{"status": "success", "dispatch": "unknown", "result": reply}, reply]
+            )
+        ),
+        publish=lambda: None,
+    )
+    for settled in (False, True):
+        await subject.observe_settlement(runner, monotonic() + 5, cancel=False)
+        assert child["settled"] is settled
