@@ -352,6 +352,15 @@ async def send_with_unity_instance(
         kwargs.setdefault("instance_id", unity_instance)
     result = await send_fn(*args, **kwargs)
     public = _public_response_value(result)
+    if args and str(args[0]).lower() == "manage_script" and isinstance(public, dict):
+        from models.unity_response import normalize_script_response
+
+        params = args[1] if len(args) > 1 else kwargs.get("params")
+        public = normalize_script_response(public, params or {})
+        # A native preflight type can prove zero dispatch. Preserve that type
+        # only for failures, never a contradictory positive mutation receipt.
+        if not isinstance(result, MCPResponse) or result.success:
+            result = public
     if args and args[0] in {"get_test_job", "cancel_test_job"}:
         from services.test_selectors import normalize_requested_job
 

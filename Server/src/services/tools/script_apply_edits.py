@@ -16,6 +16,7 @@ from typing import Annotated, Any, Callable, TypeVar, Union
 from core.config import config
 from fastmcp import Context
 from mcp.types import ToolAnnotations
+from models.unity_response import script_delivery_unconfirmed
 from services.registry import mcp_for_unity_tool
 from services.reference_graph.csharp_lexing import (
     CSHARP_NEWLINE,
@@ -1393,6 +1394,8 @@ async def _apply_script_edits(
         )
 
     data = read_resp.get("data") or read_resp.get("result", {}).get("data") or {}
+    if not isinstance(data, dict) or data.get("truncated") or data.get("lineWindowApplied"):
+        return _err("incomplete_read", "Computing edits requires a complete script.")
     observed = observed_script_path(name, path, {"data": data})
     if observed:
         name, path = split_script_path(observed)
@@ -1615,18 +1618,20 @@ async def _apply_script_edits(
                     "manage_script",
                     {"action": "get_sha", "name": name, "path": path},
                 )
-                sha_data = (
-                    sha_response.get("data")
-                    if isinstance(sha_response, dict) and sha_response.get("success")
-                    else None
-                )
-                candidate_sha = sha_data.get("sha256") if isinstance(sha_data, dict) else None
-                if isinstance(candidate_sha, str) and re.fullmatch(
-                    r"[0-9a-fA-F]{64}", candidate_sha
-                ):
-                    sha = candidate_sha
             except Exception:
-                pass
+                sha_response = None
+            if script_delivery_unconfirmed(sha_response):
+                return phase_result(
+                    "structured",
+                    _err(
+                        "unconfirmed_script_get_sha",
+                        "Could not confirm the saved script digest. Inspect the source before continuing.",
+                    ),
+                )
+            sha_data = sha_response.get("data") if sha_response.get("success") is True else None
+            candidate_sha = sha_data.get("sha256") if isinstance(sha_data, dict) else None
+            if isinstance(candidate_sha, str) and re.fullmatch(r"[0-9a-fA-F]{64}", candidate_sha):
+                sha = candidate_sha
         if sha is not None:
             sha = sha.lower()
 

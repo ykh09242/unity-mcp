@@ -10,6 +10,7 @@ from urllib.parse import urlparse, unquote
 from fastmcp import FastMCP, Context
 from mcp.types import ToolAnnotations
 from pydantic import Field
+from models.unity_response import script_delivery_unconfirmed
 
 from services.registry import mcp_for_unity_tool
 from services.tools import get_unity_instance_from_context
@@ -20,6 +21,7 @@ from transport.unity_transport import send_with_unity_instance
 import transport.legacy.unity_connection
 from utils.script_paths import (
     confirmed_script_path,
+    missing_script_path,
     observed_script_path,
     script_source_candidates,
     split_script_path,
@@ -34,21 +36,15 @@ logger = logging.getLogger("mcp-for-unity-server")
 _background_tasks: set = set()
 
 
-def _is_missing_script_read(response: dict[str, Any]) -> bool:
-    """Recognize Unity ReadScript's explicit missing-file response."""
-    error = response.get("error")
-    return (
-        response.get("success") is False
-        and isinstance(error, str)
-        and error.startswith("Script not found at '")
-        and error.endswith("'.")
-    )
-
-
 def _missing_script_path(response, name, directory):
-    if not isinstance(response, dict) or not _is_missing_script_read(response):
+    if not isinstance(response, dict) or script_delivery_unconfirmed(response):
         return None
-    path = response["error"].removeprefix("Script not found at '").removesuffix("'.")
+    path = missing_script_path(response)
+    if path is None:
+        return None
+    for value in (response, response.get("data")):
+        if isinstance(value, dict) and "path" in value and value["path"] != path:
+            return None
     return observed_script_path(name, directory, {"data": {"path": path}})
 
 
@@ -456,7 +452,7 @@ async def apply_text_edits(
                 )
             except Exception:
                 contents = contents or ""
-        if not isinstance(contents, str) or data.get("truncated"):
+        if not isinstance(contents, str) or data.get("truncated") or data.get("lineWindowApplied"):
             return {
                 "success": False,
                 "code": "incomplete_read",

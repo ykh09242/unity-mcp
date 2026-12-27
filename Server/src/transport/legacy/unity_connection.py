@@ -1533,6 +1533,11 @@ class UnityConnection:
                             return {"success": False, "error": "invalid_job_observation_response"}
                     if reply is not wire_reply:
                         return resp
+                    if command_type.lower() == "manage_script":
+                        from models.unity_response import normalize_script_response
+
+                        # The generic stdio unwrap below discards the delivery receipt.
+                        return normalize_script_response(resp, params or {})
                     if (
                         command_type in {"batch_execute", "batch_apply_preview"}
                         and isinstance(resp.get("result"), dict)

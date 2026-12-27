@@ -111,6 +111,100 @@ def normalize_batch_envelope(reply: dict) -> dict:
     return handler
 
 
+def _script_frames(response: dict):
+    yield response
+    if isinstance(response.get("result"), dict):
+        yield response["result"]
+
+
+def script_delivery_unconfirmed(response: object) -> bool:
+    """Distinguish a refused or lost observation from an older unsupported action."""
+    from services.test_selectors import has_test_start_refusal, uncertain_test_dispatch
+
+    if not isinstance(response, dict):
+        return True
+    for frame in _script_frames(response):
+        for value in (frame, frame.get("data")):
+            if isinstance(value, dict) and (
+                value.get("_mcp_status") not in (None, "complete")
+                or value.get("status") == "pending"
+                or value.get("started") is False
+                or value.get("execution") in ("not_started", "unknown")
+                or value.get("reason")
+                in (
+                    "response_payload_limit",
+                    "command_deadline_exceeded",
+                    "operation_target_changed",
+                    "reloading",
+                    "instance_selection_required",
+                )
+                or has_test_start_refusal(value)
+                or uncertain_test_dispatch(value)
+                or result_delivery_uncertain(value)
+            ):
+                return True
+    return False
+
+
+def normalize_script_response(response: dict, params: dict) -> dict:
+    """Check both script envelopes while the originally requested action and file are available."""
+    from services.test_selectors import completed_envelope
+    from utils.script_paths import missing_script_path, observed_script_path
+
+    action = str(params.get("action", "")).lower()
+    normalized = _unwrap_response(response)
+    failed = normalized.get("success") is False
+    uncertain = script_delivery_unconfirmed(response)
+    name, directory = params.get("name"), params.get("path") or ""
+    missing = missing_script_path(normalized)
+    paths = [missing] if missing is not None else []
+    confirmed = (
+        failed
+        or normalized.get("success") is True
+        and (
+            "success" in response
+            or isinstance(response.get("result"), dict)
+            and bool(response["result"])
+        )
+    )
+    for frame in _script_frames(response):
+        # A handler failure may still confirm a save followed by a failed refresh.
+        # It may also prove absence for a subsequent creation or deletion check.
+        if not (failed and frame is normalized):
+            confirmed = confirmed and completed_envelope(frame)
+        for value in (frame, frame.get("data")):
+            if not isinstance(value, dict):
+                continue
+            if "action" in value and str(value["action"]).lower() != action:
+                confirmed = False
+            if "path" in value:
+                paths.append(value["path"])
+    # Older Editors omit paths. Two independently plausible file spellings
+    # cannot identify one target if the wrapper and the handler disagree.
+    if paths and (
+        not isinstance(name, str)
+        or not isinstance(directory, str)
+        or any(path != paths[0] for path in paths)
+        or not observed_script_path(name, directory, {"data": {"path": paths[0]}})
+    ):
+        confirmed = False
+    if confirmed:
+        if not uncertain:
+            return normalized
+        if failed and missing is None and script_delivery_unconfirmed(normalized):
+            # Keep diagnostics when the reduced failure still carries its refusal.
+            # Never turn an uncertain failure into evidence of a completed phase.
+            data = normalized.get("data")
+            if not isinstance(data, dict) or not (data.get("applied") or data.get("source_saved")):
+                return normalized
+    return {
+        "success": False,
+        "error": f"unconfirmed_script_{action}",
+        "message": "Could not confirm the script result. Check the file before retrying.",
+        "data": {"outcome": "unknown", "retry_safe": False},
+    }
+
+
 def normalize_unity_response(response: Any, *, command: tuple[str, dict] | None = None) -> Any:
     """Normalize Unity's {status,result} payloads into MCPResponse shape."""
     response = bound_response(response, command=command)
@@ -132,41 +226,7 @@ def normalize_unity_response(response: Any, *, command: tuple[str, dict] | None 
         response = normalize_test_start_envelope(response)
 
     if command and command[0].lower() == "manage_script" and isinstance(command[1], dict):
-        params = command[1]
-        action = params.get("action")
-        if action in ("get_sha", "apply_text_edits"):
-            from services.test_selectors import confirmed_test_dispatch
-            from utils.script_paths import observed_script_path
-
-            normalized = _unwrap_response(response)
-            if normalized.get("success") is False:
-                return normalized
-            # Check the wrapper before dropping its delivery and path evidence.
-            # Older Editors can omit the path on a successful response.
-            frames = [response, normalized]
-            if isinstance(response.get("result"), dict):
-                frames.append(response["result"])
-            name, directory = params.get("name"), params.get("path") or ""
-            if normalized.get("success") is not True or any(
-                not confirmed_test_dispatch(frame)
-                or start_was_refused(frame)
-                or result_delivery_uncertain(frame.get("data"))
-                or result_delivery_uncertain(frame)
-                or isinstance(frame.get("data"), dict)
-                and "path" in frame["data"]
-                and (
-                    not isinstance(name, str)
-                    or not isinstance(directory, str)
-                    or not observed_script_path(name, directory, frame)
-                )
-                for frame in frames
-            ):
-                return {
-                    "success": False,
-                    "error": f"unconfirmed_script_{action}",
-                    "message": "Could not confirm the script result. Check the file before retrying.",
-                }
-            return normalized
+        return normalize_script_response(response, command[1])
 
     if command and command[0].lower() == "get_compile_job":
         from services.compile_projection import checked_compile_observation

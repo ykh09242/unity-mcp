@@ -15,7 +15,12 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from models import MCPResponse
-from models.unity_response import parse_editor_target, start_was_refused, result_delivery_uncertain
+from models.unity_response import (
+    parse_editor_target,
+    start_was_refused,
+    result_delivery_uncertain,
+    script_delivery_unconfirmed,
+)
 from models.response_lifetime import ResponsePollLifetime
 from models.source_freshness import parse_freshness
 from services.compile_projection import bind_refresh_dispatch, compile_targets_agree
@@ -376,6 +381,12 @@ async def prepare_edit_recovery(
             "options": {**(params.get("options") or {}), "preview": True},
         }
         response = await send_preview(preview)
+        if script_delivery_unconfirmed(response):
+            # The compatibility fallback is for unsupported previews. An explicit
+            # refusal or uncertain delivery must not authorize another dispatch.
+            if isinstance(response, dict) and response.get("success") is False:
+                return response
+            return {"success": False, "error": "unconfirmed_script_preview"}
         prepared = await _prepared_handoff(
             response,
             unity_instance,

@@ -82,6 +82,19 @@ def confirmed_script_path(name: str, directory: str, response) -> str | None:
     return candidates[0] if len(candidates) == 1 else None
 
 
+def missing_script_path(response: dict) -> str | None:
+    """ReadScript and get_sha report absence with this exact file-specific error."""
+    error = response.get("error")
+    if (
+        response.get("success") is False
+        and isinstance(error, str)
+        and error.startswith("Script not found at '")
+        and error.endswith("'.")
+    ):
+        return error.removeprefix("Script not found at '").removesuffix("'.")
+    return None
+
+
 def mark_script_member(member):
     params = member.get("params")
     if str(member.get("tool")).lower() == "manage_script" and isinstance(params, dict):
