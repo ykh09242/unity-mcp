@@ -574,7 +574,9 @@ async def _send_command(
                 # A refresh wait can read the same job under a deadline. Only
                 # a test preflight interprets that read as a capability probe.
                 send=functools.partial(_send_command, deadline=deadline, observing_source=True),
-                inventory=list_unity_instances,
+                inventory=functools.partial(
+                    list_unity_instances, deadline=deadline, clock=source_freshness.monotonic
+                ),
             )
             payload["params"] = params
             payload["unity_instance"] = cfg.unity_instance
@@ -1118,7 +1120,11 @@ def run_check_connection(config: Optional[CLIConfig] = None) -> bool:
 
 
 async def list_unity_instances(
-    config: Optional[CLIConfig] = None, *, target: dict | None = None
+    config: Optional[CLIConfig] = None,
+    *,
+    target: dict | None = None,
+    deadline: float | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> Dict[str, Any]:
     """Return a validated public inventory and, when supported, selection evidence."""
     cfg = config or get_config()
@@ -1130,13 +1136,21 @@ async def list_unity_instances(
         async with _http_client(cfg) as client:
             headers = {**_auth_headers(cfg), "Accept-Encoding": "identity"}
             for method in ("POST", "GET") if target is not None else ("GET",):
-                async with client.stream(
+                request = client.build_request(
                     method,
                     url,
                     headers=headers,
                     json=target if method == "POST" else None,
                     timeout=min(cfg.timeout, 10),
-                ) as response:
+                )
+                if deadline is not None:
+                    assert clock is not None
+                    remaining = min(cfg.timeout, 10, deadline - clock())
+                    if remaining <= 0:
+                        raise TimeoutError
+                    request.extensions["timeout"] = httpx.Timeout(remaining).as_dict()
+                response = await client.send(request, stream=True)
+                try:
                     if method == "POST" and response.status_code in (404, 405):
                         continue  # Older servers only support inventory listing.
                     if response.status_code in (401, 403):
@@ -1151,6 +1165,12 @@ async def list_unity_instances(
                         data.pop("selected_hash", None)
                         data.pop("selected_job_hash", None)
                     return data
+                finally:
+                    await response.aclose()
+    except (TimeoutError, httpx.TimeoutException) as error:
+        if deadline is not None and clock is not None and clock() >= deadline:
+            raise TimeoutError from error
+        raise InventoryError("instance_discovery_failed") from None
     except InventoryError:
         raise
     except (UnityConnectionError, httpx.HTTPError, OSError, ValueError):

@@ -4,6 +4,7 @@ import asyncio
 import re
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -102,10 +103,10 @@ def pin_wait_editor(config: CLIConfig, *, deadline: float, clock: Callable[[], f
         return canonical_job_selector(config)
 
     async def select():
-        remaining = min(config.timeout, deadline - clock())
-        return await asyncio.wait_for(
-            pin_editor(config, list_unity_instances, job_target=True), remaining
-        )
+        now = clock()
+        end = min(deadline, now + config.timeout)
+        inventory = partial(list_unity_instances, deadline=end, clock=clock)
+        return await asyncio.wait_for(pin_editor(config, inventory, job_target=True), end - now)
 
     try:
         selected = asyncio.run(select())

@@ -54,6 +54,7 @@ def route(monkeypatch, tmp_path):
         rows=[{"project": "Same", "hash": A}],
         selection={"target_ready": True, "selected_hash": A},
         inventory=[],
+        inventory_timeouts=[],
         attempts=[],
         dispatched=[],
         output=tmp_path / "job.json",
@@ -69,6 +70,7 @@ def route(monkeypatch, tmp_path):
     def respond(request):
         if request.url.path == "/api/instances":
             state.inventory.append(request.method)
+            state.inventory_timeouts.append(request.extensions["timeout"]["read"])
             state.now += state.delay
             if state.event == "replace_before_send":
                 state.selected = B
@@ -154,7 +156,7 @@ def invoke(kind, selector="Same"):
 
 
 @pytest.mark.parametrize("kind", ["play", "suite", "tests"])
-@pytest.mark.parametrize("selector", ["Same", "Same@" + A, A])
+@pytest.mark.parametrize("selector", ["Same", "Same@" + A, "Same@" + A.upper(), A])
 @pytest.mark.parametrize("return_after", [0, 1, 1000])
 def test_wait_never_accepts_a_namesakes_job(route, kind, selector, return_after):
     route.return_after = return_after
@@ -370,3 +372,34 @@ def test_cli_wait_loops_and_dependent_callbacks_have_a_selection_contract():
         ("editor", "refresh", "get_editor_state"),
         ("play_scenario", "suite_run", "manage_play_scenario"),
     }
+
+
+@pytest.mark.parametrize("kind", ["play", "suite", "tests"])
+@pytest.mark.parametrize("delay", [4.5, 5, 5.1])
+def test_inventory_handoff_spends_headers(route, monkeypatch, kind, delay):
+    def headers(_):
+        if not route.inventory:
+            route.now += delay
+        return {}
+
+    monkeypatch.setattr(connection, "_auth_headers", headers)
+    route.return_after = 0
+    result = invoke(kind)
+    assert route.inventory_timeouts == ([5 - delay] if delay < 5 else [])
+    if delay >= 5:
+        assert not route.attempts and result.exit_code != 0
+        if kind == "tests":
+            assert result.exit_code == 124
+            failure = json.loads(result.stdout)
+            assert failure["code"] == "test_wait_timeout" and failure["data"]["job_id"] == JOB
+
+
+@pytest.mark.parametrize("delay", [2, 5])
+def test_legacy_inventory_recalculates_before_get(route, delay):
+    route.event = "legacy"
+    route.delay = delay
+    result = invoke("tests", None)
+    assert route.inventory_timeouts == ([5, 5 - delay] if delay < 5 else [5])
+    if delay >= 5:
+        assert result.exit_code == 124 and not route.attempts
+        assert json.loads(result.stdout)["data"]["job_id"] == JOB

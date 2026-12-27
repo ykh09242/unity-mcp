@@ -757,9 +757,18 @@ def _poll_test_job(
         deadline = time.monotonic() + wait
         # A test start already selected its owner during source admission. Its
         # addressed reads must keep that identity even while discovery is offline.
-        if not admitted:
-            config = pin_wait_editor(config, deadline=deadline, clock=time.monotonic)
         last_data = {"job_id": job_id}
+        if not admitted:
+            try:
+                config = pin_wait_editor(config, deadline=deadline, clock=time.monotonic)
+            except UnityCommandError as error:
+                if (
+                    error.response.get("code") != "editor_selection_unavailable"
+                    or time.monotonic() < deadline
+                ):
+                    raise
+                # The wait itself expired. Reuse the same recovery result as
+                # a timeout during a read, including the caller's job ID.
         unanswered = None
         while (read_started := time.monotonic()) < deadline:
             read_deadline = min(deadline, read_started + config.timeout)
