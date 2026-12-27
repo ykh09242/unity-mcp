@@ -16,6 +16,8 @@ public sealed class GameObject : UnityEngine.Object
     public readonly Transform transform;
     private readonly int id;
     public string name;
+    public string prefabAssetPath;
+    public Renderer renderer;
     public bool activeSelf = true;
     public bool activeInHierarchy => activeSelf && (transform.parent == null || transform.parent.gameObject.activeInHierarchy);
 
@@ -89,28 +91,47 @@ public static class PrefabStageUtility
     public static PrefabStage GetCurrentPrefabStage() => Current;
 }
 
-public static class GameObjectLookup
+public static partial class GameObjectLookup
 {
     public static GameObject FindById(int id) => GameObject.Objects.TryGetValue(id, out var go) ? go : null;
-
-    public static string GetGameObjectPath(GameObject go) =>
-        go.transform.parent == null ? go.name : GetGameObjectPath(go.transform.parent.gameObject) + "/" + go.name;
 }
 
 // Asset persistence is a controlled boundary. Response assembly and target lookup
-// above it are the actual ManagePrefabs production methods, not replicas.
+// use production methods from ManagePrefabs.cs and GameObjectLookup.cs.
 public static class AssetDatabase
 {
-    public static GameObject Saved;
+    public static int PrefabSaveCalls;
+    public static readonly Dictionary<string, GameObject> Prefabs = new(StringComparer.Ordinal);
+    public static readonly Dictionary<string, UnityEngine.Object[]> MaterialContainers = new();
 
-    public static UnityEngine.Object LoadMainAssetAtPath(string path) => Saved;
+    public static UnityEngine.Object LoadMainAssetAtPath(string path) => Prefabs.TryGetValue(path, out var prefab) ? prefab : null;
 
     public static T LoadAssetAtPath<T>(string path)
-        where T : class => Saved as T;
+        where T : class => LoadMainAssetAtPath(path) as T;
 
     public static string AssetPathToGUID(string path) => throw new InvalidOperationException("The fixture only creates a new asset");
 
     public static string GenerateUniqueAssetPath(string path) => path;
+
+    public static UnityEngine.Object[] LoadAllAssetsAtPath(string path) => MaterialContainers[path];
+
+    public static void SaveAssetIfDirty(Material material) => material.dirty = false;
+}
+
+public sealed class Material : UnityEngine.Object
+{
+    public bool dirty;
+    public string ownershipProblem;
+}
+
+public sealed class Renderer
+{
+    public Material[] sharedMaterials;
+}
+
+public static class EditorUtility
+{
+    public static bool IsDirty(Material material) => material.dirty;
 }
 
 public sealed class AssetFolderScope : IDisposable
@@ -122,8 +143,21 @@ public sealed class AssetFolderScope : IDisposable
     public void Dispose() { }
 }
 
-public sealed class RuntimeMaterialTransaction : IDisposable
+public sealed partial class RuntimeMaterialTransaction : IDisposable
 {
+    private readonly List<(Material material, string path, Func<string> verify)> pendingSaves = new();
+    private readonly List<(Renderer renderer, int slot, Material previous, Material owned)> assignments = new();
+
+    public void Prepare(Renderer renderer, string path)
+    {
+        var material = new Material { dirty = true };
+        AssetDatabase.MaterialContainers[path] = new UnityEngine.Object[] { material };
+        pendingSaves.Add((material, path, () => material.ownershipProblem));
+        assignments.Add((renderer, 0, renderer.sharedMaterials[0], material));
+        renderer.sharedMaterials = new[] { material };
+        CheckCreated(save: true);
+    }
+
     public void Commit() { }
 
     public void RetainSavedDependencies(string path) { }
@@ -149,6 +183,8 @@ public enum InteractionMode
 
 public static class Undo
 {
+    private static Action restoreLink;
+
     public static void IncrementCurrentGroup() { }
 
     public static int GetCurrentGroup() => 0;
@@ -157,16 +193,33 @@ public static class Undo
 
     public static void FlushUndoRecordObjects() { }
 
-    public static void CollapseUndoOperations(int group) { }
+    public static void RecordLink(GameObject go)
+    {
+        string previousPath = go.prefabAssetPath;
+        restoreLink = () => go.prefabAssetPath = previousPath;
+    }
 
-    public static void RevertAllDownToGroup(int group) { }
+    public static void CollapseUndoOperations(int group) => restoreLink = null;
+
+    public static void RevertAllDownToGroup(int group)
+    {
+        restoreLink?.Invoke();
+        restoreLink = null;
+    }
 }
 
 public static class PrefabUtility
 {
+    public static Action<GameObject> AfterUnpack;
+
     public static GameObject GetOutermostPrefabInstanceRoot(GameObject go) => go;
 
-    public static void UnpackPrefabInstance(GameObject go, PrefabUnpackMode mode, InteractionMode action) { }
+    public static void UnpackPrefabInstance(GameObject go, PrefabUnpackMode mode, InteractionMode action)
+    {
+        Undo.RecordLink(go);
+        go.prefabAssetPath = null;
+        AfterUnpack?.Invoke(go);
+    }
 }
 
 public static class McpLog
@@ -200,6 +253,8 @@ public sealed class SuccessResponse
 
 public static partial class ProductionResolver
 {
+    internal const string PreparedMaterialPath = "Assets/Materials/LinkedSource_mat.mat";
+
     private static (
         bool isValid,
         string errorMessage,
@@ -208,14 +263,16 @@ public static partial class ProductionResolver
         bool includeInactive,
         bool replaceExisting,
         bool unlinkIfInstance
-    ) ValidateCreatePrefabParams(JObject p) => (true, null, p["target"].ToString(), p["prefabPath"].ToString(), false, false, false);
+    ) ValidateCreatePrefabParams(JObject p) =>
+        (true, null, p["target"].ToString(), p["prefabPath"].ToString(), false, false, p.Value<bool>("unlinkIfInstance"));
 
-    private static (bool isValid, string errorMessage, bool shouldUnlink) ValidateSourceObjectForPrefab(GameObject source, bool unlink) => (true, null, false);
+    private static (bool isValid, string errorMessage, bool shouldUnlink) ValidateSourceObjectForPrefab(GameObject source, bool unlink) =>
+        (true, null, unlink && source.prefabAssetPath != null);
 
     private static bool IsDirtyStageForAsset(string path) => false;
 
     private static ErrorResponse CheckPrefabSaveDestination(string path, string replacementGuid, GameObject linkedSource = null) =>
-        replacementGuid == null && AssetDatabase.Saved == null ? null : new ErrorResponse("Expected an unused destination");
+        replacementGuid == null && AssetDatabase.LoadMainAssetAtPath(path) == null ? null : new ErrorResponse("Expected an unused destination");
 
     private static void ValidateRuntimeMaterialPaths(GameObject source, string path) { }
 
@@ -224,11 +281,19 @@ public static partial class ProductionResolver
         string path,
         AssetFolderScope folders,
         RuntimeMaterialTransaction materials
-    ) => (0, null);
+    )
+    {
+        if (source.renderer == null)
+            return (0, null);
+        materials.Prepare(source.renderer, PreparedMaterialPath);
+        return (1, null);
+    }
 
     private static bool SavePrefabForCreate(GameObject source, string path, InteractionMode mode)
     {
-        AssetDatabase.Saved = new GameObject("ActualSavedRoot", 123);
+        AssetDatabase.PrefabSaveCalls++;
+        AssetDatabase.Prefabs.Add(path, new GameObject("ActualSavedRoot", 123));
+        source.prefabAssetPath = path;
         return true;
     }
 
@@ -237,6 +302,7 @@ public static partial class ProductionResolver
 
 public static class PrefabTargetRegression
 {
+    private static int checks;
     private static int failures;
 
     private static GameObject Resolve(string target, bool includeInactive = false, bool expectAmbiguous = false)
@@ -251,6 +317,7 @@ public static class PrefabTargetRegression
 
     private static void Check(string name, Action check)
     {
+        checks++;
         try
         {
             check();
@@ -267,6 +334,72 @@ public static class PrefabTargetRegression
     {
         if (expected != actual)
             throw new Exception("Wrong object resolved");
+    }
+
+    private static JObject Create(string target, string path, bool unlink = false)
+    {
+        var method = typeof(ProductionResolver).GetMethod("CreatePrefabFromGameObject", BindingFlags.NonPublic | BindingFlags.Static);
+        var parameters = new JObject
+        {
+            ["target"] = target,
+            ["prefabPath"] = path,
+            ["unlinkIfInstance"] = unlink,
+        };
+        return JObject.FromObject(method.Invoke(null, new object[] { parameters }));
+    }
+
+    private static void CheckLinkedCreate(Action<Renderer> changeAfterUnpack, string expectedError = null)
+    {
+        const string originalLink = "Assets/Original.prefab";
+        const string destination = "Assets/New.prefab";
+        var originalAsset = new GameObject("OriginalAsset", 13);
+        var source = new GameObject("LinkedSource", -9001)
+        {
+            prefabAssetPath = originalLink,
+            renderer = new Renderer { sharedMaterials = new[] { new Material() } },
+        };
+        SceneManager.Active.roots = new[] { source };
+        PrefabStageUtility.Current = null;
+        AssetDatabase.Prefabs.Clear();
+        AssetDatabase.Prefabs.Add(originalLink, originalAsset);
+        AssetDatabase.PrefabSaveCalls = 0;
+        AssetDatabase.MaterialContainers.Clear();
+        bool unpacked = false;
+        PrefabUtility.AfterUnpack = unpackedSource =>
+        {
+            if (unpackedSource != source || unpackedSource.prefabAssetPath != null)
+                throw new Exception("Unexpected prefab unpack");
+            unpacked = true;
+            changeAfterUnpack(unpackedSource.renderer);
+        };
+
+        try
+        {
+            JObject result = Create(source.GetInstanceIDCompat().ToString(), destination, unlink: true);
+            if (!unpacked)
+                throw new Exception("Expected the linked source to reach the unpack boundary");
+            if (AssetDatabase.LoadAssetAtPath<GameObject>(originalLink) != originalAsset)
+                throw new Exception("The original prefab asset changed");
+            if (expectedError != null)
+            {
+                if (result.Value<bool>("success") || result.Value<string>("error")?.Contains(expectedError) != true)
+                    throw new Exception($"Expected '{expectedError}' before publication. Got {result}");
+                if (AssetDatabase.PrefabSaveCalls != 0 || AssetDatabase.LoadMainAssetAtPath(destination) != null)
+                    throw new Exception("A refused prefab create attempted to publish the destination");
+                if (source.prefabAssetPath != originalLink)
+                    throw new Exception("A refused prefab create changed the source link");
+                return;
+            }
+
+            if (!result.Value<bool>("success") || result["data"].Value<int>("materialsPersisted") != 1)
+                throw new Exception($"Expected a successful create with a prepared material. Got {result}");
+            if (AssetDatabase.PrefabSaveCalls != 1 || AssetDatabase.LoadMainAssetAtPath(destination) == null || source.prefabAssetPath != destination)
+                throw new Exception("The prefab was not published and linked exactly once");
+        }
+        finally
+        {
+            PrefabUtility.AfterUnpack = null;
+        }
     }
 
     public static int Main()
@@ -323,16 +456,7 @@ public static class PrefabTargetRegression
         var metadataSource = new GameObject("MetadataSource", -9000, root);
         Check("create reports actual saved root identity without renaming source", () =>
         {
-            var create = typeof(ProductionResolver).GetMethod("CreatePrefabFromGameObject", BindingFlags.NonPublic | BindingFlags.Static);
-            var result = JObject.FromObject(
-                create.Invoke(
-                    null,
-                    new object[]
-                    {
-                        new JObject { ["target"] = "MetadataSource", ["prefabPath"] = "Assets/ProbeCube.prefab" },
-                    }
-                )
-            );
+            var result = Create("MetadataSource", "Assets/ProbeCube.prefab");
             if (!result.Value<bool>("success"))
                 throw new Exception(result.ToString());
             var data = result["data"];
@@ -345,7 +469,47 @@ public static class PrefabTargetRegression
             )
                 throw new Exception("Source instance name or hierarchy changed");
         });
-        Console.WriteLine("RESULT: " + (17 - failures) + "/17 passed");
+        Check("flat name cannot impersonate a hierarchy path", () =>
+        {
+            var flat = new GameObject("Outer/Inner", 7);
+            SceneManager.Active.roots = new[] { root, flat };
+            Equal(flat, Resolve("7"));
+            Equal(null, Resolve("Outer/Inner"));
+            Equal(null, Resolve("/Outer/Inner"));
+            var outer = new GameObject("Outer", 8);
+            var inner = new GameObject("Inner", 9, outer);
+            SceneManager.Active.roots = new[] { root, flat, outer };
+            Equal(inner, Resolve("Outer/Inner"));
+            Equal(inner, Resolve("/Outer/Inner"));
+        });
+        Check("flat prefab-stage name cannot shadow a real scene hierarchy path", () =>
+        {
+            var outer = new GameObject("StageLike", 10);
+            var inner = new GameObject("ActualChild", 11, outer);
+            SceneManager.Active.roots = new[] { root, outer };
+            var flat = new GameObject("StageLike/ActualChild", 12);
+            PrefabStageUtility.Current = new PrefabStage { prefabContentsRoot = flat };
+            Equal(flat, Resolve("12"));
+            Equal(inner, Resolve("StageLike/ActualChild"));
+            Equal(inner, Resolve("/StageLike/ActualChild"));
+        });
+        Check("changed material ownership refuses prefab publication and restores the original link", () =>
+            CheckLinkedCreate(renderer => renderer.sharedMaterials[0].ownershipProblem = "Material ownership changed", "Material ownership changed")
+        );
+        Check("changed material container refuses prefab publication and restores the original link", () =>
+            CheckLinkedCreate(
+                _ => AssetDatabase.MaterialContainers[ProductionResolver.PreparedMaterialPath] = new UnityEngine.Object[] { new Material() },
+                "changed before saving"
+            )
+        );
+        Check("dirty material refuses prefab publication and restores the original link", () =>
+            CheckLinkedCreate(renderer => renderer.sharedMaterials[0].dirty = true, "was edited after preparation")
+        );
+        Check("changed renderer slot refuses prefab publication and restores the original link", () =>
+            CheckLinkedCreate(renderer => renderer.sharedMaterials[0] = new Material(), "Renderer materials changed")
+        );
+        Check("unchanged prepared material publishes exactly once and relinks the source", () => CheckLinkedCreate(_ => { }));
+        Console.WriteLine($"RESULT: {checks - failures}/{checks} passed");
         return failures == 0 ? 0 : 1;
     }
 }

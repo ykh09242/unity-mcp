@@ -46,7 +46,8 @@ $websocket = 'phase12_websocket/RunPhase12WebSocket.ps1'
 Invoke-Fixture build $build @('-WorkPath', (Join-Path $work 'build')) @('BUILD_PREFLIGHT: [1-9][0-9]* checks, 0 failures')
 Invoke-Fixture legacy-build $build @('-WorkPath', (Join-Path $work 'legacy-build'), '-UnityDefines', 'UNITY_2022_3_OR_NEWER') `
     @('BUILD_PREFLIGHT: [1-9][0-9]* checks, 0 failures')
-Invoke-Fixture build-guard $build @('-WorkPath', (Join-Path $work 'build-guard'), '-DisablePlanGuardControl') @('FAIL: malformed guarded hash') 1
+Invoke-Fixture build-guard $build @('-WorkPath', (Join-Path $work 'build-guard'), '-DisablePlanGuardControl') `
+    @('FAIL: malformed guarded hash', 'BUILD_PREFLIGHT: [1-9][0-9]* checks, [1-9][0-9]* failures') 1
 Invoke-Fixture stdio $stdio @('-EvidencePath', (Join-Path $work 'stdio.json')) @('focused stdio checks passed', 'PASS: response completion retains barrier')
 # Check each executable output lane with one sample. No timing threshold is applied.
 Invoke-Fixture idle $idle @('-Label', 'smoke', '-Iterations', '10', '-Samples', '1', '-EvidencePath', (Join-Path $work 'idle.json')) @(
@@ -57,4 +58,4 @@ Invoke-Fixture websocket-architecture $websocket @('-Evidence', (Join-Path $work
     @('PASS: existing_architecture_real_socket', 'PASS_TOTAL: 1 FAIL_TOTAL: 0')
 Invoke-Fixture transport-architecture 'transport_architecture/RunTransportArchitecture.ps1' @() `
     @('PASS: Following mutation waits for canceled handler cleanup', 'PASS: Structured projection matches exact legacy bytes')
-Invoke-Fixture prefab 'prefab_targets/RunPrefabTargetRegression.ps1' @() @('RESULT: 17/17 passed')
+Invoke-Fixture prefab 'prefab_targets/RunPrefabTargetRegression.ps1' @() @('RESULT: 24/24 passed')

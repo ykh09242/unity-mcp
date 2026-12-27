@@ -9,9 +9,10 @@ $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../..'))
 if (!$SourcePath) { $SourcePath = Join-Path $root 'MCPForUnity/Editor/Tools/Prefabs/ManagePrefabs.cs' }
 $source = (Resolve-Path -LiteralPath $SourcePath).Path
-$text = [IO.File]::ReadAllText($source)
+$prefabSource = [IO.File]::ReadAllText($source)
+$lookupSource = [IO.File]::ReadAllText((Join-Path $root 'MCPForUnity/Editor/Helpers/GameObjectLookup.cs'))
 # Execute actual production bodies with controlled scene/stage/asset boundaries.
-function Get-MethodBody([string]$signature) {
+function Get-MethodBody([string]$text, [string]$signature) {
     $start = $text.IndexOf($signature)
     if ($start -lt 0) { throw ('Production method not found: ' + $signature) }
     $open = $text.IndexOf('{', $start)
@@ -25,13 +26,36 @@ function Get-MethodBody([string]$signature) {
     if ($depth -ne 0) { throw ('Production method body is incomplete: ' + $signature) }
     return $text.Substring($start, $end - $start)
 }
-$method = Get-MethodBody 'private static GameObject FindSceneObjectByName('
-$create = Get-MethodBody 'private static object CreatePrefabFromGameObject('
+$method = Get-MethodBody $prefabSource 'private static GameObject FindSceneObjectByName('
+$create = Get-MethodBody $prefabSource 'private static object CreatePrefabFromGameObject('
+$checkCreated = Get-MethodBody $prefabSource 'internal void CheckCreated('
+$matchesPath = Get-MethodBody $lookupSource 'internal static bool MatchesPath('
+$sameMaterial = [regex]::Match($prefabSource, 'private static bool SameMaterial\([^;]+;')
+if (!$sameMaterial.Success) { throw 'Production method not found: SameMaterial' }
 $work = Join-Path ([IO.Path]::GetTempPath()) ('prefab-target-regression-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     $generated = Join-Path $work 'ProductionResolver.cs'
-    [IO.File]::WriteAllText($generated, ('using System; using System.Collections.Generic; using System.Linq; using Newtonsoft.Json.Linq; public static partial class ProductionResolver {' + $method + $create + '}'))
+    [IO.File]::WriteAllText($generated, @"
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+
+public static partial class ProductionResolver {
+$method
+$create
+}
+
+public static partial class GameObjectLookup {
+$matchesPath
+}
+
+public sealed partial class RuntimeMaterialTransaction {
+$checkCreated
+$($sameMaterial.Value)
+}
+"@)
     $framework = Join-Path $UnityData 'MonoBleedingEdge/lib/mono/4.5'
     $arguments = @((Join-Path $SdkPath 'Roslyn/bincore/csc.dll'), '/nologo', '/noconfig', '/nostdlib+', '/target:exe', '/langversion:latest',
         ('/out:' + (Join-Path $work 'PrefabTargetRegression.exe')))
