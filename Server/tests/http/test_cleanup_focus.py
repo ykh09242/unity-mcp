@@ -47,3 +47,32 @@ async def test_cleanup_dispatch_agrees_with_focus_retirement(
         response = (await client.post(route, json=request)).json()
         assert response.get("result", response)["success"] is (not marker), response
     assert policy.await_count == int(bool(marker))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("change", ["tool", "state", "missing", "truncated", "index"])
+async def test_unconfirmed_cleanup_does_not_retire_delayed_read(
+    policy, environment, monkeypatch, route, operation, change
+):
+    _, _, a, _, client = environment
+    params, a.reply = cleanup_command(operation, True)
+    data = a.reply["data"]
+    outcome = data["outcomes"][0]
+    if change == "tool":
+        outcome["tool"] = "get_test_job"
+    elif change == "state":
+        del outcome["state"]
+    elif change == "truncated":
+        outcome["toolTruncated"] = True
+    elif change == "index":
+        outcome["index"] = False
+    else:
+        data["results"].clear()
+    request = payload(a.root, a.project_hash, operation, params)
+    if route == "/api/command":
+        request.pop("expected_project")
+    async with delayed_first_read(monkeypatch, f"Same@{a.project_hash}", pressure="expired"):
+        response = (await client.post(route, json=request)).json()
+    assert (response.get("result", response)["success"], policy.await_count) == (False, 1)

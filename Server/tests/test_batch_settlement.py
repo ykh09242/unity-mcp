@@ -1805,3 +1805,42 @@ def test_job_observation_requires_consistent_delivery_on_replay(command, placeme
         assert detail["outcomes"][0]["state"] == ("succeeded" if valid else "failed")
         if not valid:
             assert detail["results"][0]["result"]["success"] is False
+
+
+@pytest.mark.parametrize(
+    "tool",
+    sorted(
+        JOB_COMMANDS
+        | {
+            "run_tests",
+            "get_test_job",
+            "cancel_test_job",
+            "get_compile_job",
+            "refresh_unity",
+            "capture_ui_snapshot",
+        }
+    ),
+)
+@pytest.mark.parametrize("legacy", [False, True])
+def test_checked_members_require_attempted_result_on_replay(tool, legacy):
+    from transport.execution_receipts import _checked_rest_replay
+    from tests.test_cli_execution_receipts import PROJECT
+
+    params = {"clear_stuck": True} if tool == "run_tests" else {"job_id": "a" * 32}
+    commands = [{"tool": tool, "params": params}]
+    raw = batch(commands, {"cleared": True})
+    if legacy:
+        raw["data"] = {"callSuccessCount": 1, "callFailureCount": 0, "results": []}
+    else:
+        raw["data"]["results"].clear()
+    for check in (
+        lambda r: check_raw_batch(r, {"commands": commands}),
+        lambda r: _checked_rest_replay("batch_execute", {"commands": commands}, PROJECT, r),
+    ):
+        raw = check(json.loads(json.dumps(raw)))
+        data = raw["data"]
+        assert raw["success"] is False
+        assert data["results"][0]["callSucceeded"] is False
+        assert (data["callSuccessCount"], data["callFailureCount"]) == (0, 1)
+        if not legacy:
+            assert data["outcomes"][0]["state"] == "failed"

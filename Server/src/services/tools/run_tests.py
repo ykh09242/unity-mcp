@@ -384,7 +384,12 @@ def _passive_job_observer(instance, user_id, command, params):
         members = data.get("results") if isinstance(data, dict) else None
         if not isinstance(members, list) or not isinstance(commands, list):
             return
+        from services.batch_member_checks import indexed_outcome_matches, legacy_batch_aligned
+
         outcomes = data.get("outcomes")
+        legacy = all(isinstance(c, dict) for c in commands) and legacy_batch_aligned(
+            envelope, commands, members, data
+        )
         for index, (request, member, order) in enumerate(zip(commands, members, orders)):
             if not isinstance(request, dict) or not isinstance(member, dict):
                 continue
@@ -399,12 +404,11 @@ def _passive_job_observer(instance, user_id, command, params):
                 and (type(data["attemptedCount"]) is not int or index >= data["attemptedCount"])
             ):
                 continue
-            if outcomes is not None and not (
+            if not legacy and not (
                 isinstance(outcomes, list)
                 and index < len(outcomes)
-                and isinstance(outcomes[index], dict)
-                and outcomes[index].get("index") == index
-                and outcomes[index].get("state", "succeeded") == "succeeded"
+                and indexed_outcome_matches(outcomes[index], index, tool)
+                and outcomes[index].get("state") == "succeeded"
             ):
                 continue
             observe(tool, request.get("params"), member.get("result"), order)

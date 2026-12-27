@@ -398,7 +398,7 @@ def check_raw_batch(
     return reply
 
 
-def _indexed_outcome(outcome, index, tool, *, truncated=False):
+def indexed_outcome_matches(outcome, index, tool, *, truncated=False):
     return (
         isinstance(outcome, dict)
         and type(outcome.get("index")) is int
@@ -441,7 +441,7 @@ def _settled_omission(reply, commands, results, outcomes):
             return None
         echo, truncated = _echoed_name(tool)
         if (
-            not _indexed_outcome(outcome, index, echo, truncated=truncated)
+            not indexed_outcome_matches(outcome, index, echo, truncated=truncated)
             or outcome.get("tool") != echo
         ):
             return None
@@ -576,14 +576,47 @@ def _check_test_start(
     return True
 
 
-def _start_requires_result(command, index, outcome, data, native_success):
-    """Look for an attempted start, excluding validation failures and fail-fast tails."""
-    if str(command.get("tool")).lower() != "run_tests":
-        return False
-    from services.test_selectors import is_test_cleanup
+def legacy_batch_aligned(reply, commands, results, data):
+    """The observer and response projection must agree about unindexed legacy rows."""
+    return (
+        # The indexed receipt added these fields together. An incomplete
+        # modern receipt must not be interpreted as a legacy response.
+        not {"outcomes", "executionStatus", "attemptedCount", "notRunCount"}.intersection(data)
+        and reply.get("error") != "One or more commands failed validation."
+        and len(results) <= len(commands)
+        and (
+            len(results) == len(commands)
+            or (
+                results
+                and isinstance(results[-1], dict)
+                and results[-1].get("callSucceeded") is False
+                and (
+                    "result" in results[-1]
+                    or reply.get("error") == "One or more commands failed."
+                    or any(isinstance(prior, dict) and "result" in prior for prior in results[:-1])
+                )
+            )
+        )
+        and all(
+            isinstance(row, dict) and row.get("tool") == member.get("tool")
+            for row, member in zip(results, commands)
+        )
+    )
 
-    params = command.get("params")
-    if isinstance(params, dict) and is_test_cleanup(params):
+
+def _member_requires_result(command, index, outcome, data, native_success):
+    """A checked operation cannot succeed without its result or a verified omission."""
+    from models.unity_response import JOB_COMMANDS
+
+    tool = str(command.get("tool")).lower()
+    if tool not in JOB_COMMANDS and tool not in {
+        "run_tests",
+        "get_test_job",
+        "cancel_test_job",
+        "refresh_unity",
+        "get_compile_job",
+        "capture_ui_snapshot",
+    }:
         return False
     # Dedicated validation never reaches this check. A not_run flag alone
     # cannot negate an attempted prefix or an otherwise successful execution.
@@ -662,30 +695,7 @@ def check_batch_members(
     # A verified omission uses a bounded name. A locally rejected start
     # identifies its slot by the original command, even if the echo was wrong.
     checked_slots = {omitted} if omitted is not None else set()
-    legacy_aligned = (
-        # The indexed receipt added these fields together. An incomplete
-        # modern receipt must not be interpreted as a legacy response.
-        not {"outcomes", "executionStatus", "attemptedCount", "notRunCount"}.intersection(data)
-        and reply.get("error") != "One or more commands failed validation."
-        and len(results) <= len(commands)
-        and (
-            len(results) == len(commands)
-            or (
-                results
-                and isinstance(results[-1], dict)
-                and results[-1].get("callSucceeded") is False
-                and (
-                    "result" in results[-1]
-                    or reply.get("error") == "One or more commands failed."
-                    or any(isinstance(prior, dict) and "result" in prior for prior in results[:-1])
-                )
-            )
-        )
-        and all(
-            isinstance(row, dict) and row.get("tool") == member.get("tool")
-            for row, member in zip(results, commands)
-        )
-    )
+    legacy_aligned = legacy_batch_aligned(reply, commands, results, data)
     # Validate execution totals independently of whether a row changes from
     # success to failure. Native validation counts invalid inputs separately.
     attempted = data.get("attemptedCount")
@@ -703,7 +713,7 @@ def check_batch_members(
         outcome = outcomes[index] if isinstance(outcomes, list) and index < len(outcomes) else None
         # Validation-failure envelopes list only failing members, so a row is
         # used only when its tool and outcome index match this command.
-        if not _indexed_outcome(outcome, index, command.get("tool")):
+        if not indexed_outcome_matches(outcome, index, command.get("tool")):
             outcome = None
         elif outcome.get("state") in ("succeeded", "failed"):
             recount = True
@@ -716,7 +726,7 @@ def check_batch_members(
             and (outcome is None or outcome.get("state") != "not_run")
         )
         claimed = native_success and in_scope
-        requires_result = _start_requires_result(command, index, outcome, data, claimed)
+        requires_result = _member_requires_result(command, index, outcome, data, claimed)
         if missing:
             if not requires_result:
                 continue
@@ -750,6 +760,16 @@ def check_batch_members(
                 _check_test_start(
                     command, item, outcome, aligned, True, instance, requires_result=True
                 )
+            continue
+        if (
+            missing
+            and not test_member
+            and str(tool).lower()
+            not in ("refresh_unity", "get_compile_job", "get_test_job", "cancel_test_job")
+        ):
+            item["error"] = "Missing attempted batch result"
+            _fail_member(reply, item, outcome)
+            recount = True
             continue
         if "resultOmitted" in item:
             # The same evidence decides whether a missing row or a missing
@@ -1058,7 +1078,7 @@ def _attempt_totals(commands, results, outcomes, attempted, checked_slots):
         if isinstance(outcomes, list) and index < len(outcomes):
             outcome = outcomes[index]
             echo, truncated = _echoed_name(tool)
-            if not _indexed_outcome(outcome, index, echo, truncated=truncated):
+            if not indexed_outcome_matches(outcome, index, echo, truncated=truncated):
                 return None
             state = outcome.get("state")
             if state not in ("succeeded", "failed", "not_run"):

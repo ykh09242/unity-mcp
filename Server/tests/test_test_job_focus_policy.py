@@ -61,6 +61,8 @@ async def poll(
         "get_test_job",
         "wait",
         "batch_execute",
+        "incomplete_outcome",
+        "legacy",
         "clear",
         "other",
         "mismatch",
@@ -109,7 +111,7 @@ async def test_passive_observation_retires_only_the_same_activation(policy, monk
     elif route not in ("wait", "get_test_job"):
         data.update(status="cancelled", job_id="other" if route == "mismatch" else "job")
     reply = {"success": True, "data": data}
-    if route == "batch_execute":
+    if route in ("batch_execute", "incomplete_outcome", "legacy"):
         params = {"commands": [{"tool": command, "params": params}]}
         reply = {
             "success": True,
@@ -118,7 +120,11 @@ async def test_passive_observation_retires_only_the_same_activation(policy, monk
                 "outcomes": [{"index": 0}],
             },
         }
-        command = route
+        if route == "batch_execute":
+            reply["data"]["outcomes"][0].update(tool=command, state="succeeded")
+        if route == "legacy":
+            del reply["data"]["outcomes"]
+        command = "batch_execute"
     elif route == "clear":
         command, params, reply = (
             "run_tests",
@@ -137,7 +143,7 @@ async def test_passive_observation_retires_only_the_same_activation(policy, monk
             await mod.unity_transport.send_with_unity_instance(
                 AsyncMock(return_value=reply), instance, command, params
             )
-        assert retired.is_set() == (route not in {"other", "mismatch"})
+        assert retired.is_set() == (route not in {"other", "mismatch", "incomplete_outcome"})
         assert "focus_nudge_attempts" not in data["progress"]
         policy.assert_awaited_once()
     finally:
