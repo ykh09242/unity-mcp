@@ -734,8 +734,9 @@ def test_compile_follow_up_borrows_only_the_unused_refresh_time(
 
 @pytest.mark.parametrize("operation", ["get_editor_state", "get_compile_job"])
 @pytest.mark.parametrize("delay", [0.5, 1.0, 1.1])
+@pytest.mark.parametrize("phase", ["headers", "handoff"])
 def test_refresh_observations_charge_headers_to_the_remaining_time(
-    refresh_cli, monkeypatch, operation, delay
+    refresh_cli, monkeypatch, operation, delay, phase
 ):
     from tests.test_compile_job_contracts import native_job
 
@@ -761,7 +762,15 @@ def test_refresh_observations_charge_headers_to_the_remaining_time(
         job = native_job(payload["params"]["compile_id"], "success")
         return httpx.Response(200, json={"success": True, "data": job})
 
-    monkeypatch.setattr(connection, "_auth_headers", headers)
+    def paused(name, *args, **kwargs):
+        if name == operation:
+            now[0] += delay
+        return connection.run_command(name, *args, **kwargs)
+
+    if phase == "headers":
+        monkeypatch.setattr(connection, "_auth_headers", headers)
+    else:
+        monkeypatch.setattr("cli.commands.editor.run_command", paused)
     result = invoke(send, ["--compile"], timeout=5)
     response = json.loads(result.stdout)
     sent = [timeout for payload, timeout in requests if payload["type"] == operation]
@@ -772,10 +781,37 @@ def test_refresh_observations_charge_headers_to_the_remaining_time(
     elif operation == "get_editor_state":
         assert not sent and len(requests) == 1
         assert result.exit_code == 1 and response["error"] == "refresh_timeout_waiting_for_ready"
+        assert response["data"]["refresh_response"]["data"]["compilation"]["state"] == "running"
     else:
         assert not sent and result.exit_code == 0
         assert response["data"]["compilation_observation"] == "acknowledgement"
         assert response["data"]["compilation_observation_error"] == "observation_deadline"
+
+
+@pytest.mark.parametrize("delay", [1.5, 2, 2.1])
+def test_refresh_readiness_preserves_two_second_request_cap(refresh_cli, monkeypatch, delay):
+    invoke, requests, now = refresh_cli
+
+    def paused(name, *args, **kwargs):
+        if name == "get_editor_state" and now[0] == 0:
+            now[0] += delay
+        return connection.run_command(name, *args, **kwargs)
+
+    def send(payload):
+        if payload["type"] == "refresh_unity":
+            return httpx.Response(200, json=ACKNOWLEDGED)
+        state = ready_state()
+        state["data"]["observed_at_unix_ms"] += int(now[0] * 1000)
+        return httpx.Response(200, json=state)
+
+    monkeypatch.setattr("cli.commands.editor.run_command", paused)
+    result = invoke(send, timeout=5)
+    assert result.exit_code == 0, result.output
+    assert [(payload["type"], timeout) for payload, timeout in requests] == [
+        ("refresh_unity", 5),
+        ("get_editor_state", pytest.approx(2 - delay if delay < 2 else 2)),
+    ]
+    assert now[0] == (delay if delay < 2 else delay + 0.25)
 
 
 def test_missing_compile_identity_cannot_confirm_cli_goal(refresh_cli):

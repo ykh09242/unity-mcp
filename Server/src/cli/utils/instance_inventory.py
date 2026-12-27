@@ -97,7 +97,7 @@ def canonical_job_selector(config: CLIConfig) -> CLIConfig:
 
 def pin_wait_editor(config: CLIConfig, *, deadline: float, clock: Callable[[], float]) -> CLIConfig:
     """Resolve once, before the first dependent command, inside the caller's wait."""
-    from cli.utils.connection import UnityCommandError, list_unity_instances
+    from cli.utils.connection import InventoryError, UnityCommandError, list_unity_instances
 
     if has_bound_selector(config):
         return canonical_job_selector(config)
@@ -108,10 +108,18 @@ def pin_wait_editor(config: CLIConfig, *, deadline: float, clock: Callable[[], f
         inventory = partial(list_unity_instances, deadline=end, clock=clock)
         return await asyncio.wait_for(pin_editor(config, inventory, job_target=True), end - now)
 
+    diagnostic = {}
     try:
         selected = asyncio.run(select())
         if clock() < deadline:
             return selected
+    except (InventoryError, UnityCommandError) as error:
+        if clock() < deadline:
+            raise
+        # A late inventory refusal is diagnostic evidence, not a timely answer.
+        diagnostic["selection_error"] = (
+            error.reason if isinstance(error, InventoryError) else error.response.get("code")
+        )
     except TimeoutError:
         pass
     raise UnityCommandError(
@@ -120,6 +128,7 @@ def pin_wait_editor(config: CLIConfig, *, deadline: float, clock: Callable[[], f
             "code": "editor_selection_unavailable",
             "error": "Editor selection deadline expired before dispatch.",
             "data": {"dispatch": "not_dispatched"},
+            **diagnostic,
         }
     )
 

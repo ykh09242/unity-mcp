@@ -80,10 +80,13 @@ def play(wait_until: str | None, timeout_seconds: int):
         config = pin_wait_editor(config, deadline=deadline, clock=time.monotonic)
         result = None
         first_request = True
-        while (remaining := deadline - time.monotonic()) > 0:
+        while (started := time.monotonic()) < deadline:
             try:
                 result = run_command(
-                    "manage_editor", params, config, timeout=min(config.timeout, remaining)
+                    "manage_editor",
+                    params,
+                    config,
+                    deadline=min(deadline, started + config.timeout),
                 )
             except UnityConnectionError as error:
                 # A play transition may drop its acknowledgement. Recover by ID; never replay play.
@@ -515,14 +518,14 @@ def execute_menu(menu_path: str):
 
 
 def _run_test_job_command(
-    command: str, params: dict[str, Any], config: CLIConfig, *, timeout: float | None = None
+    command: str, params: dict[str, Any], config: CLIConfig, *, deadline: float | None = None
 ) -> dict[str, Any]:
     """Keep test command failures machine-readable without replaying requests."""
     try:
         result = (
             run_command(command, params, config)
-            if timeout is None
-            else run_command(command, params, config, timeout=timeout)
+            if deadline is None
+            else run_command(command, params, config, deadline=deadline)
         )
     except UnityConnectionError as error:
         raise UnityCommandError(
@@ -758,6 +761,7 @@ def _poll_test_job(
         # A test start already selected its owner during source admission. Its
         # addressed reads must keep that identity even while discovery is offline.
         last_data = {"job_id": job_id}
+        selection_error = None
         if not admitted:
             try:
                 config = pin_wait_editor(config, deadline=deadline, clock=time.monotonic)
@@ -769,12 +773,13 @@ def _poll_test_job(
                     raise
                 # The wait itself expired. Reuse the same recovery result as
                 # a timeout during a read, including the caller's job ID.
+                selection_error = error.response.get("selection_error")
         unanswered = None
         while (read_started := time.monotonic()) < deadline:
             read_deadline = min(deadline, read_started + config.timeout)
             try:
                 result = _run_test_job_command(
-                    "get_test_job", params, config, timeout=read_deadline - read_started
+                    "get_test_job", params, config, deadline=read_deadline
                 )
             except UnityCommandError as error:
                 if not_dispatched(error.response) or lost_test_job_read(error.response.get("data")):
@@ -824,6 +829,8 @@ def _poll_test_job(
             }
             if unanswered:
                 result["last_read_error"] = unanswered
+            if selection_error:
+                result["selection_error"] = selection_error
             exit_code = 124
     if not result.get("success") and exit_code == 0:
         exit_code = 1
@@ -930,12 +937,11 @@ def _refresh_compilation(result, compile_id, config, deadline=None):
         data["compilation_observation"] = "acknowledgement"
         return
     initial = data["compilation"]
-    remaining = deadline - time.monotonic()
-    if not initial["session_id"] or remaining <= 0 or initial["state"] == "finished":
+    if not initial["session_id"] or time.monotonic() >= deadline or initial["state"] == "finished":
         return
     try:
         reply = run_command(
-            "get_compile_job", {"compile_id": compile_id}, config, timeout=remaining
+            "get_compile_job", {"compile_id": compile_id}, config, deadline=deadline
         )
     except (UnityConnectionError, UnityCommandError):
         data["compilation_observation_error"] = (
@@ -1067,13 +1073,13 @@ def refresh(mode: str, scope: str, compile: bool, no_wait: bool):
             config if config.expected_project_root else replace(config, unity_instance=instance)
         )
         ready = False
-        while (remaining := deadline - time.monotonic()) > 0:
+        while (started := time.monotonic()) < deadline:
             try:
                 state = run_command(
                     "get_editor_state",
                     {"expected_editor_generation": generation},
                     selected,
-                    timeout=min(2.0, remaining),
+                    deadline=min(deadline, started + 2.0),
                 )
             except UnityConnectionError as error:
                 if str(error).startswith("HTTP error from server:") and not str(error).startswith(

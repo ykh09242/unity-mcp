@@ -476,8 +476,8 @@ def suite_run(
     except ValidationError as exc:
         raise click.UsageError(str(exc)) from exc
 
-    def request(parameters: dict[str, JsonValue], request_timeout: float) -> dict[str, JsonValue]:
-        return run_command("manage_play_scenario", parameters, config, timeout=request_timeout)
+    def request(parameters: dict[str, JsonValue], request_deadline: float) -> dict[str, JsonValue]:
+        return run_command("manage_play_scenario", parameters, config, deadline=request_deadline)
 
     try:
         output_dir = preflight_report_output(output_dir, ("suite.json", "junit.xml"))

@@ -104,7 +104,7 @@ def wait_for_suite(
     request_timeout: int,
     deadline: float | None = None,
 ) -> dict[str, JsonValue]:
-    """Start once. Only a matching running receipt authorizes bounded cleanup."""
+    """Start once. Pass absolute request deadlines, including during bounded cleanup."""
     suite_id = str(parameters["suite_id"])
     now = monotonic()
     if deadline is None:
@@ -125,7 +125,7 @@ def wait_for_suite(
     cancellation_sent = False
     unanswered: str | None = None
     try:
-        last = _report(request(parameters, min(request_timeout, deadline - now)), parameters)
+        last = _report(request(parameters, min(deadline, now + request_timeout)), parameters)
     except UnityCommandError as exc:
         if exc.response.get("code") == "job_identity_unconfirmed":
             # Read the submitted ID first. Never cancel on an ID alone.
@@ -158,7 +158,8 @@ def wait_for_suite(
                     "client_error": "Client suite execution deadline exceeded",
                 }
             return last if client_error is None else {**last, "client_error": client_error}
-        remaining = deadline - monotonic()
+        now = monotonic()
+        remaining = deadline - now
         first_cancel = False
         if remaining <= 0:
             if not cancelling:
@@ -172,13 +173,10 @@ def wait_for_suite(
                     }
                 first_cancel = cancelling = True
                 if cleanup_deadline is None:
-                    remaining = cleanup_wait_seconds
-                    deadline = monotonic() + remaining
-                else:
-                    deadline = cleanup_deadline
-                    remaining = deadline - monotonic()
-                    if remaining <= 0:
-                        continue
+                    cleanup_deadline = now + cleanup_wait_seconds
+                deadline = cleanup_deadline
+                if now >= deadline:
+                    continue
                 unanswered = None
             else:
                 message = (
@@ -195,8 +193,8 @@ def wait_for_suite(
         try:
             if not first_cancel:
                 sleep(min(poll_interval_seconds, remaining))
-                remaining = deadline - monotonic()
-                if remaining <= 0:
+                now = monotonic()
+                if now >= deadline:
                     continue
             last = _report(
                 request(
@@ -204,7 +202,7 @@ def wait_for_suite(
                         "action": "suite_cancel" if send_cancel else "suite_status",
                         "suite_id": suite_id,
                     },
-                    min(request_timeout, remaining),
+                    min(deadline, now + request_timeout),
                 ),
                 parameters,
             )

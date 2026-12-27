@@ -10,7 +10,7 @@ import httpx
 import pytest
 from click.testing import CliRunner
 
-from cli.commands import editor
+from cli.commands import editor, play_scenario
 from cli.main import cli
 from cli.utils import connection, play_scenario_suite, source_freshness
 from tests.test_cli_wait_gaps import receipt
@@ -51,6 +51,7 @@ def route(monkeypatch, tmp_path):
         return_after=1,
         delay=0,
         event=None,
+        pending_cancel=False,
         rows=[{"project": "Same", "hash": A}],
         selection={"target_ready": True, "selected_hash": A},
         inventory=[],
@@ -120,6 +121,8 @@ def route(monkeypatch, tmp_path):
             status = (
                 "running" if first else ("cancelled" if action == "suite_cancel" else "succeeded")
             )
+            if state.pending_cancel and action == "suite_cancel":
+                status = "running"
             return httpx.Response(200, json=receipt(status, timeout_seconds=5)(body))
         if command == "export_test_job":
             data = {
@@ -148,11 +151,143 @@ def route(monkeypatch, tmp_path):
     return state
 
 
-def invoke(kind, selector="Same"):
-    args = ["--no-project-context", "--format", "json"]
+def invoke(kind, selector="Same", *, output_format="json", timeout=300):
+    args = ["--no-project-context", "--format", output_format, "--timeout", str(timeout)]
     if selector:
         args.extend(["--instance", selector])
     return CliRunner().invoke(cli, [*args, *COMMANDS[kind]])
+
+
+@pytest.mark.parametrize("delay", [0, 4.5, 5, 5.1])
+@pytest.mark.parametrize("kind", ["play", "tests", "suite"])
+def test_wait_preserves_deadline_on_entry_to_run_command(route, monkeypatch, kind, delay):
+    route.return_after = 0
+
+    def paused(*args, **kwargs):
+        if not route.attempts:
+            route.now += delay
+        return connection.run_command(*args, **kwargs)
+
+    monkeypatch.setattr(play_scenario if kind == "suite" else editor, "run_command", paused)
+    result = invoke(kind, "Same@" + A)
+    if delay < 5:
+        assert route.attempts[0][2] == 5 - delay
+        assert route.dispatched[0][0] == A
+    else:
+        assert result.exit_code == (124 if kind == "tests" else 1), result.output
+        assert not route.attempts and not route.dispatched
+        failure = json.loads(result.stdout)
+        if kind == "tests":
+            assert failure["code"] == "test_wait_timeout" and failure["data"]["job_id"] == JOB
+        else:
+            assert failure["data"]["dispatch"] == "not_dispatched"
+
+
+@pytest.mark.parametrize("kind", ["play", "tests", "suite"])
+@pytest.mark.parametrize("at", [4.5, 5, 5.1])
+def test_dependent_read_keeps_execution_deadline(route, monkeypatch, kind, at):
+    route.return_after = 0
+
+    def paused(*args, **kwargs):
+        if len(route.attempts) == 1:
+            route.now = at
+        return connection.run_command(*args, **kwargs)
+
+    monkeypatch.setattr(play_scenario if kind == "suite" else editor, "run_command", paused)
+    result = invoke(kind, "Same@" + A)
+    if at < 5:
+        assert result.exit_code == 0 and route.attempts[1][2] == 5 - at
+    elif kind == "suite":
+        assert result.exit_code == 1
+        assert route.dispatched == [(A, "suite_run"), (A, "suite_cancel")]
+        assert route.attempts[1][2] == 2
+    else:
+        assert result.exit_code == (124 if kind == "tests" else 1)
+        assert len(route.attempts) == 1
+
+
+@pytest.mark.parametrize("kind", ["play", "tests", "suite"])
+@pytest.mark.parametrize("delay", [0.5, 1])
+def test_wait_request_cap_starts_before_run_command(route, monkeypatch, kind, delay):
+    route.return_after = 0
+
+    def paused(*args, **kwargs):
+        if route.now == 0:
+            route.now += delay
+        return connection.run_command(*args, **kwargs)
+
+    monkeypatch.setattr(play_scenario if kind == "suite" else editor, "run_command", paused)
+    result = invoke(kind, "Same@" + A, timeout=1)
+    if delay < 1:
+        assert route.attempts[0][2] == 1 - delay
+    elif kind == "tests":
+        # An unsent read can be retried within the longer poll wait.
+        assert route.attempts[0][2] == 1 and route.now == 5
+        assert result.exit_code == 124
+    else:
+        assert result.exit_code == 1 and not route.attempts
+
+
+@pytest.mark.parametrize("action", ["suite_cancel", "suite_status"])
+@pytest.mark.parametrize("at", [6.5, 7, 7.1])
+def test_suite_cleanup_preserves_its_own_deadline(route, monkeypatch, action, at):
+    route.return_after = 0
+    route.event = "timeout"
+    route.pending_cancel = action == "suite_status"
+
+    def paused(command, params, *args, **kwargs):
+        if params["action"] == action:
+            route.now = at
+        return connection.run_command(command, params, *args, **kwargs)
+
+    monkeypatch.setattr(play_scenario, "run_command", paused)
+    result = invoke("suite", "Same@" + A)
+    assert result.exit_code == 1, result.output
+    expected = [("suite_run", 5)]
+    if action == "suite_status":
+        expected.append(("suite_cancel", 2))
+    if at < 7:
+        expected.append((action, 7 - at))
+    assert [(name, timeout) for name, _, timeout in route.attempts] == expected
+    saved = json.loads(Path("out/suite.json").read_bytes())
+    assert saved == json.loads(result.stdout)["data"]
+    if at >= 7:
+        message = (
+            "finalization was not observed"
+            if route.pending_cancel
+            else "cancellation was not dispatched"
+        )
+        assert message in saved["client_error"]
+
+
+@pytest.mark.parametrize("output_format", ["text", "json", "table"])
+@pytest.mark.parametrize("delay", [4.99, 5, 5.1])
+@pytest.mark.parametrize("reason", [None, "exact_editor_required", "invalid_instance_inventory"])
+def test_poll_timeout_preserves_job_across_late_selection_errors(
+    route, output_format, delay, reason
+):
+    route.delay = delay
+    if reason == "exact_editor_required":
+        route.rows[0]["project"] = "Other"
+    elif reason == "invalid_instance_inventory":
+        route.rows = []
+    result = invoke("tests", output_format=output_format)
+    assert route.inventory == ["GET"]
+    if reason and delay < 5:
+        assert result.exit_code == 1 and not route.attempts
+        if output_format == "json":
+            assert json.loads(result.stdout)["code"] == reason
+        return
+    assert result.exit_code == 124, result.output
+    assert "test_wait_timeout" in result.stdout and JOB in result.stdout
+    assert route.dispatched == ([(A, "get_test_job")] if delay < 5 else [])
+    assert len(route.attempts) == len(route.dispatched)
+    if reason:
+        assert reason in result.stdout
+    if output_format == "json":
+        error = json.loads(result.stdout)
+        assert error["code"] == "test_wait_timeout" and error["data"]["job_id"] == JOB
+        assert error.get("selection_error") == reason
 
 
 @pytest.mark.parametrize("kind", ["play", "suite", "tests"])
@@ -330,6 +465,7 @@ def test_cli_wait_loops_and_dependent_callbacks_have_a_selection_contract():
     root = Path(__file__).resolve().parents[1] / "src" / "cli" / "commands"
     callers = set()
     timed = set()
+    relative = set()
     for path in root.glob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for function in (node for node in tree.body if isinstance(node, ast.FunctionDef)):
@@ -338,16 +474,20 @@ def test_cli_wait_loops_and_dependent_callbacks_have_a_selection_contract():
                     callers.add((path.stem, function.name, "wait"))
                 if isinstance(node, ast.Call):
                     name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
-                    if name == "run_command" and (
-                        len(node.args) > 3 or any(kw.arg == "timeout" for kw in node.keywords)
-                    ):
+                    if name == "run_command" and (len(node.args) > 3 or node.keywords):
                         argument = node.args[0]
                         operation = (
                             argument.value
                             if isinstance(argument, ast.Constant)
                             else ast.unparse(argument)
                         )
-                        timed.add((path.stem, function.name, operation))
+                        site = (path.stem, function.name, operation)
+                        if any(kw.arg == "deadline" for kw in node.keywords):
+                            timed.add(site)
+                        if len(node.args) > 3 or any(
+                            kw.arg in ("timeout", None) for kw in node.keywords
+                        ):
+                            relative.add(site)
                     if name in ("write_export", "wait_for_suite", "pin_wait_editor"):
                         callers.add((path.stem, function.name, name))
     # Refresh checks the acknowledged Editor process before each readiness observation.
@@ -362,10 +502,11 @@ def test_cli_wait_loops_and_dependent_callbacks_have_a_selection_contract():
         ("play_scenario", "suite_run", "wait_for_suite"),
         ("play_scenario", "suite_run", "pin_wait_editor"),
     }
-    # Blender adds a response grace period to one command. Every other
-    # timed caller hands the transport the remainder of a shared wait.
+    # Blender adds a response grace period to one command. Each wait hands
+    # off the original deadline, including the initial refresh.
+    assert relative == {("blender", "_run", "blender_bridge")}
     assert timed == {
-        ("blender", "_run", "blender_bridge"),
+        ("editor", "refresh", "refresh_unity"),
         ("editor", "play", "manage_editor"),
         ("editor", "_run_test_job_command", "command"),
         ("editor", "_refresh_compilation", "get_compile_job"),

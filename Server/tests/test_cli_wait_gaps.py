@@ -103,6 +103,7 @@ def wire(monkeypatch):
     monkeypatch.setattr(
         editor, "time", SimpleNamespace(monotonic=time.monotonic, sleep=lambda seconds: None)
     )
+    monkeypatch.setattr("cli.utils.source_freshness.monotonic", lambda: editor.time.monotonic())
     return calls, replies
 
 
@@ -300,6 +301,7 @@ def test_suite_cancel_resend_ends_on_a_second_interruption(wire, tmp_path, gaps)
 @pytest.fixture
 def suite_clock(monkeypatch):
     now = [0.0]
+    monkeypatch.setattr("cli.utils.source_freshness.monotonic", lambda: now[0])
     monkeypatch.setattr(play_scenario_suite, "monotonic", lambda: now[0])
     monkeypatch.setattr(
         play_scenario_suite, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds)
@@ -424,9 +426,9 @@ def test_suite_status_uses_fractional_time_left_before_both_deadlines(
 
     requests = []
 
-    def send(command, params, config, *, timeout):
+    def send(command, params, config, *, deadline):
         assert command == "manage_play_scenario" and params["suite_id"] == SUITE_ID
-        requests.append((params["action"], timeout))
+        requests.append((params["action"], deadline - play_scenario_suite.monotonic()))
         return receipt("running", timeout_seconds=2)({"params": params})
 
     monkeypatch.setattr(play_scenario, "run_command", send)

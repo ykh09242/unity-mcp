@@ -144,6 +144,7 @@ def test_http_read_timeout_uses_cli_deadline(
         "time",
         Mock(monotonic=lambda: now[0], sleep=lambda delay: now.__setitem__(0, now[0] + delay)),
     )
+    monkeypatch.setattr("cli.utils.source_freshness.monotonic", lambda: now[0])
     monkeypatch.setattr(connection, "_auth_headers", lambda config: {})
     monkeypatch.setattr(
         connection,
@@ -279,7 +280,7 @@ def test_cli_wait_passes_remaining_budget_to_each_request(editor_module, monkeyp
     result = CliRunner().invoke(editor_module.editor, ["poll-test", "job-1", "--wait", "3"])
 
     assert result.exit_code == 0, result.output
-    assert [call.kwargs["timeout"] for call in send.call_args_list] == [3.0, 1.0]
+    assert [call.kwargs["deadline"] for call in send.call_args_list] == [3.0, 3.0]
 
 
 def test_cli_wait_does_not_accept_a_terminal_result_after_deadline(editor_module, monkeypatch):
