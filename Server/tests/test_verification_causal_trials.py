@@ -127,6 +127,43 @@ def test_oracle_matrix_through_registered_cli(tmp_path, cross, result, code):
 
 
 @pytest.mark.parametrize(
+    ("analyze", "rows", "expected"),
+    [
+        (oracle_matrix, "cells", "repair_supported"),
+        (minimize_changes, "trials", "minimum_cardinality"),
+    ],
+)
+def test_causal_trials_cannot_attribute_a_repair_to_an_unsupported_replay(
+    tmp_path, analyze, rows, expected
+):
+    if analyze is oracle_matrix:
+        data = matrix(tmp_path, ["failed", "failed", "passed", "passed"])
+    else:
+        data = reduction()
+        for group, state in (([], "failed"), ([0, 1, 2], "passed"), ([0], "passed")):
+            add_trial(tmp_path, data, group, state)
+    manifest = saved(tmp_path, data)
+    records = {}
+    for row in data["trials"]:
+        path = tmp_path / row["native"]
+        native = json.loads(path.read_bytes())
+        native["reproduction"].update(replay_seed=0, start_delay_frames=0)
+        native["player_schema_version"] = 2
+        path.write_text(json.dumps(native))
+        records[path] = native
+    output, code = analyze(manifest)
+    assert code == 0 and output["state"] == expected
+
+    # Even identical modes across all cells cannot justify an impossible replay.
+    for mode in ({"player_schema_version": 1}, {"soak": {}}, {"repeat_count": 2}):
+        for path, native in records.items():
+            path.write_text(json.dumps({**native, **mode}))
+        output, code = analyze(manifest)
+        assert code == 2 and output["state"] == "incomplete"
+        assert all(row["state"] == "incomplete" for row in output[rows])
+
+
+@pytest.mark.parametrize(
     "bad",
     [
         "missing",

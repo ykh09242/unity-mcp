@@ -216,6 +216,21 @@ def test_failed_step_cannot_establish_a_passing_repair(tmp_path):
     assert compare_runs(before, read_run(*capture))["state"] == "incomplete"
 
 
+def _repair_captures(tmp_path):
+    baseline = make_capture(tmp_path, 1, "failed")
+    before = read_run(*baseline)
+    capture = make_capture(tmp_path, 2, base_manifest=before.manifest, base_source=before.source)
+    return baseline, capture, make_capture(tmp_path, 3, "failed")
+
+
+def _set_replay(controls, *, effective_only):
+    controls.update(replay_seed=42, start_delay_frames=3)
+    if not effective_only:
+        controls.update(
+            requested_replay_seed=42, requested_start_delay_frames=3, replay_seed_applied=True
+        )
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -239,25 +254,12 @@ def test_failed_step_cannot_establish_a_passing_repair(tmp_path):
     ],
 )
 def test_player_contradiction_cannot_establish_repair_or_history_baseline(tmp_path, change):
-    from unity_mcp_evidence.commands import offline_main
-    from unity_mcp_evidence.team_bundle import pack, replay
-
-    baseline = make_capture(tmp_path, 1, "failed")
-    before = read_run(*baseline)
-    capture = make_capture(tmp_path, 2, base_manifest=before.manifest, base_source=before.source)
+    baseline, capture, failed = _repair_captures(tmp_path)
     native = json.loads(capture[1].read_bytes())
-    failed = make_capture(tmp_path, 3, "failed")
     if change.startswith("replay_"):
         for path in (baseline[1], capture[1], failed[1]):
             record = json.loads(path.read_bytes())
-            controls = record["reproduction"]
-            controls.update(replay_seed=42, start_delay_frames=3)
-            if change != "replay_legacy":
-                controls.update(
-                    requested_replay_seed=42,
-                    requested_start_delay_frames=3,
-                    replay_seed_applied=True,
-                )
+            _set_replay(record["reproduction"], effective_only=change == "replay_legacy")
             path.write_text(json.dumps(record))
         native = json.loads(capture[1].read_bytes())
         controls = native["reproduction"]
@@ -290,25 +292,79 @@ def test_player_contradiction_cannot_establish_repair_or_history_baseline(tmp_pa
     elif change in ("failure", "cleanup_failures"):
         failure = {"code": "condition_unmet", "message": "gate missing"}
         native[change] = failure if change == "failure" else [failure]
-    original = json.dumps(native).encode()
-    capture[1].write_bytes(original)
+    capture[1].write_text(json.dumps(native))
     valid = change in ("legacy", "passed", "replay_valid", "replay_legacy")
+    _assert_repair_and_history(tmp_path, baseline, capture, failed, valid)
+
+
+@pytest.mark.parametrize("effective_only", [False, True], ids=["requested", "effective-only"])
+@pytest.mark.parametrize(
+    ("mode", "valid"),
+    [
+        pytest.param({}, True, id="v2"),
+        pytest.param({"player_schema_version": 1}, False, id="v1"),
+        pytest.param({"player_schema_version": 2.0}, False, id="float-schema"),
+        pytest.param({"player_schema_version": None}, False, id="null-schema"),
+        pytest.param({"soak": {"requested_iterations": 100, "status": "failed"}}, False, id="soak"),
+        pytest.param({"soak": {}}, False, id="empty-soak"),
+        pytest.param({"repeat_count": 2}, False, id="repeated"),
+    ],
+)
+def test_controlled_replay_requires_one_compatible_player_run(
+    tmp_path, effective_only, mode, valid
+):
+    baseline, capture, failed = _repair_captures(tmp_path)
+    # Keep the effective conditions identical even for the unsupported multi-run mode.
+    repeats = mode.get("repeat_count", 1)
+    for path in (baseline[1], capture[1], failed[1]):
+        native = json.loads(path.read_bytes())
+        native.update(player_schema_version=2, repeat_count=repeats)
+        _set_replay(native["reproduction"], effective_only=effective_only)
+        if path == capture[1]:
+            native.update(mode)
+            native["steps"] = [
+                {"stage": "cleanup", "iteration": i, "status": "passed"}
+                for i in range(1, repeats + 1)
+            ]
+            native["iteration_results_version"] = 1
+            native["iteration_results"] = [
+                {
+                    "iteration": i,
+                    "status": "passed",
+                    "started_unix_ms": 2 * i - 1,
+                    "finished_unix_ms": 2 * i,
+                }
+                for i in range(1, repeats + 1)
+            ]
+        path.write_text(json.dumps(native))
+    _assert_repair_and_history(
+        tmp_path, baseline, capture, failed, valid, failed_valid=repeats == 1
+    )
+
+
+def test_unseeded_repeat_remains_comparable(tmp_path):
+    baseline, capture, failed = _repair_captures(tmp_path)
+    for path in (baseline[1], capture[1], failed[1]):
+        native = json.loads(path.read_bytes())
+        native.update(player_schema_version=2, repeat_count=2)
+        native["reproduction"].update(replay_seed=None, start_delay_frames=0)
+        path.write_text(json.dumps(native))
+    _assert_repair_and_history(tmp_path, baseline, capture, failed, True)
+
+
+def _assert_repair_and_history(tmp_path, baseline, capture, failed, valid, *, failed_valid=True):
+    from unity_mcp_evidence.commands import offline_main
+    from unity_mcp_evidence.team_bundle import pack, replay
+
+    original = capture[1].read_bytes()
+    compare = ["compare", "--baseline", *map(str, baseline), "--candidate", *map(str, capture)]
     result = CliRunner().invoke(
-        cli,
-        [
-            "--no-project-context",
-            "--format",
-            "json",
-            "verification-evidence",
-            "compare",
-            "--baseline",
-            *map(str, baseline),
-            "--candidate",
-            *map(str, capture),
-        ],
+        cli, ["--no-project-context", "--format", "json", "verification-evidence", *compare]
     )
     assert result.exit_code == (0 if valid else 2), result.output
     data = json.loads(result.output)
+    offline = CliRunner().invoke(offline_main, ["--format", "json", *compare])
+    assert offline.exit_code == result.exit_code and json.loads(offline.output) == data
     assert data["coverage_complete"] is valid
     assert data["state"] == ("no_new_failures" if valid else "incomplete")
     scenario = next(r for r in data["checks"] if r["id"] == "doors")
@@ -332,11 +388,18 @@ def test_player_contradiction_cannot_establish_repair_or_history_baseline(tmp_pa
     )
     assert observed.exit_code == (1 if valid else 2), observed.output
     window = json.loads(observed.output)
-    assert window["state"] == ("first_failure" if valid else "missing_passing_baseline")
+    expected = "first_failure" if valid else "missing_passing_baseline"
+    assert window["state"] == (expected if failed_valid else "incomplete")
     assert window["last_observed_passing_build"] == (builds[0]["build_id"] if valid else None)
+    assert window["first_observed_failing_build"] == (
+        builds[1]["build_id"] if failed_valid else None
+    )
 
     bundle = tmp_path / "team.json"
     receipt = pack("change", {"baseline": baseline, "candidate": capture}, (), (), bundle)
+    assert receipt["state"] == data["state"]
+    projection = json.loads(bundle.read_bytes())["roles"]["candidate"]["projection"]
+    assert projection["inputs_confirmed"] is valid
     replayed, code = replay(bundle, receipt["bundle_sha256"])
     assert code == result.exit_code and replayed["state"] == data["state"]
     assert capture[1].read_bytes() == original

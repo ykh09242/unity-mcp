@@ -223,8 +223,9 @@ def read_run(report_path: Path, native_path: Path) -> CapturedRun:
     return captured_run(read_json(report_path), read_json(native_path))
 
 
-def _replay_consistent(reproduction: dict) -> bool:
+def _replay_consistent(native: dict) -> bool:
     """Check the original receipt before retaining only effective conditions."""
+    reproduction = native["reproduction"]
     seed = reproduction.get("replay_seed")
     delay = reproduction.get("start_delay_frames", 0)
     explicit = {
@@ -236,8 +237,15 @@ def _replay_consistent(reproduction: dict) -> bool:
         return False
     if seed is None:
         return not explicit and delay == 0
+    # Controlled replay requires one fresh schema-2 run. Older receipts can omit
+    # the schema but cannot contradict it or combine replay with soak.
+    schema = native.get("player_schema_version", 2)
     if (
-        type(seed) is not int
+        type(schema) is not int
+        or schema != 2
+        or native.get("repeat_count") != 1
+        or "soak" in native
+        or type(seed) is not int
         or not -(2**31) <= seed < 2**31
         or "start_delay_frames" not in reproduction
     ):
@@ -325,7 +333,7 @@ def captured_run(report: dict, native: dict) -> CapturedRun:
         raise ValueError("Failed Player stage contradicts its native outcome")
     native_unreliable = bool(
         native_publication_errors(native)
-        or not _replay_consistent(reproduction)
+        or not _replay_consistent(native)
         or native_step_conflict(native)
         or evidence.get("client_error")
     )

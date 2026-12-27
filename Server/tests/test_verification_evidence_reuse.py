@@ -300,6 +300,21 @@ def test_contradictory_iteration_cannot_be_reused(pair):
     assert "incomplete_execution" in report["reasons"]
 
 
+def test_unsupported_replay_cannot_be_reused(pair):
+    options = pair()
+    native = json.loads(options["native"].read_bytes())
+    native["reproduction"].update(replay_seed=0, start_delay_frames=0)
+    native["player_schema_version"] = 2
+    write(options["native"], native)
+    assert assess(options)[0] == 0
+
+    for mode in ({"player_schema_version": 1}, {"repeat_count": 2}, {"soak": {}}):
+        write(options["native"], {**native, **mode})
+        code, report = assess(options)
+        assert code == 2 and report["state"] == "new_execution_required"
+        assert "incomplete_execution" in report["reasons"]
+
+
 @pytest.mark.parametrize("state", ["passed", "failed"])
 def test_docs_commit_retains_original_observation_across_checkouts(pair, state):
     code, result = assess(pair(state=state))
