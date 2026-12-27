@@ -63,7 +63,26 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             EditorApplication.quitting += BeforeQuit;
         }
 
-        public static JObject Start(string name, int maxEvents = 31, int durationSeconds = 300, string sceneScope = "active")
+        private static int transitioning;
+
+        private static JObject Transition(Func<JObject> action)
+        {
+            if (System.Threading.Interlocked.Exchange(ref transitioning, 1) != 0)
+                throw new InvalidOperationException("A recording operation is already in progress.");
+            try
+            {
+                return action();
+            }
+            finally
+            {
+                System.Threading.Volatile.Write(ref transitioning, 0);
+            }
+        }
+
+        public static JObject Start(string name, int maxEvents = 31, int durationSeconds = 300, string sceneScope = "active") =>
+            Transition(() => StartCore(name, maxEvents, durationSeconds, sceneScope));
+
+        private static JObject StartCore(string name, int maxEvents, int durationSeconds, string sceneScope)
         {
             if (draft != null && !draft.Saved && draft.Status != "cancelled")
                 throw new InvalidOperationException("A scenario recording has not been saved or cancelled. Stop or cancel it first.");
@@ -171,7 +190,9 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             return previous;
         }
 
-        public static JObject Stop(string id)
+        public static JObject Stop(string id) => Transition(() => StopCore(id));
+
+        private static JObject StopCore(string id)
         {
             RequireLiveDraft(id);
             if (draft.Saved)
@@ -185,13 +206,15 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             var store = Store();
             if (store.List().Contains(draft.Name, StringComparer.Ordinal))
                 throw new InvalidOperationException("A scenario with the draft name appeared during recording. The draft was not saved or overwritten.");
-            store.Save(draft.Definition());
+            store.SaveDraft(draft.Definition(), null);
             draft.MarkSaved();
             Remember();
             return draft.Snapshot();
         }
 
-        public static JObject Cancel(string id)
+        public static JObject Cancel(string id) => Transition(() => CancelCore(id));
+
+        private static JObject CancelCore(string id)
         {
             RequireLiveDraft(id);
             draft.Cancel();
@@ -200,7 +223,9 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             return draft.Snapshot();
         }
 
-        public static JObject Checkpoint(string id, string name)
+        public static JObject Checkpoint(string id, string name) => Transition(() => CheckpointCore(id, name));
+
+        private static JObject CheckpointCore(string id, string name)
         {
             RequireLiveDraft(id);
             FlushScenes();
@@ -373,12 +398,17 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             hierarchyDirty = false;
             nextScan = EditorApplication.timeSinceStartup + 2;
             nextHierarchyScan = EditorApplication.timeSinceStartup + 0.25;
+            var observer = session;
+            var owner = draft;
             try
             {
-                session?.Refresh();
+                observer?.Refresh();
             }
             catch (Exception error)
             {
+                // A backend can finish its recording and install a new one inside Refresh.
+                if (!ReferenceEquals(session, observer) || !ReferenceEquals(draft, owner))
+                    return;
                 draft?.Diagnose("Observer refresh failed: " + error.GetType().Name);
                 Interrupt("observer_refresh_failed");
             }
