@@ -208,7 +208,7 @@ async def test_prepare_compares_draft_selectors_on_the_current_request_router(
         Client(url, mode=mode, cache=False) as client,
     ):
 
-        async def prepare(outer, inner):
+        async def prepare(outer, draft):
             return (
                 await client.call_tool(
                     "manage_tools",
@@ -216,7 +216,7 @@ async def test_prepare_compares_draft_selectors_on_the_current_request_router(
                         "action": "prepare",
                         "tool": "target_probe",
                         **({"unity_instance": outer} if outer is not None else {}),
-                        "arguments": {"unity_instance": inner},
+                        "arguments": draft,
                     },
                 )
             ).structured_content
@@ -234,16 +234,32 @@ async def test_prepare_compares_draft_selectors_on_the_current_request_router(
         }
 
         for outer, inner in (("shared-b", "shared-b"), ("shared-b", "SHARED-BL")):
-            result = await prepare(outer, inner)
+            result = await prepare(outer, {"unity_instance": inner})
             assert result["prepared_call"]["arguments"] == {"unity_instance": "Second@shared-blue"}
-        for inner in ("shared-a", "missing", "shared", None):
-            assert not (await prepare("Second@shared-blue", inner))["ready"]
+        for inner in ("shared-a", "missing", "shared"):
+            result = await prepare("Second@shared-blue", {"unity_instance": inner})
+            assert not result["ready"] and "prepared_call" not in result
 
         # A draft may explicitly name the project whose catalog this request is reading.
         for inner in ("First@shared-amber", "shared-a"):
-            result = await prepare(None, inner)
+            result = await prepare(None, {"unity_instance": inner})
             assert result["prepared_call"]["arguments"] == {"unity_instance": "First@shared-amber"}
-        for inner in ("Second@shared-blue", "missing", "shared", None):
-            assert not (await prepare(None, inner))["ready"]
+        for inner in ("Second@shared-blue", "missing", "shared"):
+            result = await prepare(None, {"unity_instance": inner})
+            assert not result["ready"] and "prepared_call" not in result
+
+        explicit = await prepare("Second@shared-blue", {})
+        assert explicit["prepared_call"] == prepared.structured_content["prepared_call"]
+        omitted = await prepare(None, {})
+        assert not omitted["ready"] and "prepared_call" not in omitted
+        assert omitted["validation_errors"] == [{"path": "", "category": "required"}]
+        # Neutral draft values inherit an explicit outer project. An implicit
+        # discovery target still does not satisfy the probe's required argument.
+        for neutral in (None, "", " \t"):
+            draft = {"unity_instance": neutral}
+            assert await prepare("Second@shared-blue", draft) == explicit
+            assert await prepare(None, draft) == omitted
+
         await registry.unregister("one")
-        assert not (await prepare(None, "First@shared-amber"))["ready"]
+        result = await prepare(None, {"unity_instance": "First@shared-amber"})
+        assert not result["ready"] and "prepared_call" not in result
