@@ -686,6 +686,7 @@ def install_http_routes(
                     result,
                     params,
                     (session_details.hash if session_details else None) or unity_instance,
+                    original_envelope=result,
                 )
             if command_type.lower() in {"get_test_job", "cancel_test_job"}:
                 from services.test_selectors import normalize_requested_job

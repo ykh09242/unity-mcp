@@ -1128,7 +1128,7 @@ def _checked_rest_replay(command, params, project_hash, value):
     if command in {"batch_execute", "batch_apply_preview"}:
         from services.batch_member_checks import check_raw_batch
 
-        return check_raw_batch(value, params, project_hash)
+        return check_raw_batch(value, params, project_hash, original_envelope=value)
     if command in ("get_test_job", "cancel_test_job"):
         from services.test_selectors import normalize_requested_job
 

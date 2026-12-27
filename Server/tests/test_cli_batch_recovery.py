@@ -6,6 +6,7 @@ import pytest
 from click.testing import CliRunner
 
 from cli.main import cli
+from models.mutation_id import job_status_action
 from tests.test_batch_settlement import start
 from tests.test_cli_batch_file_contracts import batch_transport  # noqa: F401
 from tests.test_cli_execution_receipts import (
@@ -26,6 +27,10 @@ FOREIGN = "f" * 32
     "alias",
     [
         {"jobId": FOREIGN},
+        {
+            "next_command": f"unity-mcp --no-project-context --instance {PROJECT} build status build-{FOREIGN}"
+        },
+        {"next_action": job_status_action("manage_build", "build-" + FOREIGN, PROJECT)},
         {"compileId": FOREIGN},
         {"compilation": {"compile_id": FOREIGN}},
         {"lookup": {**LOOKUP, "idempotency_key": FOREIGN}},
@@ -36,6 +41,7 @@ FOREIGN = "f" * 32
     ],
 )
 def test_partial_batch_removes_unverified_aliases(receipt_peer, operation, protected, level, alias):
+    from services.batch_member_checks import check_raw_batch
     from tests.test_batch_target_preview import receipt
 
     commands = [start(JOB)]
@@ -73,6 +79,7 @@ def test_partial_batch_removes_unverified_aliases(receipt_peer, operation, prote
     assert not alias.keys() & doc.keys()
     assert not (alias.keys() - {"lookup"}) & data.keys()
     assert data.get("lookup") == (LOOKUP if protected else None)
+    assert check_raw_batch(json.loads(result.stdout), params, PROJECT) == doc
     member = data["results"][0]["result"]["data"]
     assert member["unity_instance"] == PROJECT
     assert member["next_read"] == {"tool": "get_test_job", "job_id": JOB}
@@ -170,6 +177,56 @@ def test_final_member_rejection_strips_unverified_summary_on_first_read(
         read = data["results"][1]["result"]["data"]["follow_up"]["next_call"]
         assert read["arguments"] == {"compile_id": JOB, "unity_instance": PROJECT}
     assert check_raw_batch(deepcopy(reply), params, PROJECT) == reply
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("state", ["failed", "partial", "unknown"])
+def test_batch_member_recovery_is_the_only_address_on_first_read_and_replay(wrapped, state):
+    from services.batch_member_checks import check_batch_members, check_raw_batch
+    from transport.execution_receipts import _checked_rest_replay
+
+    foreign = {
+        "lookup": {**LOOKUP, "idempotency_key": FOREIGN},
+        "next_action": job_status_action("manage_build", "build-" + FOREIGN, PROJECT),
+        "next_command": f"unity-mcp --instance {PROJECT} build status build-{FOREIGN}",
+    }
+    commands = [start(JOB)]
+    handler = {
+        **foreign,
+        "success": state != "failed",
+        "data": {
+            **foreign,
+            "results": [
+                {
+                    "tool": "run_tests",
+                    "callSucceeded": False,
+                    "result": {"success": False, "error": "Failed to start test job: lost"},
+                }
+            ],
+        },
+    }
+    if state == "partial":
+        handler["data"]["executionStatus"] = "partial"
+    elif state == "unknown":
+        handler["data"]["reason"] = "outcome_unknown"
+    reply = {"status": "success", **foreign, "result": handler} if wrapped else handler
+    for _ in range(2):
+        params = {"commands": commands}
+        checked = check_raw_batch(reply, params, PROJECT, original_envelope=reply)
+        assert FOREIGN not in json.dumps(checked)
+        assert (
+            _checked_rest_replay("batch_execute", params, PROJECT, json.loads(json.dumps(checked)))
+            == checked
+        )
+        if wrapped and state != "unknown":
+            assert checked["status"] == "success"
+        reply = json.loads(json.dumps(checked))
+        member = check_batch_members(json.loads(json.dumps(reply)), commands, PROJECT)
+        assert FOREIGN not in json.dumps(member)
+        assert member["data"]["results"][0]["result"]["data"]["next_read"] == {
+            "tool": "get_test_job",
+            "job_id": JOB,
+        }
 
 
 def test_partial_batch_keeps_member_evidence_without_a_second_address(batch_transport):

@@ -835,11 +835,7 @@ async def _send_command(
                         result, raw_result, cfg.unity_instance, observation=True
                     )
             if executing_batch:
-                from cli.utils.batch_recovery import (
-                    incomplete_batch,
-                    missing_batch_reply,
-                    without_batch_addresses,
-                )
+                from cli.utils.batch_recovery import incomplete_batch, missing_batch_reply
                 from services.batch_member_checks import check_raw_batch
 
                 missing = incomplete_batch(result, raw_result, params)
@@ -854,7 +850,6 @@ async def _send_command(
                     original_envelope=raw_result,
                     compile_projector=project_compile_response,
                 )
-                result = without_batch_addresses(result)
             if starting_tests and (
                 not isinstance(result, dict) or type(result.get("success")) is not bool
             ):
@@ -1070,8 +1065,8 @@ def run_command(
         UnityCommandError: If Unity explicitly reports a failed operation.
         UnityConnectionError: If the request cannot complete.
     """
-    # Wait loops hand off the remaining time, including selection. Keep spending
-    # that allowance during client creation, header preparation and encoding.
+    # Wait loops pass the original monotonic deadline. Standalone relative
+    # timeouts start here and still cover client creation, headers and encoding.
     if deadline is not None:
         request = send_command(command_type, params, config, timeout, _deadline=deadline)
     elif timeout is not None and command_type in (

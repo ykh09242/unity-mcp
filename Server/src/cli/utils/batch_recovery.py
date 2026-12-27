@@ -1,8 +1,7 @@
 """Read-only recovery for a missing executing batch, independent of member receipts."""
 
 from cli.utils.project_context import exact_hash
-from services.batch_member_checks import requested_test_job_id
-from services.compile_projection import COMPILE_ADDRESS_FIELDS
+from services.batch_member_checks import compile_requested, requested_test_job_id
 from services.execution_receipt_identity import HEX_ID
 from models.unity_response import result_delivery_uncertain, start_was_refused
 
@@ -48,36 +47,11 @@ def incomplete_batch(result, raw, params):
     return None
 
 
-def without_batch_addresses(result):
-    """Only an individual checked member can supply a read on a partial response."""
-    # Validation can reject an apparently successful member. Decide which
-    # summary to keep only after the final row and aggregate verdicts agree.
-    data = result.get("data") if isinstance(result, dict) else None
-    if not (
-        isinstance(data, dict)
-        and isinstance(data.get("results"), list)
-        and (
-            result.get("success") is False
-            or data.get("executionStatus") == "partial"
-            or result_delivery_uncertain(data)
-        )
-    ):
-        return result
-    fields = COMPILE_ADDRESS_FIELDS | {"possible_reads", "editor_target", "unityInstance"}
-    return {
-        **{k: v for k, v in result.items() if k not in fields},
-        "data": {k: v for k, v in data.items() if k not in fields},
-    }
-
-
 def _compile_id(command):
     if not isinstance(command, dict) or str(command.get("tool")).lower() != "refresh_unity":
         return None
     params = command.get("params")
-    if not isinstance(params, dict):
-        return None
-    modes = [value for key, value in params.items() if key.rstrip("_") == "compile"]
-    if not modes or any(not isinstance(v, str) or v.lower() != "request" for v in modes):
+    if not compile_requested(params):
         return None
     requested = params.get("compile_id")
     return requested if isinstance(requested, str) and HEX_ID.fullmatch(requested) else None

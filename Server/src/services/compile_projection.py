@@ -122,6 +122,8 @@ COMPILE_ADDRESS_FIELDS = {
     "ownership",
     "next_read",
     "next_call",
+    "next_command",
+    "next_action",
     "follow_up",
     "unity_instance",
     "lookup",
