@@ -27,6 +27,7 @@ def snapshot(update=100, completed=0, **progress):
 def policy(monkeypatch):
     monkeypatch.setattr(mod, "_nudge_states", OrderedDict())
     monkeypatch.setattr(mod, "_terminal_nudge_jobs", OrderedDict())
+    monkeypatch.setattr(mod, "_pending_focus_reads", {})
     monkeypatch.setattr(mod, "_background_tasks", set())
     monkeypatch.setattr(mod, "_active_nudge_task", None)
     monkeypatch.setattr(mod, "_poll_observation_order", count())
@@ -275,7 +276,9 @@ async def test_focus_loss_during_hold_permanently_revokes_restore(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("newer", ["focused", "terminal", "clear", "cancel"])
+@pytest.mark.parametrize(
+    "newer", ["focused", "terminal", "clear", "clear_expired", "clear_full", "cancel"]
+)
 async def test_first_wait_keeps_focus_fence_through_generation_recheck(policy, monkeypatch, newer):
     from services.tools import test_job_wait as waiting
 
@@ -294,11 +297,21 @@ async def test_first_wait_keeps_focus_fence_through_generation_recheck(policy, m
             if newer == "terminal":
                 data["status"] = "succeeded"
             cmd, params = ("get_test_job", {"job_id": "job"})
-            if newer == "clear":
+            if newer.startswith("clear"):
                 cmd, params, data = "run_tests", {"clear_stuck": True}, {"cleared": True}
+            if newer == "clear_full":
+                monkeypatch.setattr(mod, "_MAX_NUDGE_STATES", 1)
+                await poll(snapshot(editor_is_focused=True), job="other")
+            if newer == "clear_expired":
+                await poll(snapshot(editor_is_focused=True))
             await mod.unity_transport.send_with_unity_instance(
                 AsyncMock(return_value={"success": True, "data": data}), "hash", cmd, params
             )
+            if newer == "clear_full":
+                await poll({"status": "succeeded"}, job="other")
+            if newer == "clear_expired":
+                for state in mod._nudge_states.values():
+                    state.last_seen -= mod._NUDGE_STATE_TTL_S + 1
             release.set()
         return "same-generation"
 
@@ -318,8 +331,14 @@ async def test_first_wait_keeps_focus_fence_through_generation_recheck(policy, m
 
 
 @asynccontextmanager
-async def delayed_first_read(monkeypatch, target, *, focused=False):
+async def delayed_first_read(monkeypatch, target, *, focused=False, pressure=None):
     started, release = asyncio.Event(), asyncio.Event()
+    if pressure == "expired":
+        await poll(snapshot(editor_is_focused=True), instance=target)
+        next(iter(mod._nudge_states.values())).last_seen -= mod._NUDGE_STATE_TTL_S + 1
+    elif pressure == "full":
+        for index in range(mod._MAX_NUDGE_STATES):
+            await poll(snapshot(editor_is_focused=True), instance=target, job=f"other-{index}")
 
     async def delayed(*args, **kwargs):
         started.set()
@@ -332,6 +351,11 @@ async def delayed_first_read(monkeypatch, target, *, focused=False):
     try:
         await await_signal(started, "first active read", producers=(pending,))
         yield
+        if pressure == "full":
+            await poll({"status": "succeeded"}, instance=target, job="other-0")
+        elif pressure == "expire_after":
+            for state in mod._nudge_states.values():
+                state.last_seen -= mod._NUDGE_STATE_TTL_S + 1
     finally:
         release.set()
         await pending
@@ -340,9 +364,59 @@ async def delayed_first_read(monkeypatch, target, *, focused=False):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pressure", ["expired", "full"])
+async def test_cleanup_survives_cancellation_of_another_reader(policy, monkeypatch, pressure):
+    async with delayed_first_read(monkeypatch, "Game@hash", pressure=pressure):
+        started = asyncio.Event()
+
+        async def blocked(*args, **kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(mod.unity_transport, "send_job_observation", blocked)
+        other = asyncio.create_task(mod.get_test_job(SimpleNamespace(), "job"))
+        try:
+            await await_signal(started, "second active read", producers=(other,))
+            params, reply = cleanup_command("run_tests", True)
+            await mod.unity_transport.send_with_unity_instance(
+                AsyncMock(return_value=reply), "hash", "run_tests", params
+            )
+        finally:
+            other.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await other
+        assert mod._pending_focus_reads
+    policy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["get_test_job", "cancel_test_job"])
+@pytest.mark.parametrize("pressure", ["expired", "full"])
+async def test_pending_read_outlives_passive_terminal_tombstone(
+    policy, monkeypatch, command, pressure
+):
+    monkeypatch.setattr(mod, "_MAX_NUDGE_STATES", 1)
+    async with delayed_first_read(monkeypatch, "Game@hash"):
+        reply = {"success": True, "data": {"job_id": "job", "status": "cancelled"}}
+        await mod.unity_transport.send_with_unity_instance(
+            AsyncMock(return_value=reply), "hash", command, {"job_id": "job"}
+        )
+        key = next(iter(mod._terminal_nudge_jobs))
+        if pressure == "expired":
+            mod._terminal_nudge_jobs[key] -= mod._NUDGE_STATE_TTL_S + 1
+        else:
+            await poll({"status": "succeeded"}, job="other")
+    assert key not in mod._terminal_nudge_jobs and key not in mod._nudge_states
+    policy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pressure", [None, "full", "expire_after"])
 @pytest.mark.parametrize("route", ["focus", "background", "clear", "newer_unfocused"])
-async def test_passive_read_blocks_an_older_first_request(policy, monkeypatch, route):
-    async with delayed_first_read(monkeypatch, "Game@hash", focused=route == "newer_unfocused"):
+async def test_passive_read_blocks_an_older_first_request(policy, monkeypatch, route, pressure):
+    async with delayed_first_read(
+        monkeypatch, "Game@hash", focused=route == "newer_unfocused", pressure=pressure
+    ):
         if route == "clear":
             command, params, data = "run_tests", {"clear_stuck": True}, {"cleared": True}
         else:
@@ -374,6 +448,7 @@ def cleanup_command(operation, value, cleared=True):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pressure", [None, "expired", "full"])
 @pytest.mark.parametrize("mode", ["http", "stdio"])
 @pytest.mark.parametrize("operation", ["run_tests", "batch_execute", "batch_apply_preview"])
 @pytest.mark.parametrize(
@@ -388,16 +463,23 @@ def cleanup_command(operation, value, cleared=True):
     ],
 )
 async def test_cleanup_retires_only_older_reads_of_its_owner(
-    policy, monkeypatch, mode, operation, value, target, cleared, retires
+    policy, monkeypatch, mode, operation, value, target, cleared, retires, pressure
 ):
     params, reply = cleanup_command(operation, value, cleared)
     send = AsyncMock(return_value=reply)
     monkeypatch.setattr(mod.config, "transport_mode", mode)
     monkeypatch.setattr(mod.PluginHub, "send_command_for_instance", send)
-    async with delayed_first_read(monkeypatch, "Game@hash"):
+    async with delayed_first_read(monkeypatch, "Game@hash", pressure=pressure):
         await mod.unity_transport.send_with_unity_instance(send, target, operation, params)
     send.assert_awaited_once()
     assert policy.await_count == int(not retires)
+    if retires:
+        assert (mode, "", "hash", "job") not in mod._nudge_states
+        # A clear fences only prior reads. The next poll can still spend its own budget.
+        await mod.get_test_job(SimpleNamespace(), "job")
+        await drain()
+        policy.assert_awaited_once()
+        assert not mod._pending_focus_reads
 
 
 @pytest.mark.asyncio
@@ -833,8 +915,9 @@ async def test_new_sequential_unfocused_observation_can_nudge_without_test_progr
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pressure", [None, "full", "expired"])
 async def test_actual_fetch_order_preserves_newer_flags_when_older_request_replies_late(
-    policy, monkeypatch
+    policy, monkeypatch, pressure
 ):
     started, release = asyncio.Event(), asyncio.Event()
     fetch_count = 0
@@ -854,7 +937,14 @@ async def test_actual_fetch_order_preserves_newer_flags_when_older_request_repli
     older_request = asyncio.create_task(mod.get_test_job(context, "job"))
     try:
         await await_signal(started, "first fetch", producers=(older_request,))
+        if pressure == "full":
+            monkeypatch.setattr(mod, "_MAX_NUDGE_STATES", 1)
+            await poll(snapshot(editor_is_focused=True), job="other")
         await mod.get_test_job(context, "job")
+        if pressure == "full":
+            await poll({"status": "succeeded"}, job="other")
+        if pressure == "expired":
+            next(iter(mod._nudge_states.values())).last_seen -= mod._NUDGE_STATE_TTL_S + 1
     finally:
         release.set()
         await older_request

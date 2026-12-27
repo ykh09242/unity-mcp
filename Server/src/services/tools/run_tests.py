@@ -56,7 +56,17 @@ _MAX_JOB_NUDGES = 3
 _NUDGE_STATE_TTL_S = 3600.0
 _MAX_NUDGE_STATES = 256
 _poll_observation_order = count()
-_pending_focus_reads: dict[tuple[str, str, str, str], int] = {}
+
+
+@dataclass
+class _PendingFocusReads:
+    # The budget cache can expire or be full while a read is in flight.
+    # Keep the ordering decision until the last waiter releases its copy.
+    readers: int = 0
+    latest_order: int = -1
+
+
+_pending_focus_reads: dict[tuple[str, str, str, str], _PendingFocusReads] = {}
 
 
 # Unity job responses are parsed at the public tool boundary below. Preserve
@@ -205,9 +215,13 @@ def _observe_nudge(unity_instance, user_id, job_id, data, observation_order, *, 
             old_state.task and not old_state.task.done()
         ):
             del _nudge_states[old_key]
-    if passive and key not in _nudge_states and key not in _pending_focus_reads:
+    pending = _pending_focus_reads.get(key)
+    if passive and key not in _nudge_states and pending is None:
         return
-    if data.get("status") in TERMINAL_TEST_STATUSES:
+    status = data["status"]
+    if pending is not None and (status == "running" or status in TERMINAL_TEST_STATUSES):
+        pending.latest_order = max(pending.latest_order, observation_order)
+    if status in TERMINAL_TEST_STATUSES:
         _terminal_nudge_jobs[key] = now
         _terminal_nudge_jobs.move_to_end(key)
         while len(_terminal_nudge_jobs) > _MAX_NUDGE_STATES:
@@ -227,7 +241,7 @@ def _observe_nudge(unity_instance, user_id, job_id, data, observation_order, *, 
         # Only a live guarded restoration still needs observations.
         _nudge_states.pop(key, None)
         return
-    if data.get("status") != "running":
+    if status != "running":
         return
     inspection = native_test_settlement(data).requires_inspection
     # Older Editors reported "editor_unfocused" first, even when the same
@@ -247,6 +261,8 @@ def _observe_nudge(unity_instance, user_id, job_id, data, observation_order, *, 
         return
     state = _nudge_states.get(key)
     if state is None:
+        if pending is not None and observation_order < pending.latest_order:
+            return
         # Do not evict an observed running job: that would renew its spent budget.
         if len(_nudge_states) >= _MAX_NUDGE_STATES:
             progress["focus_nudge_status"] = "tracking_limit"
@@ -331,9 +347,9 @@ def _passive_job_observer(instance, user_id, command, params):
             ):
                 # Legacy cleanup receipts have no job ID. Retire older attempts
                 # on this Editor without declaring any particular job terminal.
-                for key in _pending_focus_reads:
-                    if key[:3] == owner and len(_nudge_states) < _MAX_NUDGE_STATES:
-                        _nudge_states.setdefault(key, _JobNudgeState(last_seen=time.monotonic()))
+                for key, pending in _pending_focus_reads.items():
+                    if key[:3] == owner:
+                        pending.latest_order = max(pending.latest_order, order)
                 for key, state in _nudge_states.items():
                     if key[:3] == owner and state.latest_observation < order:
                         state.retired_through = max(order, state.retired_through)
@@ -1125,7 +1141,8 @@ async def get_test_job(
         and isinstance(job_id, str)
     ):
         key = (config.transport_mode, user_id or "", unity_instance.rpartition("@")[2], job_id)
-        _pending_focus_reads[key] = _pending_focus_reads.get(key, 0) + 1
+        pending = _pending_focus_reads.setdefault(key, _PendingFocusReads())
+        pending.readers += 1
     try:
         # Both ordinary execution and Tasks use this same existing wait loop.
         if wait_timeout and wait_timeout > 0:
@@ -1168,6 +1185,6 @@ async def get_test_job(
         return test_job_response(response)
     finally:
         if key is not None:
-            _pending_focus_reads[key] -= 1
-            if not _pending_focus_reads[key]:
+            pending.readers -= 1
+            if not pending.readers:
                 del _pending_focus_reads[key]
