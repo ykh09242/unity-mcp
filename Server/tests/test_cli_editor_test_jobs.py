@@ -200,6 +200,7 @@ def test_cli_wait_outlives_a_shorter_http_read_timeout(
         "time",
         Mock(monotonic=lambda: now[0], sleep=lambda delay: now.__setitem__(0, now[0] + delay)),
     )
+    monkeypatch.setattr("cli.utils.source_freshness.monotonic", lambda: now[0])
     monkeypatch.setattr(connection, "_auth_headers", lambda config: {})
     monkeypatch.setattr(
         connection,

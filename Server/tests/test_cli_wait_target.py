@@ -12,7 +12,7 @@ from click.testing import CliRunner
 
 from cli.commands import editor
 from cli.main import cli
-from cli.utils import connection, play_scenario_suite
+from cli.utils import connection, play_scenario_suite, source_freshness
 from tests.test_cli_wait_gaps import receipt
 from transport.local_http_target import addresses_job, select_local_session
 from transport.models import SessionDetails, SessionList
@@ -134,6 +134,7 @@ def route(monkeypatch, tmp_path):
 
     clock = SimpleNamespace(monotonic=lambda: state.now, sleep=sleep)
     monkeypatch.setattr(editor, "time", clock)
+    monkeypatch.setattr(source_freshness, "monotonic", clock.monotonic)
     monkeypatch.setattr(play_scenario_suite, "monotonic", clock.monotonic)
     monkeypatch.setattr(play_scenario_suite, "sleep", sleep)
     monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
@@ -199,6 +200,44 @@ def test_selection_spends_the_wait_budget(route, kind, delay):
     else:
         assert result.exit_code == 0, result.output
         assert route.attempts[0][2] == 4
+
+
+@pytest.mark.parametrize("kind", ["play", "tests", "suite"])
+@pytest.mark.parametrize("preparation", [0.5, 1, 1.1])
+@pytest.mark.parametrize("phase", ["headers", "encoding"])
+def test_wait_handoff_spends_the_time_left_after_selection(
+    route, monkeypatch, kind, preparation, phase
+):
+    route.delay = 4
+    route.return_after = 0
+
+    def delay():
+        if route.inventory and not route.attempts:
+            route.now += preparation
+
+    if phase == "headers":
+
+        def headers(_config):
+            delay()
+            return {}
+
+        monkeypatch.setattr(connection, "_auth_headers", headers)
+    else:
+        build = httpx.AsyncClient.build_request
+
+        def encode(*args, **kwargs):
+            request = build(*args, **kwargs)
+            delay()
+            return request
+
+        monkeypatch.setattr(httpx.AsyncClient, "build_request", encode)
+    result = invoke(kind)
+    if preparation < 1:
+        assert route.attempts[0][2] == 1 - preparation
+        assert route.dispatched[0][0] == A
+    else:
+        assert result.exit_code != 0 and not route.attempts, result.output
+        assert not route.dispatched
 
 
 @pytest.mark.parametrize("kind", ["play", "tests"])

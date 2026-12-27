@@ -668,6 +668,15 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
             raise compile_transport_failure(refused=True)
         if observing_source:
             raise UnityCommandTimeoutError("Source observation deadline expired.")
+        if not starting_tests:
+            raise UnityCommandError(
+                {
+                    "success": False,
+                    "code": "wait_deadline_exceeded",
+                    "error": "The job wait expired before this request could be sent.",
+                    "data": {"dispatch": "not_dispatched", "reason": "command_deadline_exceeded"},
+                }
+            )
         raise UnityCommandError(
             {
                 "success": False,
@@ -1047,7 +1056,21 @@ def run_command(
         UnityCommandError: If Unity explicitly reports a failed operation.
         UnityConnectionError: If the request cannot complete.
     """
-    response = asyncio.run(send_command(command_type, params, config, timeout))
+    # Wait loops hand off the remaining time, including selection. Keep spending
+    # that allowance during client creation, header preparation and encoding.
+    if timeout is not None and command_type in (
+        "manage_editor",
+        "get_test_job",
+        "manage_play_scenario",
+    ):
+        from cli.utils.source_freshness import monotonic
+
+        request = send_command(
+            command_type, params, config, timeout, _deadline=monotonic() + timeout
+        )
+    else:
+        request = send_command(command_type, params, config, timeout)
+    response = asyncio.run(request)
     if isinstance(response, dict) and response.get("success") is False:
         raise UnityCommandError(response)
     return response
