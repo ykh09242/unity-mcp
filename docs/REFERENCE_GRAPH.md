@@ -280,6 +280,10 @@ scope still propagate.
 A prior Editor can supersede an exclusion only for the exact policy revision
 and content it saw. Restoring a database can reuse a revision number. Older
 numeric acknowledgements cannot clear a restored restriction on their own.
+If the prior policy cannot be decoded, a later Editor can reuse a recovery
+choice only for an unchanged database that fits the page budget and can be
+read in full without a pending journal. Otherwise each new scope needs an
+explicit choice until the prior database is repaired or archived.
 An explicit choice made while a file was absent does not cover a restored
 copy with incomplete history. If a previous release recorded a loss without
 distinguishing those cases, the next Editor may ask for that choice again.

@@ -3,7 +3,9 @@
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import NamedTuple
+import hashlib
 import json
+import os
 import re
 import sqlite3
 
@@ -186,6 +188,41 @@ def _loss_identity(store, name, generation, *evidence):
     return _hash(("observed-loss", generation, *evidence))
 
 
+def _unreadable_identity(store, path, generation):
+    """Reuse a choice only for the same small, stable copy with no pending journal."""
+    from services.reference_graph.external import _regular_descriptor
+
+    def snapshot():
+        for suffix in SIDECARS:
+            part = Path(str(path) + suffix)
+            _regular(part)
+            if suffix in ("-wal", "-journal"):
+                try:
+                    if part.stat().st_size:
+                        raise ValueError("Outstanding SQLite changes")
+                except FileNotFoundError:
+                    pass
+        return path.stat()
+
+    if generation is None:
+        return -1
+    try:
+        with file_lock(Path(str(path) + ".lock"), wait=False):
+            before = snapshot()
+            if before.st_size > PageBudget().capacity:
+                return -1
+            with _regular_descriptor(path, before) as descriptor:
+                with os.fdopen(descriptor, "rb", closefd=False) as stream:
+                    raw = stream.read(before.st_size + 1)
+                if len(raw) != before.st_size:
+                    return -1
+                snapshot()
+            digest = hashlib.sha256(raw).hexdigest()
+    except (OSError, ValueError):
+        return -1
+    return _loss_identity(store, path.name, generation, "unreadable", digest)
+
+
 def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, _History]:
     scope = store.scope
     donor = None
@@ -301,7 +338,7 @@ def _previous(store: GraphStore) -> tuple[str | None, list[str] | None, _History
                     else _loss_identity(store, name, generation, "absent")
                 )
             else:
-                decisions[key] = _loss_identity(store, name, generation, "unreadable")
+                decisions[key] = _unreadable_identity(store, path, generation)
             unresolved.add(key)
     # Independent current decisions must agree on the exact revision. An
     # acknowledgement of absence (-1) cannot mask a restored or later edit.

@@ -687,3 +687,43 @@ def test_orphaned_wal_is_preserved_after_loss(tmp_path, empty):
     assert wal.read_bytes() == b"orphaned WAL evidence"
     assert saved.stat().st_size > 0
     assert path.exists() == empty
+
+
+@pytest.mark.parametrize("damage", ["policy", "identity", "oversize"])
+def test_unreadable_acknowledgement_is_bound_to_bounded_bytes(tmp_path, damage):
+    from services.reference_graph.response_budget import PageBudget
+
+    origin = _open(tmp_path, "origin")
+    origin.set_policy({"exclude": ["Assets/Another/**"]}, expected_version=0)
+    path = origin.store.path
+    del origin
+    with closing(sqlite3.connect(path)) as db, db:
+        if damage == "policy":
+            db.execute(
+                "UPDATE graph_state SET value=json_set(value,'$.respect_gitignore',1) WHERE key='policy'"
+            )
+        elif damage == "identity":
+            db.execute(
+                "UPDATE graph_state SET value=json_set(value,'$.project_id',1) WHERE key='editor_identity'"
+            )
+        else:
+            db.execute(
+                "UPDATE graph_state SET value=value||? WHERE key='policy'",
+                (" " * PageBudget().capacity,),
+            )
+    witness = _open(tmp_path, "witness")
+    assert witness.restart_policy_pending
+    witness.set_policy({"exclude": []}, expected_version=0)
+    assert witness.admitted("Assets/Private/file.asset")
+    stable = _open(tmp_path, "stable")
+    assert stable.restart_policy_pending is (damage == "oversize")
+    size = path.stat().st_size
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "UPDATE graph_state SET value=replace(value,'Another','Private') WHERE key='policy'"
+        )
+    assert path.stat().st_size == size
+    original = path.read_bytes()
+    _probe_in_child(tmp_path, "changed", True)
+    assert _open(tmp_path, "changed").restart_policy_pending
+    assert path.read_bytes() == original
