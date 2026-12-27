@@ -5,7 +5,11 @@ import sys
 from xml.etree import ElementTree
 
 from player_e2e_artifacts import digest, read_json, decode_artifact
-from player_e2e_reports import require, require_published
+from player_e2e_reports import check_progress, require, require_published
+from cli.utils.play_scenario_player_receipts import (
+    validate_replay_settings,
+    validate_report_interval,
+)
 
 CASES = {
     "soak-100": (100, "success", "stop", 600),
@@ -200,6 +204,9 @@ def check_soak_case(directory: Path, bundle: dict, invocation: dict, case: str) 
     summary = read_json(root / "soak.json", 65536)
     report = read_json(root / "run.json")
     require_published(report)
+    validate_replay_settings(request, report)
+    validate_report_interval(native, report)
+    validate_report_interval(native, summary)
     require(
         report["soak"] == summary
         and summary["finalization_state"] == "completed"
@@ -240,14 +247,22 @@ def check_soak_case(directory: Path, bundle: dict, invocation: dict, case: str) 
         "Retained full native reports exceed bound",
     )
     for filename in retained:
-        require_published(read_json(root / filename))
+        full = read_json(root / filename)
+        require_published(full)
+        validate_replay_settings(request, full)
+        validate_report_interval(native, full)
     require(
         report["repeat_count"] == 1
         and len(report["iteration_results"]) == 1
         and report["iteration_results"][0]["iteration"] == 1,
         "Outer soak fabricated engine repeat ledger",
     )
-    _check_progress(root, invocation, request, native["process_id"])
+    check_progress(
+        invocation["progress_observations"],
+        request,
+        native["process_id"],
+        final=read_json(root / "progress.json", 16384),
+    )
     success = case in {
         "soak-100",
         "soak-1000",
@@ -348,46 +363,6 @@ def _check_growth(root: Path, pid: int, iterations: int) -> None:
         == final.get("allocation_witness")
         == 0,
         "Controlled growth fixture did not release retained arrays",
-    )
-
-
-def _check_progress(root: Path, invocation: dict, request: dict, pid: int) -> None:
-    samples = invocation["progress_observations"]
-    final = read_json(root / "progress.json", 16384)
-    require(1 <= len(samples) <= 1024, "Missing bounded global soak progress observations")
-    previous = {key: -1 for key in ("sequence", "elapsed_ms", "main_loop_sequence", "iteration")}
-    for sample in samples:
-        require(
-            sample["process_id"] == pid
-            and all(
-                sample[key] == request[key]
-                for key in (
-                    "job_id",
-                    "definition_hash",
-                    "build_id",
-                    "payload_hash",
-                    "build_source_revision",
-                )
-            ),
-            "Global progress identity differs",
-        )
-        for key, value in previous.items():
-            require(
-                type(sample[key]) is int and sample[key] >= value,
-                "Soak progress regressed across engines: " + key,
-            )
-        require(sample["sequence"] > previous["sequence"], "Global progress sequence repeated")
-        previous = {key: sample[key] for key in previous}
-    require(
-        final["process_id"] == pid
-        and final["main_loop_sequence"] > 0
-        and final["heartbeat_unix_ms"] > 0
-        and final["iteration"] <= request["soak"]["iterations"],
-        "Soak lacks actual native Update progress",
-    )
-    require(
-        all(final[key] >= value for key, value in previous.items()),
-        "Final global progress regressed",
     )
 
 

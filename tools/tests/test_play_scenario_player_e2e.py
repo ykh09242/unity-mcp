@@ -32,7 +32,7 @@ def test_player_publication_decision_inventory():
         r"\brun_player\b|\bPlayerFinalReport\.model_validate\b|\bnative_finalized\("
         r"|\b(?:native|successful)_step_conflict\("
         r"|\bstructured_failure_conflict\(|\bvalidate_iteration_results\(|\brequire_published\("
-        r"|\b(?:parse_progress|validate_replay_settings)\("
+        r"|\b(?:parse_progress|validate_replay_settings|validate_progress_history|validate_report_interval)\("
         r"""|\bnative_publication_errors\(|\bread_json\(.*["']run\.json["']"""
     )
     observed = {}
@@ -58,7 +58,7 @@ def test_player_publication_decision_inventory():
         "TestProjects/VerificationProjects/run_projects.py": 2,
         # Replays and comparisons independently check the native observations.
         "Server/src/unity_mcp_evidence/play_scenario_report_json.py": 7,
-        "Server/src/cli/utils/play_scenario_player_receipts.py": 6,
+        "Server/src/cli/utils/play_scenario_player_receipts.py": 10,
         "Server/src/unity_mcp_evidence/verification_change.py": 2,
         "Server/src/cli/commands/verification_configuration.py": 3,
         "Server/src/cli/utils/play_scenario_query_compare.py": 2,
@@ -75,9 +75,9 @@ def test_player_publication_decision_inventory():
         "Server/src/cli/utils/play_scenario_soak_reports.py": 9,
         # Native gates include deliberate startup, stale-report and I/O failure witnesses.
         "tools/check_play_scenario_player_evidence.py": 1,
-        "tools/player_e2e_cli_evidence.py": 1,
-        "tools/player_e2e_reports.py": 7,
-        "tools/player_e2e_soak.py": 4,
+        "tools/player_e2e_cli_evidence.py": 3,
+        "tools/player_e2e_reports.py": 10,
+        "tools/player_e2e_soak.py": 9,
     }
 
 
@@ -135,6 +135,138 @@ def test_valid_negative_native_outcome_is_truthful(native):
     assert check_report(directory, bundle, process)["status"] == "timed_out"
 
 
+def _progress(request, **fields):
+    return {
+        **{
+            key: request[key]
+            for key in (
+                "job_id",
+                "definition_hash",
+                "build_id",
+                "payload_hash",
+                "build_source_revision",
+            )
+        },
+        "schema_version": 1,
+        "process_id": 123,
+        "sequence": 2,
+        "main_loop_sequence": 2,
+        "heartbeat_unix_ms": 1400,
+        "elapsed_ms": 10,
+        "iteration": 1,
+        "phase": "running",
+        "stage": "main",
+        "step_index": 0,
+        "status": "running",
+        "last_observation": None,
+        **fields,
+    }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "iteration",
+        "boolean",
+        "regression",
+        "same-sequence",
+        "replay",
+        "before",
+        "after",
+        "diagnostics",
+        "heartbeat",
+        "sample-only",
+    ],
+)
+def test_retained_child_and_cli_checker_agree_on_lifecycle(native, change):
+    from cli.utils.play_scenario_player_receipts import native_finalized
+    from player_e2e_cli_evidence import check_child
+
+    directory, bundle, request, process, report = native
+    definition = bundle["definition"]
+    definition["steps"] = [{"name": "Read", "action": "wait_state"}]
+    definition["cleanup_steps"] = [{"name": "Release", "action": "wait_state"}]
+    request["repeat_count"] = 2
+    report.update(
+        status="succeeded",
+        exit_code=0,
+        repeat_count=2,
+        steps=[
+            {
+                **definition[key][0],
+                "stage": stage,
+                "step_index": 0,
+                "iteration": n,
+                "status": "passed",
+            }
+            for n in (1, 2)
+            for stage, key in (("main", "steps"), ("cleanup", "cleanup_steps"))
+        ],
+    )
+    final = _progress(request, iteration=2)
+    fields = (
+        "sequence",
+        "main_loop_sequence",
+        "heartbeat_unix_ms",
+        "elapsed_ms",
+        "phase",
+        "iteration",
+        "stage",
+        "step_index",
+        "status",
+    )
+    sample = {key: final[key] for key in fields}
+    process.update(job_id=request["job_id"], actual_exit_code=0, progress_observations=[sample])
+    diagnostics = dict(
+        job_id=request["job_id"],
+        process_id=123,
+        process_exit_code=0,
+        cleanup_state="native_finalized",
+        deadline_reached=False,
+        heartbeat_observed=True,
+        payload_verification="launcher_admission",
+        last_progress=final,
+    )
+
+    def publish():
+        for name, record in (
+            ("request", request),
+            ("process", process),
+            ("progress", final),
+            ("run", report),
+            ("diagnostics", diagnostics),
+        ):
+            (directory / f"{name}.json").write_text(json.dumps(record))
+
+    publish()
+    assert check_child(directory, bundle) == report
+    assert native_finalized(report, process, diagnostics, request=request)
+    (directory / "diagnostics.json").unlink()
+    assert check_child(directory, bundle) == report
+    if change == "iteration" or change == "boolean":
+        final["iteration"] = sample["iteration"] = 3 if change == "iteration" else True
+    elif change == "regression":
+        final.update(iteration=1, sequence=3)
+    elif change == "same-sequence":
+        final["elapsed_ms"] += 1
+    elif change == "replay":
+        report["reproduction"].update(replay_seed=42, start_delay_frames=3)
+    elif change == "before":
+        process["started_unix_ms"] = 1101
+    elif change == "diagnostics":
+        diagnostics["last_progress"] = {**final, "iteration": 3}
+    elif change == "heartbeat":
+        diagnostics["heartbeat_observed"] = False
+    elif change == "sample-only":
+        sample["iteration"] = True
+    else:
+        process["finished_unix_ms"] = 1001
+    publish()
+    with pytest.raises(ValueError):
+        check_child(directory, bundle)
+    assert not native_finalized(report, process, diagnostics, request=request)
+
+
 @pytest.mark.parametrize(("require_cleanup", "declared"), [(True, False), (False, True)])
 def test_missing_cleanup_cannot_satisfy_a_required_body(native, require_cleanup, declared):
     directory, bundle, _, process, report = native
@@ -185,15 +317,9 @@ def test_startup_log_case_requires_single_error_before_any_step(
         steps=[{**skipped, "stage": "main", "status": step_status}],
     )
     process["progress_observations"] = [
-        {
-            **request,
-            "schema_version": 1,
-            "process_id": process["process_id"],
-            "sequence": 1,
-            "main_loop_sequence": 1,
-            "heartbeat_unix_ms": report["finished_unix_ms"],
-            "elapsed_ms": 1,
-        }
+        _progress(
+            request, sequence=1, main_loop_sequence=1, heartbeat_unix_ms=report["finished_unix_ms"]
+        )
     ]
     for filename, value in (
         ("request.json", request),
@@ -320,15 +446,14 @@ def test_missing_final_report_cannot_be_success(native):
 
 def test_progress_requires_update_not_initial_publication(native):
     _, _, request, process, _ = native
-    initial = {
-        **request,
-        "schema_version": 1,
-        "process_id": process["process_id"],
-        "sequence": 1,
-        "main_loop_sequence": 0,
-        "heartbeat_unix_ms": 0,
-        "elapsed_ms": 0,
-    }
+    initial = _progress(
+        request,
+        process_id=process["process_id"],
+        sequence=1,
+        main_loop_sequence=0,
+        heartbeat_unix_ms=0,
+        elapsed_ms=0,
+    )
     with pytest.raises(ValueError, match="Initial snapshot"):
         check_progress([initial], request, 123)
     observed = {
@@ -755,6 +880,7 @@ def test_keyboard_interrupt_reaps_actual_owned_native_descendant(tmp_path, monke
         ({"payload_verification": None}, "payload scope"),
         ({"process_ended": False}, "finalize naturally"),
         ({"process_id": 2}, "same actual process boundary"),
+        ({"process_finished_unix_ms": 199}, "outcome lifetime is stale"),
         ({"native_report_sha256": "bad"}, "hash shape"),
         ({"failure": {"code": "gate_missing"}}, "primary failure"),
         ({"cleanup_failures": [{"code": "gate_missing"}]}, "cleanup failures"),
@@ -787,15 +913,7 @@ def test_hang_requires_actual_fixture_live_update_witness(tmp_path, witness, mod
         "build_source_revision": "trusted-build",
     }
     write_json(directory / "request.json", request)
-    progress = {
-        **request,
-        "schema_version": 1,
-        "process_id": 123,
-        "sequence": 2,
-        "main_loop_sequence": 1,
-        "heartbeat_unix_ms": 1200,
-        "elapsed_ms": 100,
-    }
+    progress = _progress(request, main_loop_sequence=1, heartbeat_unix_ms=1200, elapsed_ms=100)
     write_json(
         directory / "launch.json",
         {

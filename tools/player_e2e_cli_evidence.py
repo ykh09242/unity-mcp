@@ -5,6 +5,7 @@ from pathlib import Path
 
 from player_e2e_artifacts import contained, digest, read_json, decode_artifact
 from player_e2e_reports import check_report, check_progress, require, require_published
+from cli.utils.play_scenario_player_receipts import native_finalized, validate_progress_history
 
 
 def check_child(directory: Path, bundle: dict, *, cleanup_failure: bool = False) -> dict:
@@ -16,24 +17,23 @@ def check_child(directory: Path, bundle: dict, *, cleanup_failure: bool = False)
     # The launcher retains compact counters after its identity checks. Recheck the
     # actual final snapshot identity independently and reconcile its sequence.
     request = read_json(directory / "request.json")
-    check_progress([final], request, process["process_id"])
+    receipt = check_progress([final], request, process["process_id"])
     require(
-        snapshots and snapshots[-1]["sequence"] <= final["sequence"],
-        "CLI progress samples exceed final snapshot",
+        validate_progress_history(snapshots, receipt),
+        "CLI progress samples lack main-loop liveness",
     )
-    identity = {
-        key: final[key]
-        for key in (
-            "schema_version",
-            "job_id",
-            "definition_hash",
-            "build_id",
-            "payload_hash",
-            "build_source_revision",
-            "process_id",
+    # Older independent captures need not include the CLI diagnostics. A
+    # supplied success receipt must also pass the retained comparison gate.
+    diagnostics_path = directory / "diagnostics.json"
+    if report["status"] == "succeeded" and diagnostics_path.exists():
+        diagnostics = read_json(diagnostics_path, 65536)
+        require(
+            native_finalized(report, process, diagnostics, request=request),
+            "CLI finalization evidence disagrees with the native result",
         )
-    }
-    check_progress([{**identity, **sample} for sample in snapshots], request, process["process_id"])
+        if diagnostics.get("last_progress") is not None:
+            last = check_progress([diagnostics["last_progress"]], request, process["process_id"])
+            require(not receipt.regressed_from(last), "Final progress contradicts diagnostics")
     return report
 
 
@@ -154,10 +154,10 @@ def check_cli(directory: Path, bundle: dict, process: dict, expected: str) -> No
             "Session outcome sequence/identity mismatch",
         )
         require(
-            process["started_unix_ms"]
+            started
             <= outcome.get("started_unix_ms", 0)
             <= outcome.get("finished_unix_ms", 0)
-            <= process["finished_unix_ms"],
+            <= finished,
             "Session outcome lifetime is stale",
         )
         require(

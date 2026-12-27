@@ -10,6 +10,13 @@ from player_e2e_artifacts import read_json
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Server/src"))
 from unity_mcp_evidence.play_scenario_report_json import native_step_conflict
+from cli.utils.play_scenario_player_progress import parse_progress
+from cli.utils.play_scenario_player_receipts import (
+    validate_replay_settings,
+    validate_report_interval,
+)
+from cli.utils.play_scenario_soak import SoakRequest
+from models.play_scenario_limits import MAX_REPEATS
 
 
 def require(condition: bool, message: str) -> None:
@@ -31,19 +38,23 @@ def require_published(report: dict) -> None:
     )
 
 
-def check_progress(observations: list, request: dict, pid: int) -> None:
-    """Initial publication cannot stand in for increasing actual Update snapshots."""
+def check_progress(observations: list, request: dict, pid: int, *, final=None):
+    """Check real native snapshots. The outer soak sampler keeps one per iteration."""
+    soak = request.get("soak")
+    bound = request.get("repeat_count", MAX_REPEATS)
+    require(type(bound) is int and 1 <= bound <= MAX_REPEATS, "Invalid progress repeat count")
+    if soak is not None:
+        options = SoakRequest.model_validate(soak)
+        require(bound == 1 and "iterations" in options.model_fields_set, "Invalid progress soak")
+        bound = options.iterations
+    limit = 1024 if soak is not None else 256
     require(
-        isinstance(observations, list) and 1 <= len(observations) <= 256,
+        isinstance(observations, list) and 1 <= len(observations) <= limit,
         "Missing bounded progress observations",
     )
-    previous_sequence = -1
-    previous_elapsed = -1
-    previous_loop = -1
-    previous_heartbeat = -1
-    alive = False
-    for progress in observations:
-        require(isinstance(progress, dict), "Progress must be an object")
+
+    def snapshot(value):
+        receipt = parse_progress(value, bound)
         for key in (
             "job_id",
             "definition_hash",
@@ -51,34 +62,26 @@ def check_progress(observations: list, request: dict, pid: int) -> None:
             "payload_hash",
             "build_source_revision",
         ):
-            require(progress.get(key) == request.get(key), "Progress identity mismatch: " + key)
+            require(getattr(receipt, key) == request.get(key), "Progress identity mismatch: " + key)
         require(
-            progress.get("schema_version") == 1 and progress.get("process_id") == pid,
-            "Progress schema/process identity mismatch",
+            type(pid) is int and receipt.process_id == pid, "Progress process identity mismatch"
         )
-        sequence = progress.get("sequence")
-        elapsed = progress.get("elapsed_ms")
-        loop = progress.get("main_loop_sequence")
-        heartbeat = progress.get("heartbeat_unix_ms")
-        require(
-            type(sequence) is int and sequence > previous_sequence,
-            "Progress sequence did not increase atomically",
-        )
-        require(
-            type(elapsed) is int and elapsed >= previous_elapsed, "Progress elapsed time regressed"
-        )
-        require(
-            type(loop) is int and loop >= 0 and type(heartbeat) is int and heartbeat >= 0,
-            "Progress heartbeat counters are invalid",
-        )
-        require(
-            loop >= previous_loop and heartbeat >= previous_heartbeat,
-            "Progress loop/heartbeat regressed",
-        )
-        alive |= loop > 0 and heartbeat > 0
-        previous_loop, previous_heartbeat = loop, heartbeat
-        previous_sequence, previous_elapsed = sequence, elapsed
-    require(alive, "Initial snapshot is not actual main-loop liveness")
+        return receipt
+
+    previous = None
+    for progress in observations:
+        observed = snapshot(progress)
+        if previous is not None:
+            require(
+                observed.sequence > previous.sequence and not observed.regressed_from(previous),
+                "Progress sequence repeated or counters regressed",
+            )
+        previous = observed
+    if final is not None:
+        observed = snapshot(final)
+        require(not observed.regressed_from(previous), "Final global progress regressed")
+    require(observed.has_heartbeat, "Initial snapshot is not actual main-loop liveness")
+    return observed
 
 
 def check_unstarted_body(report: dict, definition: dict, repeat_count: int) -> None:
@@ -177,13 +180,8 @@ def check_report(
         (report.get("status") == "succeeded") == (process.get("actual_exit_code") == 0),
         "Native success/exit disagreement",
     )
-    started, finished = report.get("started_unix_ms"), report.get("finished_unix_ms")
-    require(
-        type(started) is int
-        and type(finished) is int
-        and process["started_unix_ms"] <= started <= finished <= process["finished_unix_ms"],
-        "Report lifetime is stale or unfinished",
-    )
+    validate_report_interval(process, report, required=True)
+    validate_replay_settings(request, report)
     if before_first_step:
         check_unstarted_body(report, bundle["definition"], request["repeat_count"])
         return report

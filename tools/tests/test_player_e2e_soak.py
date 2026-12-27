@@ -99,7 +99,22 @@ def complete(tmp_path):
     write_json(root / "soak.json", summary)
     write_json(
         root / "run.json",
-        {"soak": summary, "repeat_count": 1, "iteration_results": [{"iteration": 1}]},
+        {
+            "soak": summary,
+            "repeat_count": 1,
+            "status": "succeeded",
+            "started_unix_ms": 800,
+            "finished_unix_ms": 900,
+            "iteration_results_version": 1,
+            "iteration_results": [
+                {
+                    "iteration": 1,
+                    "status": "passed",
+                    "started_unix_ms": 800,
+                    "finished_unix_ms": 900,
+                }
+            ],
+        },
     )
     (root / "junit.xml").write_text(
         '<testsuite tests="100">' + "<testcase />" * 100 + "</testsuite>", encoding="utf-8"
@@ -112,11 +127,17 @@ def complete(tmp_path):
         "progress_observations": [
             {
                 **identity,
+                "schema_version": 1,
                 "process_id": 123,
                 "sequence": i,
                 "elapsed_ms": i,
                 "main_loop_sequence": i,
                 "iteration": i,
+                "heartbeat_unix_ms": 800 + i,
+                "phase": "running",
+                "stage": "main",
+                "step_index": 0,
+                "status": "running",
             }
             for i in range(1, 101)
         ],
@@ -131,6 +152,25 @@ def complete(tmp_path):
 def test_hundred_same_pid_rows_are_admitted(complete):
     case, _, bundle, invocation = complete
     check_soak_case(case, bundle, invocation, "soak-100")
+
+
+@pytest.mark.parametrize(
+    "filename,change",
+    [
+        ("progress.json", {"iteration": True}),
+        ("progress.json", {"heartbeat_unix_ms": 899}),
+        ("progress.json", {"job_id": "e" * 32}),
+        ("run.json", {"reproduction": {"replay_seed": 9, "start_delay_frames": 0}}),
+        ("iteration-0098.json", {"started_unix_ms": 101, "finished_unix_ms": 901}),
+    ],
+)
+def test_saved_soak_checks_final_snapshot_and_each_retained_report(complete, filename, change):
+    case, root, bundle, invocation = complete
+    check_soak_case(case, bundle, invocation, "soak-100")
+    path = root / filename
+    path.write_text(json.dumps({**json.loads(path.read_bytes()), **change}))
+    with pytest.raises(ValueError):
+        check_soak_case(case, bundle, invocation, "soak-100")
 
 
 @pytest.mark.parametrize("filename", ["run.json", "iteration-0098.json"])
