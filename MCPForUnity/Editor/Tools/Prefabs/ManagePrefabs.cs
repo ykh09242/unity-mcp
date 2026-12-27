@@ -261,6 +261,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                         return conflict;
                 }
 
+                materials.CheckCreated();
                 saveAttempted = true;
                 saved = SavePrefabForCreate(sourceObject, finalPath, undoGroup.HasValue ? InteractionMode.UserAction : InteractionMode.AutomatedAction);
                 if (!saved)
@@ -527,7 +528,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
 
             if (persistedPaths.Count > 0)
             {
-                transaction.SaveCreated();
+                transaction.CheckCreated(save: true);
                 McpLog.Info($"[ManagePrefabs] Persisted {persistedPaths.Count} runtime material(s) before prefab save.");
             }
 
@@ -557,7 +558,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 return material;
             }
 
-            internal void SaveCreated()
+            internal void CheckCreated(bool save = false)
             {
                 foreach (var entry in pendingSaves)
                 {
@@ -568,9 +569,18 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     var contents = AssetDatabase.LoadAllAssetsAtPath(entry.path);
                     if (contents.Length != 1 || contents[0] != entry.material || entry.material == null)
                         throw new InvalidOperationException($"Material container '{entry.path}' changed before saving.");
-                    AssetDatabase.SaveAssetIfDirty(entry.material);
+                    if (save)
+                        AssetDatabase.SaveAssetIfDirty(entry.material);
+                    else if (EditorUtility.IsDirty(entry.material))
+                        throw new InvalidOperationException($"Material '{entry.path}' was edited after preparation.");
                 }
-                pendingSaves.Clear();
+                // Summary logging, unpack and Undo callbacks all precede publication.
+                foreach (var assignment in assignments)
+                {
+                    Material[] slots = assignment.renderer != null ? assignment.renderer.sharedMaterials : null;
+                    if (slots == null || assignment.slot >= slots.Length || !SameMaterial(slots[assignment.slot], assignment.owned))
+                        throw new InvalidOperationException("Renderer materials changed while preparing the prefab.");
+                }
             }
 
             internal void Assign(Renderer renderer, int slot, Material previous, Material owned)
@@ -670,7 +680,11 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                     try
                     {
                         Material[] current = assignment.renderer.sharedMaterials;
-                        if (assignment.slot < current.Length && SameMaterial(current[assignment.slot], assignment.owned))
+                        // Deleting the temporary asset turns its serialized slot into a real null.
+                        if (
+                            assignment.slot < current.Length
+                            && (SameMaterial(current[assignment.slot], assignment.owned) || (assignment.owned == null && current[assignment.slot] == null))
+                        )
                         {
                             current[assignment.slot] = assignment.previous;
                             assignment.renderer.sharedMaterials = current;
@@ -2665,6 +2679,7 @@ namespace MCPForUnity.Editor.Tools.Prefabs
                 if (PrefabStageUtility.GetCurrentPrefabStage() != prefabStage || prefabStage.prefabContentsRoot != root || prefabStage.assetPath != prefabPath)
                     throw new InvalidOperationException("The prefab stage changed during material preparation.");
                 Undo.FlushUndoRecordObjects();
+                materials.CheckCreated();
                 attempted = true;
                 PrefabUtility.SaveAsPrefabAsset(root, prefabPath, out saved);
                 if (!saved)

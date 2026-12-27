@@ -498,16 +498,64 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsTrue(saved.reference != null && saved.reference == AssetDatabase.LoadAssetAtPath<Material>(a));
         }
 
-        [Test]
-        public void SlotLogCannotRedirectMaterialSaveToAReplacement()
+#if UNITY_2022_3_OR_NEWER
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RollbackRetainsMaterialParentOfAdoptedVariant(bool reverse)
+        {
+            var other = Child(Root(), "Peer", Material(Color.blue));
+            var shader = other.sharedMaterial.shader;
+            var a = assetRoot + "/First.mat";
+            var b = assetRoot + "/Second.mat";
+            using (var tx = new ManagePrefabs.RuntimeMaterialTransaction())
+            {
+                var first = tx.CreateMaterial(shader, reverse ? b : a);
+                var second = tx.CreateMaterial(shader, reverse ? a : b);
+                var variant = reverse ? first : second;
+                variant.parent = reverse ? second : first;
+                EditorUtility.SetDirty(variant);
+                AssetDatabase.SaveAssetIfDirty(variant);
+                other.sharedMaterial = variant;
+                Assert.IsTrue(variant.parent != null);
+            }
+            AssetDatabase.ImportAsset(b, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            var saved = AssetDatabase.LoadAssetAtPath<Material>(b);
+            Assert.IsTrue(saved != null && saved.parent != null && saved.parent == AssetDatabase.LoadAssetAtPath<Material>(a));
+        }
+#endif
+
+        [TestCase("event")]
+        [TestCase("curve")]
+        public void RollbackRetainsMaterialReferencedByUnloadedAnimationClip(string source)
+        {
+            string materialPath = assetRoot + "/Referenced.mat";
+            string clipPath = assetRoot + "/Saved.anim";
+            using (var tx = new ManagePrefabs.RuntimeMaterialTransaction())
+            {
+                var material = tx.CreateMaterial(Material(Color.blue).shader, materialPath);
+                var clip = new AnimationClip();
+                AssetDatabase.CreateAsset(clip, clipPath);
+                MaterialClipReference.Assign(clip, source, material);
+                AssetDatabase.SaveAssetIfDirty(clip);
+                UnityEngine.Resources.UnloadAsset(clip);
+            }
+            AssetDatabase.ImportAsset(clipPath, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            var saved = MaterialClipReference.Read(AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath), source);
+            Assert.IsTrue(saved != null && saved == AssetDatabase.LoadAssetAtPath<Material>(materialPath));
+        }
+
+        [TestCase("Persisted runtime material for")]
+        [TestCase("runtime material(s) before prefab save.")]
+        public void SlotLogCannotRedirectMaterialSaveToAReplacement(string trigger)
         {
             var root = Root();
-            var source = Child(root, "Shared", Material(Color.red));
+            var original = Material(Color.red);
+            var source = Child(root, "Shared", original);
             string path = null;
             Material replacement = null;
             void Replace(string message, string stack, LogType type)
             {
-                if (path != null || !message.Contains("Persisted runtime material for"))
+                if (path != null || !message.Contains(trigger))
                     return;
                 path = AssetDatabase.GetAssetPath(source.sharedMaterial);
                 replacement = new Material(source.sharedMaterial.shader);
@@ -534,6 +582,8 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.IsFalse((bool)response["success"], response.ToString());
                 Assert.IsTrue(replacement != null && AssetDatabase.LoadAssetAtPath<Material>(path) == replacement);
                 Assert.IsTrue(EditorUtility.IsDirty(replacement));
+                Assert.AreEqual(original, source.sharedMaterial);
+                Assert.IsNull(AssetDatabase.LoadAssetAtPath<GameObject>(assetRoot + "/Owner.prefab"));
             }
             finally
             {

@@ -199,6 +199,13 @@ namespace MCPForUnity.Editor.Helpers
             if (remaining.Count == 0)
                 return remaining;
             remaining.Remove(RenderSettings.skybox);
+#if UNITY_2022_1_OR_NEWER
+            // A material variant can be the only live reference to a parent.
+            // Do not destroy a parent while its child is still published.
+            foreach (var material in UnityEngine.Resources.FindObjectsOfTypeAll<Material>())
+                if (material != null && material.isVariant)
+                    remaining.Remove(material.parent);
+#endif
             foreach (var texture in UnityEngine.Resources.FindObjectsOfTypeAll<CustomRenderTexture>())
             {
                 remaining.Remove(texture.material);

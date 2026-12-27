@@ -294,6 +294,58 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void StageRefusesReplacementAfterMaterialPreparation(bool close)
+        {
+            string path = CreateTestPrefab("StageMaterial");
+            byte[] before = File.ReadAllBytes(path);
+            AssertOpenPrefabStage(path);
+            var stage = PrefabStageUtility.GetCurrentPrefabStage();
+            var child = new GameObject("Runtime");
+            child.transform.SetParent(stage.prefabContentsRoot.transform, false);
+            var source = child.AddComponent<MeshRenderer>();
+            var original = new Material(Shader.Find("Standard"));
+            source.sharedMaterial = original;
+            Material replacement = null;
+            string materialPath = null;
+            byte[] peerBytes = null;
+            void Replace(string message, string stack, LogType type)
+            {
+                if (materialPath != null || !message.Contains("runtime material(s) before prefab save."))
+                    return;
+                materialPath = AssetDatabase.GetAssetPath(source.sharedMaterial);
+                replacement = new Material(original.shader);
+                AssetDatabase.DeleteAsset(materialPath);
+                AssetDatabase.CreateAsset(replacement, materialPath);
+                peerBytes = File.ReadAllBytes(materialPath);
+                replacement.color = Color.yellow;
+                EditorUtility.SetDirty(replacement);
+            }
+            Application.logMessageReceived += Replace;
+            try
+            {
+                var request = new JObject { ["action"] = close ? "close_prefab_stage" : "save_prefab_stage" };
+                if (close)
+                    request["saveBeforeClose"] = true;
+                var result = ToJObject(ManagePrefabs.HandleCommand(request));
+                Assert.IsFalse(result.Value<bool>("success"), result.ToString());
+                Assert.AreSame(stage, PrefabStageUtility.GetCurrentPrefabStage());
+                Assert.IsNotNull(peerBytes);
+                Assert.AreEqual(original, source.sharedMaterial);
+                CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+                CollectionAssert.AreEqual(peerBytes, File.ReadAllBytes(materialPath));
+                Assert.IsTrue(replacement != null && EditorUtility.IsDirty(replacement));
+            }
+            finally
+            {
+                Application.logMessageReceived -= Replace;
+                if (child != null)
+                    Object.DestroyImmediate(child);
+                Object.DestroyImmediate(original);
+            }
+        }
+
         [Test]
         public void SavePrefabStage_PersistsPrefabContentChanges()
         {
