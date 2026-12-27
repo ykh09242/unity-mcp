@@ -43,9 +43,8 @@ def read_soak_history(
     directory = source.parent
     request_bytes = read_bytes(directory / "request.json", SUMMARY_LIMIT)
     request = _Request.model_validate(_decode(request_bytes))
-    receipt = _ProcessReceipt.model_validate(
-        _decode(read_bytes(directory / "process.json", SUMMARY_LIMIT))
-    )
+    process = _decode(read_bytes(directory / "process.json", SUMMARY_LIMIT))
+    receipt = _ProcessReceipt.model_validate(process)
     raw = _decode(read_bytes(directory / "run.json", REPORT_LIMIT))
     if expected_report_sha256 is not None and soak_report_digest(raw) != expected_report_sha256:
         raise AnalysisError("Saved soak final report differs from the launched Player evidence")
@@ -102,7 +101,7 @@ def read_soak_history(
     parsed_checkpoint = SoakSummary.model_validate(checkpoint)
     for filename in parsed_checkpoint.retained_report_files:
         _decode(read_bytes(directory / filename, REPORT_LIMIT))
-    summary, journal = admit_soak_run(directory, raw, request.soak, identity)
+    summary, journal = admit_soak_run(directory, raw, request.soak, identity, process=process)
     if summary != parsed_checkpoint or journal.digest != sha256(journal_bytes).hexdigest():
         raise AnalysisError("Soak evidence changed during bounded history admission")
     if (summary.status == "succeeded") != (report.exit_code == 0):

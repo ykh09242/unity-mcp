@@ -267,14 +267,18 @@ async def test_confirmed_launch_refusals_release_verification_capacity(
     subject, ctx, _, native = service
     native.return_value["data"]["projectRoot"] = str(project)
     original_write = Path.write_text
+    original_write_bytes = Path.write_bytes
     original_deadline = launcher.check_deadline
     output = project.parent / "registrations" / "wind" / "verification-runs"
     definition_written = False
 
-    def write_text(path, *args, **kwargs):
-        nonlocal definition_written
+    def write_bytes(path, data):
         if path.name == "request.json" and fault == "request_write":
             raise OSError("request write refused")
+        return original_write_bytes(path, data)
+
+    def write_text(path, *args, **kwargs):
+        nonlocal definition_written
         size = original_write(path, *args, **kwargs)
         if path.name == "definition.json":
             definition_written = True
@@ -289,6 +293,7 @@ async def test_confirmed_launch_refusals_release_verification_capacity(
         raise PermissionError("OS refused to start executable")
 
     with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", write_bytes)
         patch.setattr(Path, "write_text", write_text)
         patch.setattr(launcher, "check_deadline", check_deadline)
         if fault == "os_refusal":

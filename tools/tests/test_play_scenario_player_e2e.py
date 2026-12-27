@@ -33,6 +33,7 @@ def test_player_publication_decision_inventory():
         r"|\b(?:native|successful)_step_conflict\("
         r"|\bstructured_failure_conflict\(|\bvalidate_iteration_results\(|\brequire_published\("
         r"|\b(?:parse_progress|validate_replay_settings|validate_progress_history|validate_report_interval)\("
+        r"|\b(?:ProgressObserver|admit_soak_run|read_request|check_request_scenario|check_recorded_progress|check_progress)\("
         r"""|\bnative_publication_errors\(|\bread_json\(.*["']run\.json["']"""
     )
     observed = {}
@@ -42,7 +43,7 @@ def test_player_publication_decision_inventory():
             observed[source.relative_to(root).as_posix()] = len(matches)
     assert observed == {
         # The launcher owns process exit and the suite also checks the embedded report.
-        "Server/src/cli/utils/play_scenario_player.py": 6,
+        "Server/src/cli/utils/play_scenario_player.py": 9,
         "Server/src/cli/utils/play_scenario_player_progress.py": 2,
         "Server/src/cli/commands/play_scenario.py": 2,
         "Server/src/cli/utils/play_scenario_player_session.py": 3,
@@ -70,14 +71,15 @@ def test_player_publication_decision_inventory():
         "TestProjects/UnityMCPTests/Verification/run_configuration_controls.py": 2,
         "TestProjects/UnityMCPTests/Verification/run_prefab_move.py": 5,
         # Soak also admits retained reports. Offline comparison requires null diagnostics.
-        "Server/src/cli/utils/play_scenario_history_soak.py": 1,
-        "Server/src/cli/utils/play_scenario_soak_compare_evidence.py": 1,
-        "Server/src/cli/utils/play_scenario_soak_reports.py": 10,
+        "Server/src/cli/utils/play_scenario_history_soak.py": 2,
+        "Server/src/cli/utils/play_scenario_soak_compare_evidence.py": 2,
+        "Server/src/cli/utils/play_scenario_soak_reports.py": 14,
         # Native gates include deliberate startup, stale-report and I/O failure witnesses.
-        "tools/check_play_scenario_player_evidence.py": 1,
-        "tools/player_e2e_cli_evidence.py": 3,
-        "tools/player_e2e_reports.py": 10,
-        "tools/player_e2e_soak.py": 10,
+        "tools/check_play_scenario_player_evidence.py": 6,
+        "tools/player_e2e_artifacts.py": 1,
+        "tools/player_e2e_cli_evidence.py": 4,
+        "tools/player_e2e_reports.py": 22,
+        "tools/player_e2e_soak.py": 13,
     }
 
 
@@ -161,6 +163,165 @@ def _progress(request, **fields):
         "last_observation": None,
         **fields,
     }
+
+
+@pytest.mark.parametrize(
+    "samples,wide,change",
+    [
+        (128, False, None),
+        (128, False, "heartbeat"),
+        (129, False, None),
+        (129, False, "heartbeat"),
+        (80, True, None),
+        (80, True, "heartbeat"),
+        (2, False, "started_unix_ms"),
+        (2, False, "finished_unix_ms"),
+        (2, False, "scenario_name"),
+        (2, False, "timeout_seconds"),
+    ],
+)
+def test_launch_and_reopened_evidence_agree(native, monkeypatch, samples, wide, change):
+    """One observation per virtual second, with a real bounded launcher and artifact readers."""
+    from io import BytesIO
+    import os
+
+    from cli.utils import play_scenario_player as player
+    from cli.utils.play_scenario_player_receipts import native_finalized
+    from player_e2e_cli_evidence import check_cli
+
+    directory, bundle, _, _, report = native
+    build = directory / "build"
+    build.mkdir()
+    scene = "Assets/Menu.unity"
+    wait = dict(name="Ready", action="wait_state", state_id="game", state_equals=True)
+    definition = bundle["definition"]
+    definition.update(
+        steps=[dict(name="Menu", action="load_scene", scene=scene), wait],
+        cleanup_steps=[{**wait, "name": "Cleanup"}],
+    )
+    executable = "MCPScenarioPlayer.exe"
+    (build / executable).write_bytes(b"fixture")
+    inventory_for_player = inventory(build)
+    bundle.update(
+        schema_version=2,
+        executable=executable,
+        scenario_name=definition["name"],
+        scene_paths=[scene],
+        unity_version="fixture",
+        package_version="fixture",
+        definition_json=json.dumps(definition),
+        payload_inventory=inventory_for_player,
+        payload_inventory_json=json.dumps(
+            inventory_for_player, sort_keys=True, separators=(",", ":")
+        ),
+    )
+    bundle["definition_hash"] = hashlib.sha256(bundle["definition_json"].encode()).hexdigest()
+    bundle["payload_hash"] = hashlib.sha256(bundle["payload_inventory_json"].encode()).hexdigest()
+    write_json(build / "scenario-bundle.json", bundle)
+    report.update(
+        reproduction={**bundle, "payload_verification": "launcher_admission"},
+        status="succeeded",
+        exit_code=0,
+        repeat_count=2,
+        started_unix_ms=999 if change == "started_unix_ms" else 1000,
+        finished_unix_ms=150001 if change == "finished_unix_ms" else 150000,
+        iteration_results_version=1,
+        iteration_results=[
+            dict(
+                iteration=i, status="passed", started_unix_ms=start, finished_unix_ms=start + 70000
+            )
+            for i, start in ((1, 1000), (2, 71000))
+        ],
+        steps=[
+            dict(**step, stage=stage, step_index=index, iteration=i, status="passed")
+            for i in (1, 2)
+            for stage, key in (("main", "steps"), ("cleanup", "cleanup_steps"))
+            for index, step in enumerate(definition[key])
+        ],
+    )
+    target = directory / "cli-output" / report["job_id"]
+    published = []
+    tick = 0
+
+    def publish_sample():
+        progress = _progress(
+            json.loads(published[0]),
+            sequence=tick + 1,
+            main_loop_sequence=tick + 1,
+            elapsed_ms=tick * 1000,
+            heartbeat_unix_ms=999 if not tick and change == "heartbeat" else 1000 + tick * 1000,
+            iteration=1 if tick < 70 else 2,
+            phase="상" * 64 if wide else "running",
+            stage="상" * 64 if wide else "main",
+        )
+        (target / "progress.json").write_text(json.dumps(progress))
+
+    def launch(args, **_kwargs):
+        request_path = Path(args[2])
+        published.append(request_path.read_bytes())
+        request = json.loads(published[0])
+        assert published[0] == (json.dumps(request) + os.linesep).encode()
+        if change in ("scenario_name", "timeout_seconds"):
+            request[change] = "other-scenario" if change == "scenario_name" else 301
+            request_path.write_text(json.dumps(request) + "\n")
+        write_json(target / "run.json", report)
+        publish_sample()
+        return SimpleNamespace(
+            pid=123,
+            stdout=BytesIO(),
+            returncode=0,
+            poll=lambda: 0 if tick >= samples else None,
+            wait=lambda timeout: 0,
+        )
+
+    def advance(_seconds):
+        nonlocal tick
+        tick += 1
+        if tick < samples:
+            publish_sample()
+
+    monkeypatch.setattr(player, "subprocess", SimpleNamespace(Popen=launch, PIPE=-1, STDOUT=-2))
+    monkeypatch.setattr(player, "time", SimpleNamespace(monotonic=lambda: tick, sleep=advance))
+    monkeypatch.setattr(player, "scenario_unix_ms", iter((1000, 150000)).__next__)
+    options = player.PlayerRunOptions(
+        build,
+        target.parent,
+        timeout_seconds=300,
+        repeat_count=2,
+        player_job_id=report["job_id"],
+    )
+    report["timeout_seconds"] = 300
+    if change in (None, "heartbeat"):
+        outcome = player.run_player(options)
+        assert outcome.exit_code == int(change is not None)
+        assert outcome.client_error == ("player_progress_invalid" if change else None)
+    else:
+        with pytest.raises(player.PlayerLaunchError, match="player_report_invalid"):
+            player.run_player(options)
+    request, process, diagnostics, saved = (
+        json.loads((target / f"{name}.json").read_bytes())
+        for name in ("request", "process", "diagnostics", "run")
+    )
+    assert process["request_sha256"] == hashlib.sha256(published[0]).hexdigest()
+    assert saved == report and process["actual_exit_code"] == 0
+    history = process["progress_observations"]
+    retained = samples - int(change == "heartbeat")
+    assert len(history) < retained if wide else len(history) == min(retained, 128)
+    assert history[-1]["sequence"] == samples
+    assert native_finalized(saved, process, diagnostics, request=request) is (change is None)
+    parent = dict(actual_exit_code=0, forced_termination=False)
+    if change is None:
+        check_cli(directory, bundle, parent, "cli-succeeded")
+    else:
+        with pytest.raises(ValueError):
+            check_cli(directory, bundle, parent, "cli-succeeded")
+        (target / "diagnostics.json").unlink()
+        if change == "scenario_name":
+            # An older run may lack the launcher's original request digest.
+            process.pop("request_sha256")
+            (target / "process.json").write_text(json.dumps(process))
+        with pytest.raises(ValueError):
+            check_cli(directory, bundle, parent, "cli-succeeded")
 
 
 @pytest.mark.parametrize(
@@ -292,6 +453,94 @@ def test_retained_child_and_cli_checker_agree_on_lifecycle(native, change):
     assert not native_finalized(report, process, diagnostics, request=request)
 
 
+@pytest.mark.parametrize("case", ["iteration-cancel", "iteration-timeout"])
+def test_interrupted_iteration_rechecks_supplied_diagnostics(native, case):
+    from cli.utils.play_scenario_player_progress import parse_progress
+    from player_e2e_iterations import check_iteration_case
+
+    directory, bundle, request, process, report = native
+    target = directory / "cli-output" / request["job_id"]
+    target.mkdir(parents=True)
+    status = "cancelled" if case == "iteration-cancel" else "timed_out"
+    request.update(repeat_count=3, scenario_name=bundle["definition"]["name"])
+    bundle["definition"].update(steps=[{}, {}, {}], cleanup_steps=[{}])
+    report.update(
+        status=status,
+        repeat_count=3,
+        iteration_results_version=1,
+        iteration_results=[
+            dict(iteration=1, status="passed", started_unix_ms=1100, finished_unix_ms=1200),
+            dict(iteration=2, status=status, started_unix_ms=1300, finished_unix_ms=1900),
+            dict(iteration=3, status="skipped", started_unix_ms=None, finished_unix_ms=1900),
+        ],
+        failure=dict(iteration=2, stage="main", step_index=2),
+        steps=[
+            dict(
+                iteration=i,
+                stage=stage,
+                step_index=step,
+                status=("skipped" if i == 3 else status if i == 2 and step == 2 else "passed"),
+            )
+            for i in (1, 2, 3)
+            for stage, step in (("main", 0), ("main", 1), ("main", 2), ("cleanup", 0))
+        ],
+    )
+    last = _progress(request, iteration=2, step_index=2)
+    final = {**last, "sequence": 3, "main_loop_sequence": 3, "heartbeat_unix_ms": 1500}
+    process.update(
+        job_id=request["job_id"], progress_observations=[parse_progress(last, 3).sample()]
+    )
+    for name, data in (
+        ("run", report),
+        ("request", request),
+        ("process", process),
+        ("progress", final),
+    ):
+        write_json(target / f"{name}.json", data)
+    invocation = dict(
+        actual_exit_code=1,
+        forced_termination=False,
+        cancel_requested=status == "cancelled",
+        progress_observations=[last],
+    )
+    check_iteration_case(directory, bundle, invocation, case)
+    diagnostics = dict(
+        job_id=request["job_id"],
+        process_id=123,
+        process_exit_code=1,
+        last_progress=last,
+        heartbeat_observed=True,
+        deadline_reached=status == "timed_out",
+        cleanup_state="native_finalized",
+        payload_verification="launcher_admission",
+    )
+    path = target / "diagnostics.json"
+    write_json(path, diagnostics)
+    check_iteration_case(directory, bundle, invocation, case)
+    if case == "iteration-timeout":
+        check_iteration_case(directory, bundle, {**invocation, "progress_observations": []}, case)
+    with pytest.raises(ValueError, match="process lifetime"):
+        check_iteration_case(
+            directory,
+            bundle,
+            {**invocation, "progress_observations": [{**last, "heartbeat_unix_ms": 2001}]},
+            case,
+        )
+    for change in (
+        {"heartbeat_unix_ms": 2001},
+        {"heartbeat_unix_ms": 999},
+        {"process_id": 321},
+        {"job_id": "f" * 32},
+        {"sequence": 1, "main_loop_sequence": 1},
+        {"sequence": 4, "main_loop_sequence": 4},
+        {"elapsed_ms": 11},
+        {"iteration": 4},
+    ):
+        path.write_text(json.dumps({**diagnostics, "last_progress": {**last, **change}}))
+        with pytest.raises(ValueError):
+            check_iteration_case(directory, bundle, invocation, case)
+
+
 @pytest.mark.parametrize(("require_cleanup", "declared"), [(True, False), (False, True)])
 def test_missing_cleanup_cannot_satisfy_a_required_body(native, require_cleanup, declared):
     directory, bundle, _, process, report = native
@@ -414,7 +663,15 @@ def test_native_startup_failure_is_admitted_with_zero_attempted_repeats(startup_
 
 @pytest.mark.parametrize(
     "mutation",
-    ["pending", "attempted", "unfinished", "missing_error", "cli_rejected", "invalid_junit"],
+    [
+        "pending",
+        "attempted",
+        "unfinished",
+        "missing_error",
+        "cli_rejected",
+        "invalid_junit",
+        "progress",
+    ],
 )
 def test_startup_checker_rejects_unfinished_or_fabricated_native_evidence(
     startup_failure, mutation
@@ -430,6 +687,11 @@ def test_startup_checker_rejects_unfinished_or_fabricated_native_evidence(
         report["progress_error"] = None
     elif mutation == "cli_rejected":
         (directory / "process.log").write_text("Error: player_report_invalid")
+    elif mutation == "progress":
+        last = _progress(json.loads((child / "request.json").read_bytes()))
+        (child / "diagnostics.json").write_text(
+            json.dumps({"cleanup_state": "native_finalized", "last_progress": last})
+        )
     else:
         (child / "junit.xml").write_text("<testsuite>\u0001</testsuite>")
     (child / "run.json").write_text(json.dumps(report))
@@ -681,8 +943,22 @@ def test_no_progress_uses_bounded_startup_deadline(tmp_path):
     assert not result["progress_observations"]
 
 
-@pytest.mark.parametrize("matching", [True, False])
-def test_post_live_deadline_requires_matching_owned_identity(tmp_path, matching):
+def test_direct_process_retains_the_request_observed_before_launch(tmp_path):
+    path = tmp_path / "request.json"
+    write_json(path, {"job_id": "a" * 32})
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    command = [
+        sys.executable,
+        "-c",
+        f"import pathlib; pathlib.Path({str(path)!r}).write_text('{{}}')",
+    ]
+    with pytest.raises(ValueError, match="request changed"):
+        execute(Invocation(command, tmp_path))
+    assert json.loads((tmp_path / "launch.json").read_bytes())["request_sha256"] == digest
+
+
+@pytest.mark.parametrize("matching,stale", [(True, False), (False, False), (True, True)])
+def test_post_live_deadline_requires_matching_owned_identity(tmp_path, matching, stale):
     import time
 
     request = {
@@ -697,7 +973,7 @@ def test_post_live_deadline_requires_matching_owned_identity(tmp_path, matching)
         "import json,os,pathlib,time; time.sleep(0.4); "
         f"p=pathlib.Path({str(tmp_path / 'progress.json')!r}); "
         f"v={request!r}; "
-        f"v.update(process_id=os.getpid()+{0 if matching else 1},main_loop_sequence=1,heartbeat_unix_ms=1,sequence=1,elapsed_ms=1); "
+        f"v.update(process_id=os.getpid()+{0 if matching else 1},main_loop_sequence=1,heartbeat_unix_ms=1 if {stale} else int(time.time()*1000),sequence=1,elapsed_ms=1); "
         "p.write_text(json.dumps(v)); time.sleep(10)"
     )
     started = time.monotonic()
@@ -709,7 +985,10 @@ def test_post_live_deadline_requires_matching_owned_identity(tmp_path, matching)
             deadline_after_progress=0.15,
         )
     )
-    assert result["forced_termination"] and result["live_deadline_armed"] is matching
+    assert result["forced_termination"] and result["live_deadline_armed"] is (
+        matching and not stale
+    )
+    assert bool(result["progress_read_errors"]) is stale
     assert time.monotonic() - started >= 0.4
     assert not result["cancel_requested"]
 
@@ -974,6 +1253,12 @@ def test_hang_requires_actual_fixture_live_update_witness(tmp_path, witness, mod
     }
     if witness and mode != "forced_crash":
         checker.check_case(tmp_path, case, {}, receipt)
+        (directory / "request.json").write_text(json.dumps({**request, "scenario_name": "other"}))
+        receipt["artifact_hashes"] = {
+            entry["path"]: entry["sha256"] for entry in inventory(directory)
+        }
+        with pytest.raises(ValueError, match="frozen scenario"):
+            checker.check_case(tmp_path, case, {"definition": {"name": "expected"}}, receipt)
     else:
         with pytest.raises(ValueError, match="actual main-loop hang|Crash"):
             checker.check_case(tmp_path, case, {}, receipt)

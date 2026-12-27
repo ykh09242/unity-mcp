@@ -195,10 +195,12 @@ class ProgressObserver:
         identity: ProgressIdentity,
         stale_seconds: float = 30,
         *,
+        process_started_unix_ms: int = 0,
         max_iteration: int = MAX_REPEATS,
     ) -> None:
         self.identity = identity
         self.stale_seconds = stale_seconds
+        self.process_started_unix_ms = process_started_unix_ms
         self.max_iteration = max_iteration
         self.last: PlayerProgress | None = None
         self.first_error: str | None = None
@@ -237,6 +239,11 @@ class ProgressObserver:
         )
         if observed != self.identity:
             self.first_error = self.first_error or "player_progress_identity_mismatch"
+            return
+        # A bounded history can lose the first heartbeat before the process exits.
+        # Check the known endpoint now, before using this receipt to update deadlines.
+        if receipt.has_heartbeat and receipt.heartbeat_unix_ms < self.process_started_unix_ms:
+            self.first_error = self.first_error or "player_progress_invalid"
             return
         if self.last is not None and receipt.regressed_from(self.last):
             self.first_error = self.first_error or "player_progress_sequence_regressed"

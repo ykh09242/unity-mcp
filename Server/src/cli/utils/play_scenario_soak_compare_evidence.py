@@ -131,7 +131,8 @@ def read_saved_soak(directory: Path, *, file_digests: dict[str, str] | None = No
 
     request_bytes = read_bytes(directory / "request.json")
     request = _Request.model_validate(parse_soak_json(request_bytes))
-    receipt = _ProcessReceipt.model_validate(read_document(directory / "process.json"))
+    process = read_document(directory / "process.json")
+    receipt = _ProcessReceipt.model_validate(process)
     if (
         receipt.job_id != request.job_id
         or receipt.request_sha256 != sha256(request_bytes).hexdigest()
@@ -179,7 +180,7 @@ def read_saved_soak(directory: Path, *, file_digests: dict[str, str] | None = No
         raise SoakContractError("Final reproduction lacks matching verified launcher provenance")
     environment = _Environment.model_validate(report.reproduction)
     summary, journal = admit_soak_run(
-        directory, raw, request.soak, identity, read_document=read_document
+        directory, raw, request.soak, identity, process=process, read_document=read_document
     )
     if file_digests is not None:
         file_digests["iterations.jsonl"] = journal.digest

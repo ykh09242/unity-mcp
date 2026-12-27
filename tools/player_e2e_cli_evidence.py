@@ -4,8 +4,13 @@ import re
 from pathlib import Path
 
 from player_e2e_artifacts import contained, digest, read_json, decode_artifact, read_request
-from player_e2e_reports import check_requested_report, check_progress, require, require_published
-from cli.utils.play_scenario_player_receipts import native_finalized, validate_progress_history
+from player_e2e_reports import (
+    check_requested_report,
+    check_recorded_progress,
+    require,
+    require_published,
+)
+from cli.utils.play_scenario_player_receipts import native_finalized
 
 
 def check_child(
@@ -17,33 +22,23 @@ def check_child(
     report = check_requested_report(
         directory, bundle, process, request, cleanup_failure=cleanup_failure
     )
-    snapshots = process.get("progress_observations", [])
-    final = read_json(directory / "progress.json", 16384)
-    # The launcher retains compact counters after its identity checks. Recheck the
-    # actual final snapshot identity independently and reconcile its sequence.
-    receipt = check_progress([final], request, process["process_id"], process=process)
-    if external_progress is not None:
-        check_progress(
-            external_progress, request, process["process_id"], final=final, process=process
-        )
-    require(
-        validate_progress_history(snapshots, receipt, process=process),
-        "CLI progress samples lack main-loop liveness",
-    )
     # Older independent captures need not include the CLI diagnostics. A
     # supplied success receipt must also pass the retained comparison gate.
     diagnostics_path = directory / "diagnostics.json"
-    if report["status"] == "succeeded" and diagnostics_path.exists():
-        diagnostics = read_json(diagnostics_path, 65536)
+    diagnostics = read_json(diagnostics_path, 65536) if diagnostics_path.exists() else None
+    check_recorded_progress(
+        directory,
+        request,
+        process,
+        diagnostics or {},
+        external=external_progress,
+        require_history=True,
+    )
+    if report["status"] == "succeeded" and diagnostics is not None:
         require(
             native_finalized(report, process, diagnostics, request=request),
             "CLI finalization evidence disagrees with the native result",
         )
-        if diagnostics.get("last_progress") is not None:
-            last = check_progress(
-                [diagnostics["last_progress"]], request, process["process_id"], process=process
-            )
-            require(not receipt.regressed_from(last), "Final progress contradicts diagnostics")
     return report
 
 

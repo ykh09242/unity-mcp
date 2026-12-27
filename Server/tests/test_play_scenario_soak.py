@@ -85,8 +85,8 @@ if mode == 'cancel':
 rows, reports = [], []
 for index in range(1, config['iterations'] + 1):
     status = 'timed_out' if native_timeout else ('cancelled' if mode == 'cancel' or (mode == 'unstarted-after-success' and index == 2) else ('failed' if mode in ('unstarted', 'unstarted-staged') or (index == 2 and mode in ('failure', 'failure-control')) else 'succeeded'))
-    begin = started + index * 10
-    end = started + config['max_runtime_seconds'] * 1000 if native_timeout else begin + 5
+    begin = time.time_ns() // 1000000
+    end = time.time_ns() // 1000000
     reproduction = {key: manifest[key] for key in ('definition_hash', 'unity_version', 'package_version', 'build_id', 'build_source_revision', 'payload_hash')}
     reproduction.update(source_revision=request.get('source_revision'), payload_verification='launcher_admission')
     metrics_enabled = manifest['definition']['metrics']['enabled']
@@ -143,12 +143,12 @@ code = 1 if failed or len(started_rows) != config['iterations'] else 0
 if mode in ('unstarted', 'unstarted-staged'):
     summary.update(attempted_iterations=0, passed_iterations=0, failed_iterations=0,
         skipped_iterations=config['iterations'], first_failure_iteration=None, selected_iteration=None,
-        status='failed', finished_unix_ms=started+15, error='Startup failed before iteration admission')
+        status='failed', finished_unix_ms=end, error='Startup failed before iteration admission')
 if mode == 'cancel': summary['status'] = 'cancelled'
 if native_timeout: summary['status'] = 'timed_out'
 if mode == 'delayed-timeout-runner-error': code = 2
 if mode == 'unstarted-after-success':
-    summary.update(status='cancelled', finished_unix_ms=started+25, error='Cancelled before next iteration admission')
+    summary.update(status='cancelled', finished_unix_ms=end, error='Cancelled before next iteration admission')
 if metrics_enabled:
     samples = [sample for row in rows for sample in row['metrics']]
     warmup = manifest['definition']['metrics']['warmup_iterations']
@@ -175,8 +175,7 @@ if mode == 'retained':
     (root / retained[0]).write_text(json.dumps(retained_report))
 (root / 'run.json').write_text(json.dumps(projection))
 progress = dict(identity, schema_version=1, sequence=len(rows)+1, main_loop_sequence=len(rows)+1,
-    # Only the scenario clock advances virtually. A heartbeat samples the process clock.
-    heartbeat_unix_ms=int(time.time()*1000), elapsed_ms=summary['finished_unix_ms']-started, phase='finished',
+    heartbeat_unix_ms=int(time.time()*1000), elapsed_ms=config['max_runtime_seconds']*1000 if native_timeout else summary['finished_unix_ms']-started, phase='finished',
     iteration=len(rows), stage='cleanup', step_index=-1, status=summary['status'])
 publish_progress(progress)
 if mode.startswith('delayed-'): wait_for_gate('allow-native-exit')
@@ -272,9 +271,12 @@ def test_saved_progress_uses_the_owned_soak_bound_and_process_interval(verified_
         for name in ("request", "run", "process", "diagnostics")
     )
     assert raw["repeat_count"] == 1 and diagnostics["last_progress"]["iteration"] == 101
-    # The fixture advances the native clock by ten virtual milliseconds per
-    # iteration without sleeping. Include those ticks in the replayed lifetime.
-    process["finished_unix_ms"] = max(process["finished_unix_ms"], raw["finished_unix_ms"])
+    assert (
+        process["started_unix_ms"]
+        <= raw["started_unix_ms"]
+        <= raw["finished_unix_ms"]
+        <= process["finished_unix_ms"]
+    )
     assert native_finalized(raw, process, diagnostics, request=request)
     invalid = {
         **diagnostics,

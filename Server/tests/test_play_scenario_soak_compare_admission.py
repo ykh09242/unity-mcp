@@ -92,6 +92,30 @@ def test_complete_claim_requires_matching_process_client_and_final_evidence(
         compare_soak_metrics(baseline, candidate)
 
 
+@pytest.mark.parametrize("change", ["early", "late", "invalid-progress"])
+def test_soak_comparison_and_history_recheck_the_owned_lifetime(tmp_path, change):
+    from cli.utils.play_scenario_history import analyze_history
+
+    baseline = _evidence(tmp_path / "left", [0, 1, 2])
+    candidate = _evidence(tmp_path / "right", [0, 1, 2])
+    checkpoint = json.loads((candidate / "soak.json").read_bytes())
+    times = {key: checkpoint[key] for key in ("started_unix_ms", "finished_unix_ms")}
+    _change(candidate, "process.json", **times)
+    compare_soak_metrics(baseline, candidate)
+    assert analyze_history((candidate / "run.json",)).groups
+    if change == "early":
+        times["started_unix_ms"] += 1
+    elif change == "late":
+        times["finished_unix_ms"] -= 1
+    else:
+        times["progress_error"] = "player_progress_invalid"
+    _change(candidate, "process.json", **times)
+    with pytest.raises(SoakComparisonError, match="Invalid candidate evidence"):
+        compare_soak_metrics(baseline, candidate)
+    result = analyze_history((candidate / "run.json",))
+    assert result.status == "incomplete" and not result.groups
+
+
 @pytest.mark.parametrize(
     "filename",
     ["process.json", "client-soak.json", "run.json", "definition.json", "iteration-0003.json"],

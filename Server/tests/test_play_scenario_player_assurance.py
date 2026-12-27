@@ -96,14 +96,7 @@ def test_player_step_conflict_survives_export(
     build, output, manifest = request.getfixturevalue(payload)
     diagnostic = {"steps": [{"iteration": 1, "stage": stage, "status": status, "step_index": 0}]}
     diagnostic.update(extra)
-    if ledger:
-        diagnostic.update(
-            iteration_results_version=1,
-            iteration_results=[
-                {"iteration": 1, "status": "passed", "started_unix_ms": 1, "finished_unix_ms": 2}
-            ],
-        )
-    child[0][0] = "diagnostic:" + json.dumps(diagnostic)
+    child[0][0] = ("ledger:" if ledger else "diagnostic:") + json.dumps(diagnostic)
     result = CliRunner().invoke(
         cli,
         [
@@ -126,6 +119,16 @@ def test_player_step_conflict_survives_export(
     directory = output / run["job_id"]
     assert (directory / "run.json").read_bytes() == json.dumps(run).encode()
     assert diagnostic.items() <= run.items()
+    if ledger:
+        assert run["iteration_results_version"] == 1
+        assert run["iteration_results"] == [
+            dict(
+                iteration=1,
+                status="passed",
+                started_unix_ms=run["started_unix_ms"],
+                finished_unix_ms=run["finished_unix_ms"],
+            )
+        ]
     xml = ElementTree.parse(directory / "junit.xml").getroot()
     assert xml.get("errors") == str(expected)
     export_html(directory / "run.json", directory / "run.html")

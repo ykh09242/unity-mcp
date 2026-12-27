@@ -307,7 +307,12 @@ def test_player_admission_preserves_legacy_and_accepts_native_ledger(bundle, chi
     PlayerFinalReport.model_validate(report)
     report["iteration_results_version"] = 1
     report["iteration_results"] = [
-        {"iteration": 1, "status": "passed", "started_unix_ms": 1, "finished_unix_ms": 2}
+        {
+            "iteration": 1,
+            "status": "passed",
+            "started_unix_ms": report["started_unix_ms"],
+            "finished_unix_ms": report["finished_unix_ms"],
+        }
     ]
     PlayerFinalReport.model_validate(report)
     report["iteration_results"][0]["status"] = "failed"

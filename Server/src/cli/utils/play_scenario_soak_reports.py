@@ -17,9 +17,9 @@ from unity_mcp_evidence.play_scenario_report_json import (
 
 from cli.utils.play_scenario_iterations import validate_iteration_results
 from cli.utils.play_scenario_player_receipts import (
-    validate_interval,
     validate_progress_history,
     validate_replay_settings,
+    validate_report_interval,
 )
 from cli.utils.play_scenario_checkpoint_artifacts import _CaptureReport, admit_checkpoint_artifacts
 from cli.utils.play_scenario_reports import _duration, _properties, _xml_text
@@ -55,9 +55,7 @@ class _ProcessReceipt(BaseModel):
     @classmethod
     def supplied_lifetime(cls, value):
         if isinstance(value, dict):
-            validate_interval(value)
-            if "progress_observations" in value:
-                validate_progress_history(value["progress_observations"], process=value)
+            validate_progress_history(value.get("progress_observations", []), process=value)
         return value
 
 
@@ -113,6 +111,7 @@ def admit_soak_run(
     request: SoakRequest,
     identity: SoakIdentity,
     *,
+    process: dict[str, JsonValue] | None = None,
     read_document=read_soak_json,
 ) -> tuple[SoakSummary, SoakJournal]:
     """Join one final checkpoint, one journal pass and every bounded retained full report."""
@@ -120,6 +119,9 @@ def admit_soak_run(
 
     checkpoint = read_document(directory / "soak.json")
     summary = SoakSummary.model_validate(checkpoint)
+    if process is not None:
+        validate_report_interval(process, raw)
+        validate_report_interval(process, checkpoint)
     if raw.get("soak") != checkpoint:
         raise SoakContractError("Soak run projection disagrees with native final checkpoint")
     journal = read_soak_journal(directory / "iterations.jsonl", identity)
@@ -144,6 +146,8 @@ def admit_soak_run(
     retained_captures = []
     for filename in summary.retained_report_files:
         full = read_document(directory / filename, REPORT_LIMIT)
+        if process is not None:
+            validate_report_interval(process, full)
         retained_captures.append(_CaptureReport.model_validate(full))
         report = PlayerFinalReport.model_validate(full)
         if conflict := native_step_conflict(full):

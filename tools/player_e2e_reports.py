@@ -16,6 +16,7 @@ from cli.utils.play_scenario_player_receipts import (
     validate_report_interval,
     validate_heartbeat,
     validate_interval,
+    validate_progress_history,
 )
 from cli.utils.play_scenario_soak import SoakRequest
 from models.play_scenario_limits import MAX_REPEATS
@@ -40,7 +41,9 @@ def require_published(report: dict) -> None:
     )
 
 
-def check_progress(observations: list, request: dict, pid: int, *, final=None, process=None):
+def check_progress(
+    observations: list, request: dict, pid: int, *, final=None, process=None, require_heartbeat=True
+):
     """Check real native snapshots. The outer soak sampler keeps one per iteration."""
     soak = request.get("soak")
     bound = request.get("repeat_count", MAX_REPEATS)
@@ -85,8 +88,70 @@ def check_progress(observations: list, request: dict, pid: int, *, final=None, p
     if final is not None:
         observed = snapshot(final)
         require(not observed.regressed_from(previous), "Final global progress regressed")
-    require(observed.has_heartbeat, "Initial snapshot is not actual main-loop liveness")
+    if require_heartbeat:
+        require(observed.has_heartbeat, "Initial snapshot is not actual main-loop liveness")
     return observed
+
+
+def check_recorded_progress(
+    directory,
+    request,
+    process,
+    diagnostics,
+    *,
+    external=None,
+    require_history=False,
+    incomplete=False,
+):
+    """Validate supplied evidence even when the expected native result is an interruption."""
+    pid = process["process_id"]
+    path = directory / "progress.json"
+    final = read_json(path, 16384) if not incomplete or path.exists() else None
+
+    def checked(rows, *, terminal=None):
+        return check_progress(
+            rows, request, pid, process=process, final=terminal, require_heartbeat=not incomplete
+        )
+
+    receipt = checked([final]) if final is not None else None
+    if external is not None and (not incomplete or external != []):
+        checked(external, terminal=final)
+    for key, expected in (
+        ("job_id", request["job_id"]),
+        ("process_id", pid),
+        ("process_exit_code", process["actual_exit_code"]),
+    ):
+        if key in diagnostics:
+            require(
+                type(diagnostics[key]) is type(expected) and diagnostics[key] == expected,
+                "Diagnostics identity or exit mismatch: " + key,
+            )
+    require(diagnostics.get("progress_error") in (None, ""), "Invalid launcher progress")
+    last = receipt
+    if diagnostics.get("last_progress") is not None:
+        last = checked([diagnostics["last_progress"]])
+        if receipt is not None:
+            require(not receipt.regressed_from(last), "Final progress contradicts diagnostics")
+    if "heartbeat_observed" in diagnostics:
+        require(
+            diagnostics["heartbeat_observed"] is (last is not None and last.has_heartbeat),
+            "Diagnostics heartbeat differs from recorded progress",
+        )
+    live = validate_progress_history(
+        process.get("progress_observations", []), last, process=process
+    )
+    if require_history:
+        require(live, "CLI progress samples lack main-loop liveness")
+
+
+def check_request_scenario(request, bundle):
+    """Legacy requests can omit the name. A supplied name must identify the frozen scenario."""
+    if "scenario_name" in request:
+        name = bundle.get("definition", {}).get("name")
+        require(
+            isinstance(name, str) and name and request["scenario_name"] == name,
+            "Request frozen scenario mismatch",
+        )
 
 
 def check_unstarted_body(report: dict, definition: dict, repeat_count: int) -> None:
@@ -152,6 +217,7 @@ def check_requested_report(
     require_cleanup=True,
 ) -> dict:
     report = read_json(directory / "run.json")
+    check_request_scenario(request, bundle)
     if "build_target" in bundle:
         environment = report.get("reproduction", {}).get("environment", {})
         require(
@@ -267,6 +333,7 @@ def check_requested_report(
 def check_preflight(directory: Path, bundle: dict, process: dict) -> None:
     """A parsed wrong-build request receives an attributed, wholly skipped native report."""
     request = read_request(directory, process)
+    check_request_scenario(request, bundle)
     report = read_json(directory / "run.json")
     require(request.get("build_id") != bundle.get("build_id"), "Wrong-build request did not differ")
     require(
@@ -342,8 +409,10 @@ def check_startup_progress_failure(directory: Path, bundle: dict, process: dict)
     child = children[0]
     native = read_json(child / "process.json", 65536)
     request = read_request(child, native)
+    check_request_scenario(request, bundle)
     report = read_json(child / "run.json")
     diagnostics = read_json(child / "diagnostics.json", 65536)
+    check_recorded_progress(child, request, native, diagnostics, incomplete=True)
     output = json.loads((directory / "process.log").read_text(encoding="utf-8"))
     require(
         process["actual_exit_code"] == 1
@@ -358,7 +427,8 @@ def check_startup_progress_failure(directory: Path, bundle: dict, process: dict)
         native.get("actual_exit_code") == report.get("exit_code") == 2
         and native.get("process_ended") is True
         and not native.get("forced_termination")
-        and not native.get("progress_observations"),
+        and not native.get("progress_observations")
+        and diagnostics.get("last_progress") is None,
         "Startup failure did not exit naturally before the main loop",
     )
     require(

@@ -22,6 +22,7 @@ from player_e2e_import_evidence import check_import_case
 from player_e2e_reports import (
     require,
     check_report,
+    check_request_scenario,
     check_progress,
     check_preflight,
     check_startup_progress_failure,
@@ -134,41 +135,38 @@ def check_case(root: Path, case: str, bundle: dict, receipt: dict) -> None:
                 )
             else:
                 require(not (directory / "run.json").exists(), "Rejected startup produced a report")
-        case "owned-timeout":
-            require(
-                process["forced_termination"] is True
-                and process.get("live_deadline_armed") is True
-                and process["actual_exit_code"] != 0
-                and not (directory / "run.json").exists(),
-                "Hung Player was not truthfully terminated",
-            )
+        case "owned-timeout" | "missing-final":
+            request = read_request(directory, process)
+            check_request_scenario(request, bundle)
             check_progress(
                 process["progress_observations"],
-                read_request(directory, process),
+                request,
                 process["process_id"],
                 process=process,
             )
             log = (directory / "process.log").read_text(encoding="utf-8", errors="replace")
-            require(
-                "PLAYER_FIXTURE_AFTER_LIVE_UPDATES:hang" in log,
-                "Owned timeout preceded the fixture's actual main-loop hang",
-            )
-        case "missing-final":
-            require(
-                process.get("forced_termination") is False
-                and type(process.get("actual_exit_code")) is int
-                and process["actual_exit_code"] != 0
-                and not (directory / "run.json").exists()
-                and "PLAYER_FIXTURE_AFTER_LIVE_UPDATES:crash"
-                in (directory / "process.log").read_text(encoding="utf-8", errors="replace"),
-                "Crash requires a live fixture marker and an unforced abnormal exit",
-            )
-            check_progress(
-                process["progress_observations"],
-                read_request(directory, process),
-                process["process_id"],
-                process=process,
-            )
+            if expected == "owned-timeout":
+                require(
+                    process["forced_termination"] is True
+                    and process.get("live_deadline_armed") is True
+                    and type(process.get("actual_exit_code")) is int
+                    and process["actual_exit_code"] != 0
+                    and not (directory / "run.json").exists(),
+                    "Hung Player was not truthfully terminated",
+                )
+                require(
+                    "PLAYER_FIXTURE_AFTER_LIVE_UPDATES:hang" in log,
+                    "Owned timeout preceded the fixture's actual main-loop hang",
+                )
+            else:
+                require(
+                    process.get("forced_termination") is False
+                    and type(process.get("actual_exit_code")) is int
+                    and process["actual_exit_code"] != 0
+                    and not (directory / "run.json").exists()
+                    and "PLAYER_FIXTURE_AFTER_LIVE_UPDATES:crash" in log,
+                    "Crash requires a live fixture marker and an unforced abnormal exit",
+                )
         case "boundary-verified":
             witness = read_json(directory / "ordinary.json", 16384)
             require(

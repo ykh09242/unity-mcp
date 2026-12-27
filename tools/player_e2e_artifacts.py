@@ -76,8 +76,8 @@ def read_request(directory: Path, process: dict) -> dict:
     return request
 
 
-def read_json(path: Path, limit: int = JSON_LIMIT, *, expected_digest=_UNRECORDED) -> dict:
-    """Read a regular bounded object; reject links and trailing/truncated JSON."""
+def read_artifact_bytes(path: Path, limit: int) -> bytes:
+    """Read one bounded regular artifact without following linked paths."""
     portable(path.name)
     if (
         not path.is_file()
@@ -90,6 +90,12 @@ def read_json(path: Path, limit: int = JSON_LIMIT, *, expected_digest=_UNRECORDE
         payload = stream.read(limit + 1)
     if len(payload) > limit:
         raise ValueError("Artifact grew beyond its byte bound")
+    return payload
+
+
+def read_json(path: Path, limit: int = JSON_LIMIT, *, expected_digest=_UNRECORDED) -> dict:
+    """Verify and decode the same bounded bytes."""
+    payload = read_artifact_bytes(path, limit)
     if (
         expected_digest is not _UNRECORDED
         and hashlib.sha256(payload).hexdigest() != expected_digest

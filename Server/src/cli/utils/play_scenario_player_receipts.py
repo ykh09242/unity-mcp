@@ -139,6 +139,8 @@ def validate_progress_history(history, receipt=None, *, process=None):
     """Return whether the compact process samples independently show main-loop activity."""
     if not isinstance(history, list) or len(history) > PROGRESS_HISTORY_LIMIT:
         raise ValueError("Invalid progress history")
+    if process is not None and process.get("progress_error") not in (None, ""):
+        raise ValueError("Launcher observed invalid Player progress")
     lifetime = validate_interval(process) if process is not None else None
     if receipt is not None:
         validate_heartbeat(receipt, lifetime)
@@ -166,7 +168,7 @@ def _progress_matches(request, raw, process, diagnostics):
     history = process.get("progress_observations", [])
     progress = diagnostics.get("last_progress")
     if progress is None:
-        if history != []:
+        if history != [] or process.get("progress_error") not in (None, ""):
             return False
         # Legacy captures may have no progress instrumentation at all.
         if "last_progress" not in diagnostics:

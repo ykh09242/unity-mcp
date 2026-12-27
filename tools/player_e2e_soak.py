@@ -5,9 +5,13 @@ import sys
 from xml.etree import ElementTree
 
 from player_e2e_artifacts import digest, read_json, decode_artifact, read_request
-from player_e2e_reports import check_progress, require, require_published
+from player_e2e_reports import (
+    check_recorded_progress,
+    check_request_scenario,
+    require,
+    require_published,
+)
 from cli.utils.play_scenario_player_receipts import (
-    validate_progress_history,
     validate_replay_settings,
     validate_report_interval,
 )
@@ -101,6 +105,7 @@ def check_soak_case(directory: Path, bundle: dict, invocation: dict, case: str) 
     root = roots[0]
     native = read_json(root / "process.json", 65536)
     request = read_request(root, native)
+    check_request_scenario(request, bundle)
     client = read_json(root / "client-soak.json", 65536)
     diagnostics = read_json(root / "diagnostics.json", 65536)
     require(
@@ -138,6 +143,16 @@ def check_soak_case(directory: Path, bundle: dict, invocation: dict, case: str) 
         "Soak JUnit omits requested iterations",
     )
     persistence = case in {"soak-initial-io", "soak-mid-io", "soak-final-io"}
+    external = invocation.get("progress_observations", [])
+    require(isinstance(external, list), "Invalid external soak observations")
+    check_recorded_progress(
+        root,
+        request,
+        native,
+        diagnostics,
+        external=external,
+        incomplete=persistence,
+    )
     if persistence:
         require(
             invocation["actual_exit_code"] != 0 and native["actual_exit_code"] == 2,
@@ -165,6 +180,7 @@ def check_soak_case(directory: Path, bundle: dict, invocation: dict, case: str) 
                 "Initial failure fabricated an attempted iteration",
             )
             startup = read_json(root / "run.json")
+            validate_report_interval(native, startup)
             require(
                 startup["status"] == "failed"
                 and startup["exit_code"] == 2
@@ -258,20 +274,6 @@ def check_soak_case(directory: Path, bundle: dict, invocation: dict, case: str) 
         and report["iteration_results"][0]["iteration"] == 1,
         "Outer soak fabricated engine repeat ledger",
     )
-    receipt = check_progress(
-        invocation["progress_observations"],
-        request,
-        native["process_id"],
-        final=read_json(root / "progress.json", 16384),
-        process=native,
-    )
-    last = receipt
-    if diagnostics.get("last_progress") is not None:
-        last = check_progress(
-            [diagnostics["last_progress"]], request, native["process_id"], process=native
-        )
-        require(not receipt.regressed_from(last), "Final progress contradicts soak diagnostics")
-    validate_progress_history(native.get("progress_observations", []), last, process=native)
     success = case in {
         "soak-100",
         "soak-1000",

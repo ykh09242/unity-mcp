@@ -87,6 +87,7 @@ def publish(path, value):
     temporary.write_text(json.dumps(value), encoding='utf-8')
     os.replace(temporary, path)
 
+started=time.time_ns()//1000000
 request_path=pathlib.Path(sys.argv[1]); request=json.loads(request_path.read_text())
 manifest=json.loads(pathlib.Path(sys.argv[2]).read_text()); modes=json.loads(sys.argv[3])
 index=next(i for i,c in enumerate(manifest['children']) if c['scenario_name']==request['scenario_name'])
@@ -102,7 +103,7 @@ if mode=='wait_cancel':
  while not (request_path.parent/'cancel').exists(): time.sleep(.01)
  mode='cancelled'
 code=0 if mode=='succeeded' else 1
-report={'job_id':request['job_id'],'scenario':child['definition'],'status':mode,'repeat_count':request['repeat_count'],'timeout_seconds':request['timeout_seconds'],'execution_environment':'player','finalization_state':'completed','runner_resources_released':True,'exit_code':code,'started_unix_ms':1,'finished_unix_ms':2,'player_schema_version':2,'player_suite':{'name':manifest['suite_name'],'suite_hash':manifest['suite_hash'],'child_index':index,'isolation':'fresh-process'},'reproduction':{'definition_hash':child['definition_hash'],'source_revision':request.get('source_revision'),'unity_version':manifest['unity_version'],'package_version':manifest['package_version'],'build_id':request['build_id'],'payload_hash':request['payload_hash'],'build_source_revision':request['build_source_revision'],'payload_verification':'launcher_admission'}}
+report={'job_id':request['job_id'],'scenario':child['definition'],'status':mode,'repeat_count':request['repeat_count'],'timeout_seconds':request['timeout_seconds'],'execution_environment':'player','finalization_state':'completed','runner_resources_released':True,'exit_code':code,'started_unix_ms':started,'finished_unix_ms':time.time_ns()//1000000,'player_schema_version':2,'player_suite':{'name':manifest['suite_name'],'suite_hash':manifest['suite_hash'],'child_index':index,'isolation':'fresh-process'},'reproduction':{'definition_hash':child['definition_hash'],'source_revision':request.get('source_revision'),'unity_version':manifest['unity_version'],'package_version':manifest['package_version'],'build_id':request['build_id'],'payload_hash':request['payload_hash'],'build_source_revision':request['build_source_revision'],'payload_verification':'launcher_admission'}}
 if wrong_suite: report['player_suite']['child_index']=(index+1)%3
 if evidence_mode=='progress-error': report['progress_error']='controlled progress publication failure'
 if evidence_mode=='report-error': report['report_error']='Failure diagnostics unavailable: IOException: controlled capture failure'

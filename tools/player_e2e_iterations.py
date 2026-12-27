@@ -130,8 +130,9 @@ def check_iteration_case(directory: Path, bundle: dict, process: dict, case: str
     root = roots[0]
     if case in ("iteration-cancel", "iteration-timeout"):
         status = "cancelled" if case == "iteration-cancel" else "timed_out"
-        observed = process.get("progress_observations", []) if case == "iteration-cancel" else None
-        report = check_child(root, bundle, external_progress=observed)
+        observed = process.get("progress_observations", [])
+        require(isinstance(observed, list), "Invalid external progress observations")
+        report = check_child(root, bundle, external_progress=observed or None)
         require(report.get("status") == status, "Later native interruption status differs")
         check_native_iterations(report, status)
         require(
@@ -146,7 +147,7 @@ def check_iteration_case(directory: Path, bundle: dict, process: dict, case: str
                     row.get("iteration") == 2
                     and row.get("stage") == "main"
                     and row.get("step_index") == 2
-                    for row in process["progress_observations"]
+                    for row in observed
                 ),
                 "Cancellation lacks actual later-iteration progress synchronization",
             )

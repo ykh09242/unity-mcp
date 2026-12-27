@@ -83,7 +83,7 @@ def test_cancellation_waits_for_actual_owned_later_progress(tmp_path, iteration,
     script = (
         "import json,os,pathlib,time; "
         f"p=pathlib.Path({str(child)!r});v={request!r}; "
-        f"v.update(process_id=os.getpid(),main_loop_sequence=1,heartbeat_unix_ms=1,sequence=1,elapsed_ms=1,iteration={iteration},stage='main',step_index=2); "
+        f"v.update(process_id=os.getpid(),main_loop_sequence=1,heartbeat_unix_ms=int(time.time()*1000),sequence=1,elapsed_ms=1,iteration={iteration},stage='main',step_index=2); "
         "(p/'progress.json').write_text(json.dumps(v));deadline=time.monotonic()+1; "
         "exec('while time.monotonic()<deadline and not (p/\"cancel\").exists(): time.sleep(0.02)')"
     )

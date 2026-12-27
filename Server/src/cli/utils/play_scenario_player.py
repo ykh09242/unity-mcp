@@ -56,6 +56,7 @@ from cli.utils.play_scenario_player_progress import ProgressIdentity, ProgressOb
 from cli.utils.play_scenario_player_receipts import (
     validate_progress_history,
     validate_replay_settings,
+    validate_report_interval,
 )
 from cli.utils.play_scenario_iterations import validate_iteration_results
 from cli.utils.play_scenario_player_platform import (
@@ -550,7 +551,9 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
         request["start_delay_frames"] = options.start_delay_frames
     if options.soak is not None:
         request["soak"] = options.soak.model_dump(mode="json")
-    request_path.write_text(json.dumps(request, ensure_ascii=True) + "\n", encoding="utf-8")
+    request_bytes = (json.dumps(request, ensure_ascii=True) + os.linesep).encode("utf-8")
+    request_path.write_bytes(request_bytes)
+    request_digest = sha256(request_bytes).hexdigest()
     (directory / "definition.json").write_text(bundle.definition_json + "\n", encoding="utf-8")
     check_deadline(options.deadline_monotonic)
     process_started_unix_ms = scenario_unix_ms()
@@ -597,6 +600,7 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
                 bundle.build_source_revision,
                 process.pid,
             ),
+            process_started_unix_ms=process_started_unix_ms,
             max_iteration=options.soak.iterations
             if options.soak is not None
             else options.repeat_count,
@@ -733,11 +737,16 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
                 "forced_termination": forced_termination,
                 "started_unix_ms": process_started_unix_ms,
                 "finished_unix_ms": scenario_unix_ms(),
-                "request_sha256": sha256(request_path.read_bytes()).hexdigest(),
+                "request_sha256": request_digest,
                 "progress_observations": list(observer.observations)
                 if observer is not None
                 else [],
             }
+            # Preserve the verdict alongside a compact suffix that could otherwise
+            # prove liveness on its own. With no sample the receipt still identifies
+            # the process for incomplete journal recovery (e.g. startup timeout).
+            if observer is not None and observer.observations and observer.first_error:
+                process_evidence["progress_error"] = observer.first_error
             encoded_evidence = encode_launcher_evidence(
                 process_evidence, "Owned process evidence", directory
             )
@@ -782,6 +791,7 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
             else:
                 raw = _read_json(directory / "run.json", REPORT_LIMIT)
         report = PlayerFinalReport.model_validate(raw)
+        validate_report_interval(process_evidence, raw, required=True)
         if suite_identity is not None and raw.get("player_suite") != suite_identity:
             raise PlayerLaunchError("Player final report frozen suite child identity mismatch")
         soak_summary = None
@@ -805,6 +815,7 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
                         "process_id": process.pid,
                     }
                 ),
+                process=process_evidence,
             )
         if (
             report.job_id != command.job_id
@@ -815,7 +826,6 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
             or report.repeat_count != command.repeat_count
             or report.timeout_seconds != command.timeout_seconds
             or report.reproduction.get("source_revision") != command.source_revision
-            or report.finished_unix_ms < report.started_unix_ms
             or report.exit_code != return_code
             or ((soak_summary.status if soak_summary is not None else report.status) == "succeeded")
             != (return_code == 0)
@@ -836,6 +846,8 @@ def _run_player(options: PlayerRunOptions, dispatch: PlayerDispatch) -> PlayerOu
             validate_runtime_environment(
                 report.reproduction, bundle.build_target, bundle.scripting_backend
             )
+        if _read_bytes(request_path, len(request_bytes)) != request_bytes:
+            raise PlayerLaunchError("Player request changed after publication")
     except (PlayerLaunchError, PlayerPlatformError, OSError, ValueError, ValidationError) as exc:
         diagnostics["failure_code"] = (
             "player_report_missing"

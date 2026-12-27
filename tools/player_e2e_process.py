@@ -1,6 +1,7 @@
 """Owned subprocess execution with bounded logs and fresh main-loop observations."""
 
 from dataclasses import dataclass
+from hashlib import sha256
 import os
 from pathlib import Path
 import subprocess
@@ -9,7 +10,7 @@ import time
 from collections.abc import Callable
 
 from owned_process_tree import ProcessTree
-from player_e2e_artifacts import read_json, write_json, decode_artifact
+from player_e2e_artifacts import read_artifact_bytes, read_json, write_json, decode_artifact
 
 LOG_LIMIT = 4 * 1024 * 1024
 
@@ -39,12 +40,12 @@ def execute(invocation: Invocation) -> dict:
     """Drain even truncated output, kill only the owned child, and always reap it."""
     directory = invocation.directory
     directory.mkdir(parents=True, exist_ok=True)
-    request = (
-        read_json(directory / "request.json", 16384)
-        if (invocation.cancel_on_progress or invocation.deadline_after_progress is not None)
-        and (directory / "request.json").exists()
-        else None
-    )
+    # Direct native cases own this request. For CLI cases the launcher binds its own child.
+    request_path = directory / "request.json"
+    original = read_artifact_bytes(request_path, 16384) if request_path.exists() else None
+    request = decode_artifact(original) if original is not None else None
+    if original is not None and not isinstance(request, dict):
+        raise ValueError("Player request must be an object")
     started = int(time.time() * 1000)
     startup = None
     if os.name == "nt":
@@ -116,6 +117,9 @@ def execute(invocation: Invocation) -> dict:
                     progress = decode_artifact(read_progress_bytes(progress_path))
                     if not isinstance(progress, dict):
                         raise ValueError("Progress snapshot must be an object")
+                    heartbeat = progress.get("heartbeat_unix_ms")
+                    if type(heartbeat) is not int or (heartbeat != 0 and heartbeat < started):
+                        raise ValueError("Progress heartbeat predates the owned invocation")
                     distinct = not observations or progress != observations[-1]
                     if invocation.observe_cli and observations:
                         distinct = progress.get("iteration") != observations[-1].get("iteration")
@@ -198,7 +202,11 @@ def execute(invocation: Invocation) -> dict:
         "progress_observations": observations,
         "progress_read_errors": progress_errors,
     }
+    if original is not None:
+        result["request_sha256"] = sha256(original).hexdigest()
     write_json(directory / "launch.json", result)
+    if original is not None and read_artifact_bytes(request_path, 16384) != original:
+        raise ValueError("Player request changed during execution")
     if capture_failed:
         raise RuntimeError("Owned process output capture failed")
     return result

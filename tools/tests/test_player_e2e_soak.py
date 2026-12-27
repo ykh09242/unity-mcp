@@ -196,6 +196,63 @@ def test_soak_checks_native_progress_lifetime(complete, filename):
         check_soak_case(case, bundle, invocation, "soak-100")
 
 
+@pytest.mark.parametrize("name", ["soak-initial-io", "soak-mid-io", "soak-final-io"])
+def test_soak_io_failure_checks_available_progress(complete, name):
+    case, root, bundle, invocation = complete
+    count, _, policy, runtime = CASES[name]
+
+    def update(filename, **fields):
+        path = root / filename
+        path.write_text(json.dumps({**json.loads(path.read_bytes()), **fields}))
+
+    update(
+        "request.json",
+        soak=dict(
+            iterations=count, max_runtime_seconds=runtime, failure_policy=policy, retain_reports=3
+        ),
+    )
+    update("process.json", actual_exit_code=2)
+    update("client-soak.json", status="incomplete", evidence_state="incomplete", client_error="io")
+    invocation.update(
+        actual_exit_code=1, progress_observations=invocation["progress_observations"][:1]
+    )
+    (case / "process.log").write_text('{"success": false}')
+    (root / "junit.xml").write_text(
+        f'<testsuite tests="{count}"><testcase><error/></testcase>'
+        + "<testcase />" * (count - 1)
+        + "</testsuite>"
+    )
+    sample = invocation["progress_observations"][0]
+    (root / "progress.json").write_text(json.dumps(sample))
+    update("diagnostics.json", last_progress=sample)
+    if name == "soak-initial-io":
+        (root / "soak.json.tmp").mkdir()
+        (root / "soak.json").unlink()
+        update(
+            "run.json",
+            status="failed",
+            exit_code=2,
+            runner_resources_released=True,
+            finalization_state="completed",
+            error="soak.json.tmp",
+            iteration_results=[dict(status="skipped", started_unix_ms=None)],
+        )
+        (root / "progress.json").unlink()
+        update("diagnostics.json", last_progress=None)
+        invocation["progress_observations"] = []
+    elif name == "soak-mid-io":
+        (root / "iteration-0013.json.tmp").mkdir()
+        (root / "iterations.jsonl").write_bytes(b"{}\n" * 12)
+    else:
+        (root / "run.json.tmp").mkdir()
+        (root / "run.json").unlink()
+        update("soak.json", journal_rows=3)
+    check_soak_case(case, bundle, invocation, name)
+    update("diagnostics.json", last_progress={**sample, "heartbeat_unix_ms": 901})
+    with pytest.raises(ValueError, match="process lifetime"):
+        check_soak_case(case, bundle, invocation, name)
+
+
 @pytest.mark.parametrize("filename", ["run.json", "iteration-0098.json"])
 @pytest.mark.parametrize(
     "fault",
