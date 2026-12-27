@@ -52,6 +52,12 @@ def test_batch_result_callers_forward_the_original_target():
             name = aliases.get(name, name)
             if name in helpers:
                 callers[path.relative_to(root).as_posix(), name] += 1
+                if name == "check_raw_batch":
+                    # Wire and store consumers cannot trust a client-owned lookup.
+                    assert any(
+                        kw.arg == "original_envelope" and not isinstance(kw.value, ast.Constant)
+                        for kw in call.keywords
+                    ), (path, call.lineno)
                 target = (
                     call.args[2]
                     if len(call.args) >= 3
@@ -141,7 +147,11 @@ async def test_batch_recovery_survives_receipt_replay_and_lookup(
         with monkeypatch.context() as issued:
             if case.startswith("historical"):
                 # Simulate a receipt already stored by a peer that trusted a projected failure.
-                issued.setattr(batch_member_checks, "check_raw_batch", lambda reply, *_: reply)
+                issued.setattr(
+                    batch_member_checks,
+                    "check_raw_batch",
+                    lambda reply, *_, original_envelope: reply,
+                )
             first = (await client.post(route, json=request)).json()
         receipt_id = first["execution_receipt"]["receipt_id"]
         original_bytes = runtime.store._files.read_result(receipt_id)

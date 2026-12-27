@@ -44,7 +44,11 @@ async def test_checked_script_receipt_survives_store_reopen(
         request["execution"] = options(runtime, project=a.project_hash)
         with monkeypatch.context() as issued:
             if case == "historical":
-                issued.setattr(batch_member_checks, "check_raw_batch", lambda reply, *_: reply)
+                issued.setattr(
+                    batch_member_checks,
+                    "check_raw_batch",
+                    lambda reply, *_, original_envelope: reply,
+                )
             first = (await client.post(route, json=request)).json()
         receipt = first["execution_receipt"]["receipt_id"]
         original = runtime.store._files.read_result(receipt)
