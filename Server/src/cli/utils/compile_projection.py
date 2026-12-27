@@ -7,23 +7,26 @@ from services.compile_projection import (
     compile_targets_agree,
     project_compile_response as _project,
 )
-from models.unity_response import result_delivery_uncertain
 
 
-def project_compile_response(result, params, instance, *, uncertain=False):
+def project_compile_response(result, params, instance, *envelopes, uncertain=False):
     """Older servers can prove an owner only in a consistent acknowledgement."""
+    projected = _project(result, params, instance, *envelopes, uncertain=uncertain)
+    data = projected.get("data")
+    if exact_hash(instance) or not isinstance(data, dict) or "follow_up" not in data:
+        return projected
+    # A batch member can retain a native status wrapper. Only strengthen its
+    # address after checking the final dispatch verdict and all enclosing targets.
+    follow_up = data["follow_up"]
     if (
-        not exact_hash(instance)
-        and not uncertain
-        and result.get("success") is True
-        and not result_delivery_uncertain(result.get("data"))
-        and compile_targets_agree(instance, result)
+        not uncertain
+        and projected.get("success", projected.get("status") == "success") is True
+        and compile_targets_agree(instance, result, *envelopes)
         and (target := compile_editor_target(result))
     ):
-        instance = target["instance"]
-    projected = _project(result, params, instance, uncertain=uncertain)
-    data = projected.get("data")
-    if isinstance(data, dict) and not exact_hash(instance) and "follow_up" in data:
+        if "next_call" in follow_up:
+            follow_up["next_call"]["arguments"]["unity_instance"] = target["instance"]
+    else:
         data["follow_up"] = {"action": "inspect_original_editor"}
     return projected
 

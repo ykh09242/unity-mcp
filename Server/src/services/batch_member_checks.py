@@ -379,12 +379,18 @@ def prepare_raw_command(tool: str, params: dict) -> dict:
     return {**params, "commands": [prepare(index, member) for index, member in enumerate(commands)]}
 
 
-def check_raw_batch(reply, params, instance=None, *, original_envelope=None):
+def check_raw_batch(
+    reply, params, instance=None, *, original_envelope=None, compile_projector=None
+):
     """Retain the transport envelope while validating members in an executed raw batch."""
     commands = params.get("commands") if isinstance(params, dict) else None
     if isinstance(commands, list) and all(isinstance(command, dict) for command in commands):
         checked = check_batch_members(
-            reply, commands, instance, original_envelope=original_envelope
+            reply,
+            commands,
+            instance,
+            original_envelope=original_envelope,
+            compile_projector=compile_projector,
         )
         if isinstance(reply, dict) and "success" not in reply and checked is reply.get("result"):
             return reply
@@ -593,7 +599,12 @@ def _native_compile_request(params, result):
 
 
 def check_batch_members(
-    reply: Any, commands: list[dict[str, Any]], instance=None, *, original_envelope=None
+    reply: Any,
+    commands: list[dict[str, Any]],
+    instance=None,
+    *,
+    original_envelope=None,
+    compile_projector=None,
 ) -> Any:
     """Bind native job and UI evidence to the original indexed batch member."""
     from models.unity_response import (
@@ -803,18 +814,11 @@ def check_batch_members(
                         "error": "invalid_batch_compile_result",
                         "data": {"compilation": None},
                     }
-                if counted_success:
-                    attempted_member = outcome is not None and outcome.get("state") in (
-                        "succeeded",
-                        "failed",
-                    )
-                    _fail_member(reply, item, outcome if attempted_member else None)
-                    recount = True
             # An explicit null must suppress fallback for unconfirmed or invalid rows.
             projection_params = {"compile_id": requested}
             if confirmed and in_scope and _native_compile_request(params, result):
                 projection_params = {}
-            projected = project_compile_response(
+            projected = (compile_projector or project_compile_response)(
                 candidate,
                 projection_params,
                 instance,
@@ -824,6 +828,16 @@ def check_batch_members(
                 outcome,
                 uncertain=uncertain,
             )
+            # A successful row can still carry a refused or uncertain refresh.
+            # Settle the invocation after dispatch validation, independently of
+            # whether an acknowledged compilation reached its goal.
+            if counted_success and (not confirmed or projected.get("success") is False):
+                attempted_member = outcome is not None and outcome.get("state") in (
+                    "succeeded",
+                    "failed",
+                )
+                _fail_member(reply, item, outcome if attempted_member else None)
+                recount = True
             # Batch consumers can retain references to the original row and data.
             if projected is not result:
                 member_data = result.get("data")

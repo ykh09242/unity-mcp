@@ -138,6 +138,258 @@ def assert_batch_addresses(reply, commands, case, target):
         assert reply == saved
 
 
+def rejected_compile_batch(target, marker, location):
+    commands, reply = unaddressed_batch("success", target)
+    result = reply["data"]["results"][0]["result"]
+    (result if location == "handler" else result["data"]).update(marker)
+    return commands, reply
+
+
+def assert_rejected_compile(reply, commands, target):
+    data = reply["data"]
+    row = data["results"][0]
+    assert row["result"]["success"] is False
+    assert "follow_up" not in row["result"]["data"]
+    assert row["callSucceeded"] is False
+    assert data["outcomes"][0]["state"] == "failed"
+    assert reply["success"] is False
+    assert (data["callSuccessCount"], data["callFailureCount"]) == (0, 1)
+    saved = deepcopy(reply)
+    assert check_raw_batch(reply, {"commands": commands}, target) == saved
+
+
+REJECTED_COMPILES = [
+    {"started": False},
+    {"execution": "not_started"},
+    {"dispatch": "unknown"},
+    {"dispatch": "not_dispatched"},
+]
+
+
+@pytest.mark.parametrize("bad_index", [0, 1])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_compile_failure_changes_only_its_slot_on_partial_replay(bad_index, wrapped):
+    target = "a" * 16
+    commands, raw = unaddressed_batch("requested", target)
+    commands.extend([deepcopy(commands[0]), {"tool": "read_console", "params": {}}])
+    detail = raw["data"]["results"][0]["result"]["data"]
+    reply = batch(commands, deepcopy(detail), deepcopy(detail))
+    reply.update(success=False, error="batch stopped")
+    data = reply["data"]
+    row = data["results"][bad_index]
+    row["result"]["data"]["started"] = False
+    if wrapped:
+        row["result"] = {"status": "success", "result": row["result"]}
+    for _ in range(2):
+        reply = check_raw_batch(reply, {"commands": commands}, target)
+        assert reply["success"] is False
+        assert (data["callSuccessCount"], data["callFailureCount"]) == (1, 1)
+        assert data["attemptedCount"] == 2 and data["notRunCount"] == 1
+        assert data["outcomes"][2]["state"] == "not_run"
+        assert row["callSucceeded"] is row["result"]["success"] is False
+        assert data["outcomes"][bad_index]["state"] == "failed"
+        other = data["results"][1 - bad_index]
+        assert other["callSucceeded"] is True
+        read = other["result"]["data"]["follow_up"]["next_call"]
+        assert read["arguments"] == {"compile_id": "a" * 32, "unity_instance": target}
+
+
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("protected", [False, True])
+@pytest.mark.parametrize("location", ["handler", "data"])
+@pytest.mark.parametrize("marker", REJECTED_COMPILES)
+def test_click_batch_counts_final_compile_verdict(
+    receipt_peer, operation, protected, location, marker
+):
+    from click.testing import CliRunner
+    from cli.main import cli
+    from tests.test_batch_target_preview import receipt
+    from tests.test_cli_execution_receipts import PROJECT
+
+    commands, reply = rejected_compile_batch(PROJECT, marker, location)
+    receipt_peer.missing_receipt = not protected
+    receipt_peer.result_updates = reply
+    params = {"commands": commands}
+    if operation == "batch_apply_preview":
+        params["preview"] = receipt(commands)["data"]["preview"]
+    options = ["--no-project-context", "--instance", PROJECT, "--format", "json"]
+    args = (
+        execute_args(command=operation, params=json.dumps(params))
+        if protected
+        else [*options, "raw", operation, json.dumps(params)]
+    )
+    result = CliRunner().invoke(cli, args)
+    assert [body["type"] for _, body in receipt_peer.requests] == (
+        ["get_execution_receipt", operation] if protected else [operation]
+    )
+    assert_rejected_compile(json.loads(result.stdout), commands, PROJECT)
+    assert result.exit_code == 1, result.output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("route", ["http", "stdio"])
+@pytest.mark.parametrize("location", ["handler", "data"])
+@pytest.mark.parametrize("marker", REJECTED_COMPILES)
+async def test_mcp_batch_counts_final_compile_verdict(
+    monkeypatch, reply_connection, operation, route, location, marker
+):
+    target = "a" * 16
+    commands, raw = rejected_compile_batch(target, marker, location)
+    reply = await send_mcp_batch(
+        monkeypatch,
+        reply_connection,
+        operation,
+        route,
+        target,
+        commands,
+        {"status": "success", "result": raw},
+    )
+    assert_rejected_compile(reply, commands, target)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("refused", [False, True])
+async def test_mcp_compile_verdict_retained_before_duplicate_admission(
+    tmp_path, monkeypatch, operation, refused
+):
+    from fastmcp.tools.base import ToolResult
+    from models.response_limits import ResponseOwner, response_owner
+    from services.execution_receipt_identity import ReceiptOptions
+    from tests.test_execution_receipt_integration import PROJECT, options, request
+    from transport.execution_receipts import ExecutionReceipts, META_KEY
+
+    commands, raw = (
+        rejected_compile_batch(PROJECT, {"execution": "not_started"}, "data")
+        if refused
+        else unaddressed_batch("requested", PROJECT)
+    )
+    params = {"commands": commands}
+    if operation == "batch_apply_preview":
+        params["preview"] = {"token": "fixture"}
+    runtime = ExecutionReceipts(tmp_path / "receipts", private_root=True)
+    await runtime.start()
+    owner = ResponseOwner()
+    token = response_owner.set(owner)
+    preparation = dict(
+        options=ReceiptOptions.parse(options(runtime)),
+        surface="mcp-tool",
+        name="batch_execute",
+        arguments=params,
+        semantic_context={},
+        policy_params=params,
+        request=request(),
+    )
+    calls = []
+
+    async def run():
+        calls.append(operation)
+        result = await send_mcp_batch(
+            monkeypatch,
+            None,
+            operation,
+            "http",
+            PROJECT,
+            commands,
+            {"status": "success", "result": raw},
+        )
+        return ToolResult(structured_content=result)
+
+    prepared = []
+    try:
+        # Both selections miss the initial lookup. Only the first can execute.
+        for _ in range(2):
+            prepared.append(await runtime.prepare(**preparation))
+        first = await prepared[0].execute(run)
+        receipt = first.meta[META_KEY]["receipt_id"]
+        stored = runtime.store._files.read_result(receipt)
+        admitted = await prepared[1].execute(run)
+        duplicate = await runtime.prepare(**preparation)
+        assert calls == [operation]
+        for result in (first, admitted, duplicate):
+            if result is not first:
+                assert result.meta[META_KEY]["replayed"] is True
+            reply = result.structured_content
+            if refused:
+                assert_rejected_compile(reply, commands, PROJECT)
+            else:
+                assert_batch_addresses(reply, commands, "requested", PROJECT)
+        assert runtime.store._files.read_result(receipt) == stored
+    finally:
+        for item in prepared:
+            item.close()
+        response_owner.reset(token)
+        owner.release()
+        runtime.close()
+
+
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("selector", [None, "Fixture", "Fixture@" + "a" * 16])
+@pytest.mark.parametrize("case", ["requested", "success"])
+@pytest.mark.parametrize("proof", ["header", "legacy", "missing", "conflict"])
+def test_batch_compile_follow_up_stays_on_accepting_editor(
+    monkeypatch, operation, selector, case, proof
+):
+    from types import SimpleNamespace
+    from click.testing import CliRunner
+    from cli.main import cli
+    from tests.test_batch_target_preview import receipt
+    from transport.local_http_target import addresses_job, select_local_session
+
+    target = "a" * 16
+    commands, raw = unaddressed_batch(case, target)
+    detail = raw["data"]["results"][0]["result"]["data"]
+    if proof == "missing":
+        del detail["editor_target"]
+    elif proof == "conflict":
+        raw["data"]["outcomes"][0]["editor_target"] = {
+            **detail["editor_target"],
+            "generation": "4" * 32,
+        }
+    headers = {"X-Unity-MCP-Accepting-Instance": target} if proof == "header" else {}
+    sent = []
+
+    def respond(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json=raw, headers=headers)
+
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(
+        connection.httpx,
+        "AsyncClient",
+        lambda **_: client_type(transport=httpx.MockTransport(respond)),
+    )
+    monkeypatch.setattr(connection, "_auth_headers", lambda _: {})
+    monkeypatch.delenv("UNITY_MCP_INSTANCE", raising=False)
+    params = {"commands": commands}
+    if operation == "batch_apply_preview":
+        params["preview"] = receipt(commands)["data"]["preview"]
+    options = ["--no-project-context", "--format", "json"]
+    if selector:
+        options += ["--instance", selector]
+    result = CliRunner().invoke(cli, [*options, "raw", operation, json.dumps(params)])
+    assert result.exit_code == 0 and len(sent) == 1, result.output
+    assert sent[0].get("unity_instance") == selector
+    data = json.loads(result.stdout)["data"]["results"][0]["result"]["data"]
+    if proof == "conflict" or proof == "missing" and selector in (None, "Fixture"):
+        assert "next_call" not in data.get("follow_up", {})
+        return
+    assert data["compilation"]["compile_id"] == "a" * 32
+    read = data["follow_up"]["next_call"]
+    args = read["arguments"]
+    assert args["compile_id"] == "a" * 32
+    assert args.get("observe_source", False) is (case == "success")
+    for digest in (target, "b" * 16, target):
+        sessions = SimpleNamespace(
+            sessions={"one": SimpleNamespace(project="Fixture", hash=digest)}
+        )
+        match, _ = select_local_session(
+            sessions, args.get("unity_instance"), job_target=addresses_job(read["tool"], args)
+        )
+        assert match == ("one" if digest == target else None)
+
+
 @pytest.mark.parametrize("case", ["implicit", "requested", "success"])
 @pytest.mark.parametrize("route", ["inline", "batch_execute", "batch_apply_preview"])
 def test_click_batch_addresses_survive_reprojection(batch_transport, route, case):

@@ -800,7 +800,11 @@ async def _send_command(command_type, params, cfg, timeout=None, *, execution=No
                 if missing == "partial":
                     result = without_batch_addresses(result)
                 result = check_raw_batch(
-                    result, params, recovery_instance, original_envelope=raw_result
+                    result,
+                    params,
+                    recovery_instance,
+                    original_envelope=raw_result,
+                    compile_projector=project_compile_response,
                 )
             if starting_tests and (
                 not isinstance(result, dict) or type(result.get("success")) is not bool

@@ -6,8 +6,10 @@ from services import batch_member_checks
 from tests.http.test_local_project_context import environment, hub_environment, payload  # noqa: F401
 from tests.test_batch_settlement import (
     assert_batch_addresses,
+    assert_rejected_compile,
     check_wrapped_decision,
     failed_start_batch,
+    rejected_compile_batch,
     start,
     unaddressed_batch,
     wrapped_batch,
@@ -83,6 +85,8 @@ def test_batch_result_callers_forward_the_original_target():
         "implicit",
         "success",
         "requested",
+        "compile_refused",
+        "compile_uncertain",
         "historical_implicit",
         "historical_success",
         "historical_requested",
@@ -109,7 +113,14 @@ async def test_batch_recovery_survives_receipt_replay_and_lookup(
         outer = case.endswith("outer")
         address_case = case.removeprefix("historical_")
         marker = {"_mcp_status": "pending"}
-        if address_case in {"implicit", "success", "requested"}:
+        if case in {"compile_refused", "compile_uncertain"}:
+            refusal = case == "compile_refused"
+            commands, a.reply = rejected_compile_batch(
+                a.project_hash,
+                {"started": False} if refusal else {"dispatch": "unknown"},
+                "handler" if refusal else "data",
+            )
+        elif address_case in {"implicit", "success", "requested"}:
             commands, a.reply = unaddressed_batch(address_case, a.project_hash)
         elif outer:
             commands = [start("A")]
@@ -134,6 +145,10 @@ async def test_batch_recovery_survives_receipt_replay_and_lookup(
             first = (await client.post(route, json=request)).json()
         receipt_id = first["execution_receipt"]["receipt_id"]
         original_bytes = runtime.store._files.read_result(receipt_id)
+        if case in {"compile_refused", "compile_uncertain", "requested", "success"}:
+            runtime.close()
+            runtime = ExecutionReceipts(tmp_path / "batch-recovery", private_root=True)
+            await runtime.start()
         second = (await client.post(route, json=request)).json()
         assert second["execution_receipt"]["replayed"] is True
         read = {
@@ -150,6 +165,11 @@ async def test_batch_recovery_survives_receipt_replay_and_lookup(
         retained = stored["result"]["structuredContent"]["body"]
         assert runtime.store._files.read_result(receipt_id) == original_bytes
         assert [frame["name"] for frame in a.executes] == [operation] and not b.executes
+        if case in {"compile_refused", "compile_uncertain"}:
+            for checked in (first, second, retained):
+                assert_rejected_compile(checked, commands, a.project_hash)
+            assert first["data"] == second["data"] == retained["data"]
+            return
         if address_case in {"implicit", "success", "requested"}:
             assert_batch_addresses(second, commands, address_case, a.project_hash)
             if case.startswith("historical"):
