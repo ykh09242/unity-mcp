@@ -1,8 +1,25 @@
 # Unity MCP release notes
 
-Changes in the ykh09242 fork of Unity MCP. Open a version heading for its installation URL, downloads, and verification results. [GitHub Releases](https://github.com/ykh09242/unity-mcp/releases)
+Changes in the ykh09242 fork of Unity MCP. Open a version heading for installation instructions and downloads. [GitHub Releases](https://github.com/ykh09242/unity-mcp/releases)
 
-## Unreleased
+## [2.9.0 — Editor workspace and job recovery](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.9.0)
+
+Changes since [2.8.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.8.0). Unity package 2.9.0 selects [Python server 2.9.0](https://github.com/ykh09242/unity-mcp/commit/3b41fe8b30b4ae29c943819b47f14ce08b0048fe).
+
+### Editor workspace and project tools
+
+- **Connection and setup.** Follow the active Editor session on Connect. Setup keeps client choices and restores keyboard focus. Tools and Resources distinguish changes to filtered results from changes to the whole list.
+- **Job recovery.** Test, compile, build and package follow-ups keep the accepting Editor. A batch only counts a command as successful when the returned member matches the request. If delivery is uncertain, inspect the job or receipt before repeating a write.
+- **Script edits.** Mixed edits check the saved text before sending a structural change. Batch verification checks the final confirmed bytes for each path, including prepared writes. With `verification="scripts"`, send ID-only change sets through `script_change_set` directly.
+- **Standalone Player reports.** An interrupted soak preserves attributable journal entries. Reports reconcile the launch request, process and progress before counting a run as complete.
+- **Connection shutdown.** Closing a connection as a heartbeat write finishes no longer leaves the server waiting for another heartbeat interval on Python 3.11.
+- **Tool catalogs.** Older settings cannot overwrite a newer registration for the same session. Failed refreshes keep the previous callable catalog. The server uses FastMCP 4.2.11 and MCP 2.4.1.
+
+### Upgrading to 2.9.0
+
+Update and restart separately installed servers and regenerate stdio client configuration. Use `--instance Name@hash` when an older server cannot confirm the active Editor. Supply only options supported by the chosen action and remove conflicting aliases. The declared minimums remain Unity 2021.3 and Python 3.11.
+
+### Test execution, communication and diagnostics
 
 - **Faster test selection.** `run_tests` sends groups of escaped whole-name literals to Unity's exact matcher when the selection is equivalent. Wildcards, exclusions and independent group conditions keep their meaning. On one Windows Editor with 1,500 generated cases, four such expressions reached the first case in a median 14.24 seconds, down from 128.00 seconds across two runs per version.
 - **Large test jobs.** A queued selection can now survive a domain reload even when the names exceed the 4 KiB job record. The active job can store up to 16,384 selectors and 1 MiB of filter data. Missing or damaged selections block replay. An isolated EditMode project ran all 1,024 requested names and returned the same set through paged results.
@@ -168,10 +185,10 @@ The ZIP measurement covers the cancellation call. Cleanup finished after 332 ms 
 
 ## Detailed changes since 2.7.0
 
-The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`, in chronological order within each group. The 2.8.0 tag ends at `660049c14`. Later entries describe unreleased changes on beta. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
+The groups below cover all 1,620 commits from the 2.7.0 tag through `807844207`, in chronological order within each group. The 2.8.0 tag ends at `660049c14`. Later entries cover the changes prepared for 2.9.0. The history includes intermediate changes to dependency and server pins, tests and documentation. The maintenance group also lists the 59 changes combined in `549fdbba3`. Use `git show <commit>` to inspect an entry locally. Run `python tools/check_changelog.py` in a complete checkout to verify this index.
 
 <details>
-<summary>Tool discovery, permissions and resources (43)</summary>
+<summary>Tool discovery, permissions and resources (66)</summary>
 
 - `a2c151cf4` · Fix · discovery — preserve the selected editor in ranked tool calls
 - `25a275a2c` · Fix · discovery — honor listing middleware in catalog inventory
@@ -216,11 +233,34 @@ The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`,
 - `05ef82faf` · Fix · tools — refresh native physics and camera capability descriptions
 - `412b0b3e1` · Fix · catalog — restore provider indexes and wire schemas on failed publication
 - `301505403` · Test · server — refresh optional SDK defaults and cover legacy scene edits
+- `e87181522` · Fix · custom-tools — register rich tools whose parameters are Python keywords
+- `351556f99` · Fix · tools — remove unpublished files when staging or publication fails
+- `cd86ff8e4` · Fix · custom-tools — preserve registered argument keys and reject ambiguous command wrappers
+- `64099a871` · Fix · custom-tools — isolate malformed declarations and preserve scalar parameter types
+- `00b846723` · Fix · tools — update the fork beta branch explicitly
+- `cb0ad7511` · Fix · custom-tools — keep valid defaults and explicit nulls across discovery and calls
+- `8e340e0a1` · Feature · editor — separate filtered catalog actions from whole-list changes
+- `70e25366a` · Fix · registry — keep budgeted tool wrappers eligible for prepared registration
+- `40d4f921c` · Fix · tools — distinguish an exited Darwin group leader from a denied group kill
+- `a07e5a3ec` · Performance · discovery — skip unused tool schemas and recommend larger agent pages
+- `f5d5b905a` · Test · discovery — verify tool continuations still request current schemas
+- `4a47ae636` · Test · discovery — exercise the published page size through both SDK modes
+- `ae77dc3c9` · Fix · discovery — share action constraints between preparation and invocation
+- `380a0ed88` · Fix · discovery — match prepared inventory and renderer inputs to SDK validation
+- `4eacf2aac` · Fix · routing — prevent job addresses from falling back to a namesake Editor
+- `698486d9a` · Fix · discovery — validate rich drafts against the serving registration
+- `b22776614` · Fix · discovery — enforce selected operations and inherit neutral draft targets
+- `806969ca6` · Test · discovery — compare neutral and omitted drafts on the HTTP router
+- `280cffbfb` · Fix · routing — bind ID-bearing starts and retries to the addressed project
+- `2b1acff60` · Fix · routing — pin SDK jobs before their handlers generate IDs
+- `dd9ef0557` · Fix · catalog — distinguish JSON types across catalog and SDK refreshes (INPUT-73)
+- `4c672c507` · Fix · catalog — recheck SDK tool ownership during publication and rollback (INPUT-74)
+- `44b4ee6b4` · Fix · catalog — order pull and push updates and preserve adopted tools on rollback
 
 </details>
 
 <details>
-<summary>Setup, connected clients and credentials (42)</summary>
+<summary>Setup, connected clients and credentials (52)</summary>
 
 - `86250383d` · Docs · setup — start CLI checks with the installed package pin
 - `1601f95f3` · Fix · config — preserve unrelated source tokens when updating clients
@@ -264,11 +304,21 @@ The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`,
 - `81cf3d630` · Test · setup — exercise project-scoped tools across HTTP, stdio and preferences
 - `61e4db214` · Fix · setup — preserve concurrent Unity manifest edits during source selection
 - `1295c3090` · Test · clients — isolate HTTP field selection from transport and key checks
+- `7238946c4` · Fix · setup — reject linked input paths before resolving archive and sample sources
+- `5e05c5e19` · Fix · setup — preserve installation progress and recover interrupted skill updates
+- `09500d9ad` · Fix · setup — align menu and installer guidance with current Editor labels
+- `debaef1d0` · Fix · server — validate the macOS home directory before selecting state paths
+- `6832b37a9` · Docs · skill — align script preview limits in both distributed copies
+- `5b119a1bf` · Fix · setup — preserve exact local skill filenames under Windows Mono
+- `b80f81f65` · Feature · setup — keep client choices and show the next available step
+- `9aaa0e2d1` · Build · skills — bundle the corrected script preview guidance
+- `38ddacd92` · Fix · ci — verify all three Windows process cleanup variants
+- `63b395696` · Fix · tools — observe macOS child exit before releasing the owned process group
 
 </details>
 
 <details>
-<summary>Transport, batching and recovery (137)</summary>
+<summary>Transport, batching and recovery (200)</summary>
 
 - `6ccd96774` · Fix · transport — honor request deadlines during WebSocket result delivery
 - `57ebf201d` · Fix · transport — hand off cancelled stdio inventory refreshes
@@ -407,11 +457,74 @@ The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`,
 - `b0ac7d55c` · Fix · focus — respect intervening Windows input during editor activation and restore
 - `750c1b672` · Fix · transport — retain oversized mirrored results through receipt delivery
 - `d08197ac8` · Test · transport — distinguish SDK mirrors from independent oversized text
+- `145e811c6` · Fix · tools — refuse unsupported keys in batch members and adapter entries
+- `3096b7fad` · Fix · server — start Git and PowerShell from fully qualified paths
+- `e91561efc` · Fix · stdio — follow a changed Editor launch instead of reporting an authentication failure
+- `4db4152fb` · Fix · server — use absolute operating system paths for logs and state
+- `80cc2926c` · Fix · editor — validate component aliases before prefab and batch edits
+- `03e8fb9f4` · Fix · tools — refuse ignored input and history options before dispatch
+- `8ee3cf617` · Fix · ci — check compiler receipts and require specific container refusal evidence
+- `f8b2f7fac` · Fix · stdio — select exact stress targets and exercise the current bridge protocol
+- `0dca03f30` · Test · stdio — verify timestamps and duplicate keys at the current parsing boundary
+- `6e1501a62` · Fix · stdio — retain project identity across admission and command retries
+- `ecd6701f8` · Fix · transport — preserve execution outcomes when responses exceed delivery limits
+- `4491c4857` · Fix · transport — preserve uncertain execution across oversized SDK and receipt results
+- `868bd987b` · Fix · transport — reject duplicate arguments to destructive native commands
+- `2b539e837` · Fix · stdio — retain the selected project when the first connection fails
+- `dd69636f4` · Feature · editor — show connection progress and prioritize the next available action
+- `e8bfb6477` · Fix · transport — propagate operation budgets and classify refresh queue expiry
+- `4da89aa33` · Fix · transport — guard related native starts and retain compile evidence on stdio timeouts
+- `39b61de8d` · Test · stdio — distinguish socket timeouts from disconnected replies
+- `5ef192036` · Fix · stdio — retain pool ownership through retired selections and command resume
+- `a23098653` · Test · stdio — isolate pool selection and target validation from earlier sessions
+- `df41dde8c` · Test · stdio — separate delayed catalog refresh from foreground reconnect frames
+- `746107bec` · Test · http — assert absolute request deadlines at the CLI timeout boundary
+- `68a975741` · Test · stdio — expire resume budgets after the peer reaches the wire boundary
+- `773079563` · Feature · editor — scope connection health observations to the active session
+- `cd17354e7` · Fix · batch — preserve settled omissions and bind test recovery to requested jobs
+- `a83dd9a7b` · Maintenance · server — pin the reviewed admission and recovery changes
+- `8706bbf04` · Fix · transport — enforce refresh deadlines at final dispatch
+- `de19ed433` · Maintenance · server — pin the reviewed recovery and reporting fixes
+- `3593aa441` · Maintenance · server — pin the final request budget correction
+- `fe880b203` · Fix · batch — reconcile graphics aliases before permission checks and dispatch
+- `788cc0d97` · Fix · transport — enforce the original refresh deadline on both REST routes
+- `d5812ef52` · Fix · transport — fence source probes and test starts at the CLI admission deadline
+- `843fcee80` · Fix · jobs — reconcile transport and member evidence before retrying or settling starts
+- `3e542c8bc` · Maintenance · server — pin the reviewed dispatch, job and evidence fixes
+- `a066c506a` · Fix · http — identify the selected project in read-only inventory replies
+- `1db2c54b8` · Fix · http — preserve the accepting project across batch and compile timeouts
+- `0a13ff63d` · Fix · batch — retain native compile IDs and reconcile implicit legacy acknowledgements
+- `798f9ec46` · Fix · http — suppress acceptance on a returned pre-dispatch refusal
+- `6d5e07f21` · Fix · batch — honor pre-dispatch receipts and conflicting implicit results across wrappers
+- `ad59a7b09` · Maintenance · server — include partial batch receipt checks in the pinned source
+- `2dc6a6ddd` · Test · http — make the shared admission peer install its own inventory
+- `e8346362d` · Fix · batch — discard unverified summary aliases on partial replies
+- `0e83014f1` · Fix · batch — settle counts and compile ownership from the final member verdict
+- `30750f997` · Fix · transport — resolve addressed jobs by exact project across stdio and HTTP
+- `f287cafc9` · Fix · reports — reconcile Player lifecycle, replay and failure evidence across readers
+- `dcdcd24d1` · Fix · transport — preserve HTTP diagnostics on missing exact job targets
+- `d5ad73374` · Fix · batch — remove summary addresses after final member validation
+- `084cc92b1` · Fix · batch — validate compile reads and preserve uncertain refresh addresses on first projection
+- `0b7e0dd25` · Fix · reports — apply Player progress and replay checks to end-to-end evidence
+- `3ba7fbe3e` · Fix · jobs — bind replayable status arguments to the original build or package owner
+- `86f264b83` · Test · transport — check ordinary docs selection at the SDK boundary
+- `c83bc6a67` · Maintenance · server — pin the reviewed job and evidence repairs
+- `44f5beba9` · Fix · batch — keep compile evidence consistent across failed and skipped replays
+- `f023fa857` · Fix · batch — reject missing compile results and retain conflicting row decisions
+- `07228a5a0` · Fix · batch — require attempted results and align cleanup observers with public receipts
+- `6ec2255fa` · Maintenance · server — pin the reviewed job, routing and evidence repairs
+- `fdf0bade7` · Fix · batch — reconcile attempted rows, compile intent and recovery addresses (OPS-186, OPS-188, OPS-202, OPS-203)
+- `9863f54f7` · Fix · batch — use confirmed script writes for capacity and final verification (SCRIPT-62, SCRIPT-63)
+- `6de0411ab` · Test · batch — exercise historical REST replies with explicit wire envelopes (OPS-186, SCRIPT-63)
+- `d4bfb5e96` · Fix · batch — verify delivery, attempted members and recovery instructions before replay
+- `8d8e9331a` · Test · stdio — isolate SDK registration from later positional callers
+- `e35699770` · Test · http — separate live progress from settled batch receipts
+- `f39ad34e4` · Fix · transport — preserve heartbeat cancellation when a socket write finishes
 
 </details>
 
 <details>
-<summary>Editor refresh, compilation and test execution (107)</summary>
+<summary>Editor refresh, compilation and test execution (151)</summary>
 
 - `de8b63784` · Fix · testing — preserve NUnit suite failures in job results
 - `8c3c1357e` · Fix · testing — recover uninvoked test jobs after admission write failures
@@ -520,11 +633,55 @@ The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`,
 - `ec71a7cfd` · Fix · tests — preserve bounded bulk selections across queued job reloads
 - `534296038` · Performance · source — reuse directory entry types during freshness scans
 - `298f5050d` · Test · focus — isolate desktop availability and observe activation tasks
+- `171aaa5b1` · Test · tools — cover an unset POSIX search path in the source launcher
+- `332903a9d` · Formatting · tests — format the empty shader page regression
+- `43a75a71f` · Fix · testing — share the admission deadline with automatic imports
+- `5f64f6bd7` · Fix · testing — bound admission callbacks and retain pending compile evidence
+- `08c026faa` · Fix · testing — keep observing the original job after transient read limits
+- `8c663d698` · Fix · harness — retain compile identity and reobserve interrupted test preparation
+- `027ae5daa` · Fix · testing — check deadlines after scene saves and before native test dispatch
+- `8e22f48ac` · Feature · editor — organize workspace navigation and restore keyboard focus
+- `8c39ecdf0` · Maintenance · server — pin the reviewed test admission fixes and bundled skill
+- `1d7185e0a` · Fix · testing — retain compile identity on structured timeouts and reject late evidence
+- `97a771a5d` · Fix · harness — trust local compile acknowledgments across terminal and lost replies
+- `d8d39d715` · Fix · testing — enforce the admission deadline at the final test start write
+- `7618f33be` · Docs · editor — explain selection scope and test admission recovery
+- `dc7c463f7` · Maintenance · server — pin the complete test admission and timeout fixes
+- `3ab10af41` · Test · server — separate child readiness from bounded process teardown
+- `badb26fd0` · Test · reports — verify PNG precision across visual comparisons and regression runs
+- `bbca52925` · Test · tools — load Windows junction support only on the native platform
+- `24d4be441` · Test · server — verify admission across fractional long-running script scans
+- `95d8ada12` · Maintenance · server — pin the verified SDK and transport dependency refresh
+- `f910c0df4` · Docs · testing — align PlayMode initialization guidance with native limits
+- `0cfca51a8` · Fix · editor — restore keyboard focus to filtered activity rows and handle expired jobs
+- `5c5f05139` · Fix · testing — enforce admission at handoff and trace test start phases
+- `aad4ba53e` · Fix · tests — bind recovery to the requested job across dispatch, batches and replay
+- `875f0c17c` · Fix · compile — bind refresh and batch evidence to the originating Editor
+- `42f243043` · Fix · compile — retain wrapper-only Editor generations across follow-up reads
+- `5bba631f2` · Fix · compile — check source proof ownership before admission and callbacks
+- `1ef1ec61c` · Fix · tests — retire focus for every accepted cleanup spelling
+- `aa65c0cf0` · Fix · refresh — prevent refused dispatches from confirming a compile cycle
+- `502c03051` · Fix · tests — keep conflicting outer job IDs from authorizing a second run
+- `0b92464b0` · Fix · refresh — reconcile dispatch evidence before unwrapping a successful cycle
+- `737713f79` · Fix · compile — honor refused and uncertain starts before resolving receipt conflicts
+- `69c4ac487` · Fix · tests — keep explicit dispatch uncertainty through retries and replay
+- `055e97cf2` · Fix · tests — retain cleanup order until suspended focus reads drain
+- `8bd460d40` · Fix · compile — validate every observation before releasing a pending child
+- `0a35eb9d8` · Fix · tests — preserve unknown dispatch before legacy status and error conversion
+- `1ceb8b787` · Fix · harness — reject unconfirmed source reads from older installed bridges
+- `f4640d904` · Fix · compile — require completed transport for retained negative observations
+- `69b36293e` · Test · reports — retain a real process interval in loader comparisons
+- `e6485bb9b` · Test · jobs — isolate the detached response size check from short waits
+- `b05688357` · Maintenance · server — pin the refresh observation fix
+- `d1e30ddbc` · Fix · tests — require confirmed delivery before settlement or cleanup
+- `425138188` · Fix · tests — bind observation and focus to confirmed job delivery (CLIENT-80, CLIENT-81)
+- `94141e0df` · Fix · tests — require delivered replies and matching job ownership before retry or release
+- `709d7e2cd` · Test · harness — recheck process liveness when procfs entries disappear
 
 </details>
 
 <details>
-<summary>Project analysis and script edits (66)</summary>
+<summary>Project analysis and script edits (77)</summary>
 
 - `c3299bf3c` · Fix · diagnostics — capture connection state before opening editor panels
 - `a60135c2a` · Test · diagnostics — run preview interaction checks in headless editors
@@ -592,11 +749,22 @@ The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`,
 - `4b36db681` · Performance · execute-code — reuse unchanged partial Roslyn reference sets
 - `9f97a9bde` · Performance · execute-code — probe missing references off the editor thread
 - `3b8ef3308` · Fix · execute-code — recheck cancellation before recording pre-execution diagnostics
+- `47eed36ee` · Fix · scripting — keep graph impact findings when a failed native observation has no data
+- `d3d54229e` · Fix · scripting — restrict change-set cleanup to owned staging files
+- `a0682825d` · Fix · source — report unknown module identity for invalid assembly metadata
+- `10f6af429` · Fix · scripting — retain serialized member facts and report impact coverage gaps
+- `faab159bd` · Fix · editor — preserve source file encoding and newlines across configuration edits
+- `3ebe0de6b` · Fix · script — verify SHA and edit replies before trusting path or success
+- `a7cb6cad2` · Fix · script — reject refusal and lost-result markers on either edit phase
+- `caedebcd5` · Fix · scripts — validate the complete transport receipt before dependent work (SCRIPT-61, CLIENT-78)
+- `aa3331084` · Fix · scripts — bind edit receipts and final verification to confirmed writes
+- `ad0b9558b` · Test · scripts — match file search receipts to the requested directory
+- `5c3b60092` · Test · scripts — verify sequential edits against a consistent preview identity
 
 </details>
 
 <details>
-<summary>Reference graph, snapshots and storage (162)</summary>
+<summary>Reference graph, snapshots and storage (171)</summary>
 
 - `18d420da7` · Feature · graph — page declaration versions within the response budget
 - `69c688ff5` · Feature · graph — list user snapshots within the selected project
@@ -760,11 +928,20 @@ The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`,
 - `8811afe5d` · Test · graph — make the runtime policy race fixture binding explicit
 - `99747b21e` · Test · graph — guard worker proof coverage and runtime stop races
 - `022a038ed` · Test · reference-graph — isolate shutdown writes by directory and owner
+- `a7eded91a` · Fix · graph — keep interrupted native capture cleanup discoverable
+- `fd5773917` · Fix · graph — preserve loader identity when resources move or rebind
+- `995efa17a` · Fix · graph — bound Git revision reads when a descendant holds the output pipe
+- `5053aa11e` · Fix · graph — preserve interrupted capture files for verified retirement
+- `65ad35f35` · Docs · reference — regenerate public contracts and command help for validated inputs
+- `f9ac403cd` · Fix · graph — bind recovery decisions to policy content and workspace generations
+- `eb83a11f8` · Fix · graph — bind lost-policy decisions to stable donor generations
+- `4372d834d` · Fix · graph — separate absent donors from incomplete restored policies
+- `83750af12` · Fix · graph — bind unreadable policy recovery to stable bounded database bytes
 
 </details>
 
 <details>
-<summary>Verification, selection and evidence (40)</summary>
+<summary>Verification, selection and evidence (58)</summary>
 
 - `5f61b4348` · Fix · verification — release slots after pre-dispatch hub capacity refusals
 - `baf08b858` · Fix · verification — keep dependency checkpoints consistent through export
@@ -806,11 +983,29 @@ The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`,
 - `c699aaa33` · Fix · qa — verify warm project refreshes against pinned inputs and planned changes
 - `a59df7f30` · Fix · verification — refuse mapped case names that expand into filters
 - `53b80f1de` · Fix · qa — bind owned MCP samples to the running Editor listener
+- `009c4669c` · Fix · verification — materialize pair projects from blob bytes under any Git settings
+- `fc85190be` · Fix · verification — distinguish resource collections from single loads in merge evidence
+- `a89fd94a6` · Fix · verification — honor source object formats and default POSIX program paths
+- `c8154bbed` · Fix · verification — isolate the prefab move command from the current directory
+- `8f655cba7` · Fix · verification — read authored JSON with a BOM and materialize both Git object formats
+- `1dcf188da` · Fix · verification — follow resource aliases and wrappers in merge reports
+- `a71257790` · Fix · verification — retain deadline evidence and separate compile identities
+- `7ba2a63ae` · Fix · verification — validate candidate GUIDs and reject incomplete history indexes
+- `679b88d42` · Fix · verification — bind resumed compile and harness observations to their Editor
+- `2f7a1b237` · Fix · verification — reconcile player lifecycle receipts before comparing pixels
+- `067609c8b` · Fix · verification — keep contradictory legacy test refusals unsettled
+- `666c70d41` · Fix · verification — bind freshness and resumed children to the negotiated editor generation
+- `3504f15d0` · Fix · verification — match the player request and terminal ledger before reading pixels
+- `1fd39ec7c` · Maintenance · server — pin the project selection, recovery and verification fixes
+- `0686b8c44` · Fix · evidence — require matching requested and applied replay controls
+- `852409945` · Test · evidence — select replay fixture paths explicitly for type checking
+- `d7f485d78` · Fix · evidence — reject contradictory seeded Player captures before projection (REPORT-82)
+- `7c9797f7e` · Fix · evidence — enforce standalone mode and scenario identity before projection
 
 </details>
 
 <details>
-<summary>Assets, search and packages (37)</summary>
+<summary>Assets, search and packages (38)</summary>
 
 - `f8c7f8ac1` · Docs · assets — align search snapshot limits with the editor
 - `e59b6131b` · Fix · assets — preserve pending edits on unchanged scriptable object patches
@@ -849,11 +1044,12 @@ The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`,
 - `5bafef99b` · Fix · download — observe late name lookup faults after cancellation
 - `be187a4e3` · Performance · assets — bound folder reuse and revalidate search paths before publication
 - `2fc22d085` · Test · asset-gen — verify tracked ZIP preparation before staged import
+- `866a9cd04` · Fix · asset — reject unused deletion filters and report existing folders accurately
 
 </details>
 
 <details>
-<summary>Addressables, localization and input (27)</summary>
+<summary>Addressables, localization and input (29)</summary>
 
 - `a73395e9d` · Fix · localization — expose retained metadata on empty translations
 - `3af906d3c` · Fix · addressables — check folder-derived keys before renaming entries
@@ -882,11 +1078,13 @@ The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`,
 - `c2ae02e50` · Test · addressables — exercise native moves at the exact snapshot byte limit
 - `04490b73e` · Fix · inputs — reject conflicting script edits and command selectors before dispatch
 - `b155da7f8` · Fix · input — retain complete undo groups within the file snapshot budget
+- `ca11e0088` · Fix · input — retain touch identifiers in batched commands
+- `93431ef79` · Test · input — exercise raw packets on both supported routing APIs
 
 </details>
 
 <details>
-<summary>Scenes, components, prefabs and Editor state (85)</summary>
+<summary>Scenes, components, prefabs and Editor state (97)</summary>
 
 - `d6aa02f2c` · Fix · scene — validate lifecycle selectors during tool preparation
 - `1340b8e1f` · Docs · scene — align the creation example with the editor contract
@@ -973,11 +1171,23 @@ The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`,
 - `ef528d3b3` · Fix · probuilder — enforce mesh revision guards across flat and batched edits
 - `4c92f6552` · Fix · capture — validate window requests before changing editor focus
 - `19bd6d5eb` · Fix · scene — prepare the Game view only after composited capture admission
+- `4b4c447fa` · Fix · editor — centralize invariant serialization and input validation
+- `afa1a2f42` · Fix · editor — bound process waits when descendants retain output handles
+- `03b6b6847` · Fix · editor — preserve invariant job and component values across project cultures
+- `c25b6784d` · Fix · editor — preserve textual JSON inputs through nested parsing
+- `517fb6860` · Fix · editor — refuse ignored arguments before scene and asset operations
+- `3e4b84ddc` · Fix · components — reject duplicate fields and type-conflicting aliases before dispatch
+- `3e1fb4fa7` · Fix · components — accept digit separators only for numeric properties
+- `7d2901124` · Test · probuilder — resolve face metadata and check valid color writes
+- `0a567dec6` · Fix · editor — explain which tools bulk activation leaves disabled
+- `d2a062369` · Build · unity — refresh Input System and cover Hold actions across BeforeRender
+- `2e0a4704e` · Fix · prefabs — verify created materials and recheck rollback dependencies
+- `df9c9e156` · Fix · prefabs — retain variant parents and verify material slots at final publication
 
 </details>
 
 <details>
-<summary>Animation, sprites, Timeline and physics (58)</summary>
+<summary>Animation, sprites, Timeline and physics (62)</summary>
 
 - `cca9546d5` · Fix · sprite — reject ineligible clips before slicing
 - `9ab3957c8` · Fix · sprite — preflight clips against the resolved slice grid
@@ -1037,11 +1247,15 @@ The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`,
 - `6f12f072a` · Fix · editor — retain indirect animation references and shared renderer features
 - `a78ff770e` · Fix · editor — reject ambiguous component and prefab mutation targets
 - `369695ee6` · Fix · assets — preserve shared subassets across saved and dirty references
+- `0aa5b31ce` · Fix · animation — validate clip and layer edits before changing controller state
+- `4467de60e` · Fix · animation — preserve serialized references to retired controller subgraphs
+- `2a8fa710c` · Fix · animation — refuse referenced graph deletions and exercise valid mutation requests
+- `b2c6563a1` · Fix · recording — serialize draft operations and isolate late observer failures
 
 </details>
 
 <details>
-<summary>UI, graphics and effects (69)</summary>
+<summary>UI, graphics and effects (78)</summary>
 
 - `4c7731f77` · Fix · material — preserve pending edits before saving material properties
 - `968dcb4d1` · Fix · material — isolate generated renderer colors on change
@@ -1112,11 +1326,20 @@ The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`,
 - `18c91c5e7` · Fix · materials — protect exposed and animated consumers during reuse and rollback
 - `b433b40e2` · Test · materials — classify the color range alias for batch dispatch
 - `d4a88f7a2` · Test · materials — verify saved shader edits before render state changes
+- `5c65a0434` · Fix · tools — validate physics and graphics settings before applying changes
+- `b4531192d` · Fix · camera — reject invalid changes before camera creation and configuration
+- `2c4446d6a` · Fix · editor — validate mesh and effect values before mutating native state
+- `141f63776` · Fix · ui — preserve stylesheet source bytes and validate UI targets before writing
+- `9b46c5981` · Fix · editor — detect aliases that address the same physics or graphics property
+- `2847536bd` · Test · ui — verify sidecar ownership before creating panel assets
+- `5c2feffe0` · Fix · camera — frame scene view captures at supplied coordinates
+- `0ee6b036f` · Fix · ui — register stylesheet dependencies before linking existing UXML
+- `a831797a6` · Fix · graphics — preserve bake mode and renderer type across batch aliases
 
 </details>
 
 <details>
-<summary>Media generation, audio and Blender (28)</summary>
+<summary>Media generation, audio and Blender (32)</summary>
 
 - `dfdc0c1de` · Test · audio — verify the native importer rejection diagnostic
 - `493a91541` · Fix · audio — reject ambiguous playback targets
@@ -1146,11 +1369,15 @@ The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`,
 - `37ee81859` · Fix · asset-gen — drain late zip validation results and their private rollbacks
 - `2d7d0e76a` · Fix · asset-gen — retire local model preparations across reload and shutdown
 - `4a1055571` · Fix · blender — drain private export staging after nested model readers on reload
+- `87f3b4207` · Fix · asset-gen — preserve provider choices and reconcile generation and import outcomes
+- `530ad2a44` · Fix · blender — retain the export budget and report uncertain delivery after timeouts
+- `3b986ea7b` · Test · blender — assert import budgets on encoded HTTP requests
+- `d035fb8ec` · Test · blender — check request cardinality explicitly under Pylint
 
 </details>
 
 <details>
-<summary>Play scenarios, standalone Players and reports (93)</summary>
+<summary>Play scenarios, standalone Players and reports (120)</summary>
 
 - `fd15db12d` · Fix · scenarios — retain completed suite IDs after report failures
 - `e2138f6a8` · Fix · scenarios — restore a completed shutdown checkpoint
@@ -1245,11 +1472,38 @@ The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`,
 - `2bed239df` · Test · scenarios — persist target diagnostics and reset owners across Play sessions
 - `4f05975cb` · Fix · player — carry the absolute execution deadline through every launch
 - `4702d2f03` · Fix · player — verify retained replay lifetimes and exact fixture outcomes
+- `bab1feeff` · Fix · reports — count play scenario steps by the states the engine writes
+- `296eb2adf` · Fix · play-scenarios — write soak baseline roots and pin reasons the Editor reader accepts
+- `702c9ceed` · Fix · play-scenarios — reject ambiguous registry updates and clean failed publications
+- `3b0dea384` · Fix · play-scenarios — refuse lossy 16-bit screenshot comparisons
+- `580cbcb81` · Fix · play-scenarios — bound saved Player evidence and preserve elapsed time across clock changes
+- `aefa2a98e` · Fix · play-scenarios — keep verified checkpoint retention independent of pixel comparison
+- `7fbf21375` · Fix · play-scenarios — preserve recorded gestures and separate observation from capture deadlines
+- `c92d997d6` · Docs · play-scenarios — describe replay, evidence and queued build deadlines
+- `76461ce37` · Fix · play-scenarios — recheck suite and play deadlines after persistence
+- `959e5f186` · Fix · reports — reconcile suite outcomes across CLI, saved reports and HTML
+- `defc9efa4` · Fix · reports — propagate embedded Player diagnostics to suite consumers
+- `082201d4b` · Fix · player — reject publication errors across live and retained verdicts
+- `72b55b71c` · Fix · reports — reconcile suite repetition and release evidence before publication
+- `aa6400b62` · Fix · reports — check standalone repetition evidence in HTML outcomes
+- `60503081e` · Fix · player — reject success with failed steps across launch and retained evidence
+- `a80065c21` · Fix · reports — require retained Player runs to fit their recorded process lifetime
+- `8401d113b` · Fix · suites — preserve late native results while failing the client wait
+- `303dfb7bf` · Fix · player — bind qualification to exact request bytes and process job
+- `e6efd356a` · Fix · scenarios — recheck draft ownership at publication and teardown
+- `9f80e2dfc` · Fix · player — reconcile main loop progress with the native process across launch and evidence replay
+- `a54280ae4` · Test · player — build compact soak samples through the native receipt model
+- `54a1e9692` · Test · scenarios — release only owned parameter and retry definitions
+- `23f9392f2` · Test · scenarios — verify projection retention on refusal and versioned teardown
+- `d5a04d8e1` · Fix · player — bind request, progress and interruption evidence to the launched process (REPORT-48, REPORT-83 to REPORT-85)
+- `c570dbc2b` · Fix · soak — preserve the owned journal prefix after interrupted Player runs
+- `37800fe0b` · Fix · player — verify launch requests and reconcile progress across all observations
+- `406a8784b` · Test · scenarios — advance suite waits and HTTP admission on one clock
 
 </details>
 
 <details>
-<summary>Command-line interface (51)</summary>
+<summary>Command-line interface (104)</summary>
 
 - `c35787ee8` · Fix · cli — verify the expected project in connection diagnostics
 - `8dbdac2bb` · Fix · cli — identify the owner of a mismatched server
@@ -1302,11 +1556,64 @@ The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`,
 - `c88c988c3` · Fix · cli — decode Blender source files consistently with inline execution
 - `d881df374` · Fix · cli — retain uncertain test starts and render empty page metadata
 - `0c63503d9` · Fix · cli — preserve job recovery on unreadable start acknowledgements
+- `c6e4adcd1` · Fix · cli — keep the working directory off the import path of module launches
+- `8e942cb0a` · Fix · cli — refuse blank option values instead of treating them as omitted
+- `018d8e412` · Fix · cli — send property text that is not JSON unchanged and add text-valued options
+- `14ea63954` · Fix · cli — keep source line endings when reading files and printing shader pages
+- `6e4f52c4d` · Fix · cli — keep waiting when a status read does not reach the Editor
+- `ebcfdff70` · Fix · cli — verify suite ownership and preserve dispatch state across wait failures
+- `f39bf666b` · Fix · cli — distinguish empty shader pages and reject competing source inputs
+- `057284f7d` · Fix · cli — verify interrupted suite starts and bound transport diagnostics
+- `7e8d0a092` · Fix · cli — validate typed arguments and report unapplied edits accurately
+- `47db77306` · Fix · cli — require a readiness wait for explicit play timeouts
+- `8de45c5f3` · Refactor · cli — separate unknown suite outcomes from transport refusals
+- `8d72d37a5` · Test · cli — separate duplicate profiler areas from successful edits
+- `e41f83e5d` · Fix · cli — honor explicit operation budgets during composed and source calls
+- `b39618cfd` · Fix · cli — keep fractional suite and cancellation deadlines
+- `7558f8ff2` · Fix · cli — propagate long source and test budgets through both REST routes
+- `f7db2ec37` · Fix · cli — retain observed compile identity across request and queue timeouts
+- `0e7ac7977` · Fix · cli — validate receipt identity and preserve recovery after uncertain delivery
+- `bc0ef19a4` · Fix · cli — reject implicit handler failures inside protected success replies
+- `7a69937e7` · Fix · cli — distinguish pre-dispatch failures from lost acknowledgements
+- `236e578ea` · Fix · cli — validate receipt ownership and bind compilation evidence to the original target
+- `0f6ac426a` · Fix · cli — validate dispatch and remaining time after request encoding
+- `650eca26e` · Test · cli — exercise final HTTP requests through the transport boundary
+- `0e82b97b6` · Fix · cli — align derived native timeouts with the encoded request budget
+- `b8ceada14` · Fix · cli — cap derived command timeouts at the final HTTP handoff
+- `1cccc3b51` · Fix · cli — validate both prepared receipt handles before displaying them
+- `8e77b687f` · Fix · cli — refuse a compile lookup from a conflicting Editor
+- `9fe6d5b98` · Fix · cli — validate bare and nested compile acknowledgement copies
+- `fa7919242` · Fix · cli — derive the refresh verdict from the final displayed job
+- `37d9f4869` · Fix · cli — keep the accepting project on uncertain test starts
+- `15fdb2d16` · Fix · cli — forward the final admission limit independently of native defaults
+- `4bd72aed1` · Fix · cli — retain the accepting Editor through uncertain HTTP errors
+- `f48726d5f` · Fix · cli — keep compile verdicts and follow-up calls visible in tables
+- `64186a5db` · Fix · cli — bind displayed compile recovery to the acknowledged editor
+- `53a0fb7c1` · Fix · cli — pin dependent script edits and source imports and report saved changes
+- `226678c30` · Fix · cli — keep possible job reads when a batch response is lost
+- `2f4bd3625` · Test · cli — exercise selection inside the shared test admission deadline
+- `a39a133cb` · Fix · cli — distinguish missing batch results from usable partial receipts
+- `275d4c3db` · Fix · cli — retain the selected Editor through waits, export and cancellation
+- `9d4f68cc8` · Fix · cli — confirm saved text edits only for the submitted count
+- `ec0d38f1d` · Fix · cli — pin legacy project hashes before waiting for jobs
+- `23d7197bb` · Docs · cli — explain pinned follow-ups and the evidence needed for a successful run
+- `18b40d240` · Fix · cli — bind copied job commands to the accepting project
+- `9a6319c07` · Fix · cli — reuse the admitted test owner without a second inventory read
+- `9e672a1c3` · Fix · cli — keep legacy job selectors exact through source and default selection
+- `48b4c226f` · Test · cli — replay owned generation follow-ups at the HTTP boundary
+- `2203371e7` · Fix · cli — preserve legacy composite owners through test import
+- `7bd7a0cda` · Fix · cli — charge request preparation against remaining job waits
+- `215ca3274` · Fix · cli — keep refresh observations inside the remaining wait
+- `8249b8c7f` · Fix · cli — canonicalize composite job targets before dependent commands
+- `06e6c35b8` · Fix · cli — charge refresh preparation to the original wait deadline
+- `bc53a5ad9` · Fix · cli — bound discovery handoffs and preserve poll timeout recovery
+- `06bdfc5b5` · Fix · cli — preserve absolute wait deadlines and late poll outcomes (OPS-196, OPS-198)
+- `8e430efad` · Test · cli — expire the diagnostic deadline during optional inventory
 
 </details>
 
 <details>
-<summary>Builds, distribution, dependency updates and qualification (104)</summary>
+<summary>Builds, distribution, dependency updates and qualification (140)</summary>
 
 - `8b885bda3` · Test · build — keep temporary .NET tool directories off the user PATH
 - `1ad7653bd` · Automation · distribution — qualify both stable and beta server archives
@@ -1412,11 +1719,47 @@ The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`,
 - `481a3092b` · Maintenance · release — pin Unity MCP 2.8.0 to the verified server
 - `6a583acfb` · Docs · release — preserve Git payload bytes when staging archives on Windows
 - `bc1d01423` · Fix · ci — distinguish unassigned Apple Silicon job outcomes
+- `d5d56d190` · Fix · ci — stage all required consent and registration helpers for native fixtures
+- `4f352c678` · Fix · ci — validate native selectors and tracked inventory owners
+- `0d66cb091` · Fix · build — give each queued child its own start window
+- `7c2d868ac` · Fix · ci — retain failure evidence and isolate malformed report archives
+- `20cc53ece` · Fix · ci — fetch missing source and API references without truncating clone history
+- `6b50ea2bc` · Fix · ci — retire owned descendants and bound process output collection
+- `7dbf73e2e` · Fix · ci — cover shared inputs in onboarding and native workflow triggers
+- `0bacd6150` · Fix · ci — select both reference workflows when schema and CLI inputs change
+- `475be1bd5` · Docs · dependencies — plan release review and project-specific upgrade checks
+- `e8594fbf5` · Test · ci — bind fixture properties to each project input check
+- `9eea72ea9` · Docs · dependencies — qualify automatic refresh through the installed server pin
+- `ae5154a05` · Fix · android — bound launch and result observation by a single deadline
+- `676c15cfb` · Fix · build — recheck the start deadline after recording native admission
+- `55304ca55` · Build · deps — refresh FastMCP and MCP and verify the Slim runtime independently
+- `7070a9953` · Automation · deps — refresh verified action pins, build runtimes and server image
+- `b2ae0b335` · Build · deps — enforce complete HTTP decoding and ordered SSE startup
+- `2107b2d85` · Build · deps — compare the current C# MCP SDK and verify installed analyzer providers
+- `b6d58ec6b` · Build · deps — preserve fuzzy matches at the start of scripts and refresh Python runtime locks
+- `8063bb3da` · Build · deps — update Pylint to 4.2.1 for control flow and inference fixes
+- `8aecbeab6` · Test · sdk — compare direct and batched dispatch across installed protocol versions
+- `1f44db05e` · Fix · ci — preserve partial Unity seat assignments through fallback retries
+- `f8013c9ea` · Fix · ci — run documentation assertions for their PR and beta inputs
+- `b3f2ce8f5` · Fix · ci — check authored launch contracts before publishing Pages
+- `7bdf4e79f` · Fix · ci — check installation and the stdio executable before publishing guides
+- `59b018a96` · Fix · ci — verify the stable selection and CLI entry point before publishing Pages
+- `c6c9413b5` · Test · ci — keep the mismatched publication fixture independent of beta pins
+- `daf27a3f4` · Fix · ci — gate Pages publication on regenerated example semantics
+- `8b32db2a6` · Test · ci — restore build, consent and scalar fixture dependencies (CI-85)
+- `a581d622b` · Test · ci — exercise prefab path matching and rollback in managed smoke (CI-86)
+- `dbe616f28` · Fix · ci — gate docs builds on shared CLI inputs and authored examples (CI-49, CI-83)
+- `4f4dd14d7` · Maintenance · distribution — select the tested server revision 6de0411ab
+- `191e5ec06` · Test · docs — validate each resource reference independently on mixed lines
+- `ade8b5bba` · Test · sdk — acknowledge and check every batch member in installed probes
+- `f9042fe28` · Automation · python — budget setup and uploads alongside the complete test suites
+- `3b41fe8b3` · Maintenance · release — prepare the 2.9.0 server
+- `807844207` · Maintenance · release — pin Unity MCP 2.9.0 to the verified server
 
 </details>
 
 <details>
-<summary>Diagnostics, documentation and maintenance (112)</summary>
+<summary>Diagnostics, documentation and maintenance (145)</summary>
 
 - `402e02b5e` · Docs · reference — regenerate scene, graph, and resource contracts
 - `f1cd086d7` · Test · bench — measure sealed resource reads across editor reconnects
@@ -1589,6 +1932,39 @@ The groups below cover all 1,261 commits from the 2.7.0 tag through `fb56c307a`,
 - `e3cd3a1bb` · Docs · improvements — record bulk test timings and recovery checks
 - `9f87e2fdb` · Docs · changelog — cover bulk test startup and recoverable tool results
 - `fb56c307a` · Docs · improvements — record live MCP timings and beta CI reproductions
+- `0d8ce9836` · Docs · changelog — cover live test selection and CI regressions
+- `d9c4e691e` · Docs · improvements — record repository-wide review findings and same-type criteria
+- `bb119ef76` · Docs · improvements — record the beta follow-up and same-cause verification rules
+- `c3bcafcfb` · Fix · experiments — reproduce pinned archive bytes across Git settings
+- `5910af4d1` · Fix · reflection — preserve inherited members and by-reference signatures
+- `4eed7b4a2` · Fix · diagnostics — preserve supported job identities and avoid redacting ordinary text
+- `9f664fdcc` · Fix · docs — align tool limits and setup guidance with their runtime contracts
+- `2e4503f68` · Fix · diagnostics — emit explicit nulls for invalid selected operations
+- `6594ab1c0` · Test · regex — resolve probe modules from the server root
+- `ccb697ed4` · Docs · improvements — record integrated fixes, timeout coverage and Editor validation
+- `0c25be57f` · Build · docs — refresh website dependencies and guard search serialization
+- `f42f78351` · Docs · improvements — record dependency qualification and hosted CI fixes
+- `79307e401` · Docs · improvements — review test admission, recovery evidence and discovery cost
+- `4ea3d4f87` · Docs · review — record reliability fixes and integrated regression evidence
+- `ec38c352d` · Docs · review — record concurrent recovery and response integrity findings
+- `9f26d5547` · Docs · review — record the sixteen fixes and integrated regression evidence
+- `12b25d6ee` · Docs · review — record final dispatch and consumer decision gaps
+- `f14fd1fbd` · Docs — describe job recovery, admission and report evidence contracts
+- `e82a41a3c` · Docs · review — reconcile the fifteen fixes with integrated regression evidence
+- `9af74982d` · Docs · review — record owner changes and conflicting results across nineteen defects
+- `edf3e8bc9` · Fix · site — use the stable release for the homepage install command
+- `1988d49f8` · Docs — explain project binding, uncertain reads and player evidence requirements
+- `375aaa390` · Docs · review — reconcile nineteen fixes with integration and replay evidence
+- `46e114005` · Docs · review — trace twenty-two defects through project selection, replay and recovery
+- `3cbb6bb6a` · Docs · review — record twenty-two repairs and integration evidence
+- `49063780d` · Docs · review — trace retry, deadline and evidence failures across consumers
+- `8821b4881` · Docs · review — reconcile native regressions, repair commits and remaining evidence
+- `73689ec15` · Docs · review — record 22 findings and extend same-cause verification guidance
+- `4fa165554` · Docs · review — map the 22 fixes to regressions and remaining checks
+- `a60d3d726` · Docs · review — record 20 beta findings and extend same-cause checks
+- `04c0fbe01` · Automation · docs — include transitive schema and release inputs in publication checks
+- `05cbd7bb3` · Docs · review — link the 20 beta repairs to commits and verification results
+- `2e7c2fc59` · Docs · improvements — record the heartbeat race and additional CI callers
 
 </details>
 
