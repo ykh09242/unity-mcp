@@ -1693,14 +1693,20 @@ async def test_public_batch_reconciles_success_once(monkeypatch, preview, route,
 @pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
 @pytest.mark.parametrize("protected", [False, True])
 @pytest.mark.parametrize("conflict", [{"attemptedCount": 0}, {"executionStatus": "not_started"}])
+@pytest.mark.parametrize("body", ["present", "null", "missing"])
 def test_explicit_compile_id_does_not_prove_an_attempt(
-    receipt_peer, operation, protected, conflict
+    receipt_peer, operation, protected, conflict, body
 ):
     from tests.test_cli_execution_receipts import PROJECT
 
     commands, reply = unaddressed_batch("success", PROJECT)
     commands[0]["params"]["compile_id"] = "a" * 32
     reply["data"].update(conflict)
+    row = reply["data"]["results"][0]
+    if body == "null":
+        row["result"] = None
+    if body == "missing":
+        row.pop("result")
     result = click_compile_batch(receipt_peer, operation, protected, commands, reply)
     assert result.exit_code == 1, result.output
     checked = json.loads(result.stdout)
@@ -1716,8 +1722,9 @@ def test_explicit_compile_id_does_not_prove_an_attempt(
 @pytest.mark.parametrize("wrapped", [False, True])
 @pytest.mark.parametrize("state", ["failed", "succeeded"])
 @pytest.mark.parametrize("dispatch", ["unknown", "not_dispatched"])
+@pytest.mark.parametrize("row_flags", [{}, {"notExecuted": True}, {"dispatch": "not_dispatched"}])
 def test_failed_refresh_recovery_uses_final_verdict(
-    receipt_peer, operation, wrapped, state, dispatch
+    receipt_peer, operation, wrapped, state, dispatch, row_flags
 ):
     from tests.test_cli_execution_receipts import PROJECT
 
@@ -1729,7 +1736,9 @@ def test_failed_refresh_recovery_uses_final_verdict(
     data["outcomes"][0].update(state=state, reason="handler_failed")
     handler = dict(success=False, error="refresh_failed", dispatch=dispatch, data={})
     data["results"][0].update(
-        callSucceeded=False, result={"status": "success", "result": handler} if wrapped else handler
+        callSucceeded=False,
+        result={"status": "success", "result": handler} if wrapped else handler,
+        **row_flags,
     )
     result = click_compile_batch(receipt_peer, operation, False, commands, reply)
     assert result.exit_code == 1
@@ -1739,7 +1748,7 @@ def test_failed_refresh_recovery_uses_final_verdict(
         assert (data["callSuccessCount"], data["callFailureCount"]) == (0, 1)
         child = data["results"][0]["result"]
         assert not child["success"]
-        if dispatch == "unknown":
+        if dispatch == "unknown" and not row_flags:
             assert child["error"] == "refresh_failed"
             assert child["data"]["follow_up"]["next_call"]["arguments"] == {
                 "compile_id": "a" * 32,

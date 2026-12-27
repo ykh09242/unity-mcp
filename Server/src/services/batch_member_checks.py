@@ -811,12 +811,22 @@ def check_batch_members(
             continue
         if "refresh_unity" in member_tools:
             from models.unity_response import result_delivery_uncertain
-            from services.compile_projection import bind_refresh_dispatch, project_compile_response
+            from services.compile_projection import (
+                bind_refresh_dispatch,
+                project_compile_response,
+                refresh_refusal,
+            )
             from services.test_selectors import confirmed_test_dispatch
 
             result = item.get("result")
             if not isinstance(result, dict):
-                continue
+                if not counted_success:
+                    continue
+                result = item["result"] = {
+                    "success": False,
+                    "error": "invalid_batch_compile_result",
+                    "data": {"compilation": None},
+                }
             params = command.get("params")
             requested = params.get("compile_id") if aligned and isinstance(params, dict) else None
             nested = result.get("result")
@@ -838,7 +848,22 @@ def check_batch_members(
                 # Read the same normalized delivery evidence as the final
                 # projection before deciding whether to retain the submitted ID.
                 handler = nested if isinstance(nested, dict) else result
-                if handler.get("success") is False:
+                refused_row = (
+                    item.get("notExecuted", False) is not False
+                    or refresh_refusal(
+                        {key: value for key, value in item.items() if key != "result"}
+                    )
+                    is not None
+                )
+                if refused_row:
+                    # Drop conflicting recovery evidence before the indexed
+                    # failure is counted and notExecuted can be removed.
+                    candidate = {
+                        "success": False,
+                        "error": "invalid_batch_compile_result",
+                        "data": {"compilation": None},
+                    }
+                elif handler.get("success") is False:
                     candidate = bind_refresh_dispatch(handler, result)
                 detail = candidate.get("data")
                 job = detail.get("compilation") if isinstance(detail, dict) else None
@@ -846,6 +871,7 @@ def check_batch_members(
                     aligned
                     and item.get("notExecuted", False) is False
                     and in_scope
+                    and not refused_row
                     # A conflicting success outcome becomes failed below. Use
                     # that same decision for the first read and every replay.
                     and (outcome is None or outcome.get("state") in ("failed", "succeeded"))
@@ -886,7 +912,16 @@ def check_batch_members(
             # A successful row can still carry a refused or uncertain refresh.
             # Settle the invocation after dispatch validation, independently of
             # whether an acknowledged compilation reached its goal.
-            if counted_success and (not confirmed or projected.get("success") is False):
+            indexed_conflict = (
+                item.get("notExecuted") is True
+                and outcome is not None
+                and outcome.get("state") == "failed"
+            )
+            if (
+                indexed_conflict
+                or counted_success
+                and (not confirmed or projected.get("success") is False)
+            ):
                 attempted_member = outcome is not None and outcome.get("state") in (
                     "succeeded",
                     "failed",
