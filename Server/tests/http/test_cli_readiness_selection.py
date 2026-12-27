@@ -179,6 +179,7 @@ def test_readiness_agrees_with_forwarded_local_command(
     [
         ("deadbeef", "deadbeef", False, "neighbor", None),
         ("deadbeef", "deadbeef", True, "owner", "owner"),
+        ("deadbeef" * 2, "deadbeef" * 2, True, "owner", "owner"),
         ("DEADBEEF", "deadbeef", True, "neighbor", "owner"),
         ("a" * 16, "a" * 16, False, None, None),
         ("a" * 16, "a" * 16, True, "owner", "owner"),
@@ -252,7 +253,7 @@ def test_job_default_selection_matches_direct_reads_without_changing_ordinary_na
     ), result.output
     assert result.exit_code == (0 if job else 1), result.output
 
-    if present and default == "deadbeef":
+    if present and default in ("deadbeef", "deadbeef" * 2):
         # The same legacy address must also survive a non-job import. Leave
         # the namesake online after the first probe loses its owner.
         for disconnect in (False, True):
@@ -266,7 +267,9 @@ def test_job_default_selection_matches_direct_reads_without_changing_ordinary_na
                 return await dispatch(session, operation, params, **kwargs)
 
             monkeypatch.setattr(PluginHub, "send_command", changed)
-            result = invoke("--instance", "Owner@DEADBEEF", "editor", "tests", "--wait", "1")
+            result = invoke(
+                "--instance", "Owner@" + digest.upper(), "editor", "tests", "--wait", "1"
+            )
             expected = ["get_compile_job"]
             if not disconnect:
                 expected.extend(["refresh_unity", "get_compile_job", "run_tests", "get_test_job"])

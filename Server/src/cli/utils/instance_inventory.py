@@ -81,12 +81,25 @@ def has_bound_selector(config: CLIConfig) -> bool:
     return bool(name.strip() and digest.strip())
 
 
+def canonical_job_selector(config: CLIConfig) -> CLIConfig:
+    """Keep composite job addresses usable by ordinary dependent commands."""
+    name, _, digest = (config.unity_instance or "").rpartition("@")
+    if (
+        config.expected_project_root is None
+        and name.strip()
+        and digest != digest.lower()
+        and re.fullmatch(r"(?:[0-9a-fA-F]{8}){1,2}", digest)
+    ):
+        return replace(config, unity_instance=f"{name}@{digest.lower()}")
+    return config
+
+
 def pin_wait_editor(config: CLIConfig, *, deadline: float, clock: Callable[[], float]) -> CLIConfig:
     """Resolve once, before the first dependent command, inside the caller's wait."""
     from cli.utils.connection import UnityCommandError, list_unity_instances
 
     if has_bound_selector(config):
-        return config
+        return canonical_job_selector(config)
 
     async def select():
         remaining = min(config.timeout, deadline - clock())

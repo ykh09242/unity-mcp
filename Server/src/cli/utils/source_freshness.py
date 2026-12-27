@@ -8,7 +8,7 @@ from time import monotonic
 import click
 
 from cli.utils.connection import UnityCommandError, UnityCommandTimeoutError, UnityConnectionError
-from cli.utils.instance_inventory import has_bound_selector, pin_editor
+from cli.utils.instance_inventory import canonical_job_selector, has_bound_selector, pin_editor
 from cli.utils.project_context import exact_hash
 from services import test_start_timing as timing
 
@@ -24,7 +24,7 @@ def start_diagnostics(config):
 
 
 async def prepare_test_start(params, config, *, deadline, send, inventory):
-    selected = config
+    selected = canonical_job_selector(config)
     if exact_hash(config.unity_instance) is None:
         try:
             selected = await asyncio.wait_for(
