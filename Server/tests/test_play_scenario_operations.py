@@ -7,7 +7,7 @@ from xml.etree import ElementTree
 import httpx
 import pytest
 from cli.main import cli
-from cli.utils import connection, play_scenario_suite
+from cli.utils import connection, play_scenario_suite, source_freshness
 from click.testing import CliRunner
 from models.play_scenarios import PlayScenario, PlayScenarioCommand, ScenarioStep
 from pydantic import ValidationError
@@ -342,19 +342,24 @@ def test_cli_suite_action_is_one_request_when_not_explicit_wait(suite_wire, acti
         }
 
 
-@pytest.mark.parametrize(
-    "final_status,clock_values", [("cancelled", [0, 2, 2, 2]), ("running", [0, 2, 2, 4])]
-)
+@pytest.mark.parametrize("final_status,cancel_reply_at", [("cancelled", 2.0), ("running", 4.0)])
 def test_cli_cancels_at_deadline_when_native_suite_has_not_finalized(
-    suite_wire, tmp_path, monkeypatch, final_status, clock_values
+    suite_wire, tmp_path, monkeypatch, final_status, cancel_reply_at
 ):
     # Given: explicit execution expires; native cleanup may finish or consume its grace.
     calls, replies = suite_wire
     replies.extend(
         [receipt("running", timeout_seconds=1), receipt(final_status, timeout_seconds=1)]
     )
-    ticks = iter([0, *clock_values])  # Selection and the first send share the deadline.
-    monkeypatch.setattr(play_scenario_suite, "monotonic", lambda: next(ticks))
+
+    def clock():
+        # The waiter and HTTP admission share one absolute deadline. Advance only on replies.
+        if len(calls) >= 2:
+            return cancel_reply_at
+        return 2.0 if calls else 0.0
+
+    monkeypatch.setattr(play_scenario_suite, "monotonic", clock)
+    monkeypatch.setattr(source_freshness, "monotonic", clock)
     # When: the one-second suite budget is exhausted.
     result = CliRunner().invoke(
         cli,
@@ -379,9 +384,13 @@ def test_cli_cancels_at_deadline_when_native_suite_has_not_finalized(
     # Then: exactly one cancellation is requested and no new suite starts after timeout.
     assert result.exit_code == 1, result.output
     assert [call["params"]["action"] for call in calls] == ["suite_run", "suite_cancel"]
+    assert {call["params"]["suite_id"] for call in calls} == {JOB_ID}
     artifact = json.loads((tmp_path / "suite.json").read_text(encoding="utf-8"))
     assert artifact["status"] == final_status
-    assert "deadline exceeded" in artifact["client_error"]
+    error = "Client suite execution deadline exceeded"
+    if final_status == "running":
+        error += "; finalization was not observed within cleanup grace"
+    assert artifact["client_error"] == error
 
 
 def test_cli_exit_is_failure_when_artifact_path_is_not_a_directory(suite_wire, tmp_path):
