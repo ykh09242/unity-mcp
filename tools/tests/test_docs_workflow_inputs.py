@@ -36,6 +36,7 @@ PAGES_CONTRACTS = (
     "tools/tests/test_fork_documentation.py::test_upm_install_examples_select_the_fork_subdirectory_and_release",
     "tools/tests/test_cli_reference.py::test_cli_guide_matches_the_timeout_option_default",
     "tools/tests/test_setup_labels.py::test_current_setup_guides_use_editor_labels",
+    "tools/tests/test_tool_reference_examples.py::test_examples_survive_regeneration",
 )
 PAGES_EVENTS = [("push", "beta"), ("pull_request", "main"), ("pull_request", "beta")]
 
@@ -126,6 +127,10 @@ def test_fork_pages_artifact_requires_public_release_verification():
 def test_pages_authored_contract_inputs_select_current_checkout_validation(event, branch):
     inputs = (
         *PAGES_LAUNCH_GUIDES,
+        "MCPForUnity/Editor/Services/TestJobManager.cs",
+        "tools/generate_docs_reference.py",
+        "Server/src/models/play_scenario_limits.py",
+        "Server/src/core/telemetry.py",
         INSTALL_GUIDE,
         "website/current-stable-release.json",
         "MCPForUnity/package.json",

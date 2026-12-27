@@ -21,7 +21,16 @@ on:
       - Server/src/services/registry/**
       - Server/src/services/texture_actions.py
       - Server/src/core/batch_limits.py
-      - Server/src/models/response_limits.py
+      - Server/src/models/**
+      - Server/src/core/telemetry.py
+      - Server/src/services/declared_action_contracts.py
+      - Server/src/services/addressable_prefab.py
+      - Server/src/services/operation_permissions.py
+      - MCPForUnity/Editor/Services/TestJobManager.cs
+      - tools/generate_docs_reference.py
+      - tools/public_contracts.py
+      - tools/tests/test_tool_reference_examples.py
+      - tools/tests/test_skill_documentation.py
       - Server/pyproject.toml
       - Server/uv.lock
       - tools/cli_reference.py
@@ -94,6 +103,7 @@ jobs:
           tools/tests/test_fork_documentation.py::test_upm_install_examples_select_the_fork_subdirectory_and_release
           tools/tests/test_cli_reference.py::test_cli_guide_matches_the_timeout_option_default
           tools/tests/test_setup_labels.py::test_current_setup_guides_use_editor_labels
+          tools/tests/test_tool_reference_examples.py::test_examples_survive_regeneration
           -q -W error -p no:cacheprovider -o asyncio_default_fixture_loop_scope=function
 
       - name: Verify the selected public stable release
