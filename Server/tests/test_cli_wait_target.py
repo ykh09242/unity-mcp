@@ -50,6 +50,7 @@ def route(monkeypatch, tmp_path):
         return_after=1,
         delay=0,
         event=None,
+        rows=[{"project": "Same", "hash": A}],
         inventory=[],
         attempts=[],
         dispatched=[],
@@ -76,7 +77,7 @@ def route(monkeypatch, tmp_path):
                 json={
                     "target_ready": True,
                     "selected_hash": A,
-                    "instances": [{"project": "Same", "hash": A}],
+                    "instances": state.rows,
                 },
             )
         body = json.loads(request.content)
@@ -109,7 +110,7 @@ def route(monkeypatch, tmp_path):
         state.dispatched.append((selected, action))
         first = len(state.dispatched) == 1
         if first:
-            state.selected = B if state.return_after else A
+            state.selected = B if state.return_after else owner
             if state.event == "lost":
                 raise httpx.ReadError("acknowledgement lost")
         if command == "manage_play_scenario":
@@ -227,6 +228,26 @@ def test_wait_keeps_the_server_default_selected_before_the_first_send(route, kin
     assert result.exit_code == 0, result.output
     assert route.inventory == ["POST"]
     assert [owner for owner, _ in route.dispatched] == [A, A]
+
+
+@pytest.mark.parametrize("kind", ["tests", "play", "suite"])
+@pytest.mark.parametrize("present", [False, True])
+def test_legacy_hash_never_selects_a_literal_namesake(route, kind, present):
+    legacy = "abcdef12"
+    route.rows = [{"project": legacy.upper(), "hash": B}]
+    if present:
+        route.rows.append({"project": "Same", "hash": legacy})
+    route.selected = legacy if present else B
+    route.replacement = "Same" if present else legacy.upper()
+    route.return_after = 0
+    result = invoke(kind, legacy.upper())
+    if present:
+        assert result.exit_code == 0, result.output
+        assert route.attempts[0][1] == "Same@" + legacy
+        assert [owner for owner, _ in route.dispatched] == [legacy, legacy]
+    else:
+        assert result.exit_code == 1
+        assert not route.attempts
 
 
 @pytest.mark.parametrize("replace", [False, True])

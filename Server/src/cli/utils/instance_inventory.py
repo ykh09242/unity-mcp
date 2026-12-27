@@ -1,6 +1,7 @@
 """Bound and validate public local HTTP discovery before CLI presentation."""
 
 import asyncio
+import re
 from collections.abc import Callable
 from dataclasses import replace
 
@@ -88,7 +89,9 @@ def pin_wait_editor(config: CLIConfig, *, deadline: float, clock: Callable[[], f
 
     async def select():
         remaining = min(config.timeout, deadline - clock())
-        return await asyncio.wait_for(pin_editor(config, list_unity_instances), remaining)
+        return await asyncio.wait_for(
+            pin_editor(config, list_unity_instances, allow_legacy_hash=True), remaining
+        )
 
     try:
         selected = asyncio.run(select())
@@ -106,12 +109,17 @@ def pin_wait_editor(config: CLIConfig, *, deadline: float, clock: Callable[[], f
     )
 
 
-async def pin_editor(config: CLIConfig, inventory) -> CLIConfig:
+async def pin_editor(config: CLIConfig, inventory, *, allow_legacy_hash: bool = False) -> CLIConfig:
     """Keep dependent commands on one Editor, including peers with literal-name fallback."""
     from cli.utils.connection import UnityCommandError
 
+    def project_hash(value):
+        if allow_legacy_hash and value and re.fullmatch("[0-9a-fA-F]{8}", value):
+            return value.lower()
+        return exact_hash(value)
+
     selector = config.unity_instance
-    digest = exact_hash(selector)
+    digest = project_hash(selector)
 
     def unavailable():
         return UnityCommandError(
@@ -144,7 +152,7 @@ async def pin_editor(config: CLIConfig, inventory) -> CLIConfig:
     if len(rows) != 1:
         raise unavailable()
     name, value = rows[0]["project"], rows[0]["hash"]
-    if not name or exact_hash(value) != value.lower():
+    if not name or project_hash(value) != value.lower():
         raise unavailable()
     if sum(row["hash"].lower() == value.lower() for row in response["instances"]) != 1:
         raise unavailable()
