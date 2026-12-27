@@ -234,9 +234,12 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             template["parameter_bindings"] = JArray.Parse("[{'parameter':'limit','path':'/steps/0/timeout_seconds'}]");
             template["datasets"] = JArray.Parse("[{'name':'case--one','values':{'limit':7}}]");
             var engineField = Service.GetField("_engine", BindingFlags.Static | BindingFlags.NonPublic);
+            string templateVersion = null;
+            string reportVersion = null;
             try
             {
-                store.Save(PlayScenarioDefinition.Parse(template));
+                Assert.IsFalse(File.Exists(reportPath));
+                templateVersion = store.SaveDraft(PlayScenarioDefinition.Parse(template), null);
                 var admitted = (SuccessResponse)PlayScenarioService.Start(name, 2, 30, job, "build", dataset);
                 var initial = (JObject)admitted.Data;
                 Assert.AreEqual(7, (int)initial["scenario"]["steps"][0]["timeout_seconds"]);
@@ -244,15 +247,18 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
                 object runningEngine = engineField.GetValue(null);
                 object playRequest = Service.GetField("_playRequest", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
                 template["datasets"][0]["values"]["limit"] = 11;
-                store.Save(PlayScenarioDefinition.Parse(template));
+                templateVersion = store.SaveDraft(PlayScenarioDefinition.Parse(template), templateVersion);
                 var running = (SuccessResponse)PlayScenarioService.Start(name, 2, 30, job, "build", dataset);
                 Assert.AreEqual(hash, (string)((JObject)running.Data)["reproduction"]["definition_hash"]);
                 Assert.AreSame(runningEngine, engineField.GetValue(null));
                 Assert.AreSame(playRequest, Service.GetField("_playRequest", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null));
 
-                store.Delete(name);
+                Assert.IsTrue(store.DeleteDraft(name, templateVersion));
+                templateVersion = null;
                 PlayScenarioService.Cancel(job);
                 PlayScenarioRun report = store.GetReport(job);
+                Assert.AreEqual(job, report.JobId);
+                reportVersion = PlayScenarioStore.FileVersion(reportPath, PlayScenarioDefinition.MaximumReportBytes);
                 Assert.AreEqual("cancelled", report.Status);
                 Assert.AreEqual(name, report.RequestedName);
                 Assert.AreEqual(dataset, report.RequestedDataset);
@@ -271,8 +277,9 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             }
             finally
             {
-                store.Delete(name);
-                if (File.Exists(reportPath))
+                if (templateVersion != null && store.Version(name) == templateVersion)
+                    store.DeleteDraft(name, templateVersion);
+                if (reportVersion != null && PlayScenarioStore.FileVersion(reportPath, PlayScenarioDefinition.MaximumReportBytes) == reportVersion)
                     File.Delete(reportPath);
             }
         }

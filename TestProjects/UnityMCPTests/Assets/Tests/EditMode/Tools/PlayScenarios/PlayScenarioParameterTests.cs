@@ -165,10 +165,14 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             string stateId = "param." + Guid.NewGuid().ToString("N");
             json["steps"][1]["state_id"] = stateId;
             var store = new PlayScenarioStore(Path.GetDirectoryName(Application.dataPath));
+            string savedVersion = null;
             try
             {
+                Assert.IsNull(store.Version(name));
                 var saved = (IMcpResponse)ManagePlayScenario.HandleCommand(new JObject { ["action"] = "save", ["scenario"] = json });
                 Assert.IsTrue(saved.Success);
+                savedVersion = store.Version(name);
+                Assert.IsNotNull(savedVersion);
                 PlayScenarioDefinition template = store.Get(name);
                 var hashes = new HashSet<string>();
                 int actualValue = 0;
@@ -206,7 +210,8 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
             {
                 engineField.SetValue(null, priorEngine);
                 logsField.SetValue(null, priorLogs);
-                store.Delete(name);
+                if (savedVersion != null && store.Version(name) == savedVersion)
+                    store.DeleteDraft(name, savedVersion);
             }
         }
 
