@@ -699,6 +699,10 @@ def _checked_member(command):
     from models.unity_response import JOB_COMMANDS
 
     tool = str(command.get("tool")).lower()
+    if tool == "manage_script":
+        from services.script_member_checks import takes_script_receipt
+
+        return takes_script_receipt(tool, command.get("params") or {})
     return tool in JOB_COMMANDS or tool in {
         "run_tests",
         "get_test_job",
@@ -1054,6 +1058,35 @@ def check_batch_members(
                     projected["data"] = member_data
                 result.clear()
                 result.update(projected)
+            continue
+        if checked_member and tool == "manage_script":
+            from models.unity_response import script_delivery_unconfirmed
+            from services.script_member_checks import script_member_failure
+
+            if not counted_success and ("result" not in item or item.get("notExecuted") is True):
+                # Native exceptions and admission refusals supply no write receipt.
+                continue
+            failure = "unconfirmed_script_result"
+            if (
+                aligned
+                and in_scope
+                and ("attemptedCount" not in data or type(item.get("callSucceeded")) is bool)
+                and not any(
+                    script_delivery_unconfirmed(frame) for frame in (original_envelope, reply)
+                )
+            ):
+                failure = script_member_failure(
+                    command["tool"],
+                    command["params"],
+                    item.get("result"),
+                    row=item,
+                    outcome=outcome,
+                )
+            if failure:
+                item["result"] = {"success": False, "error": failure}
+            if failure or counted_success and item.get("callSucceeded") is False:
+                _fail_member(reply, item, outcome)
+                recount = True
             continue
         if tool in JOB_COMMANDS:
             if not counted_success:
