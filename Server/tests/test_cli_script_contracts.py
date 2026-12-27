@@ -431,6 +431,9 @@ getattr(module, sys.argv[1]).main(args=['read', 'Assets/Foo.cs', '-s', '2', '-n'
         "missing",
         "wrong_path",
         "handler_error",
+        "refusal",
+        "not_started",
+        "truncated",
         "wrapper_path",
     ],
 )
@@ -467,6 +470,14 @@ def test_script_edit_binds_both_confirmations(monkeypatch, format_type, phase, e
                 data["path"] = "Assets/Other.cs"
             elif case == "wrapper_path":
                 reply["data"] = {"path": "Assets/Other.cs"}
+            elif case == "refusal":
+                data["started"] = False
+            elif case == "not_started":
+                data["execution"] = "not_started"
+            elif case == "truncated":
+                data.update(
+                    reason="response_payload_limit", execution="completed", retry_safe=False
+                )
             elif case == "handler_error":
                 handler["error"] = "unconfirmed"
             elif case == "missing":

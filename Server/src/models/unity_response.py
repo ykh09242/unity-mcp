@@ -149,6 +149,9 @@ def normalize_unity_response(response: Any, *, command: tuple[str, dict] | None 
             name, directory = params.get("name"), params.get("path") or ""
             if normalized.get("success") is not True or any(
                 not confirmed_test_dispatch(frame)
+                or start_was_refused(frame)
+                or result_delivery_uncertain(frame.get("data"))
+                or result_delivery_uncertain(frame)
                 or isinstance(frame.get("data"), dict)
                 and "path" in frame["data"]
                 and (
