@@ -128,7 +128,7 @@ async def test_batch_with_execution_is_recoverable_without_resending(
             "data": {
                 "results": [
                     {
-                        "tool": "execute_code",
+                        "tool": params["commands"][0]["tool"],
                         "callSucceeded": True,
                         "result": {"success": True, "data": {"result": value}},
                     }
@@ -169,7 +169,9 @@ async def test_batch_with_execution_is_recoverable_without_resending(
                 "transport.response_limit_middleware.MAX_RESPONSE_BYTES", original_limit
             )
             stored = await assemble_response(client.call_tool, page["delivery"])
-            assert stored["structuredContent"] == assembled["structuredContent"]
+            expected = assembled["structuredContent"]
+            expected["data"]["results"][0]["tool"] = "get_editor_state"
+            assert stored["structuredContent"] == expected
         else:
             assert "delivery" not in ordinary.structured_content
 

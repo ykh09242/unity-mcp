@@ -1,5 +1,6 @@
 """Batch settings share the required scalar without copying unrelated snapshots."""
 
+from tests.batch_fixtures import successful_batch
 from tests.timing import await_signal
 
 import asyncio
@@ -114,7 +115,7 @@ async def settings(monkeypatch):
                     for ledger, _ in response_owner.get().entries
                 )
             )
-            data = {"results": [{"success": True}]}
+            data = successful_batch(message["params"]["commands"])["data"]
         await endpoint._handle_command_result(
             socket,
             CommandResultMessage(id=message["id"], result={"success": success, "data": data}),

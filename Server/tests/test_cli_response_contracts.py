@@ -8,6 +8,7 @@ from click.testing import CliRunner
 
 from cli.main import cli
 from cli.utils import connection
+from tests.batch_fixtures import successful_batch
 
 
 @pytest.fixture
@@ -78,8 +79,9 @@ def test_success_envelope_is_normalized_and_keeps_instance(command_response):
 @pytest.mark.parametrize("mode", ["run", "inline"])
 @pytest.mark.parametrize("count", [100, 101, 1000])
 def test_batch_accepts_editor_supported_sizes(command_response, tmp_path, mode, count):
-    _, requests = command_response
+    response, requests = command_response
     commands = [{"tool": "manage_scene", "params": {"action": "get_active"}}] * count
+    response.update(successful_batch(commands))
     path = tmp_path / "commands.json"
     path.write_text(json.dumps(commands))
     argument = str(path) if mode == "run" else json.dumps(commands)
@@ -134,7 +136,7 @@ def test_batch_run_counts_call_success_and_null_results(command_response, tmp_pa
 
 def test_batch_run_json_is_one_document(command_response, tmp_path):
     response, _ = command_response
-    response["data"] = {"results": []}
+    response.update(successful_batch([{"tool": "custom"}]))
     path = tmp_path / "commands.json"
     path.write_text('[{"tool":"custom","params":{}}]')
     result = CliRunner().invoke(cli, ["--format", "json", "batch", "run", str(path)])

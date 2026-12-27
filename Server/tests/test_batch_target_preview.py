@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests.batch_fixtures import successful_batch
+
 
 @pytest.fixture
 def batch(monkeypatch):
@@ -81,9 +83,9 @@ async def test_runtime_setter_preview_and_apply_use_identical_guarded_children(
         if command == "batch_apply_preview":
             if payload["preview"]["commandsHash"] != current_hash:
                 return {"success": False, "error": "stale_preview"}
-            return {"success": True}
+            return successful_batch(payload["commands"])
         if payload["commands"][0]["params"]["action"] == action:
-            return {"success": True}
+            return successful_batch(payload["commands"])
         return {"success": False, "error": "unknown_action"}
 
     send = AsyncMock(side_effect=peer)

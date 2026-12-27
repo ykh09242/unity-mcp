@@ -8,6 +8,7 @@ from click.testing import CliRunner
 
 from cli.main import cli
 from cli.utils import connection
+from tests.batch_fixtures import successful_batch
 
 
 @pytest.fixture
@@ -17,6 +18,8 @@ def command_requests(monkeypatch):
 
     def respond(request):
         requests.append(json.loads(request.content))
+        if requests[-1]["type"] == "batch_execute":
+            return httpx.Response(200, json=successful_batch(requests[-1]["params"]["commands"]))
         return httpx.Response(200, json={"success": True, "data": {}})
 
     monkeypatch.setattr(
@@ -83,7 +86,12 @@ def invoke_payload(consumer, payload):
 def test_compatible_json_preserves_wire_values(command_requests, consumer, payload, expected):
     result = invoke_payload(consumer, payload)
     assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout) == {"success": True, "data": {}}
+    reply = (
+        successful_batch([{"tool": "owned_tool"}])
+        if consumer == "batch"
+        else {"success": True, "data": {}}
+    )
+    assert json.loads(result.stdout) == reply
     assert len(command_requests) == 1
     request = command_requests[0]
     assert request["unity_instance"] == "Owned@fixture"

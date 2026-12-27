@@ -937,7 +937,8 @@ async def test_unrelated_job_cannot_confirm_peer_goal(summary_peer, wait):
 
 
 @pytest.mark.parametrize("actual", ["a" * 32, "b" * 32, None])
-def test_batch_refresh_matches_requested_job(actual):
+@pytest.mark.parametrize("requested", [False, True])
+def test_batch_refresh_matches_requested_job(actual, requested):
     from services.batch_member_checks import check_batch_members
 
     result = {"compilation_goal_satisfied": True}
@@ -955,8 +956,11 @@ def test_batch_refresh_matches_requested_job(actual):
             ]
         },
     }
-    check_batch_members(reply, [{"tool": "refresh_unity", "params": {"compile_id": "a" * 32}}])
-    assert result["compilation_goal_satisfied"] is (actual == "a" * 32)
+    params = {"compile_id": "a" * 32}
+    if requested:
+        params["compile"] = "request"
+    check_batch_members(reply, [{"tool": "refresh_unity", "params": params}])
+    assert result["compilation_goal_satisfied"] is (requested and actual == "a" * 32)
 
 
 INSTANCE = "Fixture@" + "b" * 16

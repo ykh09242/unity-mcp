@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from models.models import MCPResponse
+from tests.batch_fixtures import successful_batch
 
 
 @pytest.fixture
@@ -198,7 +199,9 @@ def install_editor(monkeypatch, module, limits):
                 "success": True,
                 "data": {"settings": {"batch_execute_max_commands": limits[instance]}},
             }
-        return {"success": True, "data": {"executed": len(params["commands"])}}
+        reply = successful_batch(params["commands"])
+        reply["data"]["executed"] = len(params["commands"])
+        return reply
 
     monkeypatch.setattr("services.resources.editor_state.get_editor_state", resource)
     monkeypatch.setattr(module, "send_with_unity_instance", send)

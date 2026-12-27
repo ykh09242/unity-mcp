@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from services.batch_member_checks import PREFAB_CHILD_KEYS, prepare_raw_command
+from tests.batch_fixtures import successful_batch
 
 
 @pytest.fixture
@@ -31,7 +32,7 @@ def batch(monkeypatch):
         sends.append((command, params))
         if command == "get_editor_state":
             return {"success": True, "data": {"settings": {"batch_execute_max_commands": 100}}}
-        return {"success": True, "data": {"results": []}}
+        return successful_batch(params["commands"])
 
     monkeypatch.setattr(module, "send_with_unity_instance", send)
     context = SimpleNamespace(get_state=AsyncMock(return_value=None))

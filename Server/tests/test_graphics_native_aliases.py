@@ -84,11 +84,14 @@ def test_all_graphics_reader_renames_have_direct_and_batch_cases():
 def test_graphics_cli_and_raw_reach_the_same_native_fields(monkeypatch):
     from cli.main import cli
     from cli.utils import connection
+    from tests.batch_fixtures import successful_batch
 
     requests = []
 
     def respond(request):
         requests.append(json.loads(request.content))
+        if requests[-1]["type"] == "batch_execute":
+            return httpx.Response(200, json=successful_batch(requests[-1]["params"]["commands"]))
         return httpx.Response(200, json={"success": True})
 
     monkeypatch.setattr(connection, "_auth_headers", lambda _: {})

@@ -7,7 +7,7 @@ from click.testing import CliRunner
 
 from cli.main import cli
 from models.mutation_id import job_status_action
-from tests.test_batch_settlement import start
+from tests.test_batch_settlement import click_compile_batch, send_mcp_batch, start
 from tests.test_cli_batch_file_contracts import batch_transport  # noqa: F401
 from tests.test_cli_execution_receipts import (
     LOOKUP,
@@ -15,9 +15,101 @@ from tests.test_cli_execution_receipts import (
     execute_args,
     receipt_peer,  # noqa: F401
 )
+from tests.test_stdio_json_codec import reply_connection  # noqa: F401
+from transport.execution_receipts import _checked_rest_replay
 
 JOB = "d" * 32
 FOREIGN = "f" * 32
+
+
+def failed_summary(level, results, alias):
+    data = {} if results == "absent" else {"results": None}
+    if results == "lost":
+        data["reason"] = "outcome_unknown"
+    reply = {"success": False, "error": "One or more commands failed.", "data": data}
+    (reply if level == "handler" else data).update(alias)
+    return reply
+
+
+SUMMARY_ALIASES = [
+    {
+        "next_command": f"unity-mcp --no-project-context --instance {PROJECT} build status build-{FOREIGN}"
+    },
+    {"next_action": job_status_action("manage_build", "build-" + FOREIGN, PROJECT)},
+    {"lookup": {**LOOKUP, "idempotency_key": FOREIGN}},
+]
+
+
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("alias", SUMMARY_ALIASES)
+def test_dispatcher_status_only_failure_has_no_batch_recovery_address(operation, alias):
+    raw = {"status": "error", "error": "refused", **alias, "data": dict(alias)}
+    for _ in range(2):
+        raw = _checked_rest_replay(
+            operation, {"commands": [start(JOB)]}, PROJECT, json.loads(json.dumps(raw))
+        )
+        assert FOREIGN not in json.dumps(raw)
+        assert raw["success"] is False and raw["error"] == "refused"
+
+
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("protected", [False, True])
+@pytest.mark.parametrize("level", ["handler", "data"])
+@pytest.mark.parametrize("results", ["absent", "null", "lost"])
+@pytest.mark.parametrize("alias", SUMMARY_ALIASES)
+def test_failed_summary_without_rows_never_rebinds_click(
+    receipt_peer, operation, protected, level, results, alias
+):
+    from services.batch_member_checks import check_raw_batch
+
+    commands = [start(JOB)]
+    raw = failed_summary(level, results, alias)
+    result = click_compile_batch(receipt_peer, operation, protected, commands, raw)
+    assert result.exit_code == 1, result.output
+    assert FOREIGN not in result.stdout
+    reply = json.loads(result.stdout)
+    if results == "lost":
+        assert reply["data"]["possible_reads"] == [
+            {"index": 0, "tool": "get_test_job", "job_id": JOB}
+        ]
+        if protected:
+            assert reply["data"]["lookup"] == LOOKUP
+        presented = check_raw_batch(json.loads(result.stdout), {"commands": commands}, PROJECT)
+        assert presented["data"] == reply["data"]
+        presented["data"]["possible_reads"][0]["job_id"] = FOREIGN
+        rechecked = check_raw_batch(presented, {"commands": commands}, PROJECT)
+        assert FOREIGN not in json.dumps(rechecked)
+    replay = _checked_rest_replay(operation, {"commands": commands}, PROJECT, reply)
+    assert FOREIGN not in json.dumps(replay)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("route", ["stdio", "http"])
+@pytest.mark.parametrize("level", ["handler", "data"])
+@pytest.mark.parametrize("results", ["absent", "null", "lost"])
+@pytest.mark.parametrize("alias", SUMMARY_ALIASES)
+async def test_failed_summary_without_rows_never_rebinds_mcp_or_rest(
+    monkeypatch, reply_connection, operation, route, level, results, alias
+):
+    commands = [start(JOB)]
+    raw = {"status": "success", "result": failed_summary(level, results, alias)}
+    reply = await send_mcp_batch(
+        monkeypatch,
+        reply_connection,
+        operation,
+        route,
+        PROJECT,
+        commands,
+        json.loads(json.dumps(raw)),
+    )
+    assert reply["success"] is False and FOREIGN not in json.dumps(reply)
+    for document in (raw, reply):
+        for _ in range(2):
+            document = _checked_rest_replay(
+                operation, {"commands": commands}, PROJECT, json.loads(json.dumps(document))
+            )
+            assert FOREIGN not in json.dumps(document)
 
 
 @pytest.mark.parametrize("protected", [False, True])

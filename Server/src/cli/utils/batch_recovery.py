@@ -1,17 +1,14 @@
 """Read-only recovery for a missing executing batch, independent of member receipts."""
 
 from cli.utils.project_context import exact_hash
-from services.batch_member_checks import compile_requested, requested_test_job_id
-from services.execution_receipt_identity import HEX_ID
+from services.batch_member_checks import batch_not_dispatched, requested_batch_reads
 from models.unity_response import result_delivery_uncertain, start_was_refused
 
 
 def incomplete_batch(result, raw, params):
     """Check the original success flags before normalization can erase a malformed value."""
-    for envelope in (raw, result):
-        receipt = envelope.get("execution_receipt") if isinstance(envelope, dict) else None
-        if isinstance(receipt, dict) and receipt.get("status") == "not_dispatched":
-            return None
+    if batch_not_dispatched(result, raw):
+        return None
     if isinstance(result, dict) and start_was_refused(result):
         return None
     if (
@@ -47,16 +44,6 @@ def incomplete_batch(result, raw, params):
     return None
 
 
-def _compile_id(command):
-    if not isinstance(command, dict) or str(command.get("tool")).lower() != "refresh_unity":
-        return None
-    params = command.get("params")
-    if not compile_requested(params):
-        return None
-    requested = params.get("compile_id")
-    return requested if isinstance(requested, str) and HEX_ID.fullmatch(requested) else None
-
-
 def missing_batch_reply(params, instance, failure=None):
     """A submitted address is a possible read, never proof that a slot ran."""
     result = failure or {
@@ -86,14 +73,7 @@ def missing_batch_reply(params, instance, failure=None):
     }
     if exact_hash(instance):
         data["unity_instance"] = instance
-        commands = params.get("commands")
-        reads = []
-        for index, command in enumerate(commands if isinstance(commands, list) else []):
-            if job_id := requested_test_job_id(command):
-                reads.append({"index": index, "tool": "get_test_job", "job_id": job_id})
-            elif compile_id := _compile_id(command):
-                reads.append({"index": index, "tool": "get_compile_job", "compile_id": compile_id})
-        if reads:
+        if reads := requested_batch_reads(params.get("commands")):
             data["possible_reads"] = reads
     envelope = {k: v for k, v in result.items() if k in {"error", "hint", "execution_receipt"}}
     return {**envelope, "success": False, "data": data}

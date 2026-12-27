@@ -1,5 +1,6 @@
 """Batch cache misses share settings reads while retaining independent dispatch."""
 
+from tests.batch_fixtures import successful_batch
 from tests.timing import await_signal
 import asyncio
 import importlib
@@ -45,7 +46,7 @@ async def test_twenty_simultaneous_batches_share_settings_but_keep_all_commands(
             await asyncio.sleep(0.02)
             return {"success": True, "data": {"settings": {"batch_execute_max_commands": 3}}}
         dispatches.append(params)
-        return {"success": True}
+        return successful_batch(params["commands"])
 
     monkeypatch.setattr(batch, "send_with_unity_instance", send)
     commands = [
@@ -115,7 +116,7 @@ async def test_one_cancelled_batch_does_not_cancel_other_batch_settings(batch, m
                 cancelled.set()
                 raise
             return {"success": True, "data": {"settings": {"batch_execute_max_commands": 3}}}
-        return {"success": True}
+        return successful_batch(params["commands"])
 
     monkeypatch.setattr(batch, "send_with_unity_instance", send)
     tasks = [

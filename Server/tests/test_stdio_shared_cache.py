@@ -338,6 +338,8 @@ def test_fallback_aggregate_budget_is_strict_across_worker_threads():
 async def test_stdio_twenty_batches_share_one_settings_read_and_preserve_dispatch_order(
     monkeypatch, budget
 ):
+    from tests.batch_fixtures import successful_batch
+
     batch = importlib.import_module("services.tools.batch_execute")
     batch.invalidate_cached_max_commands()
     monkeypatch.setattr(batch.config, "transport_mode", "stdio")
@@ -357,7 +359,7 @@ async def test_stdio_twenty_batches_share_one_settings_read_and_preserve_dispatc
             await asyncio.sleep(0.02)
             return {"success": True, "data": {"settings": {"batch_execute_max_commands": 25}}}
         dispatches.append(params)
-        return {"success": True}
+        return successful_batch(params["commands"])
 
     monkeypatch.setattr(batch, "send_with_unity_instance", send)
     commands = [{"tool": "read_console", "params": {"count": count}} for count in (1, 2)]

@@ -13,6 +13,7 @@ from transport.models import CommandResultMessage
 from transport.plugin_hub import PluginHub
 from transport.plugin_registry import PluginRegistry
 from transport.unity_transport import send_with_unity_instance
+from tests.batch_fixtures import successful_batch
 from tests.plugin_hub_lifespan import isolated_plugin_hub
 from tests.transport_socket import JsonSocket
 from tests.timing import await_completion, await_signal
@@ -30,8 +31,11 @@ async def command_hub(monkeypatch):
     async def send_json(message):
         sent.append(message)
         if message["type"] == "execute":
+            reply = {"success": True}
+            if message["name"] in {"batch_execute", "batch_apply_preview"}:
+                reply = successful_batch(message["params"]["commands"])
             await endpoint._handle_command_result(
-                websocket, CommandResultMessage(id=message["id"], result={"success": True})
+                websocket, CommandResultMessage(id=message["id"], result=reply)
             )
 
     async def close(**_kwargs):

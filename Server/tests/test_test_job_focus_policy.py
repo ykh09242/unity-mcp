@@ -463,7 +463,21 @@ def cleanup_command(operation, value, cleared=True):
 @pytest.mark.parametrize("tool", ["run_tests", "get_test_job", "cancel_test_job"])
 @pytest.mark.parametrize("legacy", [True, False])
 @pytest.mark.parametrize(
-    "change", ["none", "omitted", "false_marker", "not_dispatched", "outer_refusal", "truncated"]
+    "change",
+    [
+        "none",
+        "omitted",
+        "false_marker",
+        "not_dispatched",
+        "outer_refusal",
+        "positive_refusal",
+        "partial",
+        "partial_refusal",
+        "partial_unknown",
+        "partial_transport_error",
+        "partial_missing_status",
+        "truncated",
+    ],
 )
 async def test_passive_batch_agrees_with_first_and_retained_verdict(
     policy, monkeypatch, mode, operation, tool, legacy, change, pressure
@@ -478,14 +492,34 @@ async def test_passive_batch_agrees_with_first_and_retained_verdict(
         params["commands"][0] = {"tool": tool, "params": {"job_id": "job"}}
         member["tool"] = data["outcomes"][0]["tool"] = tool
         member["result"]["data"] = snapshot(editor_is_focused=True)
+    partial = change.startswith("partial")
+    if partial:
+        params["commands"].append({"tool": "read_console", "params": {"action": "get"}})
+        raw.update(success=False, error="One or more commands failed.")
+        data.update(requestedCount=2, attemptedCount=2, callFailureCount=1)
+        data["outcomes"].append(
+            {"tool": "read_console", "index": 1, "state": "failed", "reason": "error"}
+        )
+        data["results"].append(
+            {"tool": "read_console", "callSucceeded": False, "result": {"success": False}}
+        )
+        if change == "partial_refusal":
+            raw["dispatch"] = "not_dispatched"
+        elif change in ("partial_transport_error", "partial_missing_status"):
+            del raw["success"]
+            raw["dispatch"] = "not_dispatched"
+            if change == "partial_transport_error":
+                raw["status"] = "error"
     if legacy:
         raw["data"] = {
             key: data[key] for key in ("results", "callSuccessCount", "callFailureCount")
         }
+    if change == "partial_unknown":
+        raw["data"]["dispatch"] = "unknown"
     if change in ("omitted", "false_marker"):
         member["resultOmitted"] = change == "omitted"
-    elif change in ("not_dispatched", "outer_refusal"):
-        raw["success"] = False
+    elif change in ("not_dispatched", "outer_refusal", "positive_refusal"):
+        raw["success"] = change == "positive_refusal"
         if change == "outer_refusal":
             raw = {"status": "success", "result": raw}
         raw["execution_receipt"] = {"status": "not_dispatched"}
@@ -504,20 +538,39 @@ async def test_passive_batch_agrees_with_first_and_retained_verdict(
                 )
             assert result["success"] is (change == "none")
             detail = result["data"]
-            if change in ("not_dispatched", "outer_refusal"):
+            if change in ("not_dispatched", "outer_refusal", "positive_refusal"):
                 assert detail == {"dispatch": "not_dispatched"}
             else:
-                assert detail["results"][0]["callSucceeded"] is (change == "none")
+                credited = change in ("none", "partial")
+                assert detail["results"][0]["callSucceeded"] is credited
                 assert (detail["callSuccessCount"], detail["callFailureCount"]) == (
-                    (1, 0) if change == "none" else (0, 1)
+                    int(credited),
+                    int(partial) + int(not credited),
                 )
     send.assert_awaited_once()
-    assert policy.await_count == int(change != "none")
+    assert policy.await_count == int(change not in ("none", "partial"))
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("command", ["get_test_job", "cancel_test_job"])
-@pytest.mark.parametrize("placement", ["row", "wrapper", "handler", "control"])
+@pytest.mark.parametrize(
+    "placement",
+    [
+        "row",
+        "wrapper",
+        "handler",
+        "control",
+        "row_control",
+        "outer_control",
+        "inner_control",
+        "ambiguous",
+        "undelivered",
+        "not_started",
+        "matching_release",
+        "outcome",
+        "outcome_data",
+    ],
+)
 async def test_observed_member_and_focus_require_one_identity(
     policy, monkeypatch, command, placement
 ):
@@ -536,6 +589,25 @@ async def test_observed_member_and_focus_require_one_identity(
         wrapper["data"] = {"job_id": "other"}
     elif placement == "handler":
         wrapper["result"]["data"]["job_id"] = "other"
+    elif placement == "not_started":
+        row["data"]["execution"] = "not_started"
+    elif placement in ("outcome", "outcome_data"):
+        outcome = raw["data"]["outcomes"][0]
+        target = outcome if placement == "outcome" else outcome.setdefault("data", {})
+        target["execution"] = "not_started"
+    elif placement == "undelivered":
+        from transport.command_resume import completed_delivery_error
+
+        wrapper["data"] = completed_delivery_error(command, "result_payload_limit")["data"]
+    elif placement != "control":
+        wrapper["result"]["data"]["status"] = "succeeded"
+        target = {"row_control": row, "outer_control": wrapper}.get(placement, wrapper["result"])
+        target.setdefault("data", {})["native_control"] = {
+            "job_id": "other" if placement.endswith("_control") else "job",
+            "released": True,
+            "ambiguous": placement == "ambiguous",
+        }
+    valid = placement in ("control", "matching_release")
     row["result"] = wrapper
     async with delayed_first_read(monkeypatch, "Game@hash", pressure="expired"):
         await mod.unity_transport.send_with_unity_instance(
@@ -546,9 +618,9 @@ async def test_observed_member_and_focus_require_one_identity(
             checked,
             _checked_rest_replay("batch_execute", params, "hash", json.loads(json.dumps(checked))),
         ):
-            assert value["success"] is (placement == "control")
+            assert value["success"] is valid
             assert value["data"]["results"][0]["callSucceeded"] is value["success"]
-    assert policy.await_count == int(placement != "control")
+    assert policy.await_count == int(not valid)
 
 
 def test_job_observation_and_focus_consumers_are_classified():
@@ -556,7 +628,8 @@ def test_job_observation_and_focus_consumers_are_classified():
     root = Path(__file__).resolve().parents[2]
     pattern = re.compile(
         r"\b(?:checked_test_job_observation|confirmed_job_observation|normalize_requested_job|"
-        r"normalize_job_probe|test_observation_member|capture_focus_observer|_passive_job_observer)\b"
+        r"normalize_job_probe|test_observation_member|capture_focus_observer|_passive_job_observer|"
+        r'native_test_settlement|native_control_matches|test_settled)\b|\.get\("native_control"'
     )
     consumers = {
         path.relative_to(root).as_posix()
@@ -569,12 +642,15 @@ def test_job_observation_and_focus_consumers_are_classified():
         "tools/local_harness.py",
         "Server/src/cli/commands/editor.py",
         "Server/src/cli/utils/connection.py",
+        "Server/src/cli/utils/followup.py",
         "Server/src/models/unity_response.py",
         "Server/src/services/batch_member_checks.py",
         "Server/src/services/test_selectors.py",
         "Server/src/services/tools/cancel_test_job.py",
         "Server/src/services/tools/run_tests.py",
+        "Server/src/services/tools/test_job_wait.py",
         "Server/src/services/tools/wait_for_operation.py",
+        "Server/src/services/verification/reports.py",
         "Server/src/services/verification/runner.py",
         "Server/src/services/verification/selected_checks.py",
         "Server/src/services/verification/service.py",

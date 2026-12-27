@@ -666,7 +666,13 @@ def test_attempted_prefix_rejects_an_unconfirmed_failed_start(case, index_eviden
     for _ in range(2):
         check_batch_members(reply, commands)
         assert_recovery(data["results"][0]["result"], "A")
-        assert (data["callSuccessCount"], data["callFailureCount"]) == (1, 1)
+        # The generic neighbor also needs a matching outcome in indexed replies.
+        confirmed_neighbor = index_evidence != "missing"
+        assert data["results"][1]["callSucceeded"] is confirmed_neighbor
+        assert (data["callSuccessCount"], data["callFailureCount"]) == (
+            int(confirmed_neighbor),
+            2 - int(confirmed_neighbor),
+        )
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -781,7 +787,9 @@ def test_batch_compile_requires_aligned_successful_invocation(case, wrapped):
     from tests.test_refresh_compile_observation import EDITOR, INSTANCE, native_job
 
     requested = "a" * 32
-    commands = [{"tool": "refresh_unity", "params": {"compile_id": requested}}]
+    commands = [
+        {"tool": "refresh_unity", "params": {"compile_id": requested, "compile": "request"}}
+    ]
     reply = batch(
         commands,
         {
@@ -806,6 +814,11 @@ def test_batch_compile_requires_aligned_successful_invocation(case, wrapped):
         reply["data"]["outcomes"][0]["state"] = case
     for _ in range(2):
         reply = check_batch_members(reply, commands, INSTANCE)
+        if case == "command":
+            assert reply["success"] is row["callSucceeded"] is False
+            assert row["tool"] == "get_editor_state"
+            assert row["result"] == {"success": False, "error": "invalid_batch_member_result"}
+            continue
         data = row["result"]["data"]
         assert data["compilation_goal_satisfied"] is (case == "matching")
         assert data["source_revision_confirmed"] is False
@@ -897,6 +910,13 @@ def check_wrapped_decision(reply, commands, marker, target):
     for _ in range(2):
         assert reply["success"] is (not marker)
         data = reply["data"]
+        if isinstance(marker, dict) and "execution_receipt" in marker:
+            assert reply["execution_receipt"] == marker["execution_receipt"]
+            assert data == {"dispatch": "not_dispatched"}
+            saved = deepcopy(reply)
+            reply = check_raw_batch(reply, {"commands": commands}, target)
+            assert reply == saved
+            continue
         row = data["results"][0]
         assert row["callSucceeded"] is (not marker)
         assert (data["callSuccessCount"], data["callFailureCount"]) == (
@@ -1674,8 +1694,14 @@ async def test_public_batch_reconciles_success_once(monkeypatch, preview, route,
         data = result["data"]
         assert result["success"] is False
         assert data["attemptedCount"] == 2
-        assert (data["callSuccessCount"], data["callFailureCount"]) == (1, 1)
+        missing = case.startswith("missing")
+        assert (data["callSuccessCount"], data["callFailureCount"]) == (
+            (0, 2) if missing else (1, 1)
+        )
         slot = 1 if case == "missing_prefix" else 0
+        if missing:
+            assert data["results"][1 - slot]["callSucceeded"] is False
+            assert data["outcomes"][1 - slot]["state"] == "failed"
         assert_recovery(data["results"][slot]["result"], "A")
         assert data["results"][slot]["result"]["data"]["unity_instance"] == "Editor"
         assert data["outcomes"][slot]["state"] == "failed"

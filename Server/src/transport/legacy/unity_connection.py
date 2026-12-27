@@ -1537,6 +1537,18 @@ class UnityConnection:
                             return {"success": False, "error": "invalid_job_observation_response"}
                     if reply is not wire_reply:
                         return resp
+                    from models.unity_response import JOB_COMMANDS, delivery_failure
+
+                    if command_type.lower() == "get_tool_states":
+                        from models.unity_response import normalize_unity_response
+
+                        return normalize_unity_response(
+                            resp, command=("get_tool_states", params or {})
+                        )
+                    if command_type.lower() in JOB_COMMANDS:
+                        failure = delivery_failure(command_type.lower(), resp)
+                        if failure is not None:
+                            return failure
                     if command_type.lower() == "manage_script":
                         from models.unity_response import normalize_script_response
 

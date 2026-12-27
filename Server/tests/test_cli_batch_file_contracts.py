@@ -10,6 +10,8 @@ import httpx
 import pytest
 from click.testing import CliRunner
 
+from tests.batch_fixtures import successful_batch
+
 
 @pytest.fixture
 def batch_transport(monkeypatch, tmp_path):
@@ -170,7 +172,7 @@ def test_raw_cli_does_not_dispatch_ignored_mutation_inputs(batch_transport, batc
 @pytest.mark.parametrize("surface", ["run", "inline", "raw_batch", "raw_animator"])
 @pytest.mark.parametrize("flag", [True, "true"])
 def test_explicit_runtime_setter_at_real_cli_transport(batch_transport, tmp_path, surface, flag):
-    cli, requests, _ = batch_transport
+    cli, requests, response = batch_transport
     params = {
         "action": "animator_set_enabled",
         "runtimeOnly": flag,
@@ -178,6 +180,8 @@ def test_explicit_runtime_setter_at_real_cli_transport(batch_transport, tmp_path
     }
     custom = {"tool": "Custom", "params": {"Field_": None, "Field": False}}
     commands = [custom, {"tool": "manage_animation", "params": params}]
+    if surface != "raw_animator":
+        response.update(successful_batch(commands))
     args = []
     if surface == "run":
         path = tmp_path / "batch.json"
@@ -223,6 +227,7 @@ def test_utf8_file_preserves_unicode_at_real_http_boundary(
 ):
     cli, requests, response = batch_transport
     commands = [{"tool": "manage_gameobject", "params": {"action": "create", "name": name}}]
+    response.update(successful_batch(commands))
     path = tmp_path / "commands.json"
     path.write_text(json.dumps(commands, ensure_ascii=False), encoding="utf-8")
     if legacy_encoding:
@@ -281,8 +286,9 @@ def test_invalid_utf8_has_diagnostic_and_does_not_send(batch_transport, tmp_path
 def test_batch_file_admission_is_consistent(batch_transport, tmp_path, entry, case):
     from cli.utils.parsers import MAX_JSON_INPUT_BYTES
 
-    cli, requests, _ = batch_transport
+    cli, requests, response = batch_transport
     commands = [{"tool": "manage_scene", "params": {"action": "get_active"}}]
+    response.update(successful_batch(commands))
     payload = b"\xef\xbb\xbf" + json.dumps(commands).encode()
     if case == "non_finite":
         payload = b'[{"tool":"owned","params":{"value":1e999}}]'
@@ -321,6 +327,7 @@ def test_stdout_template_and_owned_file_roundtrip(batch_transport, tmp_path):
     stdout = CliRunner().invoke(cli, ["batch", "template"])
     assert stdout.exit_code == 0, stdout.output
     commands = json.loads(stdout.stdout)
+    response.update(successful_batch(commands))
     assert commands[1]["params"]["primitiveType"] == "Cube"
     assert commands[2]["params"]["componentType"] == "Rigidbody"
     path = tmp_path / "template.json"
@@ -351,7 +358,7 @@ def test_preview_and_guarded_apply_roundtrip(batch_transport, tmp_path):
 
     guard = response["data"]["preview"]
     response.clear()
-    response.update({"success": True, "data": {"results": []}})
+    response.update(successful_batch(commands))
     applied = CliRunner().invoke(cli, [*args, "apply", str(path), "--preview", str(saved)])
     assert applied.exit_code == 0, applied.output
     assert requests[-1]["type"] == "batch_apply_preview"

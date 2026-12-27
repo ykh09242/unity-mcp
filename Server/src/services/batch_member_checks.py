@@ -384,16 +384,21 @@ _BATCH_ADDRESS_FIELDS = {
     "editor_target",
     "unityInstance",
     "build_id",
+    "buildId",
     "mutation_id",
+    "mutationId",
     "query_id",
+    "queryId",
     "recording_id",
     "recordingId",
     "audit_id",
+    "auditId",
     "suite_id",
+    "suiteId",
 }
 
 
-def _without_batch_addresses(reply, *, preserve_lookup=False):
+def _without_batch_addresses(reply, *, preserve_lookup=False, commands=None, instance=None):
     """Clear competing summary addresses after the final member verdict, including on replay."""
     from models.unity_response import result_delivery_uncertain
     from services.compile_projection import COMPILE_ADDRESS_FIELDS
@@ -403,24 +408,33 @@ def _without_batch_addresses(reply, *, preserve_lookup=False):
         return reply
     data = handler.get("data")
     if (
-        isinstance(data, dict)
-        and isinstance(data.get("results"), list)
-        and (
-            handler.get("success") is False
-            or data.get("executionStatus") == "partial"
-            or result_delivery_uncertain(data)
-        )
+        handler.get("success") is False
+        or isinstance(data, dict)
+        and (data.get("executionStatus") == "partial" or result_delivery_uncertain(data))
     ):
         # The raw adapter can return the original envelope. Keep its identity
         # and the checked member reads, never the unchecked summary directions.
         fields = COMPILE_ADDRESS_FIELDS | _BATCH_ADDRESS_FIELDS
+        preserve_reads = (
+            preserve_lookup
+            and result_delivery_uncertain(data)
+            and "results" not in data
+            and instance is not None
+            and data.get("unity_instance") == instance
+            and _same_alias_value(data.get("possible_reads", []), requested_batch_reads(commands))
+        )
         for layer in (reply, reply.get("data"), handler, data):
             if not isinstance(layer, dict):
                 continue
             for field in fields:
                 # The CLI attaches its own lookup after checking the wire reply.
                 # Rechecking that presentation must not discard the receipt key.
-                if field == "lookup" and layer is data and preserve_lookup:
+                if layer is data and (
+                    field == "lookup"
+                    and preserve_lookup
+                    or field in {"possible_reads", "unity_instance"}
+                    and preserve_reads
+                ):
                     continue
                 layer.pop(field, None)
     return reply
@@ -471,6 +485,8 @@ def _echoed_name(tool):
 
 def _settled_omission(reply, commands, results, outcomes):
     """Only the last attempted call can overflow the native frozen-result budget."""
+    from services.test_selectors import delivery_unconfirmed
+
     if not (
         results
         and isinstance(results[-1], dict)
@@ -511,6 +527,7 @@ def _settled_omission(reply, commands, results, outcomes):
             and row.get("notExecuted", False) is False
             and type(row.get("callSucceeded")) is bool
             and outcome.get("state") == ("succeeded" if row["callSucceeded"] else "failed")
+            and (index != last or not (delivery_unconfirmed(row) or delivery_unconfirmed(outcome)))
             and (index == last or "resultOmitted" not in row)
         ):
             return None
@@ -553,12 +570,11 @@ def compile_requested(params):
 
 
 def batch_not_dispatched(reply, original_envelope):
-    """A refusal on the original transport survives unwrapping a failed batch."""
-    if reply.get("success") is False:
-        for envelope in (original_envelope, reply):
-            receipt = envelope.get("execution_receipt") if isinstance(envelope, dict) else None
-            if isinstance(receipt, dict) and receipt.get("status") == "not_dispatched":
-                return receipt
+    """A refusal on the original transport overrides even a positive batch body."""
+    for envelope in (original_envelope, reply):
+        receipt = envelope.get("execution_receipt") if isinstance(envelope, dict) else None
+        if isinstance(receipt, dict) and receipt.get("status") == "not_dispatched":
+            return receipt
     return None
 
 
@@ -573,8 +589,12 @@ def _inside_attempted_prefix(data, index, requested_count):
 
 def batch_member_in_scope(data, index, outcome, requested_count):
     """A successful invocation requires agreement with the batch's attempted prefix."""
+    from services.test_selectors import delivery_unconfirmed
+
     return _inside_attempted_prefix(data, index, requested_count) and (
-        outcome is None or outcome.get("state") in ("succeeded", "failed")
+        outcome is None
+        or outcome.get("state") in ("succeeded", "failed")
+        and not delivery_unconfirmed(outcome)
     )
 
 
@@ -595,6 +615,22 @@ def requested_test_job_id(command: object) -> str | None:
     if not isinstance(session, str) or not session.strip():
         return None
     return requested if isinstance(requested, str) and HEX_ID.fullmatch(requested) else None
+
+
+def requested_batch_reads(commands):
+    """Derive possible lost-response reads from the original request, never the reply."""
+    from services.execution_receipt_identity import HEX_ID
+
+    reads = []
+    for index, command in enumerate(commands if isinstance(commands, list) else []):
+        if job_id := requested_test_job_id(command):
+            reads.append({"index": index, "tool": "get_test_job", "job_id": job_id})
+        elif isinstance(command, dict) and str(command.get("tool")).lower() == "refresh_unity":
+            params = command.get("params")
+            requested = params.get("compile_id") if compile_requested(params) else None
+            if isinstance(requested, str) and HEX_ID.fullmatch(requested):
+                reads.append({"index": index, "tool": "get_compile_job", "compile_id": requested})
+    return reads
 
 
 def _check_test_start(
@@ -694,25 +730,6 @@ def legacy_batch_aligned(reply, commands, results, data):
     )
 
 
-def _checked_member(command):
-    """Choose the validator from the original request, before inspecting its echo."""
-    from models.unity_response import JOB_COMMANDS
-
-    tool = str(command.get("tool")).lower()
-    if tool == "manage_script":
-        from services.script_member_checks import takes_script_receipt
-
-        return takes_script_receipt(tool, command.get("params") or {})
-    return tool in JOB_COMMANDS or tool in {
-        "run_tests",
-        "get_test_job",
-        "cancel_test_job",
-        "refresh_unity",
-        "get_compile_job",
-        "capture_ui_snapshot",
-    }
-
-
 def _member_requires_result(index, outcome, data, native_success):
     # Dedicated validation never reaches this check. A not_run flag alone
     # cannot negate an attempted prefix or an otherwise successful execution.
@@ -724,6 +741,86 @@ def _member_requires_result(index, outcome, data, native_success):
         or type(attempted) is int
         and index < attempted
     )
+
+
+def _generic_member_confirmed(item, tool, params):
+    """Match BatchExecute.DetermineCallSucceeded without treating business data as a wrapper."""
+    from services.test_selectors import confirmed_test_dispatch, delivery_unconfirmed
+
+    if "result" not in item or not confirmed_test_dispatch(item):
+        return False
+    result = item["result"]
+    if (
+        isinstance(result, dict)
+        and result.get("status") in ("success", "error")
+        and "result" in result
+    ):
+        if not confirmed_test_dispatch(result):
+            return False
+        result = result["result"]
+    if not isinstance(result, dict):
+        # A native handler may return a scalar, an array or an explicit null.
+        return True
+    if result.get("_mcp_status") == "pending" and result.get("success") is True:
+        # PendingResponse acknowledges these invocations. Only the handler can
+        # be pending, and its original status must remain visible to the caller.
+        action = str(params.get("action", "")).lower() if isinstance(params, dict) else ""
+        if (
+            tool in ("manage_graphics", "manage_light_baking")
+            and action == "bake_start"
+            or tool in ("generate_audio", "generate_image", "generate_model")
+            and action in ("generate", "status")
+            or tool == "import_model"
+            and action in ("import", "status")
+        ):
+            result = {**result, "_mcp_status": "complete"}
+    # An anonymous result can be empty or carry its own domain-specific status.
+    return (
+        result.get("success", True) is True
+        and result.get("isError", False) is False
+        and not (result.get("status") == "error" and result.get("error"))
+        and not delivery_unconfirmed(result)
+    )
+
+
+def _job_failure_diagnostic(failure, params):
+    """Keep error text and job diagnostics but no instructions from a failed invocation."""
+    from services.compile_projection import COMPILE_ADDRESS_FIELDS
+
+    result = {k: failure[k] for k in ("success", "error", "message", "code") if k in failure}
+    detail = failure.get("data")
+    if isinstance(detail, dict):
+        directions = COMPILE_ADDRESS_FIELDS | _BATCH_ADDRESS_FIELDS
+        result["data"] = {k: v for k, v in detail.items() if k not in directions}
+        # An identity failure may repeat the submitted ID in a diagnostic.
+        # Build and package requests also project their submitted key as job_id.
+        if isinstance(params, dict):
+            for field, aliases in (
+                (
+                    "job_id",
+                    (
+                        "job_id",
+                        "jobId",
+                        "build_id",
+                        "buildId",
+                        "query_id",
+                        "queryId",
+                        "mutation_id",
+                        "mutationId",
+                    ),
+                ),
+                ("recording_id", ("recording_id", "recordingId")),
+                ("audit_id", ("audit_id",)),
+                ("suite_id", ("suite_id",)),
+            ):
+                value = detail.get(field)
+                if (
+                    isinstance(value, str)
+                    and value
+                    and any(params.get(k) == value for k in aliases)
+                ):
+                    result["data"][field] = value
+    return result
 
 
 def _native_compile_request(params, result):
@@ -756,27 +853,41 @@ def check_batch_members(
     from models.unity_response import (
         JOB_COMMANDS,
         batch_claimed_success,
+        batch_delivery_confirmed,
         checked_job_receipt,
+        delivery_failure,
         normalize_batch_envelope,
     )
+    from services.script_member_checks import takes_script_receipt
+    from services.test_selectors import confirmed_test_dispatch
 
     if not isinstance(reply, dict):
         return reply
     if original_envelope is None:
         original_envelope = reply
     reply = normalize_batch_envelope(reply)
-    unconfirmed = reply.get("error") == "batch_result_not_confirmed"
+    if preserve_lookup and "execution_receipt" in original_envelope:
+        # A second pass over the rendered CLI document must keep its own receipt
+        # when normalization replaces a transport conflict with a failed handler.
+        reply["execution_receipt"] = original_envelope["execution_receipt"]
+    unconfirmed = reply.get(
+        "error"
+    ) == "batch_result_not_confirmed" or not batch_delivery_confirmed(original_envelope)
     data = reply.get("data") if isinstance(reply.get("data"), dict) else {}
     if receipt := batch_not_dispatched(reply, original_envelope):
+        original = original_envelope.get("result", original_envelope)
+        failure = (
+            original if isinstance(original, dict) and original.get("success") is False else reply
+        )
         return {
-            **{k: reply[k] for k in ("error", "message", "code") if k in reply},
+            **{k: failure[k] for k in ("error", "message", "code") if k in failure},
             "success": False,
             "execution_receipt": receipt,
             "data": {"dispatch": "not_dispatched"},
         }
     results = data.get("results") if isinstance(data.get("results"), list) else []
     outcomes = data.get("outcomes")
-    omitted = _settled_omission(reply, commands, results, outcomes)
+    omitted = None if unconfirmed else _settled_omission(reply, commands, results, outcomes)
     # A verified omission uses a bounded name; ordinary rows require the original name.
     checked_slots = {omitted} if omitted is not None else set()
     legacy_aligned = legacy_batch_aligned(reply, commands, results, data)
@@ -797,18 +908,37 @@ def check_batch_members(
         outcome = outcomes[index] if isinstance(outcomes, list) and index < len(outcomes) else None
         # Validation-failure envelopes list only failing members, so a row is
         # used only when its tool and outcome index match this command.
-        if not indexed_outcome_matches(outcome, index, command.get("tool")):
+        requested_tool = command.get("tool")
+        echo, truncated = (
+            _echoed_name(requested_tool) if isinstance(requested_tool, str) else (None, False)
+        )
+        if not indexed_outcome_matches(outcome, index, echo, truncated=truncated):
             outcome = None
         elif outcome.get("state") in ("succeeded", "failed"):
             recount = True
         item = results[index] if index < len(results) else None
         missing = not isinstance(item, dict)
+        if (
+            not native_success
+            and not missing
+            and item.get("callSucceeded") is True
+            and (
+                item.get("tool") != requested_tool
+                or outcome is not None
+                and outcome.get("state") != "succeeded"
+            )
+        ):
+            # A conflicting neighbor in a partial failure cannot certify the split.
+            # Drop the totals before the invalid row is replaced on this pass.
+            data.pop("callSuccessCount", None)
+            data.pop("callFailureCount", None)
         # A whole-batch claim cannot extend the Editor's attempted prefix.
         allow_recovery = _inside_attempted_prefix(data, index, len(commands))
         in_scope = batch_member_in_scope(data, index, outcome, len(commands))
         claimed = native_success and in_scope
-        checked_member = _checked_member(command)
-        requires_result = checked_member and _member_requires_result(index, outcome, data, claimed)
+        requires_result = index < len(commands) and _member_requires_result(
+            index, outcome, data, claimed
+        )
         if missing:
             if not requires_result:
                 continue
@@ -817,22 +947,18 @@ def check_batch_members(
             data["results"] = results
             if index >= len(results):
                 results.extend([None] * (index + 1 - len(results)))
-            item = results[index] = {"tool": command["tool"]}
-        elif (
-            checked_member
-            and (requires_result or item.get("callSucceeded") is True)
-            and (
-                item.get("tool") != command["tool"] or item.get("toolTruncated", False) is not False
-            )
+            item = results[index] = {"tool": requested_tool}
+        elif (requires_result or item.get("callSucceeded") is True) and (
+            item.get("tool") != requested_tool or item.get("toolTruncated", False) is not False
         ):
             # A malformed or foreign row proves no more than a missing row.
             # Leave sparse validation failures alone. They are not positional.
             item.clear()
-            item["tool"] = command["tool"]
+            item["tool"] = requested_tool
             missing = True
         aligned = (
             not missing
-            and command.get("tool") == item.get("tool")
+            and requested_tool == item.get("tool")
             and (legacy_aligned or outcome is not None)
         )
         counted_success = (
@@ -844,12 +970,10 @@ def check_batch_members(
             or outcome is not None
             and outcome.get("state") == "succeeded"
         )
-        # A checked request owns its slot. Also sanitize unsolicited checked
-        # replies to other tools, without treating their payloads as aligned.
+        # The requested tool owns its slot even when it has no specialized validator.
+        # Sparse validation failures can still carry their own diagnostic type.
         tool = str(
-            command.get("tool")
-            if checked_member and (requires_result or counted_success)
-            else item.get("tool")
+            requested_tool if requires_result or counted_success else item.get("tool")
         ).lower()
         test_member = tool == "run_tests"
         if unconfirmed and (counted_success or requires_result):
@@ -942,7 +1066,6 @@ def check_batch_members(
                 project_compile_response,
                 refresh_refusal,
             )
-            from services.test_selectors import confirmed_test_dispatch
 
             result = item.get("result")
             if not isinstance(result, dict) or not result:
@@ -954,7 +1077,7 @@ def check_batch_members(
                     "data": {"compilation": None},
                 }
             params = command.get("params")
-            requested = params.get("compile_id") if aligned and isinstance(params, dict) else None
+            requested = params.get("compile_id") if aligned and compile_requested(params) else None
             nested = result.get("result")
             confirmed = (
                 confirmed
@@ -1059,7 +1182,9 @@ def check_batch_members(
                 result.clear()
                 result.update(projected)
             continue
-        if checked_member and tool == "manage_script":
+        if tool == "manage_script" and takes_script_receipt(
+            command.get("tool"), command.get("params") or {}
+        ):
             from models.unity_response import script_delivery_unconfirmed
             from services.script_member_checks import script_member_failure
 
@@ -1089,17 +1214,30 @@ def check_batch_members(
                 recount = True
             continue
         if tool in JOB_COMMANDS:
-            if not counted_success:
-                continue
-            checked = (
-                checked_job_receipt(item["tool"], command.get("params"), item.get("result"))
-                if confirmed and isinstance(item.get("result"), dict) and item["result"]
-                else {"success": False, "error": "Unaligned job receipt"}
-            )
+            from services.compile_projection import COMPILE_ADDRESS_FIELDS
+
+            # Native routing hints belong to the checked body. Neither the
+            # row nor an indexed outcome may add its own command or target.
+            for frame in (item, outcome):
+                if isinstance(frame, dict):
+                    for field in COMPILE_ADDRESS_FIELDS | _BATCH_ADDRESS_FIELDS:
+                        frame.pop(field, None)
+            result = item.get("result")
+            if not isinstance(result, dict) or not result:
+                if not counted_success:
+                    continue
+                checked = {"success": False, "error": "Unaligned job receipt"}
+            elif failure := delivery_failure(tool, result):
+                checked = _job_failure_diagnostic(failure, command.get("params"))
+            elif not confirmed or not confirmed_test_dispatch(item):
+                checked = {"success": False, "error": "Unaligned job receipt"}
+            else:
+                checked = checked_job_receipt(item["tool"], command.get("params"), result)
             if not isinstance(checked, dict) or checked.get("success") is False:
                 item["result"] = checked
-                _fail_member(reply, item, outcome)
-                recount = True
+                if counted_success:
+                    _fail_member(reply, item, outcome)
+                    recount = True
             continue
         if tool in ("get_test_job", "cancel_test_job"):
             from services.test_selectors import normalize_requested_job, test_observation_member
@@ -1121,6 +1259,12 @@ def check_batch_members(
                 recount = True
             continue
         if tool != "capture_ui_snapshot":
+            if counted_success and not (
+                confirmed and _generic_member_confirmed(item, tool, command.get("params"))
+            ):
+                item["result"] = {"success": False, "error": "invalid_batch_member_result"}
+                _fail_member(reply, item, outcome)
+                recount = True
             continue
         params = command.get("params") or {}
         if "error" in item:
@@ -1178,9 +1322,21 @@ def check_batch_members(
             continue
         _fail_member(reply, item, outcome)
         recount = True
+    if reply.get("success") is True and (
+        len(results) != len(commands)
+        or any(
+            not isinstance(item, dict) or item.get("callSucceeded") is not True for item in results
+        )
+    ):
+        # An excluded slot must not become an attempted failure merely to
+        # invalidate the parent's contradictory claim that everything ran.
+        _fail_batch(reply)
+        recount = recount or not results or bool(data.get("callSuccessCount"))
     if recount:
         _recount_attempts(data, commands, results, outcomes, checked_slots)
-    return _without_batch_addresses(reply, preserve_lookup=preserve_lookup)
+    return _without_batch_addresses(
+        reply, preserve_lookup=preserve_lookup, commands=commands, instance=instance
+    )
 
 
 def _attempt_totals(commands, results, outcomes, attempted, checked_slots):
@@ -1218,8 +1374,6 @@ def _attempt_totals(commands, results, outcomes, attempted, checked_slots):
                 "succeeded" if success else "failed",
             ):
                 return None
-        elif not isinstance(row, dict) and state in ("succeeded", "failed"):
-            success = state == "succeeded"
         else:
             if state in ("succeeded", "failed") or attempted is not None and index < attempted:
                 return None
@@ -1258,6 +1412,10 @@ def _fail_member(reply, item, outcome):
             item.pop("notExecuted", None)
         outcome["state"] = "failed"
         outcome["reason"] = "result_validation_failed"
+    _fail_batch(reply)
+
+
+def _fail_batch(reply):
     if reply.get("success") is True:
         reply["success"] = False
         reply.pop("message", None)

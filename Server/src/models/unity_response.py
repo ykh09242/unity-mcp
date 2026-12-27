@@ -7,7 +7,11 @@ from typing import Any, Type
 
 from models.models import MCPResponse
 from models.response_limits import bound_response
-from services.test_selectors import result_delivery_uncertain
+from services.test_selectors import (
+    completed_envelope,
+    delivery_unconfirmed,
+    result_delivery_uncertain,
+)
 
 
 def parse_editor_target(data: object) -> tuple[str, str] | None:
@@ -66,29 +70,104 @@ def batch_claimed_success(reply: dict) -> bool:
     )
 
 
+def _refused_receipt(frame):
+    receipt = frame.get("execution_receipt") if isinstance(frame, dict) else None
+    return (
+        receipt if isinstance(receipt, dict) and receipt.get("status") == "not_dispatched" else None
+    )
+
+
+def _confirmed_frame(frame: object) -> bool:
+    return completed_envelope(frame) and not delivery_unconfirmed(frame)
+
+
+def job_delivery_confirmed(reply: object, *, command: str | None = None) -> bool:
+    """A successful transport cannot stand in for a missing job handler."""
+    if not isinstance(reply, dict) or not reply:
+        return False
+    if "result" in reply:
+        nested = reply["result"]
+        if not isinstance(nested, dict) or not nested or not _confirmed_frame(reply):
+            return False
+        reply = nested
+    if reply.get("status") == "success" and "success" not in reply and "data" not in reply:
+        return False
+    # Build and package handlers acknowledge a running job with PendingResponse.
+    # Only the handler may be pending. Keep all refusal and identity checks.
+    if command in ("manage_build", "manage_packages") and reply.get("_mcp_status") == "pending":
+        reply = {**reply, "_mcp_status": "complete"}
+    return _confirmed_frame(reply)
+
+
+def _catalog_correlation(frame: dict):
+    from transport.models import ToolSettingsCorrelation
+
+    correlation = None
+    for value in (frame, frame.get("data")):
+        if not isinstance(value, dict):
+            continue
+        if not _confirmed_frame(value):
+            raise ValueError("Unconfirmed tool state response")
+        if "settings_epoch" in value or "desired_revision" in value:
+            candidate = ToolSettingsCorrelation.model_validate(value)
+            if correlation is not None and candidate != correlation:
+                raise ValueError("Conflicting tool settings correlation")
+            correlation = candidate
+    return correlation
+
+
+def checked_tool_settings(reply: object):
+    """Validate every copy before unwrapping. Only the catalog owner can supply its order."""
+    if not isinstance(reply, dict):
+        raise ValueError("Invalid tool state response")
+    outer = _catalog_correlation(reply)
+    nested = reply.get("result")
+    if nested is None and reply.get("success") is True:
+        return outer
+    if reply.get("status") != "success" or not isinstance(nested, (dict, list)):
+        raise ValueError("Unconfirmed tool state response")
+    if (
+        "tools" in reply
+        or isinstance(reply.get("data"), list)
+        or (isinstance(reply.get("data"), dict) and "tools" in reply["data"])
+    ):
+        raise ValueError("Ambiguous Unity catalog response")
+    inner = _catalog_correlation(nested) if isinstance(nested, dict) else None
+    if outer is not None and outer != inner:
+        raise ValueError("Conflicting tool settings correlation")
+    return inner
+
+
+def batch_delivery_confirmed(reply: object) -> bool:
+    """A delivered partial batch can contain successful rows even when its handler failed."""
+    if not isinstance(reply, dict):
+        return False
+    nested = reply.get("result")
+    handler = nested if isinstance(nested, dict) else reply
+    failed = handler.get("success") is False
+    if handler is not reply and (not _confirmed_frame(reply) or failed and "success" in reply):
+        return False
+    if failed:
+        return not delivery_unconfirmed(handler) and handler.get("status") in (None, "success")
+    return _confirmed_frame(handler)
+
+
 def normalize_batch_envelope(reply: dict) -> dict:
     """Keep a transport conflict visible until the original commands can be rebound."""
-    from services.test_selectors import confirmed_test_dispatch
-
     nested = reply.get("result")
     wrapped = isinstance(nested, dict)
-    if not wrapped and "success" not in reply:
-        return reply
+    if not wrapped and reply.get("status") == "error" and reply.get("success", False) is False:
+        # Keep the dispatcher's diagnostic on replay. Its transport status
+        # disqualifies all rows, even if it carries a plausible partial result.
+        return {**reply, "success": False}
     handler = nested if wrapped else reply
-    # A normally delivered partial batch has its own error and can contain
-    # successful members. A failed transport cannot vouch for any of them.
-    failed = handler.get("success") is False
-    invalid_transport = wrapped and (
-        not confirmed_test_dispatch(reply) or failed and "success" in reply
-    )
-    invalid_handler = (
-        handler.get("_mcp_status") == "pending" if failed else not confirmed_test_dispatch(handler)
-    )
-    if invalid_transport or invalid_handler:
+    if not batch_delivery_confirmed(reply):
+        receipt = _refused_receipt(reply) or _refused_receipt(handler)
         return {
             "success": False,
             "error": "batch_result_not_confirmed",
             "data": handler.get("data"),
+            **({"execution_receipt": receipt} if receipt else {}),
         }
     if wrapped and "success" not in handler and batch_claimed_success(reply):
         return {**handler, "success": True}
@@ -195,8 +274,17 @@ def normalize_unity_response(response: Any, *, command: tuple[str, dict] | None 
     if not isinstance(response, dict):
         return response
 
+    if command and command[0].lower() in JOB_COMMANDS | {"get_tool_states"}:
+        failure = delivery_failure(command[0].lower(), response)
+        if failure is not None:
+            return failure
+
     if command and command[0].lower() in {"batch_execute", "batch_apply_preview"}:
-        if isinstance(response.get("result"), dict) or "success" in response:
+        if (
+            isinstance(response.get("result"), dict)
+            or "success" in response
+            or response.get("status") == "error"
+        ):
             return normalize_batch_envelope(response)
 
     if command and command[0].lower() == "run_tests":
@@ -332,6 +420,31 @@ def job_request_error(command, action, params):
     return None
 
 
+def delivery_failure(command: str, response: dict) -> dict | None:
+    """Preserve explicit failures, but never unwrap a positive result on a refused wire."""
+    catalog = command == "get_tool_states"
+    if catalog:
+        try:
+            checked_tool_settings(response)
+        except ValueError:
+            pass
+        else:
+            return None
+    elif job_delivery_confirmed(response, command=command):
+        return None
+    if response.get("success") is False:
+        return response
+    if response.get("status") == "error" and "result" not in response and "success" not in response:
+        return _unwrap_response(response)
+    handler = response.get("result")
+    if _confirmed_frame(response) and isinstance(handler, dict) and handler.get("success") is False:
+        return handler
+    return {
+        "success": False,
+        "error": "unconfirmed_tool_states" if catalog else "unconfirmed_job_delivery",
+    }
+
+
 def checked_job_receipt(command, params, response):
     """Bind a positive reply to its request before display or any optional status read."""
     if (
@@ -341,6 +454,15 @@ def checked_job_receipt(command, params, response):
     ):
         return response
     command = command.lower()
+    value = response.model_dump() if isinstance(response, MCPResponse) else response
+    if isinstance(value, dict):
+        if value.get("success") is False or (
+            value.get("status") == "error" and not value.get("success") and "result" not in value
+        ):
+            return response
+        failure = delivery_failure(command, value)
+        if failure is not None:
+            return failure
     action = str(params.get("action", "")).strip().lower()
     field = "job_id"
     if command == "manage_editor":
@@ -396,17 +518,8 @@ def checked_job_receipt(command, params, response):
     invalid = job_request_error(command, action, params)
     if expected is None and not invalid:
         return response  # Latest lookup, synchronous command or Editor-assigned start.
-    value = response.model_dump() if isinstance(response, MCPResponse) else response
     if isinstance(value, dict) and value.get("status") == "success" and "success" not in value:
         value = value.get("result")
-    if isinstance(value, dict):
-        if value.get("success") is False:
-            return response
-        if value.get("status") == "error":
-            if not value.get("success"):
-                return response
-            # Conflicting transport and handler states cannot authorize a poll.
-            value = None
     data = value.get("data") if isinstance(value, dict) else None
     if (
         not invalid
