@@ -3,9 +3,12 @@
 from tests.timing import await_signal, watchdog_timeout
 
 import asyncio
+import json
+import re
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from itertools import count
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -451,6 +454,135 @@ def cleanup_command(operation, value, cleared=True):
     if operation == "batch_apply_preview":
         params["preview"] = {"token": "fixture"}
     return params, batch(commands, data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pressure", ["expired", "full"])
+@pytest.mark.parametrize("mode", ["http", "stdio"])
+@pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("tool", ["run_tests", "get_test_job", "cancel_test_job"])
+@pytest.mark.parametrize("legacy", [True, False])
+@pytest.mark.parametrize(
+    "change", ["none", "omitted", "false_marker", "not_dispatched", "outer_refusal", "truncated"]
+)
+async def test_passive_batch_agrees_with_first_and_retained_verdict(
+    policy, monkeypatch, mode, operation, tool, legacy, change, pressure
+):
+    from services.batch_member_checks import check_raw_batch
+    from transport.execution_receipts import _checked_rest_replay
+
+    params, raw = cleanup_command(operation, True)
+    data = raw["data"]
+    member = data["results"][0]
+    if tool != "run_tests":
+        params["commands"][0] = {"tool": tool, "params": {"job_id": "job"}}
+        member["tool"] = data["outcomes"][0]["tool"] = tool
+        member["result"]["data"] = snapshot(editor_is_focused=True)
+    if legacy:
+        raw["data"] = {
+            key: data[key] for key in ("results", "callSuccessCount", "callFailureCount")
+        }
+    if change in ("omitted", "false_marker"):
+        member["resultOmitted"] = change == "omitted"
+    elif change in ("not_dispatched", "outer_refusal"):
+        raw["success"] = False
+        if change == "outer_refusal":
+            raw = {"status": "success", "result": raw}
+        raw["execution_receipt"] = {"status": "not_dispatched"}
+    elif change == "truncated":
+        member["toolTruncated"] = True
+    send = AsyncMock(return_value=raw)
+    monkeypatch.setattr(mod.config, "transport_mode", mode)
+    monkeypatch.setattr(mod.PluginHub, "send_command_for_instance", send)
+    async with delayed_first_read(monkeypatch, "Game@hash", pressure=pressure):
+        value = await mod.unity_transport.send_with_unity_instance(send, "hash", operation, params)
+        result = check_raw_batch(value, params, "hash")
+        for replay in (False, True):
+            if replay:
+                result = _checked_rest_replay(
+                    operation, params, "hash", json.loads(json.dumps(result))
+                )
+            assert result["success"] is (change == "none")
+            detail = result["data"]
+            if change in ("not_dispatched", "outer_refusal"):
+                assert detail == {"dispatch": "not_dispatched"}
+            else:
+                assert detail["results"][0]["callSucceeded"] is (change == "none")
+                assert (detail["callSuccessCount"], detail["callFailureCount"]) == (
+                    (1, 0) if change == "none" else (0, 1)
+                )
+    send.assert_awaited_once()
+    assert policy.await_count == int(change != "none")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["get_test_job", "cancel_test_job"])
+@pytest.mark.parametrize("placement", ["row", "wrapper", "handler", "control"])
+async def test_observed_member_and_focus_require_one_identity(
+    policy, monkeypatch, command, placement
+):
+    from services.batch_member_checks import check_raw_batch
+    from tests.test_batch_settlement import batch
+    from transport.execution_receipts import _checked_rest_replay
+
+    key = "jobId" if command == "get_test_job" else "job_id"
+    commands = [{"tool": command, "params": {key: "job"}}]
+    params = {"commands": commands}
+    raw = batch(commands, snapshot(editor_is_focused=True))
+    row = raw["data"]["results"][0]
+    row["data"] = {"job_id": "other" if placement == "row" else "job"}
+    wrapper = {"status": "success", "result": row["result"]}
+    if placement == "wrapper":
+        wrapper["data"] = {"job_id": "other"}
+    elif placement == "handler":
+        wrapper["result"]["data"]["job_id"] = "other"
+    row["result"] = wrapper
+    async with delayed_first_read(monkeypatch, "Game@hash", pressure="expired"):
+        await mod.unity_transport.send_with_unity_instance(
+            AsyncMock(return_value=raw), "hash", "batch_execute", params
+        )
+        checked = check_raw_batch(raw, params)
+        for value in (
+            checked,
+            _checked_rest_replay("batch_execute", params, "hash", json.loads(json.dumps(checked))),
+        ):
+            assert value["success"] is (placement == "control")
+            assert value["data"]["results"][0]["callSucceeded"] is value["success"]
+    assert policy.await_count == int(placement != "control")
+
+
+def test_job_observation_and_focus_consumers_are_classified():
+    # Include the standalone harness, transport wrappers and retained-result readers.
+    root = Path(__file__).resolve().parents[2]
+    pattern = re.compile(
+        r"\b(?:checked_test_job_observation|confirmed_job_observation|normalize_requested_job|"
+        r"normalize_job_probe|test_observation_member|capture_focus_observer|_passive_job_observer)\b"
+    )
+    consumers = {
+        path.relative_to(root).as_posix()
+        for base in (root / "Server" / "src", root / "tools")
+        for path in base.rglob("*.py")
+        if "tests" not in path.relative_to(base).parts
+        and pattern.search(path.read_text(encoding="utf-8"))
+    }
+    assert consumers == {
+        "tools/local_harness.py",
+        "Server/src/cli/commands/editor.py",
+        "Server/src/cli/utils/connection.py",
+        "Server/src/models/unity_response.py",
+        "Server/src/services/batch_member_checks.py",
+        "Server/src/services/test_selectors.py",
+        "Server/src/services/tools/cancel_test_job.py",
+        "Server/src/services/tools/run_tests.py",
+        "Server/src/services/tools/wait_for_operation.py",
+        "Server/src/services/verification/runner.py",
+        "Server/src/services/verification/selected_checks.py",
+        "Server/src/services/verification/service.py",
+        "Server/src/transport/execution_receipts.py",
+        "Server/src/transport/http_routes.py",
+        "Server/src/transport/legacy/unity_connection.py",
+        "Server/src/transport/unity_transport.py",
+    }
 
 
 @pytest.mark.asyncio

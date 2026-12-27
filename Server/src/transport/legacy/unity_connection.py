@@ -1521,14 +1521,18 @@ class UnityConnection:
                     }:
                         from services.test_selectors import (
                             completed_envelope,
+                            confirmed_job_observation,
                             confirmed_test_dispatch,
                         )
 
-                        check = (
-                            completed_envelope
-                            if command_type == "get_editor_state"
-                            else confirmed_test_dispatch
-                        )
+                        handler = wire_reply.payload.get("result")
+                        if command_type == "get_editor_state":
+                            check = completed_envelope
+                        elif isinstance(handler, dict) and handler.get("success") is False:
+                            # Keep the handler's failure and retry evidence on a clean wire.
+                            check = confirmed_test_dispatch
+                        else:
+                            check = confirmed_job_observation
                         if not check(wire_reply.payload):
                             return {"success": False, "error": "invalid_job_observation_response"}
                     if reply is not wire_reply:

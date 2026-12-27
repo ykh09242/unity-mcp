@@ -808,3 +808,59 @@ async def test_job_observation_requires_consistent_delivery(marker):
     assert any(
         stage["name"] == "tests" and stage["state"] == "passed" for stage in report["stages"]
     ) is (not marker)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["EditMode", "PlayMode"])
+@pytest.mark.parametrize("owned", [True, False])
+@pytest.mark.parametrize("transport", ["raw", "stdio"])
+@pytest.mark.parametrize("outer", ["absent", "same", "other"])
+async def test_job_observation_requires_one_identity_to_release_capacity(
+    reply_connection, mode, owned, transport, outer
+):
+    from services.verification.reports import ReportAdmissionError, ReportStore
+
+    io = IO()
+    for observation in io.observations:
+        observation["test_job_identity"] = owned
+    native = io.native
+    reads = []
+
+    async def observe(command, params, deadline):
+        if command == "run_tests" and owned:
+            io.tests["job_id"] = io.tests["native_control"]["job_id"] = params["mode"]["job_id"]
+            return {"success": True, "data": {"job_id": io.tests["job_id"], "status": "running"}}
+        if command != "get_test_job":
+            return await native(command, params, deadline)
+        reads.append(params["job_id"])
+        if len(reads) > 1:
+            raise TimeoutError
+        raw = {"status": "success", "result": await native(command, params, deadline)}
+        if outer != "absent":
+            raw["data"] = {"job_id": "foreign" if outer == "other" else io.tests["job_id"]}
+        if transport == "raw":
+            return raw
+        conn, sock = reply_connection(json.dumps(raw).encode())
+        result = conn.send_command(command, params, max_attempts=0)
+        assert len(sock.sent) == 2
+        return result
+
+    io.native = observe
+    store = ReportStore(max_active_per_scope=1)
+    owner = ("user", "project")
+    identity = store.create(owner, {})
+    report = await run(io, test_mode=mode)
+    child = next(item for item in report["children"] if item["kind"] == "tests")
+    valid = outer != "other"
+    assert reads and set(reads) == {child["job_id"]} == {io.tests["job_id"]}
+    assert report["native_settled"] is child["settled"] is valid
+    assert (
+        any(stage["name"] == "tests" and stage["state"] == "passed" for stage in report["stages"])
+        is valid
+    )
+    store.finish(identity, owner, report, settled=report["native_settled"])
+    if valid:
+        assert store.create(owner, {})
+    else:
+        with pytest.raises(ReportAdmissionError, match="verification_capacity"):
+            store.create(owner, {})

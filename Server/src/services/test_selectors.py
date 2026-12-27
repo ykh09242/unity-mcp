@@ -97,11 +97,39 @@ def completed_envelope(reply):
     )
 
 
-def confirmed_job_observation(reply):
-    """Delivery and completion must agree before any job result can be used."""
-    nested = reply.get("result") if isinstance(reply, dict) else None
-    return confirmed_test_dispatch(reply) and (
-        not isinstance(nested, dict) or confirmed_test_dispatch(nested)
+def confirmed_job_observation(reply, checked=None):
+    """A wrapper can omit the job ID but cannot contradict the handler's payload."""
+    if not confirmed_test_dispatch(reply):
+        return False
+    nested = reply.get("result")
+    handler = nested if isinstance(nested, dict) else reply
+    if handler is not reply and not confirmed_test_dispatch(handler):
+        return False
+    # For a batch row the result may itself be a transport envelope. Its
+    # normalized handler has already passed this check independently.
+    data = (checked if checked is not None else handler).get("data")
+    outer = reply.get("data")
+    return (
+        not isinstance(outer, dict)
+        or "job_id" not in outer
+        or isinstance(data, dict)
+        and "job_id" in data
+        and outer["job_id"] == data["job_id"]
+    )
+
+
+def test_observation_member(item, checked, outcome, *, in_scope, aligned):
+    """Only a delivered observation can affect both the public row and desktop focus."""
+    return (
+        aligned
+        and in_scope
+        and "resultOmitted" not in item
+        and item.get("toolTruncated", False) is False
+        and item.get("notExecuted", False) is False
+        and item.get("callSucceeded") is True
+        and (outcome is None or outcome.get("state") == "succeeded")
+        and checked.get("success") is True
+        and confirmed_job_observation(item, checked)
     )
 
 

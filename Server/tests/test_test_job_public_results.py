@@ -42,7 +42,8 @@ CLI_PROGRAM = (
 import httpx
 from click.testing import CliRunner
 from cli.main import cli
-from cli.utils import connection
+from cli.utils import connection, source_freshness
+from services import source_freshness as source_observer
 import cli.commands.editor as editor
 from types import SimpleNamespace
 from tests.test_source_freshness_contracts import current
@@ -81,14 +82,18 @@ cases = [
 ]
 failures = []
 count = 0
+# The CLI passes an absolute deadline to selection, admission and the HTTP sender.
+now = [0.0]
+editor.time = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda delay: now.__setitem__(0, now[0] + delay))
+source_freshness.monotonic = editor.time.monotonic
+source_observer.time = editor.time
 for label, reply, expected in cases:
     for output_format in ("text", "table", "json"):
         commands = [["editor", "poll-test", "owned-job", "--wait", "0"]]
         if label in ("manual-clear", "initialization-timeout", "assertion-failure", "succeeded", "cancelled", "unknown"):
             commands += [["editor", "poll-test", "owned-job", "--wait", "1"], ["editor", "tests", "--wait", "1"]]
         for command in commands:
-            now = [0.0]
-            editor.time = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda delay: now.__setitem__(0, now[0] + delay))
+            now[0] = 0.0
             requests.clear()
             result = CliRunner().invoke(cli, ["--instance", "Selected@0123456789abcdef", "--format", output_format, *command, "--details", "--failed-only"])
             waiting = int(command[-1]) > 0
@@ -106,7 +111,9 @@ for label, reply, expected in cases:
                     "exception": repr(result.exception), "stdout": result.stdout, "stderr": result.stderr})
             count += 1
 for wait in (0, 1):
-    for outer in ({"status": "error"}, {"status": "success", "_mcp_status": "pending"}):
+    for outer in ({"status": "error"}, {"status": "success", "_mcp_status": "pending"},
+                  {"status": "success", "data": {"job_id": "foreign"}}):
+        now[0] = 0.0
         reply = {**outer, "result": {"success": True, "data": {"job_id":"owned-job","status":"succeeded"}}}
         requests.clear()
         cli_result = CliRunner().invoke(cli, ["--instance","Selected@0123456789abcdef","--format","json","editor","poll-test","owned-job","--wait",str(wait),"--details","--failed-only"])
@@ -176,11 +183,13 @@ async def main():
                     assert payload["error"] == reply["error"] and payload["hint"] == "retry" and payload["data"] == reply["data"]
                 count += 1
         for wait in (0, 1):
-            for case in ("missing", "foreign", "outer_error", "outer_pending"):
+            for case in ("missing", "foreign", "outer_error", "outer_pending", "outer_foreign"):
                 inner = {"success": True, "data": {"job_id": "owned-job", "status": "succeeded"}}
                 if case == "missing": del inner["data"]["job_id"]
                 if case == "foreign": inner["data"]["job_id"] = "foreign"
                 raw = {"status": "error", "result": inner} if case == "outer_error" else {"status":"success", "_mcp_status":"pending", "result":inner} if case == "outer_pending" else inner
+                if case == "outer_foreign":
+                    raw = {"status":"success", "data":{"job_id":"foreign"}, "result":inner}
                 async def send_invalid(instance, command, params, **kwargs):
                     assert instance == "Selected@owned" and command == "get_test_job" and params["job_id"] == "owned-job"
                     return raw

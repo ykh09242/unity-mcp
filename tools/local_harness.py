@@ -2090,11 +2090,16 @@ def _poll_utf(
             ):
                 time.sleep(min(2, max(0, deadline - time.monotonic())))
                 continue
-        if (
-            not _ok(poll)
-            or not contract["confirmed_test_dispatch"](poll)
-            or not contract["confirmed_test_dispatch"](inner)
-        ):
+        # A flat reply may carry supplementary UTF rows in result. They do
+        # not replace the job payload or supply a second protocol envelope.
+        nested = poll.get("result")
+        wrapped = (
+            inner is not poll
+            or isinstance(nested, dict)
+            and ("success" in nested or "data" in nested)
+        )
+        confirm = contract["confirmed_job_observation" if wrapped else "confirmed_test_dispatch"]
+        if not _ok(poll) or not confirm(poll):
             return {
                 "success": False,
                 "error": "Test job observation was not confirmed.",

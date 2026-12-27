@@ -32,7 +32,7 @@ from services.tools.shared_tool_reads import SharedToolReads
 from services.tools.test_job_wait import lost_test_job_read, unobserved_test_job, wait_for_test_job
 from services.test_selectors import (
     TERMINAL_TEST_STATUSES,
-    checked_test_job_observation,
+    normalize_requested_job,
     is_test_cleanup,
     native_run_mode,
     validate_test_selectors,
@@ -321,11 +321,7 @@ def _observe_nudge(unity_instance, user_id, job_id, data, observation_order, *, 
 
 def _passive_job_observer(instance, user_id, command, params):
     """Bind a passive read before dispatch. Do not add focus fields to its reply."""
-    from services.test_selectors import (
-        normalize_requested_job,
-        normalize_job_probe,
-        confirmed_test_dispatch,
-    )
+    from services.test_selectors import normalize_job_probe, test_observation_member
 
     commands = (
         params.get("commands") if command in ("batch_execute", "batch_apply_preview") else None
@@ -338,17 +334,31 @@ def _passive_job_observer(instance, user_id, command, params):
     )
     owner = (config.transport_mode, user_id or "", instance.rpartition("@")[2])
 
-    def observe(tool, arguments, raw, order):
-        if not isinstance(arguments, dict) or not isinstance(raw, dict):
+    def observe(
+        tool, arguments, raw, order, *, member=None, outcome=None, in_scope=True, aligned=True
+    ):
+        if (
+            not isinstance(tool, str)
+            or not isinstance(arguments, dict)
+            or not isinstance(raw, dict)
+        ):
             return
-        if tool == "run_tests" and is_test_cleanup(arguments):
+        tool = tool.lower()
+        if tool in ("get_test_job", "cancel_test_job"):
+            reply = normalize_requested_job(raw, arguments, command=tool)
+        elif tool == "run_tests" and is_test_cleanup(arguments):
             reply = normalize_job_probe(raw)
+        else:
+            return
+        if member is not None and not test_observation_member(
+            member, reply, outcome, in_scope=in_scope, aligned=aligned
+        ):
+            return
+        if reply.get("success") is not True:
+            return
+        if tool == "run_tests":
             data = reply.get("data")
-            if (
-                reply.get("success") is True
-                and isinstance(data, dict)
-                and data.get("cleared") is True
-            ):
+            if isinstance(data, dict) and data.get("cleared") is True:
                 # Legacy cleanup receipts have no job ID. Retire older attempts
                 # on this Editor without declaring any particular job terminal.
                 for key, pending in _pending_focus_reads.items():
@@ -360,12 +370,8 @@ def _passive_job_observer(instance, user_id, command, params):
                         if state.retire_nudge is not None:
                             state.retire_nudge.set()
             return
-        if tool not in ("get_test_job", "cancel_test_job"):
-            return
-        reply = normalize_requested_job(raw, arguments)
-        if reply.get("success") is True:
-            data = reply["data"]
-            _observe_nudge(instance, user_id, data["job_id"], dict(data), order, passive=True)
+        data = reply["data"]
+        _observe_nudge(instance, user_id, data["job_id"], dict(data), order, passive=True)
 
     def finish(raw):
         if config.transport_mode != owner[0] or config.http_remote_hosted:
@@ -376,16 +382,22 @@ def _passive_job_observer(instance, user_id, command, params):
         if not isinstance(raw, dict):
             return
         from models.unity_response import normalize_batch_envelope
+        from services.batch_member_checks import (
+            batch_member_in_scope,
+            batch_not_dispatched,
+            indexed_outcome_matches,
+            legacy_batch_aligned,
+        )
 
         envelope = normalize_batch_envelope(raw)
-        if envelope.get("error") == "batch_result_not_confirmed":
+        if envelope.get("error") == "batch_result_not_confirmed" or batch_not_dispatched(
+            envelope, raw
+        ):
             return
         data = envelope.get("data")
         members = data.get("results") if isinstance(data, dict) else None
         if not isinstance(members, list) or not isinstance(commands, list):
             return
-        from services.batch_member_checks import indexed_outcome_matches, legacy_batch_aligned
-
         outcomes = data.get("outcomes")
         legacy = all(isinstance(c, dict) for c in commands) and legacy_batch_aligned(
             envelope, commands, members, data
@@ -394,24 +406,21 @@ def _passive_job_observer(instance, user_id, command, params):
             if not isinstance(request, dict) or not isinstance(member, dict):
                 continue
             tool = request.get("tool")
-            if (
-                tool != member.get("tool")
-                or member.get("callSucceeded") is not True
-                or member.get("notExecuted", False) is not False
-                or not confirmed_test_dispatch(member)
-                or data.get("executionStatus") == "not_started"
-                or "attemptedCount" in data
-                and (type(data["attemptedCount"]) is not int or index >= data["attemptedCount"])
-            ):
-                continue
-            if not legacy and not (
-                isinstance(outcomes, list)
-                and index < len(outcomes)
-                and indexed_outcome_matches(outcomes[index], index, tool)
-                and outcomes[index].get("state") == "succeeded"
-            ):
-                continue
-            observe(tool, request.get("params"), member.get("result"), order)
+            outcome = (
+                outcomes[index] if isinstance(outcomes, list) and index < len(outcomes) else None
+            )
+            if not indexed_outcome_matches(outcome, index, tool):
+                outcome = None
+            observe(
+                tool,
+                request.get("params"),
+                member.get("result"),
+                order,
+                member=member,
+                outcome=outcome,
+                in_scope=batch_member_in_scope(data, index, outcome, len(commands)),
+                aligned=tool == member.get("tool") and (legacy or outcome is not None),
+            )
 
     return finish
 
@@ -1141,7 +1150,7 @@ async def get_test_job(
         if isinstance(response, MCPResponse):
             response = response.model_dump()
         if isinstance(response, dict):
-            response = checked_test_job_observation(response, job_id)
+            response = normalize_requested_job(response, params)
         return response, observation_order
 
     # Keep every waiter's interest through shared-copy and generation checks.

@@ -52,11 +52,14 @@ async def test_cleanup_dispatch_agrees_with_focus_retirement(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
 @pytest.mark.parametrize("operation", ["batch_execute", "batch_apply_preview"])
-@pytest.mark.parametrize("change", ["tool", "state", "missing", "truncated", "index"])
+@pytest.mark.parametrize(
+    "change",
+    ["tool", "state", "missing", "truncated", "index", "omitted", "false_marker", "refusal"],
+)
 async def test_unconfirmed_cleanup_does_not_retire_delayed_read(
     policy, environment, monkeypatch, route, operation, change
 ):
-    _, _, a, _, client = environment
+    _, _, a, b, client = environment
     params, a.reply = cleanup_command(operation, True)
     data = a.reply["data"]
     outcome = data["outcomes"][0]
@@ -68,6 +71,10 @@ async def test_unconfirmed_cleanup_does_not_retire_delayed_read(
         outcome["toolTruncated"] = True
     elif change == "index":
         outcome["index"] = False
+    elif change in ("omitted", "false_marker"):
+        data["results"][0]["resultOmitted"] = change == "omitted"
+    elif change == "refusal":
+        a.reply.update(success=False, execution_receipt={"status": "not_dispatched"})
     else:
         data["results"].clear()
     request = payload(a.root, a.project_hash, operation, params)
@@ -76,3 +83,70 @@ async def test_unconfirmed_cleanup_does_not_retire_delayed_read(
     async with delayed_first_read(monkeypatch, f"Same@{a.project_hash}", pressure="expired"):
         response = (await client.post(route, json=request)).json()
     assert (response.get("result", response)["success"], policy.await_count) == (False, 1)
+    assert len(a.executes) == 1 and not b.executes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
+@pytest.mark.parametrize("operation", [None, "batch_execute", "batch_apply_preview"])
+@pytest.mark.parametrize("tool", ["get_test_job", "cancel_test_job"])
+@pytest.mark.parametrize("conflict", [False, True])
+async def test_mixed_job_observation_on_first_read_and_reopened_receipt(
+    policy, environment, monkeypatch, tmp_path, route, operation, tool, conflict
+):
+    import main
+    from tests.test_batch_settlement import batch
+    from tests.test_execution_receipt_integration import options
+    from transport.execution_receipts import ExecutionReceipts
+
+    _, _, a, b, client = environment
+    params = {"job_id": "job"}
+    a.reply = {
+        "status": "success",
+        "data": {"job_id": "other" if conflict else "job"},
+        "result": {"success": True, "data": {"job_id": "job", "status": "cancelled"}},
+    }
+    if operation:
+        commands = [{"tool": tool, "params": params}]
+        params = {"commands": commands}
+        if operation == "batch_apply_preview":
+            params["preview"] = {"token": "fixture"}
+        raw = batch(commands, None)
+        raw["data"]["results"][0]["result"] = a.reply
+        a.reply = raw
+    request = payload(a.root, a.project_hash, operation or tool, params)
+    if route == "/api/command":
+        request.pop("expected_project")
+    forward = main.execute_receipted_rest
+
+    async def owned_runtime(_, *args, **kwargs):
+        return await forward(runtime, *args, **kwargs)
+
+    monkeypatch.setattr(main, "execute_receipted_rest", owned_runtime)
+    async with delayed_first_read(monkeypatch, f"Same@{a.project_hash}", pressure="expired"):
+        for replay in (False, True):
+            runtime = ExecutionReceipts(tmp_path / "observation-ledger", private_root=True)
+            await runtime.start()
+            try:
+                if not replay:
+                    request["execution"] = options(runtime, project=a.project_hash)
+                value = (await client.post(route, json=request)).json()
+                assert value["execution_receipt"]["replayed"] is replay
+                if operation:
+                    assert value["success"] is not conflict
+                    detail = value["data"]
+                    assert (detail["callSuccessCount"], detail["callFailureCount"]) == (
+                        int(not conflict),
+                        int(conflict),
+                    )
+                    value = detail["results"][0]["result"]
+                verdict = value.get("result", value)
+                assert verdict["success"] is not conflict
+                if conflict:
+                    assert "other" not in str(verdict)
+                else:
+                    assert verdict["data"]["job_id"] == "job"
+            finally:
+                runtime.close()
+    assert [frame["name"] for frame in a.executes] == [operation or tool] and not b.executes
+    assert policy.await_count == int(conflict)

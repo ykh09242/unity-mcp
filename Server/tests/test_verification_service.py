@@ -1879,11 +1879,16 @@ async def test_late_test_job_settlement_waits_for_confirmed_delivery():
         report={"children": [child]},
         io=SimpleNamespace(
             native=AsyncMock(
-                side_effect=[{"status": "success", "dispatch": "unknown", "result": reply}, reply]
+                side_effect=[
+                    {"status": "success", "dispatch": "unknown", "result": reply},
+                    {"status": "success", "data": {"job_id": "other"}, "result": reply},
+                    {"status": "success", "data": {"job_id": data["job_id"]}, "result": reply},
+                ]
             )
         ),
         publish=lambda: None,
     )
-    for settled in (False, True):
+    for settled in (False, False, True):
         await subject.observe_settlement(runner, monotonic() + 5, cancel=False)
         assert child["settled"] is settled
+        assert runner.io.native.await_args.args[1] == {"job_id": data["job_id"]}

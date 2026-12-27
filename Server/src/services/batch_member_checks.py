@@ -492,6 +492,32 @@ def _batch_option(params, name):
     return first, first is not None and all(_same_alias_value(first, v) for v in values[1:])
 
 
+def batch_not_dispatched(reply, original_envelope):
+    """A refusal on the original transport survives unwrapping a failed batch."""
+    if reply.get("success") is False:
+        for envelope in (original_envelope, reply):
+            receipt = envelope.get("execution_receipt") if isinstance(envelope, dict) else None
+            if isinstance(receipt, dict) and receipt.get("status") == "not_dispatched":
+                return receipt
+    return None
+
+
+def _inside_attempted_prefix(data, index, requested_count):
+    attempted = data.get("attemptedCount")
+    return data.get("executionStatus", "completed") in ("completed", "partial") and (
+        "attemptedCount" not in data
+        or type(attempted) is int
+        and index < attempted <= requested_count
+    )
+
+
+def batch_member_in_scope(data, index, outcome, requested_count):
+    """A successful invocation requires agreement with the batch's attempted prefix."""
+    return _inside_attempted_prefix(data, index, requested_count) and (
+        outcome is None or outcome.get("state") in ("succeeded", "failed")
+    )
+
+
 def requested_test_job_id(command: object) -> str | None:
     """A missing batch response can recover only a submitted, unambiguous test address."""
     from services.execution_receipt_identity import HEX_ID

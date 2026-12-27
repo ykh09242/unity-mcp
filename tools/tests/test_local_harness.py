@@ -2272,3 +2272,24 @@ def test_utf_poll_requires_consistent_delivery(layer, marker):
     result = lh._poll_utf(lambda *a, **kw: outer, "A", "editor", lh.time.monotonic() + 1, 0, 1)
     assert result["success"] is (not marker)
     assert result["data"]["job_id"] == "A"
+
+
+@pytest.mark.parametrize("mode", ["EditMode", "PlayMode"])
+@pytest.mark.parametrize("outer", [{}, {"job_id": "A"}, {"job_id": "B"}])
+def test_utf_poll_requires_one_job_identity_before_reporting_passes(mode, outer):
+    payload = {
+        "job_id": "A",
+        "status": "succeeded",
+        "result": {
+            "summary": {"passed": 1, "total": 1},
+            "results": [{"name": "Only", "state": "Passed"}],
+        },
+    }
+    raw = {"status": "success", "data": outer, "result": {"success": True, "data": payload}}
+    terminal = lh._poll_utf(lambda *a, **kw: raw, "A", "editor", lh.time.monotonic() + 5, 0, 1)
+    outcome = lh._outcome_from_terminal(mode.lower(), mode, terminal, True)
+    assert terminal["data"]["job_id"] == "A"
+    assert outcome.exit_code == int(outer.get("job_id") == "B")
+    assert [case.name for case in outcome.junit_suite.cases] == [
+        f"{mode}.observation" if outcome.exit_code else "Only"
+    ]
