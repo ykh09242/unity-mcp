@@ -90,16 +90,18 @@ namespace MCPForUnityTests.Editor.Windows
             string project = Path.GetDirectoryName(Application.dataPath);
             var scenarioStore = new PlayScenarioStore(project);
             var suiteStore = new PlayScenarioSuiteStore(project);
+            string scenarioVersion = null;
+            string suiteVersion = null;
             try
             {
                 var definition = Definition(name);
-                scenarioStore.Save(definition);
+                scenarioVersion = scenarioStore.SaveDraft(definition, null);
                 var suite = new PlayScenarioSuiteDefinition
                 {
                     Name = name,
                     Scenarios = new List<string> { name },
                 };
-                suiteStore.Save(suite);
+                suiteVersion = suiteStore.SaveDraft(suite, null);
                 var state = PlayScenarioSuiteRunner.Create(suite, new[] { definition }, 1, 300, null, 1000);
                 state.Report.Status = "succeeded";
                 state.Report.Scenarios[0].Status = "succeeded";
@@ -134,8 +136,10 @@ namespace MCPForUnityTests.Editor.Windows
                         SessionState.EraseString(keys[index]);
                     else
                         SessionState.SetString(keys[index], saved[index]);
-                suiteStore.Delete(name);
-                scenarioStore.Delete(name);
+                if (suiteVersion != null && suiteStore.Version(name) == suiteVersion)
+                    suiteStore.DeleteDraft(name, suiteVersion);
+                if (scenarioVersion != null && scenarioStore.Version(name) == scenarioVersion)
+                    scenarioStore.DeleteDraft(name, scenarioVersion);
             }
         }
 

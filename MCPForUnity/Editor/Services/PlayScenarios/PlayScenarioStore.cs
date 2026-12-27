@@ -75,8 +75,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             {
                 if (Version(definition.Name) != expected)
                     throw new IOException("Definition changed again. Reload before saving.");
-                SaveCore(definition, expected == null);
-                return Version(definition.Name);
+                return SaveCore(definition, expected == null, expected);
             }
         }
 
@@ -114,7 +113,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
 
         public void Save(PlayScenarioDefinition definition) => SaveCore(definition, false);
 
-        private void SaveCore(PlayScenarioDefinition definition, bool createOnly)
+        private string SaveCore(PlayScenarioDefinition definition, bool createOnly, string expected = null)
         {
             if (definition == null)
                 throw new ArgumentNullException(nameof(definition));
@@ -126,7 +125,10 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 string[] files = Files(Definitions, MaximumDefinitions);
                 if (!File.Exists(path) && files.Length >= MaximumDefinitions)
                     throw new InvalidOperationException("At most 1000 scenarios may be saved.");
-                AtomicWrite(path, bytes, createOnly);
+                using var sha = System.Security.Cryptography.SHA256.Create();
+                string version = Convert.ToBase64String(sha.ComputeHash(bytes));
+                AtomicWrite(path, bytes, createOnly, expected);
+                return version;
             }
         }
 
@@ -526,7 +528,7 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
             return files.ToArray();
         }
 
-        private void AtomicWrite(string path, byte[] bytes, bool createOnly = false)
+        private void AtomicWrite(string path, byte[] bytes, bool createOnly = false, string expected = null)
         {
             string directory = Checked(Path.GetDirectoryName(path));
             Directory.CreateDirectory(directory);
@@ -541,7 +543,11 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
                 }
                 Checked(path);
                 Checked(temporary);
-                if (!createOnly && File.Exists(path))
+                // Enumeration may have run user log callbacks since admission.
+                // A missing expected file must never fall back to creation.
+                if (expected != null && PlayScenarioStore.FileVersion(path, DefinitionLimit) != expected)
+                    throw new IOException("Definition changed during save. Reload before saving.");
+                if (expected != null || (!createOnly && File.Exists(path)))
                     File.Replace(temporary, path, null);
                 else
                     File.Move(temporary, path);

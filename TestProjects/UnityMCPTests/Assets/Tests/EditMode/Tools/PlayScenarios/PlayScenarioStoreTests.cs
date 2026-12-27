@@ -44,6 +44,52 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
             Assert.AreEqual("unrelated", File.ReadAllText(Path.Combine(Definitions, "menu - Copy.json")));
         }
 
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void DraftSaveRechecksVersionAfterEnumeration(bool suite, bool remove)
+        {
+            const string name = "menu-start";
+            var definition = Definition();
+            var group = new PlayScenarioSuiteDefinition
+            {
+                Name = name,
+                Scenarios = new System.Collections.Generic.List<string> { name },
+            };
+            string Save(string expected) => suite ? store.Suites.SaveDraft(group, expected) : store.SaveDraft(definition, expected);
+            string version = Save(null);
+            string directory = suite ? Path.Combine(root, "ProjectSettings/MCPForUnity/PlayScenarioSuites") : Definitions;
+            string path = Path.Combine(directory, name + ".json");
+            Assert.AreEqual(version, Save(version));
+            File.WriteAllText(Path.Combine(directory, "peer - Copy.json"), "unrelated");
+            bool fired = false;
+            void Change(string message, string trace, UnityEngine.LogType type)
+            {
+                if (fired || !message.Contains("peer - Copy.json"))
+                    return;
+                fired = true;
+                if (remove)
+                    File.Delete(path);
+                else
+                    File.WriteAllText(path, "replacement");
+            }
+            UnityEngine.Application.logMessageReceived += Change;
+            try
+            {
+                Assert.Throws<IOException>(() => Save(version));
+            }
+            finally
+            {
+                UnityEngine.Application.logMessageReceived -= Change;
+            }
+            Assert.IsTrue(fired);
+            Assert.AreEqual(!remove, File.Exists(path));
+            if (!remove)
+                Assert.AreEqual("replacement", File.ReadAllText(path));
+            Assert.IsEmpty(Directory.GetFiles(directory, "*.tmp"));
+        }
+
         private static PlayScenarioDefinition Definition(string name = "menu-start") => PlayScenarioDefinition.Parse(PlayScenarioDefinitionTests.Valid(name));
 
         [Test]
