@@ -1870,25 +1870,38 @@ async def test_unknown_import_requires_a_later_successful_command_on_its_bound_p
 @pytest.mark.asyncio
 async def test_late_test_job_settlement_waits_for_confirmed_delivery():
     from tests.test_verification_runner import IO
+    from transport.command_resume import completed_delivery_error
 
     subject = VerificationService()
     data = IO().tests
     child = {"kind": "tests", "job_id": data["job_id"], "settled": False}
     reply = {"success": True, "data": data}
+    delivery = completed_delivery_error("get_test_job", "result_payload_limit")["data"]
+    invalid = [
+        {"status": "success", "dispatch": "unknown", "result": reply},
+        {"status": "success", "data": {"job_id": "other"}, "result": reply},
+        {"status": "success", "data": {"execution": "not_started"}, "result": reply},
+        {"status": "success", "data": delivery, "result": reply},
+        {"success": True, "data": {**data, **delivery}},
+        {
+            "success": True,
+            "data": {**data, "native_control": {**data["native_control"], "job_id": "other"}},
+        },
+    ]
     runner = SimpleNamespace(
         report={"children": [child]},
         io=SimpleNamespace(
             native=AsyncMock(
                 side_effect=[
-                    {"status": "success", "dispatch": "unknown", "result": reply},
-                    {"status": "success", "data": {"job_id": "other"}, "result": reply},
+                    *invalid,
                     {"status": "success", "data": {"job_id": data["job_id"]}, "result": reply},
                 ]
             )
         ),
         publish=lambda: None,
     )
-    for settled in (False, False, True):
+    for settled in [False] * len(invalid) + [True, True]:
         await subject.observe_settlement(runner, monotonic() + 5, cancel=False)
         assert child["settled"] is settled
         assert runner.io.native.await_args.args[1] == {"job_id": data["job_id"]}
+    assert runner.io.native.await_count == len(invalid) + 1

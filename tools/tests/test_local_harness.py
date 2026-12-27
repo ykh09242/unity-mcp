@@ -1866,6 +1866,17 @@ def test_contradictory_start_cannot_grant_harness_ownership(monkeypatch, marker,
         {"data": {"job_id": "foreign"}},
         {"dispatch": "unknown"},
         {"data": {"dispatch": "unknown"}},
+        *(
+            {layer: marker}
+            for layer in ("data", "handler", "handler_data")
+            for marker in (
+                {"started": True},
+                {"retry_safe": False},
+                {"execution_receipt": {"status": "not_dispatched"}},
+                {"execution": "unknown"},
+                {"execution": "completed", "native_resume_state": "completed", "retry_safe": False},
+            )
+        ),
     ],
 )
 def test_only_clean_busy_allows_second_harness_start(monkeypatch, mode, owned, outer):
@@ -1885,7 +1896,15 @@ def test_only_clean_busy_allows_second_harness_start(monkeypatch, mode, owned, o
             "error": "tests_running",
             "data": {"test_job_created": False, "retry_after_ms": 1},
         }
-        return {"status": "success", "result": busy, **outer}
+        if "handler" in outer:
+            busy.update(outer["handler"])
+        if "handler_data" in outer:
+            busy["data"].update(outer["handler_data"])
+        return {
+            "status": "success",
+            "result": busy,
+            **{k: v for k, v in outer.items() if not k.startswith("handler")},
+        }
 
     job, reply = lh._start_utf(send, mode, "editor", None, 2, 50)
     if not outer:
@@ -2032,7 +2051,9 @@ def test_unknown_dispatch_prevents_polling_a_synchronous_start_error(monkeypatch
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
-@pytest.mark.parametrize("refused", [False, True])
+@pytest.mark.parametrize(
+    "refused", [{}, {"test_job_created": False}, {"started": False}, {"execution": "not_started"}]
+)
 def test_synchronous_native_start_error_keeps_only_reserved_job(monkeypatch, wrapped, refused):
     monkeypatch.setattr(
         lh,
@@ -2054,8 +2075,7 @@ def test_synchronous_native_start_error_keeps_only_reserved_job(monkeypatch, wra
             "error": "Failed to start test job: synchronous native error",
             "data": {"job_id": "foreign"},
         }
-        if refused:
-            native["data"]["test_job_created"] = False
+        native["data"].update(refused)
         return {"status": "success", "result": native} if wrapped else native
 
     actual, _ = lh._start_utf(send, "EditMode", "owned", None, 0, 0)
@@ -2260,7 +2280,18 @@ def test_cancelled_bound_job_ignores_supplementary_result_from_another_job():
 
 @pytest.mark.parametrize("layer", ["outer", "handler", "outer_data", "data"])
 @pytest.mark.parametrize(
-    "marker", [{"dispatch": "unknown"}, {"dispatch": "not_dispatched"}, {"outcome": "unknown"}, {}]
+    "marker",
+    [
+        {"dispatch": "unknown"},
+        {"dispatch": "not_dispatched"},
+        {"outcome": "unknown"},
+        {"execution": "not_started"},
+        {"started": False},
+        {"retry_safe": False},
+        {"execution_receipt": {"status": "not_dispatched"}},
+        {"execution": "completed", "native_resume_state": "completed"},
+        {},
+    ],
 )
 def test_utf_poll_requires_consistent_delivery(layer, marker):
     data = {"job_id": "A", "status": "succeeded"}
@@ -2275,8 +2306,45 @@ def test_utf_poll_requires_consistent_delivery(layer, marker):
 
 
 @pytest.mark.parametrize("mode", ["EditMode", "PlayMode"])
-@pytest.mark.parametrize("outer", [{}, {"job_id": "A"}, {"job_id": "B"}])
-def test_utf_poll_requires_one_job_identity_before_reporting_passes(mode, outer):
+@pytest.mark.parametrize("next_owner", ["A", "B"])
+def test_utf_poll_waits_for_matching_native_release(monkeypatch, mode, next_owner):
+    calls = []
+    monkeypatch.setattr(lh.time, "sleep", lambda _: None)
+
+    def send(command, params, **kwargs):
+        calls.append((command, params["job_id"]))
+        terminal = TestTerminalJUnit.terminal([{"state": "Passed"}], 1)
+        terminal["data"].update(
+            job_id="A",
+            native_control={
+                "job_id": "A" if len(calls) == 1 else next_owner,
+                "released": len(calls) > 1,
+            },
+        )
+        return terminal
+
+    terminal = lh._poll_utf(send, "A", "editor", lh.time.monotonic() + 5, 0, 1)
+    outcome = lh._outcome_from_terminal(mode.lower(), mode, terminal, True)
+    assert calls == [("get_test_job", "A")] * 2
+    assert outcome.exit_code == int(next_owner != "A")
+
+
+@pytest.mark.parametrize("mode", ["EditMode", "PlayMode"])
+@pytest.mark.parametrize(
+    "outer,inner,valid",
+    [
+        ({}, {}, True),
+        ({"job_id": "A"}, {}, True),
+        ({"job_id": "B"}, {}, False),
+        ({}, {"native_control": {"job_id": "A", "released": True}}, True),
+        ({}, {"native_control": {"job_id": "B", "released": True}}, False),
+        ({}, {"native_control": {"released": True, "ambiguous": True}}, False),
+        ({}, {"native_control": {"released": False, "ambiguous": True}}, False),
+        ({}, {"native_control": {"released": False, "observation_lost": True}}, False),
+        ({"native_control": {"job_id": "B", "released": True}}, {}, False),
+    ],
+)
+def test_utf_poll_requires_one_job_identity_before_reporting_passes(mode, outer, inner, valid):
     payload = {
         "job_id": "A",
         "status": "succeeded",
@@ -2285,11 +2353,15 @@ def test_utf_poll_requires_one_job_identity_before_reporting_passes(mode, outer)
             "results": [{"name": "Only", "state": "Passed"}],
         },
     }
-    raw = {"status": "success", "data": outer, "result": {"success": True, "data": payload}}
+    raw = {
+        "status": "success",
+        "data": outer,
+        "result": {"success": True, "data": {**payload, **inner}},
+    }
     terminal = lh._poll_utf(lambda *a, **kw: raw, "A", "editor", lh.time.monotonic() + 5, 0, 1)
     outcome = lh._outcome_from_terminal(mode.lower(), mode, terminal, True)
     assert terminal["data"]["job_id"] == "A"
-    assert outcome.exit_code == int(outer.get("job_id") == "B")
+    assert outcome.exit_code == int(not valid)
     assert [case.name for case in outcome.junit_suite.cases] == [
         f"{mode}.observation" if outcome.exit_code else "Only"
     ]

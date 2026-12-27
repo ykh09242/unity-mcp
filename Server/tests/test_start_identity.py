@@ -19,6 +19,7 @@ from services.test_selectors import project_test_start
 from services.tools import run_tests as starts
 from tests.test_source_freshness_contracts import current
 from tests.test_stdio_json_codec import reply_connection  # noqa: F401
+from transport.command_resume import completed_delivery_error
 
 REFUSALS = [
     {"test_job_created": False},
@@ -34,9 +35,17 @@ TRANSPORT_CONFLICTS = [
     {"isError": True},
     {"dispatch": "unknown"},
     {"data": {"dispatch": "unknown"}},
+    {"retry_safe": False},
+    {"execution_receipt": {"status": "not_dispatched"}},
+    {"data": {"execution_receipt": {"status": "not_dispatched"}}},
+    {"data": {"execution": "unknown"}},
+    {"data": completed_delivery_error("run_tests", "result_payload_limit")["data"]},
 ]
 ENVELOPE_CONFLICTS = [
     *TRANSPORT_CONFLICTS,
+    {"data": {"started": False}},
+    {"data": {"native_control": {"job_id": FOREIGN, "released": True}}},
+    {"execution": "not_started"},
     *({"data": marker} for marker in REFUSALS),
 ]
 START_CASES = [

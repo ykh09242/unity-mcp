@@ -9,6 +9,7 @@ import pytest
 from models.verification import VerificationProfile
 from services.verification.runner import VerificationRunner
 from tests.test_stdio_json_codec import reply_connection  # noqa: F401
+from transport.command_resume import completed_delivery_error
 
 
 def freshness(status="observed_current", token="a" * 64):
@@ -275,6 +276,8 @@ async def test_zero_tests_and_unknown_console_are_incomplete():
         ("progress", "incomplete"),
         ("details", "incomplete"),
         ("nonpassing_page", "incomplete"),
+        ("undelivered_page", "incomplete"),
+        ("foreign_page", "incomplete"),
         ("clean_page", "passed"),
         ("missing_page", "incomplete"),
         ("new_summary", "passed"),
@@ -296,6 +299,12 @@ async def test_legacy_passed_summary_respects_native_evidence(evidence, expected
         reply = await native(command, params, deadline)
         if command == "get_test_job" and "page_size" in params:
             pages.append(params)
+            if evidence == "undelivered_page":
+                reply["data"].update(
+                    completed_delivery_error(command, "result_payload_limit")["data"]
+                )
+            elif evidence == "foreign_page":
+                reply["data"]["native_control"]["job_id"] = "other"
             if evidence != "missing_page":
                 rows = [{"state": "Inconclusive"}] if evidence == "nonpassing_page" else []
                 reply["data"]["result_page"] = {
@@ -310,7 +319,7 @@ async def test_legacy_passed_summary_respects_native_evidence(evidence, expected
     stage = next(stage for stage in report["stages"] if stage["name"] == "tests")
     assert stage["state"] == expected
     assert report["native_settled"]
-    if evidence in {"nonpassing_page", "clean_page", "missing_page"}:
+    if evidence.endswith("_page"):
         assert pages == [{"job_id": io.tests["job_id"], "includeFailedTests": True, "page_size": 1}]
     else:
         assert not pages
@@ -419,6 +428,11 @@ async def test_pre_dispatch_native_refusals_leave_capacity_for_another_run(refus
         {"dispatch": "dispatched", "phase": "result_delivery"},
         pytest.param({"dispatch": "unknown"}, id="unknown_dispatch"),
         "unknown_dispatch_ack",
+        "not_started_ack",
+        "undelivered_ack",
+        {"retry_safe": False},
+        {"execution": "unknown"},
+        completed_delivery_error("run_tests", "result_payload_limit")["data"],
         {"outcome": "unknown"},
         "requested_id",
         {"job_id": "foreign"},
@@ -437,11 +451,17 @@ async def test_legacy_refusal_requires_clean_transport(mode, owned, layer, marke
         if command != "run_tests":
             return await native(command, params, deadline)
         submitted.append(params["mode"]["job_id"] if owned else None)
-        if marker == "unknown_dispatch_ack":
+        if isinstance(marker, str) and marker.endswith("_ack"):
             job_id = submitted[0] or io.tests["job_id"]
             io.tests["job_id"] = io.tests["native_control"]["job_id"] = job_id
             handler = {"success": True, "data": {"job_id": job_id, "status": "running"}}
-            evidence = {"dispatch": "unknown"}
+            evidence = {
+                "unknown_dispatch_ack": {"dispatch": "unknown"},
+                "not_started_ack": {"started": False},
+                "undelivered_ack": completed_delivery_error("run_tests", "result_payload_limit")[
+                    "data"
+                ],
+            }[marker]
         else:
             handler = {"success": False, "error": "unsupported_native_test_control"}
             evidence = {"job_id": submitted[0] or "legacy"} if marker == "requested_id" else marker
@@ -814,7 +834,19 @@ async def test_job_observation_requires_consistent_delivery(marker):
 @pytest.mark.parametrize("mode", ["EditMode", "PlayMode"])
 @pytest.mark.parametrize("owned", [True, False])
 @pytest.mark.parametrize("transport", ["raw", "stdio"])
-@pytest.mark.parametrize("outer", ["absent", "same", "other"])
+@pytest.mark.parametrize(
+    "outer",
+    [
+        "absent",
+        "same",
+        "other",
+        "other_control",
+        "outer_not_started",
+        "inner_not_started",
+        "outer_undelivered",
+        "inner_undelivered",
+    ],
+)
 async def test_job_observation_requires_one_identity_to_release_capacity(
     reply_connection, mode, owned, transport, outer
 ):
@@ -838,6 +870,15 @@ async def test_job_observation_requires_one_identity_to_release_capacity(
         raw = {"status": "success", "result": await native(command, params, deadline)}
         if outer != "absent":
             raw["data"] = {"job_id": "foreign" if outer == "other" else io.tests["job_id"]}
+        if outer == "other_control":
+            raw["result"]["data"]["native_control"]["job_id"] = "foreign"
+        if outer.startswith(("inner_", "outer_")):
+            target = raw if outer.startswith("outer_") else raw["result"]
+            target["data"].update(
+                {"execution": "not_started"}
+                if outer.endswith("not_started")
+                else completed_delivery_error(command, "result_payload_limit")["data"]
+            )
         if transport == "raw":
             return raw
         conn, sock = reply_connection(json.dumps(raw).encode())
@@ -851,7 +892,7 @@ async def test_job_observation_requires_one_identity_to_release_capacity(
     identity = store.create(owner, {})
     report = await run(io, test_mode=mode)
     child = next(item for item in report["children"] if item["kind"] == "tests")
-    valid = outer != "other"
+    valid = outer in ("absent", "same")
     assert reads and set(reads) == {child["job_id"]} == {io.tests["job_id"]}
     assert report["native_settled"] is child["settled"] is valid
     assert (

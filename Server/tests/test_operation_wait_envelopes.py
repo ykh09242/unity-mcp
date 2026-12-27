@@ -13,6 +13,79 @@ from services.tools import wait_for_operation as wait_module
 JOB_ID = "a" * 32
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"job_id": "b" * 32},
+        {"job_id": None},
+        {"ambiguous": True},
+        {"observation_lost": True},
+        {"released": 1},
+        {"version": True},
+        {"termination": "cleanup_pending"},
+        {"final_witness": False},
+        "no_owner",
+        "malformed",
+    ],
+)
+async def test_test_release_requires_consistent_native_control(monkeypatch, change):
+    from services import job_completion
+    from services.tools import cancel_test_job as cancel
+    from services.tools import run_tests as jobs
+    from services.tools import test_job_wait
+    from tests.test_verification_reports import native_result
+
+    target = wait_module.ObservationTarget("Fixture@owned", None, "one", None)
+    send = AsyncMock()
+    monkeypatch.setattr(jobs.config, "transport_mode", "stdio")
+    monkeypatch.setattr(jobs.config, "http_remote_hosted", False)
+    monkeypatch.setattr(jobs.unity_transport, "send_job_observation", send)
+    monkeypatch.setattr(
+        jobs, "get_unity_instance_from_context", AsyncMock(return_value=target.instance)
+    )
+    monkeypatch.setattr(
+        test_job_wait, "get_authenticated_stdio_generation", AsyncMock(return_value="one")
+    )
+    monkeypatch.setattr(wait_module, "capture_target", AsyncMock(return_value=target))
+    monkeypatch.setattr(job_completion, "capture_target", wait_module.capture_target)
+    monkeypatch.setattr(wait_module, "fetch_status", send)
+    monkeypatch.setattr(
+        cancel, "get_unity_instance_from_context", AsyncMock(return_value=target.instance)
+    )
+    cancel_send = AsyncMock(
+        return_value={
+            "success": True,
+            "data": {"job_id": JOB_ID, "status": "running", "native_control": {"released": False}},
+        }
+    )
+    monkeypatch.setattr(cancel, "send_with_unity_instance", cancel_send)
+    ctx = SimpleNamespace(get_state=AsyncMock(return_value=None))
+    data = native_result()
+    # Public test-result models require a complete result object when supplied.
+    data.pop("result")
+    if change == "no_owner":
+        del data["native_control"]["job_id"]
+    elif change == "malformed":
+        data["native_control"] = "released"
+    else:
+        data["native_control"].update(change)
+    send.return_value = {"success": True, "data": data}
+    assert not (await wait_module.wait_for_operation(ctx, "test", JOB_ID, 0))["success"]
+    for timeout in (0, 1):
+        assert not (await jobs.get_test_job(ctx, JOB_ID, wait_timeout=timeout)).success
+    cancelled = await cancel.cancel_test_job(ctx, JOB_ID, wait_timeout=1)
+    assert cancelled.success and cancelled.data.completion["complete"] is False
+    cancel_send.assert_awaited_once()
+    assert send.await_count == 4
+    data["native_control"] = native_result()["native_control"]
+    assert (await wait_module.wait_for_operation(ctx, "test", JOB_ID, 0))["data"]["terminal"]
+    assert (
+        await jobs.get_test_job(ctx, JOB_ID, wait_timeout=1)
+    ).data.native_cleanup_pending is False
+    assert send.await_count == 6
+
+
 def test_inconclusive_test_observation_is_terminal_after_native_cleanup():
     counts = {"total": 2, "passed": 1, "inconclusive": 1}
     data = {"job_id": JOB_ID, "status": "inconclusive", "result": {"summary": counts}}

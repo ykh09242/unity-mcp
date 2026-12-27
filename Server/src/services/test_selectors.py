@@ -30,7 +30,69 @@ def checked_test_job_observation(response: dict, requested: str) -> dict:
                 "error": "The Editor did not confirm the requested test job identity.",
                 "data": {"job_id": requested, "reason": "job_observation_identity_mismatch"},
             }
+        if delivery_unconfirmed(response) or not native_control_matches(data):
+            return {
+                "success": False,
+                "error": "invalid_job_observation_response",
+                "data": {"job_id": requested},
+            }
     return response
+
+
+def native_control_matches(data):
+    """Accept an older job without control, but never borrow another job's release."""
+    control = data.get("native_control")
+    if control is None:
+        return True
+    if not isinstance(control, dict) or not control:
+        return False
+    versioned = "version" in control
+    if versioned and (type(control["version"]) is not int or control["version"] != 1):
+        return False
+    # Older replies can expose just the cleanup flag. A versioned control
+    # always carries its own identity, even before native execution begins.
+    if versioned or "job_id" in control:
+        job_id = data.get("job_id")
+        if not isinstance(job_id, str) or not job_id.strip() or control.get("job_id") != job_id:
+            return False
+    if any(
+        key in control and type(control[key]) is not bool
+        for key in ("released", "observation_lost", "ambiguous", "native_invoked", "final_witness")
+    ):
+        return False
+    if "released" not in control:
+        return not versioned and control.get("termination") in (
+            "running",
+            "cleanup_pending",
+            "unknown",
+            "not_started",
+        )
+    if not control["released"]:
+        # Unreleased controls may legitimately describe lost observation. Keep
+        # the native recovery instructions available to the caller.
+        return True
+    if control.get("observation_lost") or control.get("ambiguous"):
+        return False
+    if control.get("termination") == "not_started":
+        return (
+            data.get("status") in ("failed", "cancelled")
+            and control.get("native_invoked") is False
+            and control.get("final_witness") is False
+            and not control.get("native_guid")
+        )
+    if not versioned:
+        return (
+            control.get("termination", "confirmed") == "confirmed"
+            and control.get("final_witness", True)
+            and control.get("native_invoked", True)
+        )
+    return (
+        control.get("termination") == "confirmed"
+        and control.get("final_witness") is True
+        and control.get("native_invoked") is True
+        and isinstance(control.get("native_guid"), str)
+        and bool(control["native_guid"])
+    )
 
 
 _SELECTOR_KEYS = (
@@ -109,13 +171,28 @@ def confirmed_job_observation(reply, checked=None):
     # normalized handler has already passed this check independently.
     data = (checked if checked is not None else handler).get("data")
     outer = reply.get("data")
-    return (
-        not isinstance(outer, dict)
-        or "job_id" not in outer
-        or isinstance(data, dict)
-        and "job_id" in data
-        and outer["job_id"] == data["job_id"]
-    )
+    if isinstance(data, dict) and not native_control_matches(data):
+        return False
+    if not isinstance(outer, dict) or outer is data:
+        return True
+    if "job_id" in outer and (
+        not isinstance(data, dict) or "job_id" not in data or outer["job_id"] != data["job_id"]
+    ):
+        return False
+    if "native_control" in outer:
+        # A wrapper or batch row cannot contradict or replace the handler.
+        return (
+            isinstance(data, dict)
+            and outer["native_control"] == data.get("native_control")
+            and native_control_matches(
+                {
+                    "job_id": data.get("job_id"),
+                    "status": data.get("status"),
+                    "native_control": outer["native_control"],
+                }
+            )
+        )
+    return True
 
 
 def test_observation_member(item, checked, outcome, *, in_scope, aligned):
@@ -247,35 +324,73 @@ async def bind_supported_test_start(params, dispatch):
     raise TestCapabilityUnavailable()
 
 
+def result_delivery_uncertain(detail: object) -> bool:
+    """A missing result can follow either an uncertain dispatch or verified completion."""
+    return isinstance(detail, dict) and (
+        detail.get("reason") == "outcome_unknown"
+        or (
+            detail.get("reason") == "response_payload_limit"
+            and detail.get("execution") in ("completed", "unknown")
+            and detail.get("retry_safe") is False
+        )
+        or (detail.get("dispatch") == "dispatched" and detail.get("outcome") == "unknown")
+        or (
+            detail.get("execution") == "completed"
+            and detail.get("native_resume_state") == "completed"
+        )
+    )
+
+
 def has_test_start_refusal(data):
     return isinstance(data, dict) and (
         data.get("test_job_created") is False
+        or data.get("started") is False
+        or data.get("execution") == "not_started"
         or data.get("dispatch") == "not_dispatched"
         or data.get("reason") == "command_not_dispatched"
     )
 
 
-def _dispatch_unknown(frame):
-    return isinstance(frame, dict) and frame.get("dispatch") == "unknown"
+def _test_dispatch_blocked(frame):
+    """These signals preclude retry and automatic inspection of even a reserved ID."""
+    if not isinstance(frame, dict):
+        return False
+    receipt = frame.get("execution_receipt")
+    return (
+        frame.get("dispatch") == "unknown"
+        or frame.get("execution") == "unknown"
+        or frame.get("retry_safe") is False
+        or isinstance(receipt, dict)
+        and receipt.get("status") == "not_dispatched"
+    )
 
 
 def uncertain_test_dispatch(frame):
     """Uncertain delivery cannot prove either a started job or a clean refusal."""
     return isinstance(frame, dict) and (
-        frame.get("reason") == "outcome_unknown"
+        result_delivery_uncertain(frame)
         or frame.get("outcome") == "unknown"
-        or _dispatch_unknown(frame)
+        or _test_dispatch_blocked(frame)
         or frame.get("dispatch") == "dispatched"
         and frame.get("phase") == "result_delivery"
     )
 
 
+def delivery_unconfirmed(frame):
+    """Check delivery separately from a handler's business result, including partial batches."""
+    return (
+        not isinstance(frame, dict)
+        or frame.get("_mcp_status") not in (None, "complete")
+        or any(
+            has_test_start_refusal(value) or uncertain_test_dispatch(value)
+            for value in (frame, frame.get("data"))
+        )
+    )
+
+
 def confirmed_test_dispatch(frame):
     """Validate the dispatch layer before consuming job or batch evidence."""
-    return completed_envelope(frame) and not any(
-        has_test_start_refusal(value) or uncertain_test_dispatch(value)
-        for value in (frame, frame.get("data"))
-    )
+    return completed_envelope(frame) and not delivery_unconfirmed(frame)
 
 
 def _contradicts_test_refusal(frame, *, allow_busy_job=False):
@@ -283,6 +398,7 @@ def _contradicts_test_refusal(frame, *, allow_busy_job=False):
         isinstance(value, dict)
         and (
             value.get("test_job_created", False) is not False
+            or value.get("started") is True
             or uncertain_test_dispatch(value)
             # A busy handler may name the occupied job as diagnostic data. A
             # transport or bare legacy refusal cannot establish that distinction.
@@ -293,11 +409,24 @@ def _contradicts_test_refusal(frame, *, allow_busy_job=False):
     )
 
 
+def can_retry_busy_test_start(handler):
+    """Only an unaddressed native busy refusal can authorize another harness start."""
+    data = handler.get("data")
+    return (
+        handler.get("success") is False
+        and (handler.get("error") or handler.get("code")) == "tests_running"
+        and isinstance(data, dict)
+        and data.get("test_job_created") is False
+        and data.get("dispatch") != "dispatched"
+        and not _contradicts_test_refusal(handler)
+    )
+
+
 def normalize_test_start_envelope(reply):
     """Inspect both layers before an adapter discards a transport or handler marker.
 
     This policy is also loaded by the standalone harness. Only the two protocol
-    envelopes own completion flags. Inside data only start identity/refusal counts.
+    envelopes own completion flags. Their data may also carry delivery evidence.
     """
     if not isinstance(reply, dict):
         return reply
@@ -307,20 +436,22 @@ def normalize_test_start_envelope(reply):
     frames = (reply, handler) if wrapped else (reply,)
     # A reserved job may be inspected after a lost result. Explicitly unknown
     # dispatch cannot authorize even that automatic poll, regardless of shape.
-    if any(_dispatch_unknown(value) for frame in frames for value in (frame, frame.get("data"))):
+    if any(
+        _test_dispatch_blocked(value) for frame in frames for value in (frame, frame.get("data"))
+    ):
         return test_start_recovery(None)
     # A status-only error becomes success=False after the generic adapter has
     # discarded top-level evidence. Check it here while both copies are intact.
     status_only = not wrapped and "success" not in reply
     if status_only and reply.get("status") in (None, "success"):
-        return reply
+        return test_start_recovery(None) if delivery_unconfirmed(reply) else reply
     if status_only or handler.get("success") is False:
         # A native refusal can authorize another start. Only a clean transport
         # can deliver that proof. Its status describes dispatch, not the handler.
         if wrapped and (
             "success" in reply
             or reply.get("status") != "success"
-            or not completed_envelope(reply)
+            or not confirmed_test_dispatch(reply)
             or _contradicts_test_refusal(reply)
         ):
             return test_start_recovery(None)
@@ -335,19 +466,8 @@ def normalize_test_start_envelope(reply):
         ) and _contradicts_test_refusal(handler, allow_busy_job=error == "tests_running"):
             return test_start_recovery(None)
         return handler
-    for frame in frames:
-        if not confirmed_test_dispatch(frame):
-            return test_start_recovery(None)
-    if wrapped:
-        outer_data, inner_data = reply.get("data"), handler.get("data")
-        if (
-            isinstance(outer_data, dict)
-            and "job_id" in outer_data
-            and (
-                not isinstance(inner_data, dict) or outer_data["job_id"] != inner_data.get("job_id")
-            )
-        ):
-            return test_start_recovery(None)
+    if not confirmed_job_observation(reply):
+        return test_start_recovery(None)
     if "success" in handler:
         return handler
     if reply.get("status") == "success" or reply.get("success") is True:
@@ -390,7 +510,7 @@ def project_test_start(reply, job_id, instance=None):
             and _same_test_target(instance, data.get("unity_instance", instance))
         ):
             job_id = observed
-    if has_test_start_refusal(data):
+    if has_test_start_refusal(reply) or has_test_start_refusal(data):
         # A contradictory success is neither an acknowledgement nor proof of non-dispatch.
         return test_start_recovery(job_id, instance) if projected or reply["success"] else reply
     if (

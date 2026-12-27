@@ -90,22 +90,34 @@ async def test_unconfirmed_cleanup_does_not_retire_delayed_read(
 @pytest.mark.parametrize("route", ["/api/command", "/api/context-command"])
 @pytest.mark.parametrize("operation", [None, "batch_execute", "batch_apply_preview"])
 @pytest.mark.parametrize("tool", ["get_test_job", "cancel_test_job"])
-@pytest.mark.parametrize("conflict", [False, True])
+@pytest.mark.parametrize("change", ["none", "id", "owner", "ambiguous", "not_started", "delivery"])
 async def test_mixed_job_observation_on_first_read_and_reopened_receipt(
-    policy, environment, monkeypatch, tmp_path, route, operation, tool, conflict
+    policy, environment, monkeypatch, tmp_path, route, operation, tool, change
 ):
     import main
     from tests.test_batch_settlement import batch
     from tests.test_execution_receipt_integration import options
+    from transport.command_resume import completed_delivery_error
     from transport.execution_receipts import ExecutionReceipts
 
     _, _, a, b, client = environment
     params = {"job_id": "job"}
+    conflict = change != "none"
     a.reply = {
         "status": "success",
-        "data": {"job_id": "other" if conflict else "job"},
+        "data": {"job_id": "other" if change == "id" else "job"},
         "result": {"success": True, "data": {"job_id": "job", "status": "cancelled"}},
     }
+    inner = a.reply["result"]["data"]
+    inner["native_control"] = {
+        "job_id": "other" if change == "owner" else "job",
+        "released": True,
+        "ambiguous": change == "ambiguous",
+    }
+    if change == "not_started":
+        a.reply["data"]["execution"] = "not_started"
+    elif change == "delivery":
+        inner.update(completed_delivery_error(tool, "result_payload_limit")["data"])
     if operation:
         commands = [{"tool": tool, "params": params}]
         params = {"commands": commands}

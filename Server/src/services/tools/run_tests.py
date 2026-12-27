@@ -34,6 +34,7 @@ from services.test_selectors import (
     TERMINAL_TEST_STATUSES,
     normalize_requested_job,
     is_test_cleanup,
+    native_control_matches,
     native_run_mode,
     validate_test_selectors,
 )
@@ -759,8 +760,10 @@ class NativeTestSettlement:
 
 def native_test_settlement(data: dict[str, Any]) -> NativeTestSettlement:
     control = data.get("native_control")
-    if not isinstance(control, dict) or not control:
+    if control is None:
         return NativeTestSettlement(None)  # Older packages do not expose release evidence.
+    if not native_control_matches(data):
+        return NativeTestSettlement(True)
     if control.get("released") is True:
         return NativeTestSettlement(False)
     pending = data.get("status") in TERMINAL_TEST_STATUSES

@@ -1988,21 +1988,16 @@ def _start_utf(
                     f"Test start not confirmed. Inspect job {identity} on {instance_id}."
                 )
             return None, recovery
-        if (
-            envelope.get("success") is False
-            and err == "tests_running"
-            and data.get("test_job_created") is False
-            and data.get("job_id") is None
-            and data.get("reason") != "outcome_unknown"
-            and data.get("dispatch") != "dispatched"
-        ):
+        if contract["can_retry_busy_test_start"](envelope):
             back = data.get("retry_after_ms") or 1000
             if type(back) not in (float, int):
                 return None, start
             time.sleep(max(0.0, min(float(back) / 1000.0, 5.0, deadline - time.monotonic())))
             continue
         if not _ok(start) or not _completed_probe_envelope(start):
-            refused = contract["has_test_start_refusal"](data)
+            refused = contract["has_test_start_refusal"](envelope) or contract[
+                "has_test_start_refusal"
+            ](data)
             uncertain = (
                 not isinstance(start, dict)
                 or not start
@@ -2036,7 +2031,7 @@ def _start_utf(
 def _poll_utf(
     send, job_id: str, instance_id: str, deadline: float, max_retries: int, retry_ms: int
 ) -> dict[str, Any] | Any:
-    """Poll get_test_job until a terminal test status or deadline.
+    """Poll get_test_job until terminal status and native cleanup, or the deadline.
 
     A returned MCPResponse / reason=="reloading" / hint=="retry" is treated as
     non-terminal (keep polling). Returns the last response (terminal or a wedge
@@ -2108,8 +2103,17 @@ def _poll_utf(
         checked = checked_test_job_observation(inner, job_id)
         if checked.get("success") is False:
             return checked
-        if checked["data"].get("status") in terminal_statuses:
-            return checked
+        data = checked["data"]
+        control = data.get("native_control")
+        if data.get("status") in terminal_statuses:
+            if control is None or control.get("released") is True:
+                return checked
+            if control.get("ambiguous") or control.get("observation_lost"):
+                return {
+                    "success": False,
+                    "error": "Native test cleanup requires inspection of the original Editor.",
+                    "data": {"job_id": job_id},
+                }
         time.sleep(min(2, max(0, deadline - time.monotonic())))
     return {"_wedge": True, "data": {"job_id": job_id}}
 

@@ -848,20 +848,43 @@ def test_receipt_deadline_includes_both_auth_checks(
         (None, False, "unknown"),
     ],
 )
-def test_test_start_timing_waits_for_receipt_verdict(receipt_peer, status, failed, outcome):
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("owned", [False, True])
+def test_test_start_timing_waits_for_receipt_verdict(
+    receipt_peer, status, failed, outcome, wrapped, owned
+):
     job = new_mutation_token()
     params = {
-        "mode": {"name": "EditMode", "job_id": job, "job_session": "owned"},
+        "mode": {"name": "EditMode", "job_id": job, "job_session": "owned"}
+        if owned
+        else "EditMode",
         "source_token": "a" * 64,
     }
     receipt_peer.result_updates["data"] = {"job_id": job}
     receipt_peer.failed = failed
+    receipt_peer.wrapped = wrapped
     receipt_peer.receipt_updates["status"] = status
     args = execute_args(command="run_tests", params=json.dumps(params))
     result = CliRunner().invoke(cli, ["--verbose", *args])
-    assert len(receipt_peer.requests) == 2
+    assert [body["type"] for _, body in receipt_peer.requests] == [
+        "get_execution_receipt",
+        "run_tests",
+    ]
     assert result.exit_code == (0 if outcome == "acknowledged" else 1), result.output
     assert timing_summary(result)["outcome"] == outcome
     assert KEY not in result.stderr and job not in result.stderr
+    document = json.loads(result.stdout)
     if outcome == "unknown":
-        assert json.loads(result.stdout)["data"]["lookup"] == LOOKUP
+        data = document["data"]
+        assert data["lookup"] == LOOKUP
+        assert not connection.not_dispatched(document)
+        assert document.get("execution_receipt", {}).get("status") != "not_dispatched"
+        if owned:
+            assert data["next_read"] == {"tool": "get_test_job", "job_id": job}
+        else:
+            assert data["next_read"]["tool"] == "get_execution_receipt"
+            assert job not in result.stdout
+    elif outcome == "not_dispatched":
+        assert document["execution_receipt"]["status"] == "not_dispatched"
+        assert document["error"] == "Controlled operation failure"
+        assert not {"lookup", "next_read"}.intersection(document["data"])

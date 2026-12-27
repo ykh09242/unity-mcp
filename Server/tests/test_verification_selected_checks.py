@@ -216,13 +216,37 @@ async def test_selected_check_reports_owned_test_recovery(registered, mapped, ch
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("observed_names", [["Wind.Other"], [], ["Wind.Gust", "Wind.Other"]])
+@pytest.mark.parametrize(
+    "observed_names,change",
+    [
+        (["Wind.Other"], None),
+        ([], None),
+        (["Wind.Gust", "Wind.Other"], None),
+        (["Wind.Gust"], "undelivered"),
+        (["Wind.Gust"], "foreign_control"),
+    ],
+)
 @pytest.mark.parametrize("job_status", ["succeeded", "failed"])
 async def test_unproven_retained_case_leaves_the_selected_name_outstanding(
-    mapped, child, observed_names, job_status
+    mapped, child, observed_names, job_status, change
 ):
     subject, ctx, _, window, _, _ = mapped
     window.tests["status"] = job_status
+    if change:
+        # The initial job already settled. Only its dependent exact-case read
+        # loses the ability to identify or confirm the returned case.
+        native = window.native
+
+        async def observe(command, params, deadline):
+            reply = await native(command, params, deadline)
+            if command == "get_test_job" and params.get("includeDetails"):
+                if change == "undelivered":
+                    reply["data"]["execution"] = "not_started"
+                else:
+                    reply["data"]["native_control"]["job_id"] = "other"
+            return reply
+
+        window.native = observe
     if job_status == "failed":
         window.tests["result"]["summary"].update(passed=0, failed=1)
     page = window.tests["result_page"]

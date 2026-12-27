@@ -49,8 +49,22 @@ def test_cancel_cli_refuses_wrong_job(monkeypatch, actual):
 
 
 @pytest.mark.parametrize("operation", ["poll-test", "cancel-test"])
-@pytest.mark.parametrize("outer", [{}, {"job_id": "A"}, {"job_id": "B"}])
-def test_cli_checks_test_observation_before_http_unwrap(monkeypatch, operation, outer):
+@pytest.mark.parametrize(
+    "outer,inner,valid",
+    [
+        ({}, {}, True),
+        ({"job_id": "A"}, {}, True),
+        ({"job_id": "B"}, {}, False),
+        ({"execution": "not_started"}, {}, False),
+        ({}, {"retry_safe": False}, False),
+        ({}, {"native_control": {"released": True, "job_id": "B"}}, False),
+        ({}, {"native_control": {"released": True, "job_id": "A"}}, True),
+        ({}, {"native_control": {"released": True, "ambiguous": True}}, False),
+    ],
+)
+def test_cli_checks_test_observation_before_http_unwrap(
+    monkeypatch, operation, outer, inner, valid
+):
     from cli.utils import connection
 
     module = importlib.import_module("cli.commands.editor")
@@ -62,7 +76,7 @@ def test_cli_checks_test_observation_before_http_unwrap(monkeypatch, operation, 
 
     def respond(request):
         calls.append(json.loads(request.content))
-        reply = {"success": True, "data": {"job_id": "A", "status": "cancelled"}}
+        reply = {"success": True, "data": {"job_id": "A", "status": "cancelled", **inner}}
         return httpx.Response(200, json={"status": "success", "data": outer, "result": reply})
 
     monkeypatch.setattr(
@@ -72,7 +86,6 @@ def test_cli_checks_test_observation_before_http_unwrap(monkeypatch, operation, 
     )
     args = [operation, "A"] + (["--wait", "0"] if operation == "poll-test" else [])
     result = CliRunner().invoke(module.editor, args)
-    valid = outer.get("job_id") != "B"
     assert result.exit_code == int(not valid), result.output
     assert json.loads(result.output)["success"] is valid
     assert len(calls) == 1 and calls[0]["params"]["job_id"] == "A"

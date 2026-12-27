@@ -7,6 +7,7 @@ from typing import Any, Type
 
 from models.models import MCPResponse
 from models.response_limits import bound_response
+from services.test_selectors import result_delivery_uncertain
 
 
 def parse_editor_target(data: object) -> tuple[str, str] | None:
@@ -22,23 +23,6 @@ def parse_editor_target(data: object) -> tuple[str, str] | None:
     ):
         return instance, generation
     return None
-
-
-def result_delivery_uncertain(detail: object) -> bool:
-    """A missing result can follow either an uncertain dispatch or verified completion."""
-    return isinstance(detail, dict) and (
-        detail.get("reason") == "outcome_unknown"
-        or (
-            detail.get("reason") == "response_payload_limit"
-            and detail.get("execution") in ("completed", "unknown")
-            and detail.get("retry_safe") is False
-        )
-        or (detail.get("dispatch") == "dispatched" and detail.get("outcome") == "unknown")
-        or (
-            detail.get("execution") == "completed"
-            and detail.get("native_resume_state") == "completed"
-        )
-    )
 
 
 def start_was_refused(response: dict) -> bool:

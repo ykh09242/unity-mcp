@@ -6,6 +6,7 @@ from time import monotonic
 from uuid import uuid4
 
 from services.script_quality.pages import encoded_size
+from services.test_selectors import TERMINAL_TEST_STATUSES, native_control_matches
 
 
 _REPORT_BYTES = 512 * 1024
@@ -70,31 +71,14 @@ def final_verdict(stages):
 
 def test_settled(data):
     control = data.get("native_control")
-    if (
-        data.get("status") not in {"succeeded", "failed", "cancelled", "inconclusive"}
-        or not isinstance(control, dict)
-        or type(control.get("version")) is not int
-        or control["version"] != 1
-        or not data.get("job_id")
-        or control.get("job_id") != data["job_id"]
-        or control.get("released") is not True
-        or control.get("observation_lost") is True
-        or control.get("ambiguous") is True
-    ):
-        return False
-    if control.get("termination") == "not_started":
-        return (
-            data["status"] in {"failed", "cancelled"}
-            and control.get("native_invoked") is False
-            and control.get("final_witness") is False
-            and not control.get("native_guid")
-        )
+    # Verification requires affirmative versioned evidence, even for legacy
+    # jobs that direct clients may finish observing on terminal status alone.
     return (
-        control.get("termination") == "confirmed"
-        and control.get("final_witness") is True
-        and control.get("native_invoked") is True
-        and isinstance(control.get("native_guid"), str)
-        and bool(control["native_guid"])
+        data.get("status") in TERMINAL_TEST_STATUSES
+        and isinstance(control, dict)
+        and "version" in control
+        and control.get("released") is True
+        and native_control_matches(data)
     )
 
 

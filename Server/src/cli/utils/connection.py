@@ -330,11 +330,17 @@ def _contradictory_receipt_envelope(reply):
         return True
 
     def denies_success(envelope):
+        # Inspect the receipt while the original positive claim is still visible.
+        # A projected failure would otherwise make a contradictory pre-dispatch
+        # receipt look like a genuine refusal and drop the protected lookup.
+        receipt = envelope.get("execution_receipt")
         return (
             envelope.get("status", "success") != "success"
             or envelope.get("isError", False) is not False
             or envelope.get("_mcp_status", "complete") != "complete"
             or envelope.get("error") not in (None, "")
+            or isinstance(receipt, dict)
+            and receipt.get("status") == "not_dispatched"
         )
 
     nested = reply.get("result")
@@ -827,7 +833,12 @@ async def _send_command(
 
                 result = normalize_requested_job(raw_result, params, command=native_command)
             else:
-                result = normalize_unity_response(raw_result, command=(native_command, params))
+                native_reply = raw_result
+                if starting_tests and execution is not None and "execution_receipt" in raw_result:
+                    # The protected caller validates the REST receipt separately below.
+                    # A genuine refusal must not create a native recovery address.
+                    native_reply = {k: v for k, v in raw_result.items() if k != "execution_receipt"}
+                result = normalize_unity_response(native_reply, command=(native_command, params))
                 if native_command == "refresh_unity":
                     result = bind_refresh_dispatch(result, raw_result)
                 if native_command == "get_compile_job":
