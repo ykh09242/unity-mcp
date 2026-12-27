@@ -148,14 +148,31 @@ async def checked_dispatch(client, send, name, arguments, expected):
     wanted = json.dumps(expected, sort_keys=True)
     send.reset_mock()
     reply = await client.call_tool(name, arguments)
-    assert not reply.is_error and json.loads(reply.content[0].text)["success"]
+    assert not reply.is_error, reply.content
+    body = json.loads(reply.content[0].text)
+    assert body["success"] is True, body
     send.assert_awaited_once()
     target, command, payload = send.await_args.args[1:4]
     assert target == "A@probe"
     assert command == ("batch_execute" if is_batch else "probe_echo")
     actual = payload["commands"] if is_batch else payload
     assert json.dumps(actual, sort_keys=True) == wanted
+    if is_batch:
+        rows = body["data"]["results"]
+        assert [row["tool"] for row in rows] == [member["tool"] for member in expected]
+        assert all(row["callSucceeded"] is True for row in rows)
     return {"name": name, "command": command, "payload": actual}
+
+
+def editor_reply(_context, _target, command, params, **_kwargs):
+    """A successful batch acknowledges each dispatched member in request order."""
+    if command != "batch_execute":
+        return {"success": True, "data": {}}
+    rows = [
+        {"tool": member["tool"], "callSucceeded": True, "result": {"success": True}}
+        for member in params["commands"]
+    ]
+    return {"success": True, "data": {"results": rows}}
 
 
 async def probe_dispatch():
@@ -186,7 +203,7 @@ async def probe_dispatch():
         stack.enter_context(patch.object(custom.CustomToolService, "_instance", None))
         service = custom.CustomToolService(app, project_scoped_tools=False)
         service.replace_project_catalog("probe", [definition], kind="manual", publish_global=True)
-        send = AsyncMock(return_value={"success": True, "data": {}})
+        send = AsyncMock(side_effect=editor_reply)
         for module in (custom, batch, execute):
             stack.enter_context(
                 patch.object(

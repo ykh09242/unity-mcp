@@ -1,5 +1,11 @@
 # Unity MCP improvement record
 
+## December 27 installed SDK batch fixture after 05cbd7bb3
+
+**OPS-203 and OPS-188 · additional CI caller.** The [local repair](#december-27-repairs-for-the-20-decisions-reviewed-at-4fa165554) correctly rejects a successful generic member without a result. The ordinary test doubles had matching rows. The isolated wheel probe in `tools/experiments/dependencies/sdk_probe.py` still returned empty data for a batch. The [hosted comparison](https://github.com/ykh09242/unity-mcp/actions/runs/52105615773) at `05cbd7bb35f857e343cecf9167bc30584091fb7f` failed in the previous SDK environment on both Python 3.11 and 3.14 at the first `ping` batch. The local source probe reproduced that assertion. This extends fixture coverage outside the original production scan. The product decision stands.
+
+**Executed locally.** The probe now returns one successful result per dispatched member and checks row order and success against the original request. Search `batch_execute` in `tools/experiments/**/*.py` to find the dispatch fixture, including native, custom, mixed and refused calls. The unregistered member still causes zero sends. Running `tools/experiments/dependencies/compare_sdk.py --output <new-directory>` on Windows with uv 0.14.0 passed all three installations on Python 3.11.15 and 3.14.11. Each interpreter compared its own single wheel across both client modes. Keep the native and hosted checks of the owning entries separate.
+
 ## December 27 repairs for the 20 decisions reviewed at 4fa165554
 
 **December 27, 2026 in Seoul · local implementation on beta.** The [independent review](#december-27-independent-review-of-beta-at-4fa165554) used `4fa165554bf3c6e3210879daf373a4876ed3e54c` (tree `51a7e5a9259ee3d7e8e63ceffc396055bd4f8746`). That commit added only the preceding repair entry. The code was unchanged when the new repair began. `a60d3d726` (tree `22b8d4341a95a52a666cc88a4995032bdfd56d21`) preserves the review and the five guide additions separately. The last distribution selection remains `4f4dd14d7` (tree `3a7bd4f685b759e6df44bd715b1e41da686c5f29`), selecting `6de0411ab`. No extra worktree, push, release or deployment.
