@@ -1,6 +1,7 @@
 """Existing native CLI test starts must carry current-source admission evidence."""
 
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import time
 
@@ -59,19 +60,41 @@ async def test_cli_timeout_keeps_only_the_last_observed_compile(monkeypatch, gua
         assert observed.get("compile_id") is None
 
 
+@pytest.fixture
+def admission_clock(monkeypatch):
+    from cli.utils import source_freshness
+    from services import source_freshness as observer
+
+    # Use an exact origin for both readers of the same absolute deadline.
+    clock = SimpleNamespace(now=1.0)
+    clock.monotonic = lambda: clock.now
+    monkeypatch.setattr(source_freshness, "monotonic", clock.monotonic)
+    monkeypatch.setattr(observer, "time", clock)
+    return clock
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("timeout", [300, 600, 90000])
-async def test_start_shares_the_configured_deadline_with_source_admission(monkeypatch, timeout):
+async def test_start_shares_the_configured_deadline_with_source_admission(
+    monkeypatch, admission_clock, timeout
+):
     from cli.utils import source_freshness
 
     reads = []
+    prepare = source_freshness.prepare_test_start
+
+    async def delayed_handoff(*args, **kwargs):
+        result = await prepare(*args, **kwargs)
+        # Expire the short budget after valid evidence, before the start request.
+        admission_clock.now += 301
+        return result
+
+    monkeypatch.setattr(source_freshness, "prepare_test_start", delayed_handoff)
 
     def respond(request):
         command = json.loads(request.content)["type"]
         reads.append((command, request.extensions["timeout"]["read"]))
         if command == "get_compile_job":
-            # Simulate the original source check taking longer than the default.
-            monkeypatch.setattr(source_freshness, "monotonic", lambda: time.monotonic() + 301)
             return httpx.Response(200, json={"success": True, "source_freshness": current()})
         return httpx.Response(200, json={"success": True, "data": {"job_id": "test"}})
 
@@ -83,15 +106,16 @@ async def test_start_shares_the_configured_deadline_with_source_admission(monkey
     )
     config = CLIConfig(unity_instance="Fixture@" + "a" * 16, timeout=timeout)
     if timeout == 300:
-        with pytest.raises(connection.UnityCommandError, match="No tests were started"):
+        with pytest.raises(connection.UnityCommandError, match="No tests were started") as error:
             await connection.send_command("run_tests", {"mode": "EditMode"}, config)
+        assert error.value.response["code"] == "test_admission_deadline"
         assert [name for name, _ in reads] == ["get_compile_job"]
     else:
         result = await connection.send_command("run_tests", {"mode": "EditMode"}, config)
         assert result["success"]
         assert [name for name, _ in reads] == ["get_compile_job", "run_tests"]
-        assert reads[1][1] == pytest.approx(min(timeout, 86400) - 301, abs=2)
-    assert reads[0][1] == pytest.approx(min(timeout, 86400), abs=2)
+        assert reads[1][1] == min(timeout, 86400) - 301
+    assert reads[0][1] == min(timeout, 86400)
 
 
 @pytest.mark.asyncio
@@ -134,14 +158,11 @@ async def test_cli_start_imports_compiles_and_keeps_exact_target_and_project_gua
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["current", "changed", "namesake", "deadline", "unavailable"])
-async def test_bare_hash_import_binding_is_lazy_and_shares_the_deadline(monkeypatch, case):
+async def test_bare_hash_import_binding_is_lazy_and_shares_the_deadline(admission_clock, case):
     from cli.utils import source_freshness
 
     digest = "a" * 16
     config = CLIConfig(unity_instance=digest)
-    origin = time.monotonic()
-    now = 1.0
-    monkeypatch.setattr(source_freshness, "monotonic", lambda: origin + now)
     changed = {"success": True, "source_freshness": {**current(), "status": "changed"}}
     proof = {"success": True, "source_freshness": current()}
     send = AsyncMock(
@@ -149,11 +170,10 @@ async def test_bare_hash_import_binding_is_lazy_and_shares_the_deadline(monkeypa
     )
 
     async def discover(_):
-        nonlocal now
         assert send.await_count == 1
         if case == "unavailable":
             raise connection.InventoryError("instance_discovery_failed")
-        now = 12.0 if case == "deadline" else 3.0
+        admission_clock.now += 11 if case == "deadline" else 2
         rows = [{"project": digest, "hash": "b" * 16}]
         if case != "namesake":
             rows.append({"project": "Game", "hash": digest})
@@ -161,7 +181,7 @@ async def test_bare_hash_import_binding_is_lazy_and_shares_the_deadline(monkeypa
 
     inventory = AsyncMock(side_effect=discover)
     start = source_freshness.prepare_test_start(
-        {}, config, deadline=origin + 11.0, send=send, inventory=inventory
+        {}, config, deadline=admission_clock.now + 10, send=send, inventory=inventory
     )
     if case in {"current", "changed"}:
         _, selected = await start
@@ -180,6 +200,7 @@ async def test_bare_hash_import_binding_is_lazy_and_shares_the_deadline(monkeypa
             caught.value.response["data"]["source_freshness"]["reason"] == "refresh_not_dispatched"
         )
         assert send.await_count == 1
+    assert send.await_args_list[0].kwargs["timeout"] == 10.0
     assert config.unity_instance == digest
 
 
