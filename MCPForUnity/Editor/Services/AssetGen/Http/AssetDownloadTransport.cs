@@ -1,7 +1,9 @@
 using System;
 using System.IO;
 using System.Net;
+using System.Net.Http;
 using System.Net.Security;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Runtime.Helpers;
@@ -69,11 +71,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
                         result = await _send(uri, addresses[i], token).ConfigureAwait(false);
                         break;
                     }
-                    catch (WebException e)
-                        when (!token.IsCancellationRequested
-                            && i + 1 < addresses.Length
-                            && (e.Status == WebExceptionStatus.ConnectFailure || e.Status == WebExceptionStatus.Timeout)
-                        )
+                    catch (Exception e) when (!token.IsCancellationRequested && i + 1 < addresses.Length && IsConnectionFailure(e))
                     {
                         // Retry only the already validated DNS snapshot, never resolve again here.
                     }
@@ -131,14 +129,69 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
 
         private static bool IsRedirect(int status) => status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
 
-        internal static HttpWebRequest CreatePinnedRequest(Uri uri, IPAddress address)
+        private static bool IsConnectionFailure(Exception error) =>
+            error is WebException web && (web.Status == WebExceptionStatus.ConnectFailure || web.Status == WebExceptionStatus.Timeout)
+            || error is HttpRequestException { InnerException: SocketException };
+
+        private static string PinnedUrl(Uri uri, IPAddress address)
         {
             AssetDownloadPolicy.RequirePublicAddresses(new[] { address });
             if (address.IsIPv4MappedToIPv6)
                 address = address.MapToIPv4();
             // Preserve the escaped path/query of signed CDN URLs. No second hostname lookup.
-            string host = address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? "[" + address + "]" : address.ToString();
-            var request = (HttpWebRequest)WebRequest.Create("https://" + host + uri.PathAndQuery);
+            string host = address.AddressFamily == AddressFamily.InterNetworkV6 ? "[" + address + "]" : address.ToString();
+            return "https://" + host + uri.PathAndQuery;
+        }
+
+#if UNITY_7000_0_OR_NEWER || NET6_0_OR_GREATER
+        internal static HttpRequestMessage CreatePinnedRequest(Uri uri, IPAddress address)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, PinnedUrl(uri, address));
+            // CoreCLR uses the explicit Host for TLS/SNI and the URI literal for the socket.
+            request.Headers.Host = uri.IdnHost;
+            request.Headers.ConnectionClose = true;
+            return request;
+        }
+
+        internal static HttpClientHandler CreatePinnedHandler() =>
+            new HttpClientHandler
+            {
+                AllowAutoRedirect = false,
+                UseProxy = false,
+                UseCookies = false,
+                ServerCertificateCustomValidationCallback = (_, __, ___, errors) => errors == SslPolicyErrors.None,
+            };
+
+        private async Task<HttpResult> SendPinnedAsync(Uri uri, IPAddress address, CancellationToken ct)
+        {
+            using var request = CreatePinnedRequest(uri, address);
+            // Isolate each validated hop's connection pool. The outer deadline also covers the streamed body.
+            using var client = new HttpClient(CreatePinnedHandler()) { Timeout = Timeout.InfiniteTimeSpan };
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            return await ReadResponseAsync(response, ct).ConfigureAwait(false);
+        }
+
+        internal async Task<HttpResult> ReadResponseAsync(HttpResponseMessage response, CancellationToken ct)
+        {
+            var result = new HttpResult
+            {
+                Status = (int)response.StatusCode,
+                RetryAfterSeconds = HttpResult.ParseRetryAfter(response.Headers.RetryAfter?.ToString()),
+                RedirectLocation = response.Headers.Location?.OriginalString,
+                IsSuccess = response.IsSuccessStatusCode,
+            };
+            if (!result.IsSuccess)
+                return result;
+            using var body = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+            result.DownloadedFile = await DownloadedArtifact
+                .ReadAsync(body, response.Content.Headers.ContentLength ?? -1, MaxDownloadBytes, _projectRoot, ct, _progress)
+                .ConfigureAwait(false);
+            return result;
+        }
+#else
+        internal static HttpWebRequest CreatePinnedRequest(Uri uri, IPAddress address)
+        {
+            var request = (HttpWebRequest)WebRequest.Create(PinnedUrl(uri, address));
             request.Host = uri.IdnHost;
             request.Method = "GET";
             request.AllowAutoRedirect = false;
@@ -201,6 +254,7 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
                 }
             }
         }
+#endif
     }
 
     // Own the file handle, not just its name: cancellation/reload releases it and deletes the

@@ -400,10 +400,13 @@ namespace MCPForUnity.Editor.Services
         {
             private readonly int _timeoutMs;
 
+            // The protected CreateWebClient override contract requires a concrete WebClient.
+#pragma warning disable SYSLIB0014
             public TimeoutWebClient(int timeoutMs)
             {
                 _timeoutMs = timeoutMs;
             }
+#pragma warning restore SYSLIB0014
 
             protected override WebRequest GetWebRequest(Uri address)
             {

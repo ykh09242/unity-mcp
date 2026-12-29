@@ -30,6 +30,12 @@ def test_unity_assembly_access_uses_compat_shim():
             if member == "Location":
                 if owner == "HttpResponseHeader":
                     continue
+                # HttpResponseMessage.Headers.Location is the redirect URI on CoreCLR.
+                if (
+                    relative == "Editor/Services/AssetGen/Http/AssetDownloadTransport.cs"
+                    and source.endswith("response.Headers.Location", 0, match.end())
+                ):
+                    continue
                 if owner in ("diagnostic", "d") and re.match(
                     r"\s*\.\s*(GetLineSpan|IsInSource)\b", source[match.end() :]
                 ):

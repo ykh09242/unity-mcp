@@ -1,7 +1,9 @@
 using System;
 using System.IO;
 using System.Net;
+using System.Net.Http;
 using System.Net.Security;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Services.AssetGen.Http;
@@ -105,11 +107,19 @@ namespace MCPForUnityTests.Editor.AssetGen
                 (uri, address, _) =>
                 {
                     Assert.AreEqual(PublicIp, address);
+#if UNITY_7000_0_OR_NEWER || NET6_0_OR_GREATER
+                    using var request = AssetDownloadTransport.CreatePinnedRequest(uri, address);
+                    using var handler = AssetDownloadTransport.CreatePinnedHandler();
+                    Assert.AreEqual("cdn.tripo3d.ai", request.Headers.Host);
+                    Assert.IsFalse(handler.AllowAutoRedirect);
+                    Assert.IsNull(request.Headers.Authorization);
+#else
                     var request = AssetDownloadTransport.CreatePinnedRequest(uri, address);
                     Assert.AreEqual("cdn.tripo3d.ai", request.Host);
                     Assert.IsFalse(request.AllowAutoRedirect);
                     Assert.IsNull(request.Headers["Authorization"]);
                     request.Abort();
+#endif
                     return Task.FromResult(++sends == 1 ? Redirect("/final.glb?Signature=synthetic") : Ok());
                 }
             );
@@ -194,6 +204,14 @@ namespace MCPForUnityTests.Editor.AssetGen
         public void PinnedIpv6Request_PreservesTlsHostAndIsolatesConnections()
         {
             var address = IPAddress.Parse("2606:4700:4700::1111");
+#if UNITY_7000_0_OR_NEWER || NET6_0_OR_GREATER
+            using var request = AssetDownloadTransport.CreatePinnedRequest(new Uri(MeshyUrl), address);
+            Assert.That(IPAddress.Parse(request.RequestUri.DnsSafeHost), Is.EqualTo(address));
+            Assert.That(request.Headers.Host, Is.EqualTo("assets.meshy.ai"));
+            using var first = AssetDownloadTransport.CreatePinnedHandler();
+            using var second = AssetDownloadTransport.CreatePinnedHandler();
+            Assert.AreNotSame(first, second);
+#else
             var first = AssetDownloadTransport.CreatePinnedRequest(new Uri(MeshyUrl), address);
             var second = AssetDownloadTransport.CreatePinnedRequest(new Uri(MeshyUrl), address);
             Assert.That(IPAddress.Parse(first.RequestUri.DnsSafeHost), Is.EqualTo(address));
@@ -202,10 +220,38 @@ namespace MCPForUnityTests.Editor.AssetGen
             Assert.That(first.ConnectionGroupName, Is.Not.EqualTo(second.ConnectionGroupName));
             first.Abort();
             second.Abort();
+#endif
+        }
+
+#if UNITY_7000_0_OR_NEWER || NET6_0_OR_GREATER
+        [TestCase(302)]
+        [TestCase(429)]
+        public async Task NonSuccessResponse_PreservesHeadersWithoutStagingBody(int status)
+        {
+            using var response = new HttpResponseMessage((HttpStatusCode)status) { Content = new ByteArrayContent(new byte[] { 1 }) };
+            response.Headers.Add("Location", "/next?Signature=test%2Fvalue");
+            response.Headers.Add("Retry-After", "17");
+            using var result = await new AssetDownloadTransport().ReadResponseAsync(response, CancellationToken.None);
+            Assert.IsFalse(result.IsSuccess);
+            Assert.AreEqual(status, result.Status);
+            Assert.AreEqual("/next?Signature=test%2Fvalue", result.RedirectLocation);
+            Assert.AreEqual(17, result.RetryAfterSeconds);
+            Assert.IsNull(result.DownloadedFile);
         }
 
         [Test]
-        public async Task ConnectionRetry_UsesOnlyAlreadyValidatedAddresses()
+        public void SuccessResponse_ChecksDeclaredSizeBeforeStaging()
+        {
+            using var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[] { 1 }) };
+            response.Content.Headers.ContentLength = AssetDownloadTransport.MaxDownloadBytes + 1;
+            var transport = new AssetDownloadTransport();
+            Assert.ThrowsAsync<IOException>(() => transport.ReadResponseAsync(response, CancellationToken.None));
+        }
+#endif
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task ConnectionRetry_UsesOnlyAlreadyValidatedAddresses(bool httpClient)
         {
             var second = IPAddress.Parse("1.1.1.1");
             int lookups = 0;
@@ -219,7 +265,11 @@ namespace MCPForUnityTests.Editor.AssetGen
                 (_, address, __) =>
                 {
                     if (++sends == 1)
+                    {
+                        if (httpClient)
+                            throw new HttpRequestException("connection refused", new SocketException((int)SocketError.ConnectionRefused));
                         throw new WebException("connection refused", WebExceptionStatus.ConnectFailure);
+                    }
                     Assert.That(address, Is.EqualTo(second));
                     return Task.FromResult(Ok());
                 }
@@ -283,6 +333,21 @@ namespace MCPForUnityTests.Editor.AssetGen
                 _ => Task.FromResult(new[] { ++lookups == 1 ? PublicIp : IPAddress.Loopback }),
                 (uri, address, _) =>
                 {
+#if UNITY_7000_0_OR_NEWER || NET6_0_OR_GREATER
+                    using var request = AssetDownloadTransport.CreatePinnedRequest(uri, address);
+                    using var handler = AssetDownloadTransport.CreatePinnedHandler();
+                    Assert.That(request.RequestUri.Host, Is.EqualTo(PublicIp.ToString()));
+                    Assert.That(request.RequestUri.PathAndQuery, Is.EqualTo(new Uri(MeshyUrl).PathAndQuery));
+                    Assert.That(request.Headers.Host, Is.EqualTo("assets.meshy.ai"));
+                    Assert.IsFalse(handler.AllowAutoRedirect);
+                    Assert.IsFalse(handler.UseProxy);
+                    Assert.IsNull(handler.Credentials);
+                    Assert.IsFalse(handler.UseCookies);
+                    Assert.IsNull(request.Headers.Authorization);
+                    Assert.IsTrue(request.Headers.ConnectionClose);
+                    Assert.IsFalse(handler.ServerCertificateCustomValidationCallback(request, null, null, SslPolicyErrors.RemoteCertificateNameMismatch));
+                    Assert.IsFalse(handler.ServerCertificateCustomValidationCallback(request, null, null, SslPolicyErrors.RemoteCertificateChainErrors));
+#else
                     var request = AssetDownloadTransport.CreatePinnedRequest(uri, address);
                     Assert.That(request.RequestUri.Host, Is.EqualTo(PublicIp.ToString()));
                     Assert.That(request.ServicePoint.Address.Host, Is.EqualTo(PublicIp.ToString()));
@@ -297,6 +362,7 @@ namespace MCPForUnityTests.Editor.AssetGen
                     Assert.IsFalse(request.ServerCertificateValidationCallback(null, null, null, SslPolicyErrors.RemoteCertificateNameMismatch));
                     Assert.IsFalse(request.ServerCertificateValidationCallback(null, null, null, SslPolicyErrors.RemoteCertificateChainErrors));
                     request.Abort();
+#endif
                     return Task.FromResult(Ok());
                 }
             );
