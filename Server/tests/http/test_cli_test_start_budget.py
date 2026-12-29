@@ -2,13 +2,14 @@
 
 import json
 import math
-import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from cli.utils import connection, source_freshness
 from cli.utils.config import CLIConfig
+from services import source_freshness as source_observer
 from tests.http.test_local_project_context import A_HASH, environment, hub_environment  # noqa: F401
 from tests.http.test_rest_refresh_deadline import clock  # noqa: F401
 from tests.test_cli_test_handoff import peer as cli_peer  # noqa: F401
@@ -155,11 +156,16 @@ async def test_header_cannot_extend_the_native_allowance(
     ],
 )
 async def test_test_start_forwards_only_the_remaining_long_wait_to_unity(
-    environment, monkeypatch, guarded, timeout, elapsed, legacy, explicit_token
+    environment, clock, monkeypatch, guarded, timeout, elapsed, legacy, explicit_token
 ):
     _, _, peer, other, server = environment
     requests = []
     deadlines = []
+    # Use whole seconds on both CLI deadline readers so the handoff is exact.
+    clock.now = float(math.ceil(clock.now))
+    cli_clock = SimpleNamespace(monotonic=lambda: clock.now)
+    monkeypatch.setattr(source_freshness, "monotonic", cli_clock.monotonic)
+    monkeypatch.setattr(source_observer, "time", cli_clock)
 
     async def respond():
         request = http_request_budget.get()
@@ -183,7 +189,8 @@ async def test_test_start_forwards_only_the_remaining_long_wait_to_unity(
         response = await server.post(
             request.url.path, json=body, headers={ADMISSION: request.headers[ADMISSION]}
         )
-        monkeypatch.setattr(source_freshness, "monotonic", lambda: time.monotonic() + elapsed)
+        if body["type"] == "get_compile_job":
+            clock.now += elapsed
         return response
 
     peer.before_reply = respond
@@ -207,7 +214,7 @@ async def test_test_start_forwards_only_the_remaining_long_wait_to_unity(
     )
     for (path, body, seconds), index in zip(requests, (0, -1)):
         assert path == ("/api/context-command" if guarded else "/api/command")
-        assert seconds == pytest.approx(timeout if index == 0 else timeout - elapsed, abs=2)
+        assert seconds == (timeout if index == 0 else timeout - elapsed)
         started_at, expires_at, scope_deadline = deadlines[index]
         if seconds > 300:
             assert body["params"]["timeout_seconds"] == seconds
