@@ -222,7 +222,23 @@ namespace MCPForUnityTests.Editor.Resources
             Assert.AreEqual(37, result.SelectToken("properties.Converted.Number").Value<int>());
             Assert.IsNull(result.SelectToken("properties.Computed"));
             Assert.IsNull(result.SelectToken("properties.Nested.Computed"));
+            Assert.IsNull(result.SelectToken("properties.Nested.Calls"), "Nested [NonSerialized] fields must stay out of the JSON contract.");
             Assert.IsNotNull(result["skippedProperties"], "Skipped getters must be discoverable.");
+        }
+
+        [Test]
+        public void CameraReportsBuiltInPathsOnlyOnEditorsThatSupportThem()
+        {
+            var camera = owned.AddComponent<Camera>();
+            var properties = JObject.FromObject(GameObjectSerializer.GetComponentData(camera))["properties"];
+            Assert.AreEqual(camera.fieldOfView, properties.Value<float>("fieldOfView"));
+#if UNITY_7000_0_OR_NEWER
+            Assert.IsNull(properties["renderingPath"]);
+            Assert.IsNull(properties["actualRenderingPath"]);
+#else
+            Assert.AreEqual((int)camera.renderingPath, properties.Value<int>("renderingPath"));
+            Assert.AreEqual((int)camera.actualRenderingPath, properties.Value<int>("actualRenderingPath"));
+#endif
         }
 
         [TestCase(false)]

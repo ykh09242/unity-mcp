@@ -45,6 +45,9 @@ namespace MCPForUnity.Editor.Tests.EditMode.Services
         {
             public int count = 0;
 
+            [NonSerialized]
+            public int transientCount = 0;
+
             [ToolParameter("Optional recursive child", Required = false)]
             public Node child = null;
         }
@@ -422,6 +425,8 @@ namespace MCPForUnity.Editor.Tests.EditMode.Services
             var definition = first["$defs"][reference.Substring("#/$defs/".Length)];
             Assert.AreEqual("object", (string)definition["type"]);
             Assert.AreEqual(reference, (string)definition["properties"]["child"]["$ref"]);
+            Assert.IsNotNull(definition["properties"]["count"]);
+            Assert.IsNull(definition["properties"]["transientCount"]);
         }
 
         [Test]

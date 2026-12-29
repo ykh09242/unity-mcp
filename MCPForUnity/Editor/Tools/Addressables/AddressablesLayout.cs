@@ -4,7 +4,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.Serialization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -14,6 +13,11 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
+#if NET5_0_OR_GREATER
+using UninitializedObjectFactory = System.Runtime.CompilerServices.RuntimeHelpers;
+#else
+using UninitializedObjectFactory = System.Runtime.Serialization.FormatterServices;
+#endif
 
 namespace MCPForUnity.Editor.Tools.Addressables
 {
@@ -148,7 +152,7 @@ namespace MCPForUnity.Editor.Tools.Addressables
                     object instance =
                         type.IsValueType || type.GetConstructor(Type.EmptyTypes) != null
                             ? Activator.CreateInstance(type)
-                            : FormatterServices.GetUninitializedObject(type);
+                            : UninitializedObjectFactory.GetUninitializedObject(type);
                     sample = JObject.Parse(EditorJsonUtility.ToJson(instance));
                     samples.Add(type, sample);
                 }
@@ -196,7 +200,10 @@ namespace MCPForUnity.Editor.Tools.Addressables
                             "references.RefIds.type"
                         );
                         Require(id >= 0 && !references.ContainsKey(id), "references.RefIds.rid");
-                        Require(nativeTypes.TryGetValue((string)row["type"]["class"], out Type type) && type.IsSerializable, "references.RefIds.type.class");
+                        Require(
+                            nativeTypes.TryGetValue((string)row["type"]["class"], out Type type) && type.IsDefined(typeof(SerializableAttribute), false),
+                            "references.RefIds.type.class"
+                        );
                         references.Add(id, (type, (JObject)row["data"]));
                     }
                 }

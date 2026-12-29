@@ -244,7 +244,7 @@ namespace MCPForUnity.Editor.Helpers
                     bool serialized = field.IsDefined(typeof(SerializeField), true) || field.IsDefined(typeof(SerializeReference), true);
                     if (
                         field.IsStatic
-                        || field.IsNotSerialized
+                        || field.IsDefined(typeof(NonSerializedAttribute), false)
                         || (!field.IsPublic && !(includePrivate && serialized))
                         || (field.Name.EndsWith("k__BackingField", StringComparison.Ordinal) && !serialized)
                         || GameObjectSerializer.IsUnsafeInspectionType(field.FieldType)

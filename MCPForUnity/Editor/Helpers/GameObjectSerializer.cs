@@ -388,8 +388,11 @@ namespace MCPForUnity.Editor.Helpers
                     { "nearClipPlane", () => cam.nearClipPlane },
                     { "farClipPlane", () => cam.farClipPlane },
                     { "fieldOfView", () => cam.fieldOfView },
+#if !UNITY_7000_0_OR_NEWER
+                    // These describe the Built-In Render Pipeline only. SRP selects its path on the renderer asset.
                     { "renderingPath", () => (int)cam.renderingPath },
                     { "actualRenderingPath", () => (int)cam.actualRenderingPath },
+#endif
                     { "allowHDR", () => cam.allowHDR },
                     { "allowMSAA", () => cam.allowMSAA },
                     { "allowDynamicResolution", () => cam.allowDynamicResolution },

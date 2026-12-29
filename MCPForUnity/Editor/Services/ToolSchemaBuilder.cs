@@ -237,8 +237,10 @@ namespace MCPForUnity.Editor.Services
                 if (!parameters && field.IsDefined(typeof(JsonExtensionDataAttribute), true))
                     throw new InvalidOperationException("Custom extension-data contracts are unsupported.");
                 if (
-                    (!parameters && (!field.IsPublic || field.IsNotSerialized || field.IsDefined(typeof(JsonIgnoreAttribute), true)))
-                    || selected.ContainsKey(field.Name)
+                    (
+                        !parameters
+                        && (!field.IsPublic || field.IsDefined(typeof(NonSerializedAttribute), false) || field.IsDefined(typeof(JsonIgnoreAttribute), true))
+                    ) || selected.ContainsKey(field.Name)
                 )
                     continue;
                 if (!parameters || field.IsDefined(typeof(ToolParameterAttribute), true))
