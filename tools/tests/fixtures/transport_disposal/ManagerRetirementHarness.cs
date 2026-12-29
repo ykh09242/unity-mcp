@@ -139,15 +139,20 @@ namespace MCPForUnity.Editor.Helpers
 
     internal static class HttpEndpointUtility
     {
-        internal static string ConnectionIdentity() => "fixture-destination";
+        internal static bool Remote;
+        internal static string Destination = "fixture-destination";
+
+        internal static string ConnectionIdentity() => Destination;
 
         internal static string RedactUrls(string value) => value;
 
         internal static string GetDisplayUrl(string value) => value;
 
-        internal static string GetLocalBaseUrl() => "http://localhost:8080";
+        internal static string LocalUrl = "http://localhost:8080";
 
-        internal static bool IsRemoteScope() => false;
+        internal static string GetLocalBaseUrl() => LocalUrl;
+
+        internal static bool IsRemoteScope() => Remote;
 
         internal static string GetRemoteBaseUrl() => throw new InvalidOperationException();
 

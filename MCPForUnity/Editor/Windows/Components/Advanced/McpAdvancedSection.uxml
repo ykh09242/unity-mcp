@@ -3,7 +3,7 @@
     <ui:VisualElement name="advanced-section" class="section">
         <ui:Label text="Editor preferences" class="section-title" />
         <ui:VisualElement class="section-content">
-            <ui:Label name="settings-user-scope" class="help-text section-intro" text="User preferences apply across projects. Toggles save immediately. Relaunch or reconnect to apply server changes." />
+            <ui:Label name="settings-user-scope" class="help-text section-intro" text="User preferences are shared unless marked for this project. Toggles save immediately. Relaunch or reconnect to apply server changes." />
             <ui:Foldout name="settings-diagnostics" text="Diagnostics" value="true" class="settings-group">
                 <ui:VisualElement class="connection-summary">
                     <ui:VisualElement class="setting-row">
@@ -29,6 +29,9 @@
             <ui:Foldout name="settings-connection" text="Connection behavior" value="false" class="settings-group">
                 <ui:VisualElement class="setting-row">
                     <ui:Toggle name="auto-start-on-load-toggle" class="field-toggle" text="Start HTTP on Editor Startup" />
+                </ui:VisualElement>
+                <ui:VisualElement class="setting-row">
+                    <ui:Toggle name="project-reconnect-toggle" class="field-toggle" text="Reconnect this project on startup" />
                 </ui:VisualElement>
                 <ui:VisualElement class="setting-row">
                     <ui:Toggle name="allow-lan-http-bind-toggle" class="field-toggle" text="Allow LAN Bind (HTTP Local)" />

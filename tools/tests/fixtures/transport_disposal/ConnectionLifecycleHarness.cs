@@ -310,6 +310,16 @@ namespace UnityEngine
     }
 }
 
+namespace MCPForUnity.Editor.Services.Server
+{
+    internal static class PidFileManager
+    {
+        internal static string Identity = "test";
+
+        internal static string ProjectPreferenceKey(string key) => key + ".Project." + Identity;
+    }
+}
+
 namespace UnityEditor
 {
     internal sealed class InitializeOnLoadAttribute : Attribute { }
@@ -332,10 +342,24 @@ namespace UnityEditor
     internal static class EditorPrefs
     {
         internal static bool AutoStart;
+        internal static string ProjectKey = "MCPForUnity.ReconnectLocal.Project.test";
+        internal static string ProjectDestination;
+
+        internal static string GetString(string key, string fallback) => key == ProjectKey ? ProjectDestination ?? fallback : fallback;
+
+        internal static void SetString(string key, string value)
+        {
+            if (key == ProjectKey)
+                ProjectDestination = value;
+        }
 
         internal static bool GetBool(string key, bool fallback) => key == MCPForUnity.Editor.Constants.EditorPrefKeys.AutoStartOnLoad ? AutoStart : fallback;
 
-        internal static void DeleteKey(string key) { }
+        internal static void DeleteKey(string key)
+        {
+            if (key == ProjectKey)
+                ProjectDestination = null;
+        }
     }
 
     internal static class SessionState

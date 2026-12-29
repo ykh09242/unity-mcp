@@ -21,6 +21,8 @@ namespace MCPForUnityTests.Editor.Services
         private bool _savedConnectPending;
         private bool _savedResumeFlag;
         private bool _savedAutoStart;
+        private bool _hadAutoStart;
+        private string _savedProjectReconnect;
         private bool _savedUseHttpTransport;
         private string _savedDestination;
 
@@ -31,6 +33,10 @@ namespace MCPForUnityTests.Editor.Services
             _savedDestination = SessionState.GetString(HttpAutoStartHandler.DestinationKey, "");
             _savedConnectPending = SessionState.GetBool(HttpAutoStartHandler.ConnectPendingKey, false);
             _savedResumeFlag = SessionState.GetBool(HttpBridgeReloadHandler.ResumeSessionKey, false);
+            _hadAutoStart = EditorPrefs.HasKey(EditorPrefKeys.AutoStartOnLoad);
+            string projectKey = HttpAutoStartHandler.ProjectReconnectKey;
+            _savedProjectReconnect = EditorPrefs.HasKey(projectKey) ? EditorPrefs.GetString(projectKey) : null;
+            EditorPrefs.DeleteKey(projectKey);
             _savedAutoStart = EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false);
             _savedUseHttpTransport = EditorPrefs.GetBool(EditorPrefKeys.UseHttpTransport, true);
 
@@ -55,7 +61,14 @@ namespace MCPForUnityTests.Editor.Services
             SessionState.SetString(HttpAutoStartHandler.DestinationKey, _savedDestination);
             SessionState.SetBool(HttpAutoStartHandler.ConnectPendingKey, _savedConnectPending);
             SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, _savedResumeFlag);
-            EditorPrefs.SetBool(EditorPrefKeys.AutoStartOnLoad, _savedAutoStart);
+            if (_hadAutoStart)
+                EditorPrefs.SetBool(EditorPrefKeys.AutoStartOnLoad, _savedAutoStart);
+            else
+                EditorPrefs.DeleteKey(EditorPrefKeys.AutoStartOnLoad);
+            if (_savedProjectReconnect == null)
+                EditorPrefs.DeleteKey(HttpAutoStartHandler.ProjectReconnectKey);
+            else
+                EditorPrefs.SetString(HttpAutoStartHandler.ProjectReconnectKey, _savedProjectReconnect);
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, _savedUseHttpTransport);
             EditorConfigurationCache.Instance.Refresh();
         }
@@ -77,6 +90,20 @@ namespace MCPForUnityTests.Editor.Services
         private static bool LatchSet => SessionState.GetBool(HttpAutoStartHandler.SessionInitKey, false);
 
         private static bool ConnectPendingSet => SessionState.GetBool(HttpAutoStartHandler.ConnectPendingKey, false);
+
+        [Test]
+        public void ProjectStartupSurvivesSessionStopUntilOptOut()
+        {
+            EditorPrefs.SetString(HttpAutoStartHandler.ProjectReconnectKey, "previous-local-destination");
+            Assert.IsTrue(HttpAutoStartHandler.HasProjectReconnect);
+            Assert.IsFalse(HttpAutoStartHandler.ProjectReconnectEnabled);
+            HttpAutoStartHandler.StopForSession();
+            Assert.AreEqual(HttpAutoStartHandler.TickDecision.Skip, HttpAutoStartHandler.TickCore(false));
+            Assert.IsTrue(HttpAutoStartHandler.HasProjectReconnect);
+            HttpAutoStartHandler.ProjectReconnectEnabled = false;
+            Assert.IsFalse(EditorPrefs.HasKey(HttpAutoStartHandler.ProjectReconnectKey));
+            Assert.IsFalse(EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false));
+        }
 
         [Test]
         public void TickCore_EditorBusy_Defers()

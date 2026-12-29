@@ -1,6 +1,7 @@
 """Compile the complete manager and locator against controlled external services."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -142,6 +143,22 @@ def manager_harness(tmp_path_factory):
         "resume-owner",
         "resume-current-fault",
         "startup-off",
+        "startup-project",
+        "startup-project-unavailable",
+        "startup-project-late",
+        "startup-project-stop",
+        "startup-project-remote",
+        "startup-project-lan",
+        "startup-project-preferences",
+        "startup-project-stdio",
+        "startup-project-moved",
+        "startup-project-other",
+        "startup-project-no-identity",
+        "startup-project-changed",
+        "startup-project-disabled",
+        "startup-project-reload",
+        "startup-project-batch",
+        "startup-project-batch-opt-in",
         "startup-compatible",
         "startup-not-ready",
         "startup-lost-launch-race",
@@ -160,6 +177,10 @@ def manager_harness(tmp_path_factory):
 def test_manager_and_locator_retire_previous_owners(manager_harness, scenario):
     result = subprocess.run(
         [*manager_harness, scenario],
+        env={
+            **os.environ,
+            "UNITY_MCP_ALLOW_BATCH": "1" if scenario == "startup-project-batch-opt-in" else "",
+        },
         check=False,
         capture_output=True,
         text=True,

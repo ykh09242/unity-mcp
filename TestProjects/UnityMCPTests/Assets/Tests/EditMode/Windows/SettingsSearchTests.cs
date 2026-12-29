@@ -31,6 +31,8 @@ namespace MCPForUnityTests.EditMode.Windows
             return type;
         }
 
+        [TestCase("Reconnect this project on startup", "project-reconnect-toggle")]
+        [TestCase("Reconnect to saved server (inactive)", "project-reconnect-toggle")]
         [TestCase("Script Validation", "validation-level")]
         [TestCase("Keep local server running", "keep-local-server-alive")]
         public void SearchIncludesVisibleValidationAndServerLifetimeSettings(string query, string target)

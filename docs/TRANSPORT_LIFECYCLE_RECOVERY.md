@@ -13,6 +13,15 @@ To opt in, select HTTP and enable **Start HTTP on Editor Startup** in the
 Editor advanced settings. This Editor preference is off by default. It is
 shared across projects. Use **Connect** for a single session.
 
+For a shared local server, leave global startup off. Select HTTP Local
+with a loopback address, then enable **Advanced → Connection behavior →
+Reconnect this project on startup**. This stores the destination identity
+for the current project on this machine. On startup the Editor waits for
+a compatible server at that address. It cannot launch one with this option.
+Changing the project path, endpoint or transport prevents this automatic
+connection. Clear the toggle to forget a saved destination before selecting
+a different one. Global startup takes precedence when enabled.
+
 On local startup, a port may be occupied before a compatible server can answer.
 The Editor waits for a compatible endpoint, including when another Editor won
 the launch race. Automatic local startup and WebSocket recovery after connection

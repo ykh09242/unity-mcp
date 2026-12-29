@@ -52,6 +52,7 @@ namespace MCPForUnity.Editor.Windows
             new("Debug logging", "advanced", "debug-logs-toggle", "diagnostics console"),
             new("Log record file", "advanced", "log-record-toggle", "diagnostics output"),
             new("Server startup", "advanced", "auto-start-on-load-toggle", "HTTP editor startup"),
+            new("Reconnect this project on startup", "advanced", "project-reconnect-toggle", "local HTTP existing reconnect to saved server (inactive)"),
             new("Force Fresh Install", "advanced", "dev-mode-force-refresh-toggle", "server development cache refresh startup"),
             new("LAN HTTP binding", "advanced", "allow-lan-http-bind-toggle", "network local access"),
             new("Insecure remote HTTP", "advanced", "allow-insecure-remote-http-toggle", "network endpoint policy"),

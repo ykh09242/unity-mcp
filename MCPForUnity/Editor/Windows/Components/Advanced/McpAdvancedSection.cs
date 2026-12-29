@@ -35,6 +35,7 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
         private Button browseGitUrlButton;
         private Button clearGitUrlButton;
         private Toggle autoStartOnLoadToggle;
+        private Toggle projectReconnectToggle;
         private Toggle debugLogsToggle;
         private Toggle logRecordToggle;
         private Toggle devModeForceRefreshToggle;
@@ -91,6 +92,7 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
             browseGitUrlButton = Root.Q<Button>("browse-git-url-button");
             clearGitUrlButton = Root.Q<Button>("clear-git-url-button");
             autoStartOnLoadToggle = Root.Q<Toggle>("auto-start-on-load-toggle");
+            projectReconnectToggle = Root.Q<Toggle>("project-reconnect-toggle");
             debugLogsToggle = Root.Q<Toggle>("debug-logs-toggle");
             logRecordToggle = Root.Q<Toggle>("log-record-toggle");
             devModeForceRefreshToggle = Root.Q<Toggle>("dev-mode-force-refresh-toggle");
@@ -204,13 +206,14 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
             if (autoStartOnLoadToggle != null)
             {
                 autoStartOnLoadToggle.tooltip =
-                    "Automatically start the local HTTP server and connect the MCP bridge when the Unity Editor opens. Only applies to HTTP transport (stdio always auto-starts).";
+                    "All projects. May launch a local server or connect to the selected remote server. Overrides project reconnect.";
                 var autoStartLabel = autoStartOnLoadToggle.parent?.Q<Label>();
                 if (autoStartLabel != null)
                     autoStartLabel.tooltip = autoStartOnLoadToggle.tooltip;
                 autoStartOnLoadToggle.SetValueWithoutNotify(EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false));
             }
 
+            RefreshProjectReconnect();
             RefreshServerSource();
 
             bool debugEnabled = EditorPrefs.GetBool(EditorPrefKeys.DebugLogs, false);
@@ -233,6 +236,22 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
                 allowInsecureRemoteHttpToggle.SetValueWithoutNotify(EditorPrefs.GetBool(EditorPrefKeys.AllowInsecureRemoteHttp, false));
             }
             UpdateDeploymentSection();
+        }
+
+        private void RefreshProjectReconnect()
+        {
+            if (projectReconnectToggle == null)
+                return;
+
+            bool saved = HttpAutoStartHandler.HasProjectReconnect;
+            bool active = HttpAutoStartHandler.ProjectReconnectEnabled;
+            projectReconnectToggle.SetValueWithoutNotify(saved);
+            projectReconnectToggle.SetEnabled(saved || HttpAutoStartHandler.CanReconnectLocally);
+            projectReconnectToggle.text = saved && !active ? "Reconnect to saved server (inactive)" : "Reconnect this project on startup";
+            projectReconnectToggle.tooltip =
+                saved && !active
+                    ? "The transport or local endpoint changed. Clear this setting to forget the previous server."
+                    : "Wait for this loopback HTTP server without launching it. Applies only to this project. Global HTTP startup takes precedence.";
         }
 
         private void RegisterCallbacks()
@@ -263,6 +282,12 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
                     EditorPrefs.SetBool(EditorPrefKeys.AutoStartOnLoad, evt.newValue);
                 });
             }
+
+            projectReconnectToggle?.RegisterValueChangedCallback(evt =>
+            {
+                HttpAutoStartHandler.ProjectReconnectEnabled = evt.newValue;
+                RefreshProjectReconnect();
+            });
 
             devModeForceRefreshToggle.RegisterValueChangedCallback(evt =>
             {
@@ -508,6 +533,7 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
                     .Every(50);
             }
 
+            RefreshProjectReconnect();
             RefreshServerSource();
             if (autoStartOnLoadToggle != null)
                 autoStartOnLoadToggle.SetValueWithoutNotify(EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false));

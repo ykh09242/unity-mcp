@@ -55,6 +55,10 @@ does not open it automatically on Editor startup. **Start HTTP on Editor Startup
 remains optional and works without opening the MCP window. Editor Coroutines is
 resolved as a package dependency for UPM waits; server connections remain independent
 of window lifetime.
+
+To join a running loopback HTTP server in just this project, leave global startup
+off and enable **Advanced → Connection behavior → Reconnect this project on startup**.
+This option waits for the selected endpoint and never starts a server.
 :::
 
 Unity package **2.7.0** selects Python server **2.7.0** through its installed

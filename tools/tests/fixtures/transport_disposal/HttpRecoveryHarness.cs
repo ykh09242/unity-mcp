@@ -57,6 +57,19 @@ internal static class HttpRecoveryHarness
         MCPServiceLocator.Register<IServerManagementService>(server);
         server.Probe = poll =>
         {
+            if (scenario == "startup-project-stop")
+                MCPServiceLocator.Bridge.StopAsync().GetAwaiter().GetResult();
+            if (scenario == "startup-project-disabled")
+                EditorPrefs.ProjectDestination = null;
+            if (scenario == "startup-project-changed")
+                HttpEndpointUtility.Destination = "different";
+            if (scenario == "startup-project-unavailable")
+            {
+                EditorApplication.timeSinceStartup += 310;
+                return LocalHttpServerState.Unavailable;
+            }
+            if (scenario == "startup-project-late" && poll == 1)
+                return LocalHttpServerState.Unavailable;
             if (scenario == "startup-public-stop")
                 MCPServiceLocator.Bridge.StopAsync().GetAwaiter().GetResult();
             if (scenario == "startup-expired" && poll == 2)
@@ -82,8 +95,48 @@ internal static class HttpRecoveryHarness
             Check(client.Starts == 0, "An outstanding Start Server callback revived a public disconnect.");
             return;
         }
-        UnityEngine.Application.isBatchMode = false;
-        EditorPrefs.AutoStart = scenario != "startup-off";
+        bool project = scenario.StartsWith("startup-project");
+        UnityEngine.Application.isBatchMode = scenario.StartsWith("startup-project-batch");
+        EditorPrefs.AutoStart = !project && scenario != "startup-off";
+        if (project)
+        {
+            EditorPrefs.ProjectDestination = HttpEndpointUtility.ConnectionIdentity();
+            if (scenario == "startup-project-lan")
+                HttpEndpointUtility.LocalUrl = "http://0.0.0.0:8080";
+            if (scenario == "startup-project-remote")
+                HttpEndpointUtility.Remote = true;
+            if (scenario == "startup-project-stdio")
+                EditorConfigurationCache.Instance.UseHttpTransport = false;
+            if (scenario == "startup-project-moved")
+                HttpEndpointUtility.Destination = "different";
+            if (scenario == "startup-project-no-identity")
+            {
+                MCPForUnity.Editor.Services.Server.PidFileManager.Identity = "";
+                EditorPrefs.ProjectKey = "MCPForUnity.ReconnectLocal.Project.";
+                Check(!HttpAutoStartHandler.HasProjectReconnect, "A missing project identity reused a shared preference.");
+                EditorPrefs.ProjectDestination = null;
+                HttpAutoStartHandler.ProjectReconnectEnabled = true;
+                Check(EditorPrefs.ProjectDestination == null, "A missing project identity wrote a shared preference.");
+            }
+            if (scenario == "startup-project-other")
+                EditorPrefs.ProjectKey += "-other";
+            if (scenario == "startup-project-preferences")
+            {
+                HttpAutoStartHandler.ProjectReconnectEnabled = false;
+                Check(!HttpAutoStartHandler.HasProjectReconnect, "Opt-out kept the previous server.");
+                HttpEndpointUtility.Remote = true;
+                HttpAutoStartHandler.ProjectReconnectEnabled = true;
+                Check(!HttpAutoStartHandler.HasProjectReconnect, "Remote opt-in was accepted.");
+                HttpEndpointUtility.Remote = false;
+                HttpAutoStartHandler.ProjectReconnectEnabled = true;
+                Check(EditorPrefs.ProjectDestination == HttpEndpointUtility.ConnectionIdentity(), "Destination was not persisted.");
+            }
+            if (scenario == "startup-project-reload")
+            {
+                SessionState.SetBool(HttpAutoStartHandler.ConnectPendingKey, true);
+                SessionState.SetString(HttpAutoStartHandler.DestinationKey, HttpEndpointUtility.ConnectionIdentity());
+            }
+        }
         System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(HttpAutoStartHandler).TypeHandle);
         EditorApplication.isUpdating = true;
         EditorApplication.Tick();
@@ -91,6 +144,35 @@ internal static class HttpRecoveryHarness
         EditorApplication.isUpdating = false;
         EditorApplication.Tick();
         EditorApplication.Tick();
+        if (scenario == "startup-project-late")
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (HttpAutoStartHandler.IsConnectPending)
+                await Task.Delay(10, timeout.Token);
+        }
+        if (project)
+        {
+            bool attach =
+                scenario
+                is "startup-project"
+                    or "startup-project-preferences"
+                    or "startup-project-late"
+                    or "startup-project-reload"
+                    or "startup-project-batch-opt-in";
+            int polls = scenario switch
+            {
+                "startup-project-late" => 2,
+                "startup-project-lan" or "startup-project-no-identity" => 0,
+                "startup-project-remote" or "startup-project-stdio" or "startup-project-moved" or "startup-project-other" or "startup-project-batch" => 0,
+                _ => 1,
+            };
+            Check(server.Launches == 0 && !EditorPrefs.AutoStart, "Project reconnect launched a server or changed global startup.");
+            Check(server.Polls == polls && client.Starts == (attach ? 1 : 0), $"Unexpected probes {server.Polls} or starts {client.Starts} for {scenario}.");
+            Check(!HttpAutoStartHandler.IsConnectPending, "Project reconnect left pending work.");
+            if (scenario == "startup-project-stop")
+                Check(HttpAutoStartHandler.TickCore(false) == HttpAutoStartHandler.TickDecision.Skip, "Explicit stop was forgotten.");
+            return;
+        }
         Check(server.Launches == (scenario == "startup-lost-launch-race" ? 1 : 0), "Unexpected launch count.");
         int expected = scenario is "startup-off" or "startup-stop" or "startup-expired" or "startup-occupied-timeout" ? 0 : 1;
         Check(client.Starts == expected, $"Expected {expected} starts after {scenario}, got {client.Starts}.");

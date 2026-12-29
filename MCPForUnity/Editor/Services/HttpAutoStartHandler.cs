@@ -2,6 +2,7 @@ using System;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Constants;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Editor.Services.Server;
 using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Editor.Windows;
 using UnityEditor;
@@ -10,8 +11,7 @@ using UnityEngine;
 namespace MCPForUnity.Editor.Services
 {
     /// <summary>
-    /// Automatically starts the HTTP MCP bridge on editor load when the user has opted in
-    /// via the "Auto-Start on Editor Load" toggle in Advanced Settings.
+    /// Starts HTTP globally or attaches this project to an existing local server on opt-in.
     /// This complements HttpBridgeReloadHandler (which only resumes after domain reloads).
     /// </summary>
     [InitializeOnLoad]
@@ -30,6 +30,44 @@ namespace MCPForUnity.Editor.Services
 
         // A reload during the first local probe still owes the launch decision.
         private const string InspectionKey = "HttpAutoStartHandler.LocalInspection";
+
+        internal static readonly string ProjectReconnectKey = PidFileManager.ProjectPreferenceKey("MCPForUnity.ReconnectLocal");
+
+        // A failed project hash must never turn an opt-in into a shared preference.
+        private static bool HasProjectIdentity => !ProjectReconnectKey.EndsWith(".", StringComparison.Ordinal);
+        private static bool GlobalStartup => EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false);
+        private static string SavedDestination => HasProjectIdentity ? EditorPrefs.GetString(ProjectReconnectKey, "") : "";
+
+        internal static bool HasProjectReconnect => !string.IsNullOrEmpty(SavedDestination);
+
+        internal static bool CanReconnectLocally
+        {
+            get
+            {
+                if (!HasProjectIdentity || !EditorConfigurationCache.Instance.UseHttpTransport || HttpEndpointUtility.IsRemoteScope())
+                    return false;
+                string url = HttpEndpointUtility.GetLocalBaseUrl();
+                return HttpEndpointUtility.IsHttpLocalUrlAllowedForLaunch(url, out _) && new Uri(url).IsLoopback;
+            }
+        }
+
+        internal static bool ProjectReconnectEnabled
+        {
+            get
+            {
+                string destination = SavedDestination;
+                return !string.IsNullOrEmpty(destination) && CanReconnectLocally && destination == HttpEndpointUtility.ConnectionIdentity();
+            }
+            set
+            {
+                if (!HasProjectIdentity)
+                    return;
+                if (!value)
+                    EditorPrefs.DeleteKey(ProjectReconnectKey);
+                else if (CanReconnectLocally)
+                    EditorPrefs.SetString(ProjectReconnectKey, HttpEndpointUtility.ConnectionIdentity());
+            }
+        }
 
         private static void ClearPending()
         {
@@ -66,10 +104,8 @@ namespace MCPForUnity.Editor.Services
             bool latched = SessionState.GetBool(SessionInitKey, false);
             bool connectPending = SessionState.GetBool(ConnectPendingKey, false);
 
-            // Cheap pre-check so the common case (auto-start off, nothing pending) costs one
-            // EditorPrefs read per domain load instead of an update subscription. The pref is
-            // re-read every domain load, so enabling it takes effect at the next reload.
-            if (!latched && !connectPending && !EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false))
+            // Defer transport and endpoint checks until the Editor is ready.
+            if (!latched && !connectPending && !GlobalStartup && !HasProjectReconnect)
             {
                 return;
             }
@@ -165,10 +201,7 @@ namespace MCPForUnity.Editor.Services
                 if (SessionState.GetBool(SessionInitKey, false))
                     return TickDecision.Skip;
 
-                // Only check lightweight EditorPrefs here — heavier services are touched in
-                // TryBeginAutoStart once the editor is idle. No latch when disabled: the pref
-                // is re-read on the next domain load.
-                if (!EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false))
+                if (!GlobalStartup && !HasProjectReconnect)
                     return TickDecision.Skip;
             }
 
@@ -196,7 +229,14 @@ namespace MCPForUnity.Editor.Services
                 if (MCPServiceLocator.TransportManager.HasHttpSessionOrIntent)
                     return true;
 
-                _ = AutoStartAsync();
+                if (GlobalStartup)
+                    _ = AutoStartAsync();
+                else if (ProjectReconnectEnabled)
+                {
+                    SessionState.SetString(DestinationKey, SavedDestination);
+                    SessionState.SetBool(ConnectPendingKey, true);
+                    _ = ReconnectAsync();
+                }
                 return true;
             }
             catch (Exception ex)
@@ -217,7 +257,7 @@ namespace MCPForUnity.Editor.Services
             try
             {
                 proceed =
-                    EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false)
+                    (GlobalStartup || ProjectReconnectEnabled)
                     && EditorConfigurationCache.Instance.UseHttpTransport
                     && SessionState.GetString(DestinationKey, string.Empty) == HttpEndpointUtility.ConnectionIdentity()
                     && !MCPServiceLocator.TransportManager.HasHttpSessionOrIntent;
@@ -235,7 +275,7 @@ namespace MCPForUnity.Editor.Services
             }
 
             string inspection = SessionState.GetString(InspectionKey, "");
-            if (!string.IsNullOrEmpty(inspection))
+            if (GlobalStartup && !string.IsNullOrEmpty(inspection))
             {
                 // Recheck only the same endpoint. An in-flight launch must never be repeated.
                 if (HttpEndpointUtility.IsRemoteScope() || inspection != Hash128.Compute(HttpEndpointUtility.GetLocalBaseUrl()).ToString())
@@ -282,7 +322,7 @@ namespace MCPForUnity.Editor.Services
                     SessionState.EraseString(InspectionKey);
                     // A listener can bind before /health is ready, or another Editor can
                     // win the port between inspection and launch. Never launch a second time.
-                    if (state == LocalHttpServerState.Unavailable && !server.StartLocalHttpServer(quiet: true))
+                    if (state == LocalHttpServerState.Unavailable && GlobalStartup && !server.StartLocalHttpServer(quiet: true))
                     {
                         McpLog.Warn("[HTTP Auto-Start] Local launch was not confirmed. Waiting for a compatible server.");
                     }
@@ -462,7 +502,7 @@ namespace MCPForUnity.Editor.Services
             generation == _connectGeneration
             && SessionState.GetBool(ConnectPendingKey, false)
             && SessionState.GetString(DestinationKey, string.Empty) == HttpEndpointUtility.ConnectionIdentity()
-            && EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false)
+            && (GlobalStartup || ProjectReconnectEnabled)
             && EditorConfigurationCache.Instance.UseHttpTransport;
 
         private static bool IsLocalConnectContextCurrent(int generation, string url) =>
