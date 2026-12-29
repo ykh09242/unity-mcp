@@ -25,7 +25,11 @@ def test_unity_assembly_access_uses_compat_shim():
         for match in access.finditer(source):
             owner = (match.group(1) or "").strip()
             member = match.group(2)
-            if member.startswith("GetAssemblies") and owner == "CompilationPipeline":
+            if (
+                member.startswith("GetAssemblies")
+                and owner == "CompilationPipeline"
+                and relative == "Editor/Helpers/CompilationPipelineCompat.cs"
+            ):
                 continue
             if member == "Location":
                 if owner == "HttpResponseHeader":
@@ -42,8 +46,9 @@ def test_unity_assembly_access_uses_compat_shim():
                     continue
             line = source.count("\n", 0, match.start()) + 1
             unexpected.append(f"{relative}:{line} {match.group()}")
-    assert not unexpected, "Use UnityAssembliesCompat or classify this API:\n" + "\n".join(
-        unexpected
+    assert not unexpected, (
+        "Use UnityAssembliesCompat or CompilationPipelineCompat, or classify this API:\n"
+        + "\n".join(unexpected)
     )
 
 

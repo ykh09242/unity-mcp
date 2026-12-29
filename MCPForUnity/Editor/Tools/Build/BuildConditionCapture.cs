@@ -3,11 +3,11 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
-using UnityEditor.Compilation;
 
 namespace MCPForUnity.Editor.Tools.Build
 {
@@ -63,7 +63,7 @@ namespace MCPForUnity.Editor.Tools.Build
                 )
                     return;
                 var named = BuildTargetMapping.GetNamedBuildTarget(options.target, (StandaloneBuildSubtarget)options.subtarget);
-                editorAssemblies = CompilationPipeline.GetAssemblies(AssembliesType.Editor).Select(assembly => assembly.name).ToArray();
+                editorAssemblies = CompilationPipelineCompat.GetProjects().Select(assembly => assembly.name).ToArray();
                 observation = new JObject
                 {
                     ["editor_active_target"] = EditorUserBuildSettings.activeBuildTarget.ToString(),

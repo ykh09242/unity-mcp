@@ -96,6 +96,29 @@ def test_unity7_compiles_bundled_ui_before_all_consumers_without_template_cache(
     assert not (harness.data / "Resources/PackageManager/ProjectTemplates/libcache").exists()
 
 
+@pytest.mark.parametrize(
+    "version,has_projects",
+    [
+        ("6000.7.0b2", False),
+        ("7000.0.0a20", False),
+        ("7000.0.0a22", False),
+        ("7000.0.0a23", True),
+        ("7000.0.0b2", True),
+        ("7000.0.1f1", True),
+    ],
+)
+def test_compilation_project_api_matches_editor_asmdef(
+    harness: CompileHarness, version: str, has_projects: bool
+) -> None:
+    result = harness.run(version)
+    assert result.returncode == 0, result.stdout + result.stderr
+    for assembly in ("MCPForUnity.Editor", "MCPForUnity.Runtime"):
+        flags = (harness.output / f"linux/{assembly}.rsp").read_text(encoding="utf-8").splitlines()
+        assert flags.count("-define:MCP_FOR_UNITY_COMPILATION_PROJECTS") == int(
+            has_projects and assembly == "MCPForUnity.Editor"
+        )
+
+
 @pytest.mark.parametrize("version", ["6000.7.0b2", "7000.0.0a7"])
 def test_coreclr_netstandard_editor_contract_does_not_change_older_versions(
     harness: CompileHarness, version: str
@@ -569,6 +592,11 @@ def test_staged_assembly_contract_matches_owned_asmdefs() -> None:
     }
     assert tests["versionDefines"] == [ai_module]
     assert editor["versionDefines"] == [
+        {
+            "name": "Unity",
+            "expression": "7000.0.0a23",
+            "define": "MCP_FOR_UNITY_COMPILATION_PROJECTS",
+        },
         {"name": "com.unity.visualeffectgraph", "expression": "", "define": "UNITY_VFX_GRAPH"},
         ai_module,
         terrain_module,

@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -178,7 +179,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
 
         private static async Task<AssemblyIdentity[]> CaptureIdentitiesAsync(CancellationToken cancellation)
         {
-            var assemblies = CompilationPipeline.GetAssemblies(AssembliesType.Editor);
+            var assemblies = CompilationPipelineCompat.GetProjects();
             var loaded = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var assembly in UnityAssembliesCompat.GetLoadedAssemblies())
                 try
@@ -243,7 +244,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
         internal static SourceScope CaptureScope()
         {
             var reasons = new List<string>();
-            var assemblies = CompilationPipeline.GetAssemblies(AssembliesType.Editor).OrderBy(a => a.name, StringComparer.Ordinal).ToArray();
+            var assemblies = CompilationPipelineCompat.EditorAssembliesWithCompilerDetails().OrderBy(a => a.name, StringComparer.Ordinal).ToArray();
             var packages = UnityEditor.PackageManager.PackageInfo.GetAllRegisteredPackages().OrderBy(p => p.name, StringComparer.Ordinal).ToArray();
             var strings = new CompilerStrings();
             if (

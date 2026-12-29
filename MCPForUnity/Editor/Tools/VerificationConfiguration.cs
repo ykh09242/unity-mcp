@@ -95,7 +95,10 @@ namespace MCPForUnity.Editor.Tools
                 throw new InvalidOperationException("assembly_definition_import_unsettled");
             JObject definition = TransportJson.ParseObject(text);
             string name = (string)definition["name"];
+            // GetProjects cannot prove ownership of a specific .asmdef excluded by its platform constraints.
+#pragma warning disable CS0618
             string ownerPath = CompilationPipeline.GetAssemblyDefinitionFilePathFromScriptPath(source);
+#pragma warning restore CS0618
             if (
                 string.IsNullOrEmpty(ownerPath)
                 || !string.Equals(
@@ -126,14 +129,16 @@ namespace MCPForUnity.Editor.Tools
             }
             JObject Compiler(AssembliesType kind)
             {
-                var assembly = CompilationPipeline.GetAssemblies(kind).SingleOrDefault(a => a.name == name);
+                var assembly = CompilationPipelineCompat.GetProjects(kind).SingleOrDefault(a => a.name == name);
                 string absolute = ScriptSelection.Physical(source);
                 var pathComparison = Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
                 return new JObject
                 {
                     ["assemblies_type"] = kind.ToString(),
                     ["included"] = assembly != null,
-                    ["source_included"] = assembly != null && assembly.sourceFiles.Any(file => string.Equals(Path.GetFullPath(file), absolute, pathComparison)),
+                    ["source_included"] =
+                        assembly != null
+                        && CompilationPipelineCompat.Sources(assembly).Any(file => string.Equals(Path.GetFullPath(file), absolute, pathComparison)),
                     ["defines"] = assembly == null ? null : new JArray(assembly.defines.Distinct().OrderBy(d => d, StringComparer.Ordinal)),
                 };
             }
@@ -148,12 +153,14 @@ namespace MCPForUnity.Editor.Tools
                 ["conditions"] = conditions,
                 ["resource_versions"] = versions,
                 ["editor_version_symbols"] = versionSymbols,
+#pragma warning disable CS0618 // Unity 7 has no replacement for the platform names used in .asmdef constraints.
                 ["target_platforms"] = new JArray(
                     CompilationPipeline
                         .GetAssemblyDefinitionPlatforms()
                         .Where(p => p.BuildTarget == EditorUserBuildSettings.activeBuildTarget)
                         .Select(p => p.Name)
                 ),
+#pragma warning restore CS0618
                 ["editor"] = Compiler(AssembliesType.Editor),
                 ["player"] = Compiler(AssembliesType.PlayerWithoutTestAssemblies),
             };

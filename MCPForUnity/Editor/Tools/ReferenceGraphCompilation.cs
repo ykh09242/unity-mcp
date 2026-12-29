@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using MCPForUnity.Editor.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -63,12 +64,11 @@ namespace MCPForUnity.Editor.Tools
             }
             var next = new Dictionary<string, JObject>(Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             var signatures = new JArray();
-            foreach (var assembly in CompilationPipeline.GetAssemblies(AssembliesType.Editor).OrderBy(value => value.name, StringComparer.Ordinal))
+            foreach (var assembly in CompilationPipelineCompat.GetProjects().OrderBy(value => value.name, StringComparer.Ordinal))
             {
-                string[] files = assembly.sourceFiles.Select(Normalize).OrderBy(value => value, StringComparer.Ordinal).ToArray();
-                string[] references = assembly
-                    .assemblyReferences.Select(value => value.name)
-                    .Concat(assembly.compiledAssemblyReferences.Select(Path.GetFileNameWithoutExtension))
+                string[] files = CompilationPipelineCompat.Sources(assembly).Select(Normalize).OrderBy(value => value, StringComparer.Ordinal).ToArray();
+                string[] references = CompilationPipelineCompat
+                    .ReferenceNames(assembly)
                     .Distinct(StringComparer.Ordinal)
                     .OrderBy(value => value, StringComparer.Ordinal)
                     .ToArray();

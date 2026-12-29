@@ -460,6 +460,12 @@ compile() {
       echo "-define:MCP_INPUT_UGUI"
     fi
     case "$name" in MCPForUnity.CustomTools.RoslynOn) echo "-define:USE_ROSLYN" ;; esac
+    # Match the Editor asmdef's Unity version define. Early 7.0 alphas lack ProjectInfo.
+    if [ "$name" = MCPForUnity.Editor ] && [ "$ver_major" -ge 7000 ]; then
+      if [[ ! "$UNITY_VERSION" =~ ^7000\.0\.0a([0-9]+) ]] || (( BASH_REMATCH[1] >= 23 )); then
+        echo "-define:MCP_FOR_UNITY_COMPILATION_PROJECTS"
+      fi
+    fi
     if [ "$name" = MCPForUnity.Editor ] && [ -n "$UNITY_ANALYZER_DLL" ] && [ "$COMPILE_INPUT_SYSTEM" -eq 1 ]; then
       # The full profile carries the VFXModule and Unity's matching Roslyn assemblies.
       printf '%s\n' -define:UNITY_VFX_GRAPH -define:USE_ROSLYN

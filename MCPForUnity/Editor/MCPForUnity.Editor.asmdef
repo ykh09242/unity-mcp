@@ -22,6 +22,11 @@
     "defineConstraints": [],
     "versionDefines": [
         {
+            "name": "Unity",
+            "expression": "7000.0.0a23",
+            "define": "MCP_FOR_UNITY_COMPILATION_PROJECTS"
+        },
+        {
             "name": "com.unity.visualeffectgraph",
             "expression": "",
             "define": "UNITY_VFX_GRAPH"

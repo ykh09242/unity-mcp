@@ -346,7 +346,10 @@ namespace MCPForUnity.Editor.Helpers
 
 #if UNITY_EDITOR
         private static HashSet<string> PlayerAssemblyNames() =>
-            playerAssemblyNames ??= new HashSet<string>(CompilationPipeline.GetAssemblies(AssembliesType.Player).Select(a => a.name), StringComparer.Ordinal);
+            playerAssemblyNames ??= new HashSet<string>(
+                CompilationPipelineCompat.GetProjects(AssembliesType.Player).Select(a => a.name),
+                StringComparer.Ordinal
+            );
 #endif
 
         private static IEnumerable<Type> PreferPlayer(IEnumerable<Type> types)

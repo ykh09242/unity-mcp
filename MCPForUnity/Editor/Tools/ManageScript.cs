@@ -4573,7 +4573,7 @@ namespace MCPForUnity.Editor.Tools
             string name = CompilationPipeline.GetAssemblyNameFromScriptPath(path);
             if (name != null && name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
                 name = name.Substring(0, name.Length - 4);
-            var owner = CompilationPipeline.GetAssemblies().FirstOrDefault(assembly => assembly.name == name);
+            var owner = CompilationPipelineCompat.GetProjects().FirstOrDefault(assembly => assembly.name == name);
             var context = new ScriptValidationContext { Path = path };
             context.SetSymbols(owner?.defines ?? EditorUserBuildSettings.activeScriptCompilationDefines);
             return context;
@@ -4594,8 +4594,8 @@ namespace MCPForUnity.Editor.Tools
                 try
                 {
                     string fullPath = ValidationFullPath(path);
-                    context.Assembly = CompilationPipeline
-                        .GetAssemblies()
+                    context.Assembly = CompilationPipelineCompat
+                        .EditorAssembliesWithCompilerDetails()
                         .FirstOrDefault(a =>
                             (a.sourceFiles ?? Array.Empty<string>()).Any(source =>
                                 string.Equals(ValidationFullPath(source), fullPath, StringComparison.Ordinal)
@@ -4992,7 +4992,7 @@ namespace MCPForUnity.Editor.Tools
                 // Get Unity project assemblies
                 try
                 {
-                    var assemblies = CompilationPipeline.GetAssemblies();
+                    var assemblies = CompilationPipelineCompat.GetProjects();
                     foreach (var assembly in assemblies)
                     {
                         if (File.Exists(assembly.outputPath))

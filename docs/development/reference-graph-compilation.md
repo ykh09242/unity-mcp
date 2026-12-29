@@ -7,8 +7,9 @@ that a Player build has the same references or defines.
 
 ## Collection and freshness
 
-`CompilationPipeline.GetAssemblies(AssembliesType.Editor)` supplies assembly names,
-source membership, defines and references. A deterministic revision covers that
+Starting with Unity 7000.0.0a23, `CompilationPipeline.GetProjects(ProjectTarget.Editor)`
+supplies assembly names, source membership, defines and references. Earlier Editors use
+`CompilationPipeline.GetAssemblies(AssembliesType.Editor)`. A deterministic revision covers that
 metadata and the active target. The collector shares one source-to-assembly map,
 invalidates it on compilation or target changes, rebuilds after domain reload,
 and releases the map and callbacks after ten minutes without use. It does not

@@ -1,8 +1,10 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services.SourceFreshness;
 using MCPForUnity.Editor.Tools;
 using Newtonsoft.Json.Linq;
@@ -12,6 +14,17 @@ namespace MCPForUnityTests.Editor.Services
 {
     public class SourceFreshnessTests
     {
+        [Test]
+        public void EditorProjectAndCompilerDetailsIdentifyTheSamePackage()
+        {
+            var project = CompilationPipelineCompat.GetProjects().Single(p => p.name == "MCPForUnity.Editor");
+            var assembly = CompilationPipelineCompat.EditorAssembliesWithCompilerDetails().Single(a => a.name == project.name);
+            Assert.AreEqual(Path.GetFullPath(assembly.outputPath), Path.GetFullPath(project.outputPath));
+            Assert.IsTrue(CompilationPipelineCompat.Sources(project).Any(path => Path.GetFileName(path) == "SourceFreshnessService.cs"));
+            CollectionAssert.Contains(CompilationPipelineCompat.ReferenceNames(project).ToArray(), "MCPForUnity.Runtime");
+            CollectionAssert.Contains(project.defines, "UNITY_EDITOR");
+        }
+
         [Test]
         public void TwoPassDigestMatchesCanonicalManifestAcrossBufferBoundaries()
         {

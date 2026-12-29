@@ -67,7 +67,7 @@ namespace MCPForUnity.Editor.Services.ScriptQuality
                 }
                 return SafePathUtility.ResolveWithinRoot(root, path);
             }
-            var native = CompilationPipeline.GetAssemblies(AssembliesType.Editor);
+            var native = CompilationPipelineCompat.EditorAssembliesWithCompilerDetails();
             if (native.Length > 512 || packages.Count > 4096)
                 throw new InvalidDataException("assembly_context_limit");
             var known = new Dictionary<string, AssemblyContext>(StringComparer.Ordinal);
