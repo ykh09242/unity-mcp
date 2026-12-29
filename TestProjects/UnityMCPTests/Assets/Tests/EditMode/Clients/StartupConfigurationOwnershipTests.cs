@@ -1134,6 +1134,40 @@ namespace MCPForUnityTests.Editor.Clients
             }
         }
 
+        [Test]
+        public void ClaudeProxySelectionPreservesOwnedStdioUntilExplicitConfiguration()
+        {
+            var cli = new MemoryCli(directory);
+            var previousPaths = MCPServiceLocator.Paths;
+            try
+            {
+                MCPServiceLocator.Register(new SyntheticClientPaths { ClaudePath = "inert-cli", UvxPath = Path.Combine(directory, "uvx.exe") });
+                cli.Configure();
+                var path = Path.Combine(directory, ".claude.json");
+                string identity = path + "|" + Path.GetFullPath(directory);
+                string receipt = GeneratedClientConfigOwnership.Receipt("Claude", identity);
+                Assert.IsNotEmpty(receipt);
+                byte[] original = File.ReadAllBytes(path);
+                int before = cli.Calls;
+                EditorPrefs.SetString(EditorPrefKeys.GitUrlOverride, NextSource);
+                SelectLocalHttp();
+                SetBool(StdioHttpProxy.PreferenceKey(StdioHttpProxy.Code), true);
+                Assert.IsNull(cli.RefreshForStdioMigration());
+                Assert.AreEqual(before, cli.Calls);
+                CollectionAssert.AreEqual(original, File.ReadAllBytes(path));
+                Assert.AreEqual(receipt, GeneratedClientConfigOwnership.Receipt("Claude", identity));
+
+                StdioHttpProxy.SetEnabled(StdioHttpProxy.Code, false);
+                Assert.AreEqual(McpStatus.Configured, cli.RefreshForStdioMigration());
+                Assert.AreEqual(before + 2, cli.Calls);
+                StringAssert.Contains(NextSource, File.ReadAllText(path));
+            }
+            finally
+            {
+                MCPServiceLocator.Register(previousPaths);
+            }
+        }
+
         private void SelectLocalHttp()
         {
             SetString(EditorPrefKeys.HttpTransportScope, "local");

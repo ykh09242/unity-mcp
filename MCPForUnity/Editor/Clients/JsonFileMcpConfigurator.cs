@@ -104,6 +104,20 @@ namespace MCPForUnity.Editor.Clients
                     return client.status;
                 }
 
+                // A proxy is a stdio process owned by the client, but its server is the
+                // Editor's current local HTTP endpoint. Neither direction is an automatic migration.
+                if (client.name == StdioHttpProxy.Desktop)
+                {
+                    bool isProxy = StdioHttpProxy.IsProxy(serverConfig);
+                    if (isProxy || StdioHttpProxy.Enabled(client.name))
+                    {
+                        if (migrationOnly)
+                            return null;
+                        client.configuredTransport = isProxy ? ConfiguredTransport.Http : ConfiguredTransport.Stdio;
+                        return CheckDesktopProxy(serverConfig);
+                    }
+                }
+
                 // Determine and set the configured transport type
                 bool hasCommand = serverConfig["command"]?.Type == JTokenType.String && !string.IsNullOrWhiteSpace((string)serverConfig["command"]);
                 bool generatedStdio = IsGeneratedStdioEntry(serverConfig);
@@ -273,6 +287,37 @@ namespace MCPForUnity.Editor.Clients
                 client.configuredTransport = Models.ConfiguredTransport.Unknown;
             }
 
+            return client.status;
+        }
+
+        private McpStatus CheckDesktopProxy(JObject entry)
+        {
+            JObject expected;
+            try
+            {
+                expected = StdioHttpProxy.Capture(client.name);
+            }
+            catch (InvalidOperationException ex)
+            {
+                client.SetStatus(McpStatus.IncorrectPath, ex.Message);
+                return client.status;
+            }
+            if (
+                expected == null
+                || expected.Properties().Any(property => !JToken.DeepEquals(property.Value, entry[property.Name]))
+                || entry["env"] != null
+                || entry["url"] != null
+                || entry["serverUrl"] != null
+                || entry["httpUrl"] != null
+                || entry["headers"] != null
+                || entry["headersHelper"] != null
+                || entry["http_headers_helper"] != null
+            )
+                client.SetStatus(McpStatus.IncorrectPath, "Claude Desktop does not match the selected stdio or local HTTP proxy settings. Configure again.");
+            else if (entry["disabled"]?.Value<bool>() == true || entry["enabled"]?.Value<bool>() == false)
+                client.SetStatus(McpStatus.IncorrectPath, "The client entry is disabled. Enable it in the client configuration.");
+            else
+                client.SetStatus(McpStatus.Configured);
             return client.status;
         }
 
@@ -453,7 +498,12 @@ namespace MCPForUnity.Editor.Clients
 
         internal static bool CanUnregister(McpClient client) =>
             client.status == McpStatus.Configured
-            && client.configuredTransport == (client.SupportsHttpTransport ? HttpEndpointUtility.GetCurrentServerTransport() : ConfiguredTransport.Stdio);
+            && client.configuredTransport
+                == (
+                    client.SupportsHttpTransport || client.name == StdioHttpProxy.Desktop && StdioHttpProxy.Enabled(client.name)
+                        ? HttpEndpointUtility.GetCurrentServerTransport()
+                        : ConfiguredTransport.Stdio
+                );
 
         public override string GetConfigureActionLabel() => ShouldUnregister ? "Unregister" : "Configure";
 

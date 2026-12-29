@@ -15,6 +15,7 @@ using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Setup;
+using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -56,6 +57,9 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
         private TextField claudeCliPath;
         private Button browseClaudeButton;
         private VisualElement clientProjectDirRow;
+        private Toggle proxyToggle;
+        private VisualElement proxyRow;
+        private Label proxyHelp;
         private TextField clientProjectDirField;
         private Button browseProjectDirButton;
         private Button clearProjectDirButton;
@@ -97,6 +101,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 HasProjectOverride;
             internal RuntimePlatform Platform;
             internal ConfiguredTransport Transport;
+            internal JObject Proxy;
             internal Dictionary<string, string> Headers;
             internal string HeaderIdentity;
 
@@ -115,6 +120,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 && HasProjectOverride == other.HasProjectOverride
                 && Platform == other.Platform
                 && Transport == other.Transport
+                && JToken.DeepEquals(Proxy, other.Proxy)
                 && HeaderIdentity == other.HeaderIdentity;
         }
 
@@ -152,6 +158,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 HasProjectOverride = ClaudeCliMcpConfigurator.HasClientProjectDirOverride,
                 Platform = Application.platform,
                 Transport = HttpEndpointUtility.GetCurrentServerTransport(),
+                Proxy = StdioHttpProxy.Capture(StdioHttpProxy.Code),
                 PackageSource = http ? null : GetExpectedPackageSourceForCurrentPackage(),
                 UvxPath = http ? null : MCPServiceLocator.Paths.GetUvxPath(),
                 StartupProfile = StartupToolProfile.Selection,
@@ -168,7 +175,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             var state = new CliStatusState
             {
                 Context = context,
-                Client = ((ClaudeCliMcpConfigurator)client).CreateOperationClient(context.UserConfigPath),
+                Client = ((ClaudeCliMcpConfigurator)client).CreateOperationClient(context.UserConfigPath, context.Proxy),
                 Revision = cliRevision,
                 Token = cliLifetime.Token,
             };
@@ -284,6 +291,9 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             claudeCliPath = Root.Q<TextField>("claude-cli-path");
             browseClaudeButton = Root.Q<Button>("browse-claude-button");
             clientProjectDirRow = Root.Q<VisualElement>("client-project-dir-row");
+            proxyToggle = Root.Q<Toggle>("stdio-http-proxy");
+            proxyRow = Root.Q<VisualElement>("stdio-http-proxy-row");
+            proxyHelp = Root.Q<Label>("stdio-http-proxy-help");
             clientProjectDirField = Root.Q<TextField>("client-project-dir");
             browseProjectDirButton = Root.Q<Button>("browse-project-dir-button");
             clearProjectDirButton = Root.Q<Button>("clear-project-dir-button");
@@ -355,6 +365,19 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
 
         private void RegisterCallbacks()
         {
+            proxyToggle?.RegisterValueChangedCallback(evt =>
+            {
+                var client = configurators[selectedClientIndex];
+                if (!StdioHttpProxy.Available(client.DisplayName) || cliActionInProgress || configurationInProgress)
+                {
+                    RefreshProxyControls(client);
+                    return;
+                }
+                OnCancelConfigurationPreviewClicked();
+                cliRevision++;
+                StdioHttpProxy.SetEnabled(client.DisplayName, evt.newValue);
+                RefreshSelectedClient(forceImmediate: true);
+            });
             if (previewConfigurationButton != null)
                 previewConfigurationButton.clicked += OnPreviewConfigurationClicked;
             if (applyConfigurationButton != null)
@@ -798,6 +821,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
         private void SetConfigurationBusy(bool busy)
         {
             configurationInProgress = busy;
+            proxyToggle?.SetEnabled(!busy && !cliActionInProgress);
             configureAllButton?.SetEnabled(!busy);
             retryFailedButton?.SetEnabled(!busy && retryAttempt != null && retryAttempt.CanRetry);
         }
@@ -1230,6 +1254,23 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             }
         }
 
+        private void RefreshProxyControls(IMcpClientConfigurator client)
+        {
+            if (proxyToggle == null)
+                return;
+            bool available = StdioHttpProxy.Available(client.DisplayName);
+            proxyRow.style.display = available ? DisplayStyle.Flex : DisplayStyle.None;
+            if (!available)
+                return;
+            bool enabled = StdioHttpProxy.Enabled(client.DisplayName);
+            proxyToggle.SetValueWithoutNotify(enabled);
+            proxyToggle.SetEnabled(!cliActionInProgress && !configurationInProgress);
+            proxyHelp.text =
+                enabled ? "Claude starts the proxy. Keep Local HTTP running for Codex. After changing this option, click Configure and reconnect Claude."
+                : client is ClaudeCliMcpConfigurator ? "Use the proxy for stdio in the Claude Code desktop app. Codex stays on Local HTTP."
+                : "Enable the proxy to share Local HTTP with Codex. Otherwise, Claude Desktop needs the separate stdio bridge.";
+        }
+
         private void RefreshClientStatus(IMcpClientConfigurator client, bool forceImmediate = false)
         {
             if (client is ClaudeCliMcpConfigurator)
@@ -1352,6 +1393,7 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             if (!ReferenceEquals(configurators[selectedClientIndex], client))
                 return;
 
+            RefreshProxyControls(client);
             if (client is ClaudeCliMcpConfigurator)
             {
                 if (!ClaudeCliMcpConfigurator.TryLocalRegistrationRoot(ClaudeCliMcpConfigurator.GetClientProjectDir(), out _, out string unavailable))
@@ -1374,7 +1416,12 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
                 {
                     showChecking = true;
                     if (!TryCaptureCliContext(out _))
+                    {
                         customMessage = "Configuration unavailable";
+                        if (proxyHelp != null && StdioHttpProxy.Enabled(client.DisplayName))
+                            proxyHelp.text =
+                                "Check the uv installation, the proxy script and the Local HTTP address. Use a loopback URL such as http://localhost:8080.";
+                    }
                 }
                 configureButton.SetEnabled(!showChecking && !cliActionInProgress);
             }
@@ -1421,6 +1468,18 @@ namespace MCPForUnity.Editor.Windows.Components.ClientConfig
             else
             {
                 clientStatusLabel.text = GetStatusDisplayString(client.Status);
+                if (
+                    client.Status == McpStatus.Configured
+                    && client.ConfiguredTransport == ConfiguredTransport.Http
+                    && proxyHelp != null
+                    && StdioHttpProxy.Enabled(client.DisplayName)
+                )
+                {
+                    clientStatusLabel.text = "Proxy configured";
+                    proxyHelp.text = "Keep Local HTTP running for Codex. Reconnect Claude to launch the proxy with the saved settings.";
+                }
+                if (client.Status == McpStatus.IncorrectPath && StdioHttpProxy.Enabled(client.DisplayName))
+                    clientStatusLabel.text = "Needs update";
                 if (
                     client is OpenCodeConfigurator openCode
                     && client.Status == McpStatus.Configured

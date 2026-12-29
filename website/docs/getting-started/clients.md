@@ -20,7 +20,7 @@ select your client and click **Configure**. Review the result, then reconnect.
 
 The [Client Configurators](../guides/client-configurators.md) guide documents the package's supported config formats and special cases:
 
-- The package configures Claude Desktop through stdio regardless of the globally selected transport. This describes the configurator, not every transport the vendor may support.
+- Use the [stdio proxy](#share-local-http-with-claude-over-stdio) to connect Claude over stdio while Codex uses Local HTTP.
 - VS Code uses `servers` rather than `mcpServers`.
 - Codex uses TOML. Since 1.2.1, the package uses `http_headers_helper` for verified local HTTP clients and `http_headers` for remote credentials.
 - OpenClaw requires its MCP bridge plugin; Pi requires an MCP extension. A config write cannot install or enable those integrations.
@@ -92,13 +92,27 @@ When switching from stdio, select HTTP and click **Configure**, even if Codex wa
 
 Restart or reconnect Codex after saving. **Configured** validates configuration, not a live MCP handshake. The installed Codex CLI and the Codex client you actually run must support the same helper setting. Remote HTTP still uses static `http_headers`; local token lookup must not be sent to a remote host.
 
+### Share Local HTTP with Claude over stdio
+
+The [local Code tab](https://code.claude.com/docs/en/desktop#shared-configuration) shares Claude Code CLI settings, including [HTTP MCP servers](https://code.claude.com/docs/en/mcp#option-1-add-a-remote-http-server). A [remote custom connector](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) connects from Anthropic's network and cannot reach your computer's `localhost`. Use the proxy when you want Claude to launch a local stdio command while Codex connects directly.
+
+1. Under **Editor connection**, choose **Local HTTP** and start the server. If needed, click **Connect**. Leave the Editor on this transport.
+2. Under **AI client setup**, configure **Codex** for HTTP once. If Codex already connects to this server, leave its configuration in place.
+3. Select **Claude Code** for a local Code tab session in the desktop app. Set **Client Project Dir** to the folder opened in Claude. To use the desktop app's JSON configuration instead, select **Claude Desktop**. The [local Code tab can load both configurations](https://code.claude.com/docs/en/desktop#shared-configuration), so choose one registration for the same server.
+4. Enable **Use stdio → HTTP proxy** for that client and click **Configure**. Changing the toggle alone only saves the choice for this Unity project. The Code registration applies to the selected project's local CLI scope. The Desktop JSON registration is shared across projects.
+5. Reconnect Claude or restart the app. In the Code tab, approve the folder if prompted and check `/mcp`. **Proxy configured** confirms the saved entry. Ask both clients to list the connected Unity instances to check live access.
+
+Claude starts the proxy through uvx or uv when it connects. Leave the HTTP server running. The proxy uses the server's current launch token and tool profile. No token is written to the client entry. Reconnect Claude after a server restart. Run **Configure** again if the port, uv executable or package path changes, including after a package upgrade. The proxy requires a loopback HTTP endpoint such as `http://localhost:8080/mcp`.
+
+To return Claude Code to direct HTTP, turn off the proxy and click **Configure**. With the proxy off, the Claude Desktop configurator generates the legacy stdio command, which requires switching the Editor to the stdio bridge. That switch disconnects HTTP. When using both clients, target the same Editor by ID and coordinate writes to shared objects.
+
 ### Claude Code HTTP
 
 Since 1.2.1, the package uses Claude Code's `headersHelper` via `claude mcp add-json --scope local`. The configurator verifies the selected CLI version before changing registrations. Its automatic-configuration baseline is **2.1.193**, whose [official changelog](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21193) introduces helper refresh and reconnect on tool-call authentication failures. This is a conservative refresh baseline, not the first version to support the field.
 
 For an older, unrecognized or unavailable CLI, choose stdio or update Claude Code. On Windows, use its executable or npm `.cmd` shim rather than a PowerShell `.ps1` shim. Existing custom helpers and OAuth settings require manual review and are not overwritten by this migration.
 
-The generated helper reads the current token file on connection and reconnect. Approve local/project trust when Claude Code requests it; the configurator does not bypass that permission. After a server restart, use **Reconnect** in `/mcp` if automatic recovery does not succeed. You do not need to paste a new token. See [Claude Code's dynamic-header documentation](https://code.claude.com/docs/en/mcp#use-dynamic-headers-for-custom-authentication).
+The generated helper reads the current token file on connection and reconnect. If Claude reports `headersHelper not run`, check [folder trust](https://code.claude.com/docs/en/mcp#trust-a-folder-before-its-headershelper-runs) in the exact directory used for local registration. Review the folder before granting trust. After a server restart, use **Reconnect** in `/mcp` if automatic recovery does not succeed. You do not need to paste a new token. See [Claude Code's dynamic-header documentation](https://code.claude.com/docs/en/mcp#use-dynamic-headers-for-custom-authentication).
 
 Status detection honors `CLAUDE_CONFIG_DIR` and resolves local registrations in `.claude.json`, project `.mcp.json`, then user registrations. An old `.claude/mcp.json` is only a migration fallback. Configuration status does not check organization policies, disabled-server choices, project trust, or live connectivity; review those in Claude Code.
 
@@ -108,8 +122,10 @@ This table describes what this package generates, not every capability of each v
 
 | Configurator group | Local authentication in this checkout |
 | --- | --- |
-| Codex, Claude Code | Verified dynamic helper, otherwise stdio guidance |
-| Claude Desktop, Cherry Studio | Stdio; no local HTTP launch-token header |
+| Codex | Verified dynamic helper, otherwise stdio guidance |
+| Claude Code | Verified dynamic helper for direct HTTP, optional local stdio proxy |
+| Claude Desktop | Stdio bridge or optional stdio proxy with local authentication |
+| Cherry Studio | Stdio |
 | Cursor, VS Code, VS Code Insiders, Copilot CLI, Windsurf, Kiro, Trae, Trae CN | Static HTTP headers or stdio |
 | Antigravity 2.0, Antigravity IDE, Cline, Kilo Code, Gemini CLI, Qwen Code, Kimi Code, CodeBuddy CLI, Rider, Pi | Static HTTP headers or stdio |
 | OpenCode, OpenClaw MCP bridge | Client-specific JSON with static HTTP headers or stdio |

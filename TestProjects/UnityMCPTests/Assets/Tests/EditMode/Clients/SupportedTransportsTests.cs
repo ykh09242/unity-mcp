@@ -19,8 +19,9 @@ namespace MCPForUnityTests.Editor.Clients
         }
 
         [Test]
-        public void ClaudeDesktop_SupportsStdioOnly()
+        public void ClaudeDesktop_SupportsStdioOnly_WhenEditorUsesStdio()
         {
+            EditorConfigurationCache.Instance.SetUseHttpTransport(false);
             var claude = new ClaudeDesktopConfigurator();
             CollectionAssert.Contains(claude.SupportedTransports.ToList(), ConfiguredTransport.Stdio);
             CollectionAssert.DoesNotContain(claude.SupportedTransports.ToList(), ConfiguredTransport.Http);

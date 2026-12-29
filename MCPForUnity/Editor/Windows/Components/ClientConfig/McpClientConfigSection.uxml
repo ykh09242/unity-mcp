@@ -19,6 +19,10 @@
                         <ui:Button name="configure-button" text="Configure" class="action-button" />
                     </ui:VisualElement>
                 </ui:VisualElement>
+                <ui:VisualElement name="stdio-http-proxy-row" class="initially-hidden">
+                    <ui:Toggle name="stdio-http-proxy" text="Use stdio → HTTP proxy" class="field-toggle" />
+                    <ui:Label name="stdio-http-proxy-help" class="help-text" />
+                </ui:VisualElement>
                 <ui:VisualElement class="setting-row initially-hidden" name="claude-cli-path-row">
                     <ui:Label text="Claude CLI Path" class="setting-label-small" />
                     <ui:TextField name="claude-cli-path" readonly="true" class="path-display-field" />

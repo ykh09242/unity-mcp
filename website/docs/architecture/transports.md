@@ -13,6 +13,7 @@ The MCP client connects to a Python server; that server connects to Unity. Trans
 | Mode | Client to Python | Python to Unity | Typical use |
 |---|---|---|---|
 | Local HTTP | Shared HTTP MCP endpoint | Unity plugin WebSocket | Multiple clients/Editors on one trusted host. |
+| Local HTTP with stdio proxy | Client launches the bundled stdio process, which connects to the same HTTP endpoint | Same Unity plugin WebSocket | Claude over stdio alongside direct HTTP clients such as Codex. |
 | Stdio | Dedicated process over stdin/stdout | Legacy Unity TCP bridge | Clients configured for stdio; one bridge client at a time. |
 | Hosted HTTP | HTTPS MCP endpoint through a proxy | Authenticated WSS plugin connection | Operator-managed user-isolated service. |
 
@@ -24,11 +25,19 @@ Multiple MCP clients can share the server, but transient targets and identities 
 
 Use [manual configuration](../getting-started/clients.md#manual-client-configuration) instead of copying an unauthenticated URL-only example. Keep the local listener on loopback. Editor LAN-bind/insecure-remote opt-ins are deliberate exceptions, not settings needed for normal setup.
 
+## Stdio proxy for Local HTTP
+
+Keep **Local HTTP** selected. Under **AI client setup**, select **Claude Code** for the desktop Code tab or **Claude Desktop** for the desktop JSON configuration. Enable **Use stdio → HTTP proxy** and click **Configure**. Configure **Codex** as a direct HTTP client. See [client setup](../getting-started/clients.md#share-local-http-with-claude-over-stdio).
+
+Each connecting Claude client starts its own process using the Unity package's proxy script and the Python environment selected by the package. The proxy forwards MCP messages between stdio and Streamable HTTP. It never opens a listener or starts another Unity bridge. The HTTP server determines the tool profile. Closing a stdio connection leaves other HTTP clients and the Editor connected.
+
+Only plain HTTP on `localhost`, `127.0.0.1` or `[::1]` at `/mcp` is supported. The proxy reads the per-launch credential when it starts. It does not follow redirects or retry an interrupted write. If the server restarts, reconnect Claude. If a write was interrupted, inspect the result in Unity before repeating it.
+
 ## Stdio
 
 Each MCP client launches `mcp-for-unity` from the installed package's immutable `mcpServerSource`. No local HTTP token header is involved. The legacy Unity bridge permits one client at a time; concurrent stdio processes targeting that bridge can replace a connection. Prefer shared HTTP for concurrent agents.
 
-Selectors can include the legacy port shorthand; do not carry a port selector into HTTP. The package's Claude Desktop configurator chooses stdio regardless of global transport settings. This describes package behavior, not the vendor's complete current capabilities.
+Selectors can include the legacy port shorthand. Use an Editor ID instead of a port for HTTP and the stdio proxy. With the proxy off, Claude Desktop uses the legacy stdio bridge.
 
 ## Hosted HTTP
 

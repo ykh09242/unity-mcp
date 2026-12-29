@@ -6,8 +6,10 @@ using System.Reflection;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Clients;
 using MCPForUnity.Editor.Constants;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Services;
+using MCPForUnity.Editor.Windows;
 using MCPForUnity.Editor.Windows.Components.ClientConfig;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -39,11 +41,15 @@ namespace MCPForUnityTests.Editor.Windows
         private readonly Dictionary<string, string> savedStringPrefs = new();
         private MemoryCli client;
         private MemoryPaths paths;
+        private bool? savedProxy;
         private readonly Dictionary<string, object> cacheValues = new();
 
         [SetUp]
         public void SetUp()
         {
+            string keyProxy = StdioHttpProxy.PreferenceKey(StdioHttpProxy.Code);
+            savedProxy = EditorPrefs.HasKey(keyProxy) ? EditorPrefs.GetBool(keyProxy) : (bool?)null;
+            StdioHttpProxy.SetEnabled(StdioHttpProxy.Code, false);
             root = Path.Combine(Path.GetTempPath(), "mcp-cli-context-" + Guid.NewGuid().ToString("N"));
             projectA = Path.Combine(root, "a");
             projectB = Path.Combine(root, "b");
@@ -107,6 +113,10 @@ namespace MCPForUnityTests.Editor.Windows
                 else
                     EditorPrefs.SetString(preference.Key, preference.Value);
             savedStringPrefs.Clear();
+            if (savedProxy.HasValue)
+                EditorPrefs.SetBool(StdioHttpProxy.PreferenceKey(StdioHttpProxy.Code), savedProxy.Value);
+            else
+                StdioHttpProxy.SetEnabled(StdioHttpProxy.Code, false);
             Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", originalConfigDir);
             if (Directory.Exists(root))
                 Directory.Delete(root, true);
@@ -134,6 +144,108 @@ namespace MCPForUnityTests.Editor.Windows
                 EditorPrefs.DeleteKey(keyA);
                 EditorPrefs.DeleteKey(keyB);
             }
+        }
+
+        [TestCase("http://localhost:8080/mcp", true)]
+        [TestCase("http://[::1]:8190/mcp", true)]
+        [TestCase("http://127.0.0.1:8080/mcp", true)]
+        [TestCase("https://example.com/mcp", false)]
+        [TestCase("http://0.0.0.0:8080/mcp", false)]
+        [TestCase("http://localhost:8000/mcp?key=example", false)]
+        [TestCase("http://user@localhost:8080/mcp", false)]
+        public void ProxyOnlyUsesTheLocalHttpEndpoint(string url, bool valid)
+        {
+            const string script = "C:/Local Test/Editor/StdioProxy~/unity_mcp_proxy.py";
+            if (!valid)
+            {
+                Assert.Throws<InvalidOperationException>(() => StdioHttpProxy.Build("uv.exe", "synthetic", script, url));
+                return;
+            }
+            var entry = StdioHttpProxy.Build("uv.exe", "synthetic", script, url);
+            Assert.IsTrue(StdioHttpProxy.IsProxy(entry));
+            var args = (JArray)entry["args"];
+            Assert.AreEqual("tool", (string)args[0]);
+            Assert.AreEqual("run", (string)args[1]);
+            Assert.AreEqual(script, (string)args[args.Count - 3]);
+            Assert.AreEqual(url, (string)args.Last);
+        }
+
+        [Test]
+        public void SetupCannotReuseAQueuedDirectOrProxyConfigurationAfterSwitching()
+        {
+            CacheField("_useHttpTransport").SetValue(EditorConfigurationCache.Instance, true);
+            paths.Uvx = Path.Combine(root, "uvx.exe");
+            File.WriteAllText(paths.Uvx, "synthetic executable");
+            var cli = new MemoryCli(configPath, StdioHttpProxy.Code);
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            object Capture() => typeof(MCPSetupWindow).GetMethod("CaptureConfigurationContext", flags).Invoke(null, new object[] { cli });
+            bool Matches(object snapshot) => (bool)typeof(MCPSetupWindow).GetMethod("ConfigurationContextMatches", flags).Invoke(null, new[] { cli, snapshot });
+            var direct = Capture();
+            Assert.IsTrue(Matches(direct));
+            StdioHttpProxy.SetEnabled(StdioHttpProxy.Code, true);
+            Assert.IsFalse(Matches(direct));
+            var proxy = Capture();
+            Assert.IsTrue(Matches(proxy));
+            StdioHttpProxy.SetEnabled(StdioHttpProxy.Code, false);
+            Assert.IsFalse(Matches(proxy));
+            Assert.IsTrue(Matches(direct));
+            Assert.IsEmpty(cli.Calls);
+        }
+
+        [UnityTest]
+        public IEnumerator ProxyToggleRegistersAndRemovesOnlyTheLocalClaudeEntry()
+        {
+            CacheField("_useHttpTransport").SetValue(EditorConfigurationCache.Instance, true);
+            paths.Uvx = Path.Combine(root, "uvx.exe");
+            File.WriteAllText(paths.Uvx, "synthetic executable");
+            SelectProject(projectB);
+            client = new MemoryCli(configPath, StdioHttpProxy.Code);
+            ServiceField("_clientService").SetValue(null, new MemoryClients(client));
+            var section = CreateSection();
+            yield return WaitFor(() => Label(section) == "Not Configured", "No Claude configuration for project B");
+            var toggle = section.Root.Q<Toggle>("stdio-http-proxy");
+            Assert.AreEqual(DisplayStyle.Flex, section.Root.Q("stdio-http-proxy-row").style.display.value);
+            Assert.IsFalse(toggle.value);
+            toggle.value = true;
+            yield return WaitFor(() => Label(section) == "Not Configured", "Ready for proxy configuration");
+            Assert.IsEmpty(client.Calls);
+            Assert.IsTrue(EditorConfigurationCache.Instance.UseHttpTransport);
+            Assert.IsFalse(StdioHttpProxy.Enabled("Codex"));
+            var expected = StdioHttpProxy.Capture(StdioHttpProxy.Code);
+            StringAssert.Contains("unity_mcp_proxy.py", section.Root.Q<TextField>("config-json").value);
+            Invoke(section, "OnConfigureClicked");
+            yield return WaitFor(() => Label(section) == "Proxy configured", "Proxy saved");
+            var written = JObject.Parse(File.ReadAllText(configPath))["projects"][projectB]["mcpServers"]["UnityMCP"];
+            Assert.IsTrue(JToken.DeepEquals(expected, written));
+            Assert.AreEqual("stdio", (string)written["type"]);
+            Assert.AreEqual("http://127.0.0.1:19040/mcp", (string)written["args"].Last);
+            Assert.IsNull(written["headers"]);
+            Assert.IsNull(written["headersHelper"]);
+            Assert.AreEqual("Unregister", Button(section));
+
+            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:19041");
+            section.RefreshSelectedClient(true);
+            yield return WaitFor(() => Label(section) == "Needs update", "Port mismatch");
+            Assert.AreEqual("Configure", Button(section));
+            EditorPrefs.SetString(EditorPrefKeys.HttpBaseUrl, "http://127.0.0.1:19040");
+            toggle.value = false;
+            yield return WaitFor(() => Label(section) == "Incorrect Path", "Direct HTTP selection no longer matches proxy");
+            Assert.AreEqual("Configure", Button(section));
+            Assert.AreEqual(1, client.Calls.Count);
+            toggle.value = true;
+            yield return WaitFor(() => Label(section) == "Proxy configured", "Fresh probe recognizes saved proxy");
+            Invoke(section, "OnConfigureClicked");
+            yield return WaitFor(() => Label(section) == "Not Configured", "Only the proxy registration removed");
+            Assert.AreEqual(2, client.Calls.Count);
+            Assert.IsTrue(JToken.DeepEquals(Servers(), JObject.Parse(File.ReadAllText(configPath))["projects"][projectA]["mcpServers"]));
+            File.Delete(paths.Uvx);
+            Assert.Throws<InvalidOperationException>(() => StdioHttpProxy.Capture(StdioHttpProxy.Code));
+            Assert.AreEqual(McpStatus.IncorrectPath, client.CheckStatus(false));
+            Assert.AreEqual("Configure", client.GetConfigureActionLabel());
+            CacheField("_httpTransportScope").SetValue(EditorConfigurationCache.Instance, "remote");
+            Assert.IsNull(StdioHttpProxy.Capture(StdioHttpProxy.Code));
+            CacheField("_useHttpTransport").SetValue(EditorConfigurationCache.Instance, false);
+            Assert.IsNull(StdioHttpProxy.Capture(StdioHttpProxy.Code));
         }
 
         [TestCase("plain", false)]
@@ -577,8 +689,8 @@ namespace MCPForUnityTests.Editor.Windows
             internal readonly List<string> Calls = new();
             private readonly string config;
 
-            internal MemoryCli(string config)
-                : base(new McpClient { name = "Synthetic Claude" }) => this.config = config;
+            internal MemoryCli(string config, string name = "Synthetic Claude")
+                : base(new McpClient { name = name }) => this.config = config;
 
             protected override bool RunCli(
                 string executable,
@@ -628,11 +740,12 @@ namespace MCPForUnityTests.Editor.Windows
         private sealed class MemoryPaths : IPathResolverService
         {
             internal string Claude = "synthetic-claude";
+            internal string Uvx = "synthetic-uvx";
             internal bool FailResolution;
 
             public string GetClaudeCliPath() => FailResolution ? throw new InvalidOperationException("Synthetic path resolution failure.") : Claude;
 
-            public string GetUvxPath() => "synthetic-uvx";
+            public string GetUvxPath() => Uvx;
 
             public bool IsPythonDetected() => false;
 

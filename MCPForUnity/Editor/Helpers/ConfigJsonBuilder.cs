@@ -103,6 +103,7 @@ namespace MCPForUnity.Editor.Helpers
         private static void PopulateUnityNode(JObject unity, string uvPath, McpClient client, bool isVSCode, ClientConfigurationInputs inputs = null)
         {
             ValidateCustomAuthentication(unity);
+            inputs ??= ClientConfigurationChangeService.CaptureDesktopProxyInputs(client);
             // Get transport preference (default to HTTP)
             bool prefValue = inputs?.UseHttp ?? EditorConfigurationCache.Instance.UseHttpTransport;
             bool clientSupportsHttp = client?.SupportsHttpTransport != false;

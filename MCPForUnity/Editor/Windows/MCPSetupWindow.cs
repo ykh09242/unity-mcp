@@ -13,6 +13,7 @@ using MCPForUnity.Editor.Models;
 using MCPForUnity.Editor.Security;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Windows.Components.Branding;
+using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -61,10 +62,12 @@ namespace MCPForUnity.Editor.Windows
             internal readonly ConfiguredTransport Transport;
             private readonly (string endpoint, string destination, string project, string cli) target;
             private readonly (string profile, string executable, string source, bool forceRefresh) launch;
+            private readonly JObject proxy;
 
-            internal ConfigurationContext(ConfiguredTransport transport, string endpoint, string destination, bool claude)
+            internal ConfigurationContext(ConfiguredTransport transport, string endpoint, string destination, bool claude, JObject proxy)
             {
                 Transport = transport;
+                this.proxy = proxy;
                 target = (
                     endpoint,
                     destination,
@@ -86,7 +89,8 @@ namespace MCPForUnity.Editor.Windows
 
             internal string Destination => target.destination;
 
-            internal bool Matches(ConfigurationContext other) => Transport == other.Transport && target == other.target && launch == other.launch;
+            internal bool Matches(ConfigurationContext other) =>
+                Transport == other.Transport && target == other.target && launch == other.launch && JToken.DeepEquals(proxy, other.proxy);
         }
 
         private Label clientsResult;
@@ -517,7 +521,8 @@ namespace MCPForUnity.Editor.Windows
                     _ => null,
                 },
                 claude ? ClaudeCliMcpConfigurator.GetUserConfigPath() : client.GetConfigPath(),
-                claude
+                claude,
+                StdioHttpProxy.Capture(client.DisplayName)
             );
         }
 
@@ -578,6 +583,15 @@ namespace MCPForUnity.Editor.Windows
                             EditorApplication.update += PollCodexSupport;
                             return true;
                         }
+                    }
+                    if (client is ClaudeCliMcpConfigurator cli && StdioHttpProxy.Enabled(StdioHttpProxy.Code))
+                    {
+                        // The CLI file is shared with other projects. Verify the selected local
+                        // entry again without fingerprinting the entire configuration.
+                        if (cli.CheckStatus(attemptAutoRewrite: false) == McpStatus.Configured && cli.ShouldUnregister)
+                            return true;
+                        RequireConfigurationReview(client.Id);
+                        return false;
                     }
                     if (client is ClaudeCliMcpConfigurator || ClientConfigurationService.IsConfigurationComplete(client.CheckStatus(attemptAutoRewrite: false)))
                         return true;
@@ -907,7 +921,8 @@ namespace MCPForUnity.Editor.Windows
             string project = ClaudeCliMcpConfigurator.GetClientProjectDir();
             string executable = MCPServiceLocator.Paths.GetClaudeCliPath();
             string userConfig = ClaudeCliMcpConfigurator.GetUserConfigPath();
-            var operation = client.CreateOperationClient(userConfig);
+            var proxy = StdioHttpProxy.Capture(StdioHttpProxy.Code);
+            var operation = client.CreateOperationClient(userConfig, proxy);
             bool http = EditorConfigurationCache.Instance.UseHttpTransport;
             var connection = http ? HttpEndpointUtility.CaptureConnectionSettings() : null;
             var transport = HttpEndpointUtility.GetCurrentServerTransport();
@@ -931,6 +946,7 @@ namespace MCPForUnity.Editor.Windows
                     return project == ClaudeCliMcpConfigurator.GetClientProjectDir()
                         && executable == MCPServiceLocator.Paths.GetClaudeCliPath()
                         && userConfig == ClaudeCliMcpConfigurator.GetUserConfigPath()
+                        && JToken.DeepEquals(proxy, StdioHttpProxy.Capture(StdioHttpProxy.Code))
                         && http == EditorConfigurationCache.Instance.UseHttpTransport
                         && transport == HttpEndpointUtility.GetCurrentServerTransport()
                         && (

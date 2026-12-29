@@ -169,6 +169,7 @@ New HTTP snippets do not set `features.rmcp_client`. Existing feature choices ar
 - Registration is managed through the Claude CLI; status reads configuration files without running a connection-producing `mcp list` health check.
 - `ClaudeHttpAuth` verifies the selected CLI with an isolated `--version` probe. The minimum automatic-refresh baseline is 2.1.193; unknown or older versions get stdio guidance.
 - Local HTTP registration uses `mcp add-json` with `headersHelper`. Capability and configuration validation happen before old registrations are removed. Custom helpers and OAuth settings require manual migration.
+- **Use stdio → HTTP proxy** selects a local `type: stdio` entry for the next explicit Configure. The CLI, setup window and manual snippet use the same captured executable, package source, script path and loopback endpoint. The proxy handles local authentication.
 - `Configure` registers idempotently. The UI dispatches an explicit unregister action separately when the configured transport still matches.
 - Status checks receive endpoint and remote-header expectations captured on the Editor thread. Local helper validation does not read a current token or execute the helper. Explicit other-project overrides keep their existing independent-project status behavior.
 - The `ClaudeCodeConfigurator` class:
@@ -180,7 +181,7 @@ New HTTP snippets do not set `features.rmcp_client`. Existing feature choices ar
 - Uses **`JsonFileMcpConfigurator`**, but only supports **stdio transport**.
 - `ClaudeDesktopConfigurator`:
   - Sets `SupportsHttpTransport = false` in `McpClient`.
-  - Declares `SupportedTransports => StdioOnly`. `ClientConfigurationService` reads `SupportedTransports` and, via `ConfigureWithTransportCoercion` / `CoerceTransportFor`, temporarily coerces the transport pref to stdio before calling `Configure()` — so users with HTTP toggled globally still get a working stdio entry written without a thrown error. The coercion applies to any configurator whose `SupportedTransports` excludes the user's current transport; Claude Desktop is just the only one declaring stdio-only today.
+  - Uses the legacy stdio bridge by default. With **Use stdio → HTTP proxy** enabled under Local HTTP, the generated command connects to the existing HTTP server. The client still receives stdio JSON. Status, preview and setup track the effective HTTP endpoint without switching the Editor transport. See [shared connection instructions](../getting-started/clients.md#share-local-http-with-claude-over-stdio).
 
 ### OpenClaw (plugin-based)
 

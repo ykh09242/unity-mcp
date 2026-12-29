@@ -78,7 +78,10 @@ namespace MCPForUnity.Editor.Helpers
 
             if (automatic != null)
             {
-                automatic.ValidateEntry(configPath, ConfigJsonBuilder.ExistingUnityNode(document.Root, mcpClient)?.ToString(Formatting.None));
+                var existing = ConfigJsonBuilder.ExistingUnityNode(document.Root, mcpClient);
+                automatic.ValidateEntry(configPath, existing?.ToString(Formatting.None));
+                if (mcpClient?.name == StdioHttpProxy.Desktop && (StdioHttpProxy.IsProxy(existing) || StdioHttpProxy.Enabled(mcpClient.name)))
+                    throw new ConfigurationConflictException();
             }
             bool useHttp = automatic?.MigrationOnly != true && EditorConfigurationCache.Instance.UseHttpTransport && mcpClient?.SupportsHttpTransport != false;
             string uvxPath = useHttp ? null : MCPServiceLocator.Paths.GetUvxPath();
@@ -87,7 +90,8 @@ namespace MCPForUnity.Editor.Helpers
 
             var inputs =
                 useHttp ? CaptureStaticHttpInputs()
-                : automatic?.MigrationOnly == true ? ClientConfigurationChangeService.CaptureStdioInputs()
+                : automatic != null && (automatic.MigrationOnly || mcpClient?.name == StdioHttpProxy.Desktop)
+                    ? ClientConfigurationChangeService.CaptureStdioInputs()
                 : null;
             string mergedJson = document.Edit(root => ConfigJsonBuilder.ApplyUnityServerToExistingConfig(root, uvxPath, mcpClient, inputs, addSchema: true));
             // Ownership fingerprints include property order. Use the entry actually emitted.

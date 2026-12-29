@@ -27,6 +27,7 @@ namespace MCPForUnity.Editor.Clients
         }
 
         private readonly string capturedUserConfigPath;
+        private readonly JObject capturedProxy;
         private string pendingOwnershipProject,
             pendingOwnershipPath,
             pendingOwnershipSnapshot,
@@ -35,19 +36,24 @@ namespace MCPForUnity.Editor.Clients
         public ClaudeCliMcpConfigurator(McpClient client)
             : this(client, null) { }
 
-        private ClaudeCliMcpConfigurator(McpClient client, string userConfigPath)
-            : base(client) => capturedUserConfigPath = userConfigPath;
+        private ClaudeCliMcpConfigurator(McpClient client, string userConfigPath, JObject proxy = null)
+            : base(client)
+        {
+            capturedUserConfigPath = userConfigPath;
+            capturedProxy = proxy;
+        }
 
         // Window operations own their mutable status. The service instance may be shared
         // by several windows and must not receive a background operation's intermediate state.
-        internal ClaudeCliMcpConfigurator CreateOperationClient(string userConfigPath) => new OperationClient(this, userConfigPath);
+        internal ClaudeCliMcpConfigurator CreateOperationClient(string userConfigPath, JObject proxy = null) =>
+            new OperationClient(this, userConfigPath, proxy);
 
         private sealed class OperationClient : ClaudeCliMcpConfigurator
         {
             private readonly ClaudeCliMcpConfigurator owner;
 
-            internal OperationClient(ClaudeCliMcpConfigurator owner, string userConfigPath)
-                : base(new McpClient { name = owner.client.name }, userConfigPath) => this.owner = owner;
+            internal OperationClient(ClaudeCliMcpConfigurator owner, string userConfigPath, JObject proxy)
+                : base(new McpClient { name = owner.client.name }, userConfigPath, proxy) => this.owner = owner;
 
             protected override bool RunCli(
                 string executable,
@@ -132,6 +138,8 @@ namespace MCPForUnity.Editor.Clients
 
         internal override McpStatus? RefreshForStdioMigration()
         {
+            if (StdioHttpProxy.Enabled(StdioHttpProxy.Code))
+                return null;
             bool admitted = false;
             var status = CheckCurrentStatus(true, () => admitted = true);
             return admitted ? status : null;
@@ -150,6 +158,17 @@ namespace MCPForUnity.Editor.Clients
             string expectedPackageSource = useHttpTransport ? null : GetExpectedPackageSourceForValidation();
             string expectedHttpUrl = useHttpTransport ? HttpEndpointUtility.GetMcpRpcUrl() : null;
             var expectedHeaders = useHttpTransport && isRemoteScope ? HttpEndpointUtility.GetAuthHeaders() : null;
+            JObject proxy;
+            try
+            {
+                proxy = useHttpTransport ? StdioHttpProxy.Capture(StdioHttpProxy.Code) : null;
+            }
+            catch (InvalidOperationException ex)
+            {
+                client.configuredTransport = ConfiguredTransport.Unknown;
+                client.SetStatus(McpStatus.IncorrectPath, ex.Message);
+                return client.status;
+            }
             return CheckStatusWithProjectDir(
                 projectDir,
                 useHttpTransport,
@@ -161,7 +180,8 @@ namespace MCPForUnity.Editor.Clients
                 HasClientProjectDirOverride,
                 expectedHttpUrl,
                 expectedHeaders,
-                admitMigration
+                admitMigration,
+                expectedProxy: proxy
             );
         }
 
@@ -186,7 +206,8 @@ namespace MCPForUnity.Editor.Clients
             string expectedHttpUrl = null,
             IDictionary<string, string> expectedHttpHeaders = null,
             Action admitMigration = null,
-            string expectedStartupProfile = null
+            string expectedStartupProfile = null,
+            JObject expectedProxy = null
         )
         {
             try
@@ -228,6 +249,24 @@ namespace MCPForUnity.Editor.Clients
                 // UnityMCP is registered - check transport and version
                 bool currentUseHttp = useHttpTransport;
                 var serverConfig = configResult.serverConfig;
+                // Do not auto-migrate either side of an explicit proxy selection. A proxy uses
+                // stdio on the Claude side but requires the shared HTTP connection in Unity.
+                var proxy = expectedProxy ?? capturedProxy;
+                bool registeredProxy = StdioHttpProxy.IsProxy(serverConfig);
+                if (registeredProxy || proxy != null)
+                {
+                    if (admitMigration != null)
+                        return client.status;
+                    client.configuredTransport = registeredProxy ? ConfiguredTransport.Http : ConfiguredTransport.Unknown;
+                    if (useHttpTransport && !isRemoteScope && registeredProxy && JToken.DeepEquals(serverConfig, proxy))
+                        client.SetStatus(McpStatus.Configured);
+                    else
+                        client.SetStatus(
+                            McpStatus.IncorrectPath,
+                            "Claude Code's stdio proxy selection or launch command changed. Click Configure to update it."
+                        );
+                    return client.status;
+                }
                 bool isMainThread = ToolConsentThread.IsMainThread;
                 // Older receipts fingerprint only the value. The CLI writes this exact
                 // name; a differently cased registration may be displayed but not claimed.
@@ -463,7 +502,10 @@ namespace MCPForUnity.Editor.Clients
             pendingOwnershipProject = projectDir;
             pendingOwnershipPath = OwnershipPath(projectDir);
             pendingOwnershipSnapshot = OwnershipSnapshot(local);
-            pendingOwnershipEntry = expected != null && (string)expected["type"] == "stdio" ? written.ToString(Newtonsoft.Json.Formatting.None) : null;
+            pendingOwnershipEntry =
+                expected != null && (string)expected["type"] == "stdio" && !StdioHttpProxy.IsProxy(expected)
+                    ? written.ToString(Newtonsoft.Json.Formatting.None)
+                    : null;
             if (ToolConsentThread.IsMainThread)
             {
                 string observed = pendingOwnershipSnapshot;
@@ -552,7 +594,15 @@ namespace MCPForUnity.Editor.Clients
 
             string args;
             JObject expectedEntry;
-            if (useHttpTransport)
+            if (capturedProxy != null)
+            {
+                if (!useHttpTransport || serverTransport != ConfiguredTransport.Http)
+                    throw new InvalidOperationException("The stdio proxy requires Local HTTP.");
+                GetExistingConfigForRegistration(projectDir);
+                expectedEntry = capturedProxy;
+                args = ClaudeHttpAuth.BuildRegistrationArguments(expectedEntry);
+            }
+            else if (useHttpTransport)
             {
                 args = BuildHttpRegistrationArguments(
                     projectDir,
@@ -586,7 +636,9 @@ namespace MCPForUnity.Editor.Clients
             ReplaceSelectedLocalRegistration(claudePath, projectDir, pathPrepend, args);
             CaptureConfigurationOwnership(projectDir, expectedEntry);
 
-            McpLog.Info($"Successfully registered with Claude Code using {(useHttpTransport ? "HTTP" : "stdio")} transport.");
+            McpLog.Info(
+                $"Successfully registered with Claude Code using {(capturedProxy != null ? "stdio via Local HTTP" : useHttpTransport ? "HTTP" : "stdio")} transport."
+            );
             hasSelectedLocalRegistration = true;
             client.SetStatus(McpStatus.Configured);
             client.configuredTransport = serverTransport;
@@ -633,9 +685,14 @@ namespace MCPForUnity.Editor.Clients
             }
 
             string args;
-            JObject expectedEntry = null;
+            JObject expectedEntry = transport == ConfiguredTransport.Http && automatic == null ? StdioHttpProxy.Capture(StdioHttpProxy.Code) : null;
             bool useHttpTransport = transport != ConfiguredTransport.Stdio;
-            if (useHttpTransport)
+            if (expectedEntry != null)
+            {
+                GetExistingConfigForRegistration(projectDir);
+                args = ClaudeHttpAuth.BuildRegistrationArguments(expectedEntry);
+            }
+            else if (useHttpTransport)
             {
                 // Use --scope local to register in the project-local config, avoiding conflicts with user-level config (#664)
                 bool remote = transport == ConfiguredTransport.HttpRemote;
@@ -681,14 +738,21 @@ namespace MCPForUnity.Editor.Clients
             if (automatic != null)
             {
                 string entry = selected.Values.Single().ToString(Formatting.None);
-                authorize = () => automatic.ValidateEntry(OwnershipPath(GetClientProjectDir()), entry);
+                authorize = () =>
+                {
+                    automatic.ValidateEntry(OwnershipPath(GetClientProjectDir()), entry);
+                    if (StdioHttpProxy.Enabled(StdioHttpProxy.Code))
+                        throw new McpConfigurationHelper.ConfigurationConflictException();
+                };
             }
             ReplaceSelectedLocalRegistration(claudePath, projectDir, pathPrepend, args, selected, authorize);
             // The CLI has already written its selected transport. Record the observed
             // result only while the original target and ownership receipt still agree.
             CaptureConfigurationOwnership(projectDir, expectedEntry, automatic);
 
-            McpLog.Info($"Successfully registered with Claude Code using {(useHttpTransport ? "HTTP" : "stdio")} transport.");
+            McpLog.Info(
+                $"Successfully registered with Claude Code using {(StdioHttpProxy.IsProxy(expectedEntry) ? "stdio via Local HTTP" : useHttpTransport ? "HTTP" : "stdio")} transport."
+            );
 
             // Set status to Configured immediately after successful registration
             // The UI will trigger an async verification check separately to avoid blocking
@@ -743,9 +807,12 @@ namespace MCPForUnity.Editor.Clients
                 var connection = HttpEndpointUtility.CaptureConnectionSettings();
                 string httpUrl = connection.McpRpcUrl;
                 bool remote = connection.Remote;
-                var entry = remote
-                    ? ClaudeHttpAuth.BuildRemoteEntry(httpUrl, connection.ApiKey)
-                    : ClaudeHttpAuth.BuildLocalEntry(httpUrl, MCPServiceLocator.Paths.GetClaudeCliPath());
+                var entry = StdioHttpProxy.Capture(StdioHttpProxy.Code)
+                    ?? (
+                        remote
+                            ? ClaudeHttpAuth.BuildRemoteEntry(httpUrl, connection.ApiKey)
+                            : ClaudeHttpAuth.BuildLocalEntry(httpUrl, MCPServiceLocator.Paths.GetClaudeCliPath())
+                    );
                 return "# JSON argument for: claude mcp add-json --scope local UnityMCP <json>\n"
                     + entry.ToString(Formatting.Indented)
                     + "\n\n# Use Configure for automatic registration and shell-safe argument quoting.";
@@ -769,14 +836,21 @@ namespace MCPForUnity.Editor.Clients
         }
 
         public override IList<string> GetInstallationSteps() =>
-            new List<string>
-            {
-                "Ensure Claude CLI is installed",
-                "Use Configure to add UnityMCP (or run claude mcp add UnityMCP)",
-                "Local HTTP uses automatic token-file lookup on verified Claude Code 2.1.193+. Older or unknown CLIs should use stdio.",
-                "Approve the local helper when Claude Code requests project trust. Start the server, then reconnect from /mcp if necessary; do not copy rotating tokens.",
-                "Restart Claude Code",
-            };
+            StdioHttpProxy.Enabled(StdioHttpProxy.Code)
+                ? new List<string>
+                {
+                    "Start Local HTTP in the Unity MCP window and connect this Editor.",
+                    "Select the folder you open in Claude Code under Client Project Dir, then click Configure.",
+                    "Open a local Code session in that folder. Approve it if prompted and reconnect UnityMCP in /mcp after server restarts.",
+                }
+                : new List<string>
+                {
+                    "Ensure Claude CLI is installed",
+                    "Use Configure to add UnityMCP (or run claude mcp add UnityMCP)",
+                    "Local HTTP uses automatic token-file lookup on verified Claude Code 2.1.193+. Older or unknown CLIs should use stdio.",
+                    "Approve the local helper when Claude Code requests project trust. Start the server, then reconnect from /mcp if necessary; do not copy rotating tokens.",
+                    "Restart Claude Code",
+                };
 
         // The CLI owns configuration writes. Never rewrite the shared user document to clean up other scopes.
         private void ReplaceSelectedLocalRegistration(

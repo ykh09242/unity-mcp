@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Models;
-using UnityEditor;
 
 namespace MCPForUnity.Editor.Clients.Configurators
 {
@@ -56,6 +56,8 @@ namespace MCPForUnity.Editor.Clients.Configurators
             };
 
         private static readonly ConfiguredTransport[] StdioOnly = { ConfiguredTransport.Stdio };
-        public override IReadOnlyList<ConfiguredTransport> SupportedTransports => StdioOnly;
+
+        // Desktop still consumes a stdio entry. Only the bridge can share the Editor's local HTTP server.
+        public override IReadOnlyList<ConfiguredTransport> SupportedTransports => StdioHttpProxy.Enabled(ClientName) ? base.SupportedTransports : StdioOnly;
     }
 }

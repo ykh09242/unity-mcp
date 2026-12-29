@@ -20,6 +20,7 @@ namespace MCPForUnity.Editor.Services
     {
         internal readonly bool UseHttp,
             Remote,
+            UseStdioHttpProxy,
             Locked;
         internal readonly string Endpoint,
             Command,
@@ -54,10 +55,29 @@ namespace MCPForUnity.Editor.Services
             Locked = locked;
         }
 
+        internal ClientConfigurationInputs(JObject proxy, bool locked)
+            : this(false, null, (string)proxy["command"], proxy["args"].ToObject<string[]>(), null, null, false, null, null, locked)
+        {
+            UseStdioHttpProxy = true;
+        }
+
         internal string Fingerprint()
         {
             string serialized = JsonConvert.SerializeObject(
-                new object[] { UseHttp, Endpoint, Command, Args, Headers, SystemRoot, Remote, CodexHelperSupported, LocalHelperCommand, Locked }
+                new object[]
+                {
+                    UseHttp,
+                    Endpoint,
+                    Command,
+                    Args,
+                    Headers,
+                    SystemRoot,
+                    Remote,
+                    CodexHelperSupported,
+                    LocalHelperCommand,
+                    Locked,
+                    UseStdioHttpProxy,
+                }
             );
             if (Encoding.UTF8.GetByteCount(serialized) > 65536)
                 throw new ConfigurationLimitException();
@@ -252,7 +272,11 @@ namespace MCPForUnity.Editor.Services
                         "Change: "
                         + operation
                         + ". Unity MCP entry only. Transport: "
-                        + (inputs.UseHttp && target.Descriptor?.SupportsHttpTransport != false ? "HTTP" : "stdio")
+                        + (
+                            inputs.UseStdioHttpProxy ? "stdio to local HTTP proxy"
+                            : inputs.UseHttp && target.Descriptor?.SupportsHttpTransport != false ? "HTTP"
+                            : "stdio"
+                        )
                         + ". All values, paths, arguments, headers and user-defined names are redacted. Other settings are preserved.",
                 };
                 return pending;
@@ -657,8 +681,21 @@ namespace MCPForUnity.Editor.Services
                 throw new FormatException();
         }
 
-        private ClientConfigurationInputs CaptureInputs(ClientConfigurationFileTarget target) =>
-            capture(target.Format == "json" && target.Descriptor?.SupportsHttpTransport == false ? "stdio" : target.Format);
+        private ClientConfigurationInputs CaptureInputs(ClientConfigurationFileTarget target)
+        {
+            if (target.Format == "json" && target.Descriptor?.SupportsHttpTransport == false)
+                return CaptureDesktopProxyInputs(target.Descriptor) ?? capture("stdio");
+            return capture(target.Format);
+        }
+
+        internal static ClientConfigurationInputs CaptureDesktopProxyInputs(McpClient client)
+        {
+            if (client?.name != StdioHttpProxy.Desktop || StdioHttpProxy.Capture(client.name) is not JObject proxy)
+                return null;
+            // The executable and complete argument list (including the endpoint) are part of the
+            // preview fingerprint. The proxy obtains authentication itself at launch.
+            return new ClientConfigurationInputs(proxy, ReadLock());
+        }
 
         internal static ClientConfigurationInputs CaptureStdioInputs() => Capture("stdio");
 
