@@ -28,6 +28,7 @@ from transport.legacy.unity_connection import (
 )
 from transport.plugin_hub import PluginHub
 from transport.local_http_target import configured_default, select_local_session
+from transport.local_project_context import selected_project_matches
 
 logger = logging.getLogger("mcp-for-unity-server")
 
@@ -255,7 +256,7 @@ async def _local_project_root(instance_id: str) -> str | None:
             return None
         session_id = await registry.get_session_id_by_hash(instance_id.rsplit("@", 1)[-1])
         session = await registry.get_session(session_id) if session_id else None
-        return session.project_path if session else None
+        return session.project_path if session and selected_project_matches(session) else None
     from transport.legacy.unity_connection import get_unity_connection_pool
 
     pool = get_unity_connection_pool()

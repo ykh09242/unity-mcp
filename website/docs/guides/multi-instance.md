@@ -12,9 +12,24 @@ Always confirm which Editor receives a request, especially when comparing projec
 
 ## Discover IDs
 
-Read `mcpforunity://instances`. Use the returned `Name@hash` rather than constructing an ID from a project name. Exact hashes take precedence over ambiguous prefixes; unambiguous prefixes are supported, and stdio also supports port selectors.
+Call `manage_tools` with `{"action":"list_instances"}` or read `mcpforunity://instances`. Copy the full `Name@hash` from the inventory. Exact hashes take precedence over ambiguous prefixes. Unambiguous prefixes are supported, and stdio also supports port selectors.
 
 Local operation may auto-select a single Editor. Multiple local Editors require a choice; hosted operation always requires an explicit authorized target. Discovery in hosted mode is filtered by authenticated user.
+
+## Verify the project from Claude Code or Codex
+
+Two checkouts can have the same folder name. For each candidate, call the advertised `read_unity_resource` tool with the full ID in the arguments. This works even when the client cannot set native resource metadata.
+
+```json
+{
+  "uri": "mcpforunity://project/info",
+  "unity_instance": "MyGame@a1b2c3d4"
+}
+```
+
+The equivalent `manage_tools` call adds `"action": "read_resource"`. Parse the JSON in `contents[0].text`. Require `success`, compare `data.projectRoot` with the absolute Unity project folder containing `Assets` and `ProjectSettings`, and check `data.unityVersion`. Keep the selected ID with this result. Use the same ID to check Editor readiness and on subsequent Editor-scoped calls. Omit `unity_instance` when listing instances again. A matching name or version alone is insufficient. Stop on a mismatch or an ambiguous result.
+
+Older servers including 2.9.0 may advertise the resource only through native reads. Check the resource's advertised read call or prepare it with `manage_tools`. If a tool read is unavailable, use the native request below when supported. Keep the selector on the request. If neither route is available, report that the project could not be verified.
 
 ## Target each request
 
@@ -27,7 +42,7 @@ For tools, include the selector in arguments:
 }
 ```
 
-These are example arguments to `manage_scene`; replace the ID with a discovered one. For an MCP `resources/read` request:
+These are example arguments to `scene_inspect`. Replace the ID with a discovered one. For an MCP `resources/read` request use:
 
 ```json
 {
@@ -56,7 +71,7 @@ Or set `UNITY_MCP_INSTANCE` in the CLI environment. `unity-mcp instance set` can
 
 ## Reconnects and concurrent writers
 
-Explicit targets are preserved through reconnect attempts, but domain reload can temporarily remove an Editor from discovery. Rediscover before changing targets; an ambiguous or unavailable selector must not silently choose another project.
+Domain reload can temporarily remove an Editor from discovery. An Editor restart can reuse the project ID with a new connection. Repeat inventory, project verification and readiness checks after a reconnect. Keep the intended project fixed throughout recovery. A successful binding check does not override a client's read-only policy.
 
 Routing does not provide transaction isolation or exactly-once writes. Coordinate agents that edit the same scene/assets. A timeout after dispatch can leave a completed or in-progress mutation even when no result arrived. Inspect state before retrying; use returned job IDs to poll long-running work rather than launching duplicates.
 

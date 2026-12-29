@@ -19,21 +19,28 @@ _resource_read: ContextVar[tuple[FastMCP, str, str | None] | None] = ContextVar(
 
 
 _gameobject_read = ContextVar("unity_gameobject_resource_target", default=None)
+_project_info_read = ContextVar("unity_project_info_resource_target", default=None)
 
 
-def is_gameobject_resource(uri: str) -> bool:
-    return uri.startswith(
+def editor_read_binding(uri: str) -> ContextVar | None:
+    """Keep the outer selection across nested tool and native resource middleware."""
+    if uri == "mcpforunity://project/info":
+        return _project_info_read
+    if uri.startswith(
         ("mcpforunity://scene/gameobject/", "mcpforunity://scene/gameobject-by-handle/")
-    )
+    ):
+        return _gameobject_read
+    return None
 
 
 @asynccontextmanager
-async def gameobject_read_scope(ctx, uri: str):
+async def editor_read_scope(ctx, uri: str):
     from core.config import config
     from dataclasses import replace
     from transport.plugin_hub import PluginHub, _ConnectionReadIdentity
 
-    if not is_gameobject_resource(uri) or _gameobject_read.get() is not None:
+    binding = editor_read_binding(uri)
+    if binding is None or binding.get() is not None:
         yield
         return
     if config.transport_mode.lower() != "http":
@@ -46,11 +53,11 @@ async def gameobject_read_scope(ctx, uri: str):
             if getattr(selected, "id", None) == instance and selected is not None
             else await capture_stdio_resource(instance)
         )
-        token = _gameobject_read.set(borrowed or False)
+        token = binding.set(borrowed or False)
         try:
             yield
         finally:
-            _gameobject_read.reset(token)
+            binding.reset(token)
         return
     if not PluginHub.is_configured():
         yield
@@ -89,15 +96,19 @@ async def gameobject_read_scope(ctx, uri: str):
             }
         except NoUnitySessionError:
             pass
-    token = _gameobject_read.set(pinned)
+    token = binding.set(pinned)
     try:
         yield
     finally:
-        _gameobject_read.reset(token)
+        binding.reset(token)
 
 
 def gameobject_read_identity():
     return _gameobject_read.get()
+
+
+def project_info_read_identity():
+    return _project_info_read.get()
 
 
 @contextmanager

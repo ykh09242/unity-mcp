@@ -9,6 +9,7 @@ from services.registry import mcp_for_unity_tool
 from transport.legacy.unity_connection import UnityConnectionPool, get_unity_connection_pool
 from transport.unity_instance_middleware import (
     get_unity_instance_middleware,
+    local_selection_root,
     resolve_discovered_instance,
 )
 from transport.plugin_hub import PluginHub
@@ -109,6 +110,7 @@ async def set_active_instance(
     except ValueError as error:
         return {"success": False, "error": str(error)}
 
+    root_digest = local_selection_root(sessions_by_instance.get(resolved))
     target = None
     if with_context:
         from services.tools.wait_for_operation import capture_observation_target
@@ -139,7 +141,10 @@ async def set_active_instance(
         }
     else:
         middleware = get_unity_instance_middleware()
-        await middleware.set_active_instance(ctx, resolved)
+        if root_digest is None:
+            await middleware.set_active_instance(ctx, resolved)
+        else:
+            await middleware.set_active_instance(ctx, resolved, root_digest=root_digest)
         result = {
             "success": True,
             "message": f"Active instance set to {resolved}",

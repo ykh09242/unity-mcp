@@ -43,7 +43,7 @@ from services.execution_receipt_identity import (
     ReceiptNotFound,
     ReceiptUnavailable,
 )
-from transport.local_project_context import full_hash
+from transport.local_project_context import full_hash, project_root_digest, selected_project_scope
 from transport.local_http_target import (
     addresses_job,
     configured_default,
@@ -156,6 +156,36 @@ def _trusted_builtin_callback(callback, name: str, receipt_runtime) -> bool:
     return False
 
 
+def local_selection_root(session_id: str | None) -> str | None:
+    """Capture the local registration's root before yielding the selected session."""
+    registry = getattr(PluginHub, "_registry", None)
+    if config.http_remote_hosted or session_id is None or registry is None:
+        return None
+    return project_root_digest(registry.local_project_path(session_id))
+
+
+def _static_discovery_call(tool, name: str, params: dict) -> bool:
+    """Only the serving built-in may continue discovery without its saved Editor."""
+    if params.get("unity_instance") is not None:
+        return False
+    if name == "read_unity_resource":
+        uri = params.get("uri")
+        static = uri is None or uri.startswith("skill://")
+    elif name == "manage_tools":
+        action = params.get("action")
+        static = action in {
+            "catalog",
+            "describe",
+            "inspect_inventory",
+            "list_groups",
+            "search",
+            "read_skill",
+        } or (action == "read_resource" and (params.get("uri") or "").startswith("skill://"))
+    else:
+        static = name == "search_unity_tools"
+    return static and _trusted_builtin_callback(getattr(tool, "fn", None), name, None)
+
+
 def get_unity_instance_middleware() -> "UnityInstanceMiddleware":
     """Get the global Unity instance middleware."""
     global _unity_instance_middleware
@@ -192,6 +222,10 @@ _TARGET_UNAVAILABLE = (
 
 class _MissingLocalEditor(ValueError):
     """The exact local selector was absent from the completed discovery result."""
+
+
+class _SavedProjectUnavailable(ToolError):
+    """A saved local target cannot authorize this read or dispatch."""
 
 
 class _InstanceSelectionError(ValidationError, ValueError):
@@ -296,7 +330,9 @@ class UnityInstanceMiddleware(Middleware):
         self._tool_visibility_refresh_interval_seconds = 0.5
         self._has_logged_empty_registry_warning = False
 
-    async def set_active_instance(self, ctx, instance_id: str) -> None:
+    async def set_active_instance(
+        self, ctx, instance_id: str, *, root_digest: str | None = None
+    ) -> None:
         """Store the active instance for this MCP session.
 
         Persisted via FastMCP's session-scoped state store, which keys by
@@ -306,23 +342,48 @@ class UnityInstanceMiddleware(Middleware):
         collapsed multiple clients onto the same record.
         """
         async with self._selection_lock:
-            selection = (
-                {"explicit": instance_id}
-                if config.require_explicit_target and not config.http_remote_hosted
-                else instance_id
-            )
+            selection = instance_id
+            if root_digest:
+                selection = {"explicit": instance_id, "root_digest": root_digest}
+            elif config.require_explicit_target and not config.http_remote_hosted:
+                selection = {"explicit": instance_id}
             await ctx.set_state(self._ACTIVE_INSTANCE_STATE_KEY, selection)
 
     async def get_active_instance(self, ctx) -> str | None:
         """Retrieve the active instance for this MCP session."""
+        return (await self._active_selection(ctx))[0]
+
+    async def _active_selection(self, ctx) -> tuple[str | None, str | None]:
+        """Read the selector and its optional local root in one session-store lookup."""
         selection = await ctx.get_state(self._ACTIVE_INSTANCE_STATE_KEY)
+        strict = config.require_explicit_target and not config.http_remote_hosted
         if isinstance(selection, dict):
-            return selection.get("explicit")
-        if selection and config.require_explicit_target and not config.http_remote_hosted:
+            instance = selection.get("explicit")
+            if not strict:
+                instance = instance or selection.get("automatic")
+            return instance, selection.get("root_digest") if instance else None
+        if selection and strict:
             # Only a matching legacy pair identifies a completed explicit selection.
             if await ctx.get_state(self._EXPLICIT_INSTANCE_STATE_KEY) != selection:
+                return None, None
+        return selection, None
+
+    async def _learn_saved_root(self, ctx, instance: str, root_digest: str | None) -> str | None:
+        """Keep the first root learned by concurrent readers of the same legacy ID."""
+        async with self._selection_lock:
+            current, known = await self._active_selection(ctx)
+            if current != instance:
                 return None
-        return selection
+            if known is not None or root_digest is None:
+                return known
+            saved = await ctx.get_state(self._ACTIVE_INSTANCE_STATE_KEY)
+            explicit = isinstance(saved, dict) and "explicit" in saved
+            # A strict legacy pair was already verified by _active_selection.
+            key = "explicit" if explicit or config.require_explicit_target else "automatic"
+            await ctx.set_state(
+                self._ACTIVE_INSTANCE_STATE_KEY, {key: instance, "root_digest": root_digest}
+            )
+            return root_digest
 
     async def clear_active_instance(self, ctx) -> None:
         """Clear the stored instance for this MCP session.
@@ -337,7 +398,7 @@ class UnityInstanceMiddleware(Middleware):
                 self._ACTIVE_INSTANCE_STATE_KEY, None, serializable=not is_sessionless(ctx)
             )
 
-    async def _select_if_unset(self, ctx, candidate: str) -> str:
+    async def _select_if_unset(self, ctx, candidate: str, *, root_digest: str | None = None) -> str:
         """Preserve an explicit choice made while automatic discovery awaited."""
         async with self._selection_lock:
             current = await self.get_active_instance(ctx)
@@ -345,8 +406,11 @@ class UnityInstanceMiddleware(Middleware):
                 return current
             if config.require_explicit_target and not config.http_remote_hosted:
                 return candidate
+            selection = (
+                {"automatic": candidate, "root_digest": root_digest} if root_digest else candidate
+            )
             await ctx.set_state(
-                self._ACTIVE_INSTANCE_STATE_KEY, candidate, serializable=not is_sessionless(ctx)
+                self._ACTIVE_INSTANCE_STATE_KEY, selection, serializable=not is_sessionless(ctx)
             )
             return candidate
 
@@ -546,14 +610,17 @@ class UnityInstanceMiddleware(Middleware):
                             ctx, name, [SimpleNamespace(id=name, session_id=session_id)]
                         )
                     sessions = sessions_data.sessions or {}
-                    ids: list[str] = []
-                    for session_info in sessions.values():
+                    candidates = {}
+                    for session_id, session_info in sessions.items():
                         project = getattr(session_info, "project", None) or "Unknown"
                         hash_value = getattr(session_info, "hash", None)
                         if hash_value:
-                            ids.append(f"{project}@{hash_value}")
-                    if len(ids) == 1:
-                        chosen = await self._select_if_unset(ctx, ids[0])
+                            candidates[session_id] = f"{project}@{hash_value}"
+                    if len(candidates) == 1:
+                        session_id, instance_id = next(iter(candidates.items()))
+                        chosen = await self._select_if_unset(
+                            ctx, instance_id, root_digest=local_selection_root(session_id)
+                        )
                         logger.info(
                             "Auto-selected sole Unity instance via PluginHub: %s",
                             chosen,
@@ -563,18 +630,14 @@ class UnityInstanceMiddleware(Middleware):
                         return await self._remember_endpoint(
                             ctx,
                             chosen,
-                            [
-                                SimpleNamespace(id=ids[0], session_id=key)
-                                for key, row in sessions.items()
-                                if getattr(row, "hash", None)
-                            ],
+                            [SimpleNamespace(id=instance_id, session_id=session_id)],
                         )
-                    if len(ids) > 1:
+                    if len(candidates) > 1:
                         logger.info(
                             "Multiple Unity instances found (%d). Pass unity_instance on any tool call "
                             "or call set_active_instance to choose one. Available: %s",
-                            len(ids),
-                            ", ".join(ids),
+                            len(candidates),
+                            ", ".join(candidates.values()),
                         )
                 except SessionStateCapacityError:
                     raise
@@ -724,18 +787,20 @@ class UnityInstanceMiddleware(Middleware):
                 )
             active_instance = await self._resolve_instance_value(raw.strip(), ctx)
 
+        expected_root = None
+        use_saved = not active_instance
         if not active_instance:
             if config.require_explicit_target and not config.http_remote_hosted:
                 # Read/list discovery is request-local and cannot authorize the
                 # next write. Ignore legacy state whose selection origin is unknown.
                 async with self._selection_lock:
-                    active_instance = await self.get_active_instance(ctx)
+                    active_instance, expected_root = await self._active_selection(ctx)
                 if active_instance and require_explicit:
                     active_instance = await self._resolve_instance_value(
                         active_instance, ctx, allow_reconnect=allow_reconnect
                     )
             else:
-                active_instance = await self.get_active_instance(ctx)
+                active_instance, expected_root = await self._active_selection(ctx)
         if require_explicit and not active_instance:
             raise ToolError(
                 "explicit_unity_target_required: Pass unity_instance on this call or select "
@@ -743,6 +808,14 @@ class UnityInstanceMiddleware(Middleware):
             )
         if not active_instance:
             active_instance = await self._maybe_autoselect_instance(ctx, job_target=job_target)
+            if (
+                active_instance
+                and not config.http_remote_hosted
+                and (config.transport_mode or "stdio").lower() == "http"
+            ):
+                saved, root = await self._active_selection(ctx)
+                if saved == active_instance:
+                    expected_root = root
         if active_instance:
             # If using HTTP transport (PluginHub configured), validate session
             # But for stdio transport (no PluginHub needed or maybe partially configured),
@@ -800,6 +873,15 @@ class UnityInstanceMiddleware(Middleware):
                         exc_info=True,
                     )
 
+            if use_saved and not config.http_remote_hosted and _is_http_transport():
+                root = local_selection_root(session_id)
+                if expected_root is None:
+                    expected_root = await self._learn_saved_root(ctx, active_instance, root)
+                if expected_root is not None and root != expected_root:
+                    raise _SavedProjectUnavailable(
+                        "The saved Unity project root changed or is unavailable. "
+                        "Check the current project and use set_active_instance to select it again."
+                    )
             await ctx.set_state("unity_instance", active_instance, serializable=False)
             if session_id is not None:
                 await ctx.set_state("unity_session_id", session_id, serializable=False)
@@ -928,7 +1010,6 @@ class UnityInstanceMiddleware(Middleware):
         if (
             name == "set_active_instance"
             and not config.http_remote_hosted
-            and (config.transport_mode or "stdio").lower() == "stdio"
             and options is None
             and selector is None
             and _trusted_builtin_callback(getattr(resolved_tool, "fn", None), name, None)
@@ -1059,6 +1140,7 @@ class UnityInstanceMiddleware(Middleware):
                 public_name=name,
                 public_params=public_params,
                 public_custom=public_custom,
+                tool=tool,
                 receipt=receipt,
             )
         self._refresh_tool_visibility_metadata_from_registry()
@@ -1110,6 +1192,7 @@ class UnityInstanceMiddleware(Middleware):
                     public_name=name,
                     public_params=public_params,
                     public_custom=public_custom,
+                    tool=tool,
                     receipt=receipt,
                     selection_deadline=selection_deadline,
                 )
@@ -1177,6 +1260,7 @@ class UnityInstanceMiddleware(Middleware):
         public_name,
         public_params,
         public_custom,
+        tool=None,
         receipt: PreparedExecution | None = None,
         selection_deadline: float | None = None,
     ):
@@ -1231,6 +1315,9 @@ class UnityInstanceMiddleware(Middleware):
 
                     result = unobserved_test_job(public_params["job_id"])
                     return ToolResult(structured_content=result.model_dump())
+        except _SavedProjectUnavailable:
+            if receipt is not None or not _static_discovery_call(tool, public_name, public_params):
+                raise
         except (ConnectionError, ValueError, NoUnitySessionError) as error:
             if selection_options.get("require_explicit"):
                 raise ToolError(_TARGET_UNAVAILABLE) from error
@@ -1295,7 +1382,8 @@ class UnityInstanceMiddleware(Middleware):
 
     async def _call_admitted_tool(self, context, call_next):
         try:
-            return await call_next(context)
+            async with selected_project_scope(context.fastmcp_context):
+                return await call_next(context)
         except ValidationError as error:
             cause = sdk_argument_validation_cause(error)
             if cause is None:
@@ -1446,23 +1534,40 @@ class UnityInstanceMiddleware(Middleware):
             with capability_read_scope() as deadline:
                 with anyio.move_on_at(deadline):
                     await self._inject_unity_instance(context, allow_reconnect=False)
-                return await call_next(context)
-        from transport.protocol import gameobject_read_scope, is_gameobject_resource
+                async with selected_project_scope(context.fastmcp_context):
+                    return await call_next(context)
+        from transport.protocol import editor_read_binding, editor_read_scope
 
-        if is_gameobject_resource(uri):
+        if editor_read_binding(uri) is not None:
             await self._inject_unity_instance(context, allow_reconnect=False)
-            async with gameobject_read_scope(context.fastmcp_context, uri):
+            async with (
+                selected_project_scope(context.fastmcp_context),
+                editor_read_scope(context.fastmcp_context, uri),
+            ):
                 return await call_next(context)
         if uri in {"mcpforunity://prefab-api", "mcpforunity://scene/gameobject-api"}:
             await self._inject_unity_instance(context, allow_reconnect=False)
             return await call_next(context)
-        await self._inject_unity_instance(context)
+        skill = uri.startswith("skill://")
+        try:
+            await self._inject_unity_instance(context, allow_reconnect=not skill)
+        except _SavedProjectUnavailable:
+            from services.resource_inventory import PublishedSnapshotResource
+
+            # A dynamic resource cannot assume this exemption by copying a skill URI.
+            if (
+                not skill
+                or type(await context.fastmcp_context.fastmcp.get_resource(uri))
+                is not PublishedSnapshotResource
+            ):
+                raise
         if parent := editor_observation_parent(uri):
             ctx = context.fastmcp_context
             if not await ctx.get_state("unity_instance"):
                 raise ValueError("Select a Unity instance before reading this resource.")
             await self._admit_selected_tool(context, parent, await ctx.get_state("user_id"))
-        return await call_next(context)
+        async with selected_project_scope(context.fastmcp_context):
+            return await call_next(context)
 
     async def _read_http_editor_state(self, context, call_next):
         from services.resources.editor_state import unavailable_editor_state
@@ -1485,7 +1590,8 @@ class UnityInstanceMiddleware(Middleware):
             async with scope:
                 await authorize_remote_resource(str(context.message.uri))
                 await self._inject_unity_instance(context, allow_reconnect=False)
-                return await call_next(context)
+                async with selected_project_scope(context.fastmcp_context):
+                    return await call_next(context)
         except TimeoutError:
             if not scope.expired():
                 raise
@@ -1502,6 +1608,9 @@ class UnityInstanceMiddleware(Middleware):
     async def _select_list_instance(self, context):
         try:
             await self._inject_unity_instance(context, allow_reconnect=False)
+        except _SavedProjectUnavailable:
+            # Static discovery needs no live Editor. Keep the saved choice for future checks.
+            return
         except _InstanceSelectionError as error:
             from mcp.shared.exceptions import MCPError
             from mcp_types import INVALID_PARAMS
