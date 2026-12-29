@@ -56,7 +56,7 @@ namespace MCPForUnityTests.Editor.Windows
         [TestCase("updateCheckInFlight")]
         public void UpdateCheck_DomainLocalFlagsCannotOutliveCallbacks(string field)
         {
-            Assert.IsTrue(typeof(MCPForUnityEditorWindow).GetField(field, InstanceFlags).IsNotSerialized);
+            Assert.IsTrue(typeof(MCPForUnityEditorWindow).GetField(field, InstanceFlags).IsDefined(typeof(NonSerializedAttribute), inherit: false));
         }
 
         [Test]

@@ -3,8 +3,8 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
-using System.Runtime.Serialization;
 using MCPForUnity.Editor.Windows.Components.Advanced;
+using MCPForUnityTests.Editor;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -42,7 +42,7 @@ namespace MCPForUnityTests.EditMode.Windows
                     .LoadAssetAtPath<VisualTreeAsset>("Packages/com.ykh09242.unity-mcp/Editor/Windows/Components/Advanced/McpAdvancedSection.uxml")
                     .CloneTree();
                 host.rootVisualElement.Add(root);
-                var section = (McpAdvancedSection)FormatterServices.GetUninitializedObject(typeof(McpAdvancedSection));
+                var section = TestUtilities.CreateUninitialized<McpAdvancedSection>();
                 Set(section, "<Root>k__BackingField", root);
                 Invoke(section, "CacheUIElements");
                 string saved = "previous";
@@ -96,7 +96,7 @@ namespace MCPForUnityTests.EditMode.Windows
                     .LoadAssetAtPath<VisualTreeAsset>("Packages/com.ykh09242.unity-mcp/Editor/Windows/Components/Advanced/McpAdvancedSection.uxml")
                     .CloneTree();
                 host.rootVisualElement.Add(root);
-                var section = (McpAdvancedSection)FormatterServices.GetUninitializedObject(typeof(McpAdvancedSection));
+                var section = TestUtilities.CreateUninitialized<McpAdvancedSection>();
                 Set(section, "<Root>k__BackingField", root);
                 Invoke(section, "CacheUIElements");
                 string saved = "git+https://example.invalid/previous";

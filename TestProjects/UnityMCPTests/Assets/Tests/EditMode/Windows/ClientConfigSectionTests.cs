@@ -2,7 +2,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
-using System.Runtime.Serialization;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Clients;
 using MCPForUnity.Editor.Clients.Configurators;
@@ -269,7 +268,7 @@ namespace MCPForUnityTests.Editor.Windows
                 AssetDatabase
                     .LoadAssetAtPath<VisualTreeAsset>("Packages/com.ykh09242.unity-mcp/Editor/Windows/Components/ClientConfig/McpClientConfigSection.uxml")
                     .CloneTree(root);
-                var section = (McpClientConfigSection)FormatterServices.GetUninitializedObject(typeof(McpClientConfigSection));
+                var section = TestUtilities.CreateUninitialized<McpClientConfigSection>();
                 Set(section, "<Root>k__BackingField", root);
                 Set(section, "configurators", new List<IMcpClientConfigurator>());
                 Invoke(section, "CacheUIElements");
@@ -1054,7 +1053,7 @@ namespace MCPForUnityTests.Editor.Windows
         private static McpClientConfigSection CreateSection(IMcpClientConfigurator client)
         {
             // Bypass window initialization so these tests never resolve real clients or preferences.
-            var section = (McpClientConfigSection)FormatterServices.GetUninitializedObject(typeof(McpClientConfigSection));
+            var section = TestUtilities.CreateUninitialized<McpClientConfigSection>();
             Set(section, "configurators", new List<IMcpClientConfigurator> { client });
             Set(section, "claudeCliPathRow", new VisualElement());
             Set(section, "configPathField", new TextField());

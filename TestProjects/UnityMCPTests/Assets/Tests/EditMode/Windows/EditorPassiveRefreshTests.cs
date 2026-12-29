@@ -1,6 +1,5 @@
 using System;
 using System.Reflection;
-using System.Runtime.Serialization;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Transport;
@@ -32,7 +31,9 @@ namespace MCPForUnityTests.Editor.Windows
                 pathSlot.SetValue(null, paths);
                 bridgeSlot.SetValue(null, new IdleBridge());
                 deploymentSlot.SetValue(null, new EmptyDeployment());
-                var advanced = (McpAdvancedSection)FormatterServices.GetUninitializedObject(typeof(McpAdvancedSection));
+                var advanced = TestUtilities.CreateUninitialized<McpAdvancedSection>();
+                // Bypassing the constructor also skips the preference reader's field initializer.
+                Set(advanced, "readServerSource", (Func<string>)(() => "test-source"));
                 int changes = 0;
                 foreach (var field in typeof(McpAdvancedSection).GetFields(BindingFlags.Instance | BindingFlags.NonPublic))
                 {

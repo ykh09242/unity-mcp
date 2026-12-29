@@ -2,7 +2,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
-using System.Runtime.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Clients.Configurators;
@@ -31,7 +30,7 @@ namespace MCPForUnityTests.Editor.Windows
             // Render synthetic observations only. The normal constructor also reads connection preferences and schedules probes.
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
             var type = typeof(McpConnectionSection);
-            var section = (McpConnectionSection)FormatterServices.GetUninitializedObject(type);
+            var section = TestUtilities.CreateUninitialized<McpConnectionSection>();
             var root = AssetDatabase
                 .LoadAssetAtPath<VisualTreeAsset>("Packages/com.ykh09242.unity-mcp/Editor/Windows/Components/Connection/McpConnectionSection.uxml")
                 .CloneTree();
@@ -1177,7 +1176,7 @@ namespace MCPForUnityTests.Editor.Windows
         private static McpConnectionSection CreateSection(VisualElement root = null)
         {
             // Bypass initialization and provide controls/services without creating a real window.
-            var section = (McpConnectionSection)FormatterServices.GetUninitializedObject(typeof(McpConnectionSection));
+            var section = TestUtilities.CreateUninitialized<McpConnectionSection>();
             Set(section, "<Root>k__BackingField", root);
             var protocol = typeof(McpConnectionSection).GetNestedType("TransportProtocol", BindingFlags.NonPublic);
             var dropdown = new EnumField();
@@ -1427,7 +1426,7 @@ namespace MCPForUnityTests.Editor.Windows
             var root = AssetDatabase
                 .LoadAssetAtPath<VisualTreeAsset>("Packages/com.ykh09242.unity-mcp/Editor/Windows/Components/Connection/McpConnectionSection.uxml")
                 .CloneTree();
-            var section = (McpConnectionSection)FormatterServices.GetUninitializedObject(typeof(McpConnectionSection));
+            var section = TestUtilities.CreateUninitialized<McpConnectionSection>();
             Set(section, "<Root>k__BackingField", root);
             Invoke(section, "CacheUIElements");
             var protocol = typeof(McpConnectionSection).GetNestedType("TransportProtocol", BindingFlags.NonPublic);

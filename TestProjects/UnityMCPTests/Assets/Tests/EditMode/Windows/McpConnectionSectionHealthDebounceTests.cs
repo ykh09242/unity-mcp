@@ -1,6 +1,5 @@
 using System;
 using System.Reflection;
-using System.Runtime.Serialization;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Transport;
@@ -71,10 +70,10 @@ namespace MCPForUnityTests.Editor.Windows
                 http.SetValue(config, true);
                 scope.SetValue(config, "local");
                 bridge.SetValue(null, new BridgeControlService());
-                var section = (McpConnectionSection)FormatterServices.GetUninitializedObject(typeof(McpConnectionSection));
+                var section = TestUtilities.CreateUninitialized<McpConnectionSection>();
                 typeof(MCPForUnityEditorWindow).GetField("guiCreated", Instance).SetValue(owner, true);
                 typeof(MCPForUnityEditorWindow).GetField("connectionSection", Instance).SetValue(owner, section);
-                var advanced = (McpAdvancedSection)FormatterServices.GetUninitializedObject(typeof(McpAdvancedSection));
+                var advanced = TestUtilities.CreateUninitialized<McpAdvancedSection>();
                 var context = new Label();
                 var dot = new VisualElement();
                 typeof(McpAdvancedSection).GetField("healthContext", Instance).SetValue(advanced, context);

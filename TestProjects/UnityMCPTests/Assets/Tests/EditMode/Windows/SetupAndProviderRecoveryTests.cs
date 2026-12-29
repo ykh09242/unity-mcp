@@ -3,7 +3,6 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Clients;
@@ -23,6 +22,7 @@ using MCPForUnity.Editor.Windows.Components.AssetGen;
 using MCPForUnity.Editor.Windows.Components.ClientConfig;
 using MCPForUnity.Editor.Windows.Components.Connection;
 using MCPForUnity.Editor.Windows.Components.Validation;
+using MCPForUnityTests.Editor;
 using MCPForUnityTests.Editor.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -1423,7 +1423,7 @@ namespace MCPForUnityTests.EditMode.Windows
         [Test]
         public void CancelledPreviewClearsPreviousClientStatus()
         {
-            var section = (McpClientConfigSection)FormatterServices.GetUninitializedObject(typeof(McpClientConfigSection));
+            var section = TestUtilities.CreateUninitialized<McpClientConfigSection>();
             var status = new Label("previous client ready");
             Set(section, "configurationChangeStatusLabel", status);
             var preview = new TextField { value = "previous" };
@@ -1479,7 +1479,7 @@ namespace MCPForUnityTests.EditMode.Windows
                 window.ShowUtility();
                 var root = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(Base + "Components/Connection/McpConnectionSection.uxml").CloneTree();
                 window.rootVisualElement.Add(root);
-                var section = (McpConnectionSection)FormatterServices.GetUninitializedObject(typeof(McpConnectionSection));
+                var section = TestUtilities.CreateUninitialized<McpConnectionSection>();
                 Set(section, "<Root>k__BackingField", root);
                 Invoke(section, "CacheUIElements");
                 var protocol = typeof(McpConnectionSection).GetNestedType("TransportProtocol", BindingFlags.NonPublic);

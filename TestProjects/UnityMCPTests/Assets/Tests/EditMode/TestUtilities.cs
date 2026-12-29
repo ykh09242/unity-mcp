@@ -20,6 +20,17 @@ namespace MCPForUnityTests.Editor
     {
         internal static double TaskWaitSeconds => MCPForUnity.Editor.Helpers.OperationTimeouts.EnvironmentSeconds("UNITY_MCP_TEST_WAIT_TIMEOUT", 60);
 
+        // UI section tests supply their own state and skip constructor side effects.
+        internal static T CreateUninitialized<T>()
+            where T : class
+        {
+#if NET5_0_OR_GREATER
+            return (T)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(T));
+#else
+            return (T)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(T));
+#endif
+        }
+
         internal static IEnumerator WaitUntil(Func<bool> ready, string phase, Func<bool> producerCompleted = null, double? timeoutSeconds = null)
         {
             var elapsed = Stopwatch.StartNew();
