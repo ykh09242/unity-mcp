@@ -143,7 +143,7 @@ class CaptureCoverage:
         selected = after = unknown = duplicate = 0
         seen = set()
         for trace in traces.values():
-            row = trace.get("server") or trace.get("test_start")
+            row = trace.get("server") or trace.get("test_start") or trace.get("discovery")
             if row is None or trace.get("ambiguous"):
                 continue
             session, sequence = row.get("capture_session"), row.get("capture_sequence")
@@ -277,6 +277,22 @@ def normalized(row, *, include_local=False):
     return row["correlation"], side, {**detail, **values}
 
 
+def _discovery_record(row):
+    """Public MCP handlers have a writer sequence but no Unity command to join."""
+    session, sequence = row.get("capture_session"), row.get("capture_sequence")
+    if (
+        not isinstance(session, str)
+        or not re.fullmatch("[a-f0-9]{32}", session)
+        or type(sequence) is not int
+        or sequence <= 0
+        or row.get("method") not in ("initialize", "server/discover", "tools/list")
+        or row.get("outcome") not in ("returned", "failed", "cancelled")
+        or not _finite_nonnegative(row.get("elapsed_ms"))
+    ):
+        return None
+    return ("discovery", session, sequence), "discovery", row
+
+
 def _start_record(row):
     """A local start uses a writer sequence, independent of sampled WebSocket pairs."""
     session, sequence = row.get("capture_session"), row.get("capture_sequence")
@@ -343,11 +359,12 @@ def summarize(paths, max_traces=10000):
                 else:
                     capture.add(checkpoint)
                 continue
-            parsed = (
-                _start_record(row)
-                if isinstance(row, dict) and row.get("event") == "test_start_timing"
-                else normalized(row)
-            )
+            if isinstance(row, dict) and row.get("event") == "test_start_timing":
+                parsed = _start_record(row)
+            elif isinstance(row, dict) and row.get("event") == "mcp_discovery_timing":
+                parsed = _discovery_record(row)
+            else:
+                parsed = normalized(row)
             if parsed is None:
                 if _editor_background(row):
                     background += 1
@@ -372,6 +389,11 @@ def summarize(paths, max_traces=10000):
     for trace in traces.values():
         if trace.get("ambiguous"):
             ambiguous += 1
+            continue
+        if "discovery" in trace:
+            event = trace["discovery"]
+            name = f"discovery.{event['method']}.{event['outcome']}_ms"
+            metrics.setdefault(name, []).append(event["elapsed_ms"])
             continue
         if "test_start" in trace:
             start = trace["test_start"]

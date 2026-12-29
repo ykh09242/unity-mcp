@@ -16,6 +16,27 @@ The report joins matching tokens and emits counts and p50/p95/max per measured p
 
 Clocks are independent: compare durations, not absolute cross-process timestamps. Native import is nested in handler and server response wait overlaps native work, so do not sum all columns into a total. `returned` describes Python response availability, not tool success. Delivery and actual late execution settlement remain separate. Sampling and optional record loss make this an observation aid, not an authoritative job history or a profiler for every import.
 
+## Investigating a client startup warning
+
+Enable `UNITY_MCP_PHASE_DIAGNOSTICS=1` on an isolated server before opening a
+fresh client session. The server offers one `mcp_discovery_timing` record per
+public `initialize`, `server/discover` or `tools/list` handler to the bounded
+queue above. This works without a connected Editor. Internal catalog lookups
+are excluded. Look for `discovery.<method>.<outcome>_ms` in the report.
+The outcome is `returned`, `failed` or `cancelled`. A return measures completion
+of the handler inside the inventory middleware. It does not establish that the
+client accepted the response or discovered a particular tool.
+
+Keep separate timings for launching the server, reaching a compatible
+`/health`, authenticated MCP negotiation, receiving the tool list and seeing
+the expected Editor in `manage_tools(action="list_instances")`. Requests
+rejected before this middleware, including missing local authentication, can
+have no timing row. Transport and client work outside the handler need a
+client-side clock. Compare HTTP status and the client's startup log from the
+same attempt. A later successful deferred search cannot explain an earlier
+warning. When comparing profiles, hold the Editor inventory and connection
+mode fixed and measure the bytes and elapsed time of each tool list.
+
 ## Diagnosing a slow test start
 
 For an MCP `run_tests` request, set `UNITY_MCP_PHASE_DIAGNOSTICS=1` before

@@ -74,6 +74,39 @@ def test_unordered_rotations_repeated_checkpoints_and_complete_closed_window(tmp
     assert capture["complete"]
 
 
+def test_discovery_durations_stay_separate_and_contribute_to_coverage(tmp_path):
+    row = {
+        "event": "mcp_discovery_timing",
+        "capture_session": "a" * 32,
+        "capture_sequence": 2,
+        "method": "tools/list",
+        "outcome": "returned",
+        "elapsed_ms": 12.5,
+    }
+    closed = checkpoint(offered=2, dropped=0, drop_queue=0)
+    for method in ("initialize", "server/discover", "tools/list"):
+        for outcome in ("returned", "failed", "cancelled"):
+            result = report(
+                tmp_path, [sample(1), dict(row, method=method, outcome=outcome), closed]
+            )
+            assert result["ignored_lines"] == 0
+            assert result["capture_coverage"]["complete"]
+            assert result["server_only"] == 1 and result["paired"] == 0
+            assert result["phase_ms"][f"discovery.{method}.{outcome}_ms"]["p50"] == 12.5
+            assert "a" * 32 not in str(result)
+    for invalid in (
+        dict(row, method=["private"]),
+        dict(row, outcome="private"),
+        dict(row, elapsed_ms=True),
+        dict(row, capture_sequence=0),
+        dict(row, capture_session="private"),
+    ):
+        result = report(tmp_path, [sample(1), invalid, closed])
+        assert result["ignored_lines"] == 1
+        assert not result["capture_coverage"]["complete"]
+        assert "private" not in str(result)
+
+
 def test_test_start_and_sample_share_a_capture_window_without_forming_a_pair(tmp_path):
     phases = dict.fromkeys(
         ("selection", "scan", "source", "import", "pre_send", "handoff", "acknowledgement", "wait")
