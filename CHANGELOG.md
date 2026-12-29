@@ -2,6 +2,27 @@
 
 Changes in the ykh09242 fork of Unity MCP. Open a version heading for installation instructions and downloads. [GitHub Releases](https://github.com/ykh09242/unity-mcp/releases)
 
+## [2.10.0 — Share one local server across clients](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.10.0)
+
+Changes since [2.9.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.9.0). Unity package 2.10.0 selects [Python server 2.10.0](https://github.com/ykh09242/unity-mcp/commit/4b2133531886f5a70bda2e86a369fab7ed3c5c97).
+
+### Connect Claude and Codex to the same Editor
+
+Keep **Local HTTP** selected in the Editor. Codex can connect directly while Claude launches the optional **Use stdio → HTTP proxy**. For the local Code tab in the Claude desktop app, select **Claude Code**, set **Client Project Dir** to the folder you opened, then click **Configure**. Reconnect Claude after changing the registration or restarting the server. Use one registration per server in the Code tab. Direct HTTP remains available.
+
+### Choose the right project and recover a connection
+
+- Call `manage_tools` with `{"action":"list_instances"}`, then pass the full `Name@hash` as `unity_instance` to `read_unity_resource` with `uri="mcpforunity://project/info"`. Parse the JSON in `contents[0].text` and check `success`. Compare `data.projectRoot` and `data.unityVersion` with your working project. Use that ID on subsequent Editor calls. This also works when your client cannot attach native resource metadata.
+- A conflicting local registration cannot replace an active Editor with a known project root. Requests keep their selected project through dispatch. Recheck the project after reconnection and before retrying a write whose outcome is uncertain.
+- **Start HTTP on Editor Startup** remains opt-in. The Editor can wait for a local server that is still starting, recover after a server restart, and honor **Stop Reconnecting** across windows. Startup and WebSocket recovery each allow new attempts for up to five minutes per loop.
+- Enable `UNITY_MCP_PHASE_DIAGNOSTICS=1` on the server to separate initialization, discovery and tool listing times when diagnosing a client startup warning.
+
+### Unity 7 and upgrade notes
+
+- The Roslyn installer recognizes compatible assemblies provided by Unity and checks the complete compiler set. Unity 7 compiler lookups use the active assembly context. Strict script validation still requires `USE_ROSLYN`.
+- Object references preserve full entity IDs, and Claude registration uses the actual Editor thread. Scalar lighting settings reject compound names.
+- Update separately installed servers to 2.10.0. Run **Configure** again for a proxy registration after a package path, port or uv executable change. Keep Unity 2021.3 or later and Python 3.11 or later.
+
 ## [2.9.0 — Editor workspace and job recovery](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.9.0)
 
 Changes since [2.8.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.8.0). Unity package 2.9.0 selects [Python server 2.9.0](https://github.com/ykh09242/unity-mcp/commit/3b41fe8b30b4ae29c943819b47f14ce08b0048fe).
