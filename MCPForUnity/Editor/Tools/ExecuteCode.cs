@@ -28,6 +28,7 @@ namespace MCPForUnity.Editor.Tools
         internal const int WrapperLineOffset = 11;
         private const string WrapperClassName = "MCPDynamicCode";
         private const string WrapperMethodName = "Execute";
+        private const string RoslynInstallHint = "Install Roslyn from the Dependencies tab in the MCP for Unity window.";
 
         private const string ActionExecute = "execute";
         private const string ActionGetHistory = "get_history";
@@ -44,7 +45,15 @@ namespace MCPForUnity.Editor.Tools
 
         static ExecuteCode()
         {
+            // CoreCLR keeps the AppDomain alive across Editor code reloads.
+            UnityEditor.AssemblyReloadEvents.beforeAssemblyReload += BeforeAssemblyReload;
             AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoaded;
+        }
+
+        private static void BeforeAssemblyReload()
+        {
+            AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoaded;
+            UnityEditor.AssemblyReloadEvents.beforeAssemblyReload -= BeforeAssemblyReload;
         }
 
         private static void OnAssemblyLoaded(object sender, AssemblyLoadEventArgs args)
@@ -378,7 +387,7 @@ namespace MCPForUnity.Editor.Tools
                     if (compiler == "auto")
                         usedCompiler = RoslynCompiler.IsAvailable ? "roslyn" : "codedom";
                     else if (compiler == "roslyn" && !RoslynCompiler.IsAvailable)
-                        return Record(new ErrorResponse("Roslyn (Microsoft.CodeAnalysis) is not available. Install it via NuGet or use compiler='codedom'."));
+                        return Record(new ErrorResponse("Roslyn (Microsoft.CodeAnalysis) is not available. " + RoslynInstallHint));
 
                     if (_cachedAssemblyGeneration != Volatile.Read(ref _assemblyGeneration))
                         paths = GetAssemblyPaths();
@@ -461,6 +470,13 @@ namespace MCPForUnity.Editor.Tools
                 {
                     image = CodeDomEmit(source, codeDomPaths, token, out errors);
                     return image;
+                }
+                catch (PlatformNotSupportedException error)
+                {
+                    throw new PlatformNotSupportedException(
+                        $"CodeDom is unavailable on this runtime. Use compiler='roslyn'. {RoslynInstallHint} {error.Message}",
+                        error
+                    );
                 }
                 finally
                 {

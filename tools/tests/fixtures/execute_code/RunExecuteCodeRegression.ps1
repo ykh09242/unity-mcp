@@ -62,11 +62,17 @@ try {
     $arguments += @($source, (Join-Path $PSScriptRoot 'ExecuteCodeRegressionHarness.cs'),
         (Join-Path $root 'TestProjects/UnityMCPTests/Assets/Tests/EditMode/Tools/ExecuteCodeResultSafetyTests.cs'),
         (Join-Path $root 'MCPForUnity/Editor/Services/StrictJson.cs'),
+        (Join-Path $root 'MCPForUnity/Editor/Models/Command.cs'),
+        (Join-Path $root 'MCPForUnity/Editor/Services/Transport/TransportJson.cs'),
+        (Join-Path $root 'MCPForUnity/Editor/Helpers/ParamCoercion.cs'),
+        (Join-Path $root 'MCPForUnity/Editor/Helpers/StringCaseUtility.cs'),
+        (Join-Path $root 'MCPForUnity/Editor/Helpers/ToolParams.cs'),
         (Join-Path $root 'MCPForUnity/Editor/Services/Transport/BoundedResponseJson.cs'),
         (Join-Path $root 'MCPForUnity/Editor/Services/Transport/PlainObjectJsonWriter.cs'),
         (Join-Path $root 'MCPForUnity/Editor/Services/Transport/LargeResultWriter.cs'),
         (Join-Path $root 'MCPForUnity/Editor/Helpers/Response.cs'),
         (Join-Path $root 'MCPForUnity/Editor/Helpers/UnityJsonSerializer.cs'),
+        (Join-Path $root 'MCPForUnity/Editor/Helpers/UnityTypeResolver.cs'),
         (Join-Path $root 'MCPForUnity/Runtime/Helpers/UnityAssembliesCompat.cs'),
         (Join-Path $root 'MCPForUnity/Runtime/Helpers/DynamicCompilationCache.cs'),
         (Join-Path $root 'MCPForUnity/Runtime/Helpers/UnityObjectIdCompat.cs'),
@@ -89,8 +95,16 @@ try {
     # All CodeDom outputs remain within the runner-owned directory, including on failures.
     $env:TEMP = $work
     $env:TMP = $work
-    & (Join-Path $UnityData 'MonoBleedingEdge/bin/mono.exe') (Join-Path $work 'ExecuteCodeRegression.exe') $work $CaseFilter
+    $runtime = Join-Path $UnityData 'MonoBleedingEdge/bin/mono.exe'
+    $fixture = Join-Path $work 'ExecuteCodeRegression.exe'
+    # Simulated unload retires both static caches. Keep it in its own fresh process.
+    & $runtime $fixture $work --isolated-reload $CaseFilter
     $result = $LASTEXITCODE
+    if ($result -eq 0 -or ($CaseFilter -and $result -eq 2)) {
+        & $runtime $fixture $work $CaseFilter
+        # A filter can select only the reload case. Propagate failures from either process.
+        if (!$CaseFilter -or $LASTEXITCODE -ne 2) { $result = $LASTEXITCODE }
+    }
 } finally {
     $env:TEMP = $previousTemp
     $env:TMP = $previousTmp

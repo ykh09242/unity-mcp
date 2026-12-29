@@ -40,6 +40,13 @@ internal static class ExecuteCodeRegressionHarness
         work = args[0];
         filter = args.Length > 1 ? args[1] : null;
         Console.WriteLine("RUNTIME: " + typeof(object).Assembly.FullName + "; Unity=" + typeof(UnityEngine.Vector3).Assembly.FullName);
+        if (filter == "--isolated-reload")
+        {
+            filter = args.Length > 2 ? args[2] : null;
+            Check("assembly reload detaches compiler and resolver caches", AssemblyReload);
+            Console.WriteLine("RELOAD_RESULT: " + (cases - failures) + "/" + cases + " passed; failures=" + failures);
+            return cases == 0 ? 2 : failures;
+        }
         if (args.Length > 2 && args[2] == "isolated-cold")
         {
             Check("cold auto discovers Roslyn bootstrap references and stabilizes cache", ColdAuto);
@@ -163,18 +170,7 @@ internal static class ExecuteCodeRegressionHarness
             {
                 Require(Execute("return 1;", backend) is SuccessResponse, "Seed failed");
                 string type = "LateType" + Guid.NewGuid().ToString("N");
-                string path = Path.Combine(work, type + ".dll");
-                using (var provider = new CSharpCodeProvider())
-                {
-                    var parameters = new CompilerParameters { GenerateExecutable = false, OutputAssembly = path };
-                    var compiled = provider.CompileAssemblyFromSource(parameters, "public static class " + type + " { public static int Value = 73; }");
-                    var errors = compiled
-                        .Errors.Cast<CompilerError>()
-                        .Where(e => !e.IsWarning && !(string.IsNullOrEmpty(e.ErrorNumber) && string.IsNullOrWhiteSpace(e.ErrorText?.Replace("\uFEFF", ""))))
-                        .ToArray();
-                    Require(errors.Length == 0 && File.Exists(path), string.Join(";", errors.Select(e => e.ToString())));
-                }
-                Assembly.LoadFrom(path);
+                Assembly.LoadFrom(CompileLateReference(type));
                 Require(Result(Execute("return " + type + ".Value;", backend)).Value<int>() == 73, "New reference unavailable");
             });
             Check(backend + ": identical source reuses assembly", () =>
@@ -427,16 +423,56 @@ internal static class ExecuteCodeRegressionHarness
                 Describe(response) + "; executions=" + ExecuteCodeRegressionState.Executions
             );
         });
+        Check("unavailable Roslyn directs users to Dependencies", () =>
+        {
+            var available = typeof(RoslynCompiler).GetField("_isAvailable", BindingFlags.NonPublic | BindingFlags.Static);
+            var previous = available.GetValue(null);
+            try
+            {
+                available.SetValue(null, false);
+                var response = Execute("return 1;", "roslyn") as ErrorResponse;
+                Require(response != null && response.Error.Contains("Install Roslyn from the Dependencies tab"), "Missing Roslyn installation direction");
+                Require(!response.Error.Contains("codedom"), "Unavailable Roslyn advertised an unsupported fallback");
+            }
+            finally
+            {
+                available.SetValue(null, previous);
+            }
+        });
         Console.WriteLine("RESULT: " + (cases - failures) + "/" + cases + " passed; failures=" + failures);
         return cases == 0 ? 2
             : failures == 0 ? 0
             : 1;
     }
 
-#if UNITY_7000_0_OR_NEWER
-    private static void Unity7LateReference()
+    private static void AssemblyReload()
     {
-        string type = "TrackedLateType" + Guid.NewGuid().ToString("N");
+        string type = "BeforeReload" + Guid.NewGuid().ToString("N");
+        string before = CompileLateReference(type);
+        string after = CompileLateReference("AfterReload" + Guid.NewGuid().ToString("N"));
+        // Observe the resolver's generation without enumerating types in every loaded assembly.
+        int initial = ResolverGeneration();
+        Require(!AssemblyPaths().Contains(before), "Late reference already visible");
+        Assembly.LoadFrom(before);
+        Require(ResolverGeneration() > initial, "Resolver did not observe the new assembly");
+        Require(AssemblyPaths().Contains(before), "Cached references did not refresh");
+
+        UnityEditor.AssemblyReloadEvents.RaiseBefore();
+        int compiler = AssemblyGeneration();
+        int resolver = ResolverGeneration();
+        Assembly.LoadFrom(after);
+        Require(
+            compiler == AssemblyGeneration() && resolver == ResolverGeneration(),
+            $"Retired caches observed load: compiler {compiler}->{AssemblyGeneration()}, resolver {resolver}->{ResolverGeneration()}"
+        );
+        Require(!UnityEditor.AssemblyReloadEvents.HasSubscribers, "Reload event retained stale callbacks");
+    }
+
+    private static int ResolverGeneration() =>
+        (int)typeof(UnityTypeResolver).GetField("assemblyGeneration", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+
+    private static string CompileLateReference(string type)
+    {
         string path = Path.Combine(work, type + ".dll");
         using (var provider = new CSharpCodeProvider())
         {
@@ -452,6 +488,14 @@ internal static class ExecuteCodeRegressionHarness
                 .ToArray();
             Require(errors.Length == 0 && File.Exists(path), string.Join(";", errors.Select(error => error.ToString())));
         }
+        return path;
+    }
+
+#if UNITY_7000_0_OR_NEWER
+    private static void Unity7LateReference()
+    {
+        string type = "TrackedLateType" + Guid.NewGuid().ToString("N");
+        string path = CompileLateReference(type);
         var inner = Assembly.LoadFrom(path);
         UnityEngine.Assemblies.CurrentAssemblies.Hidden.Add(inner);
         var wrapped = new SimulatedUnity7Assembly(inner, path);
@@ -531,6 +575,7 @@ internal static class ExecuteCodeRegressionHarness
         typeof(ExecuteCode).GetMethod("OnDomainReload", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null);
         Require(!AssemblyPaths().Contains(dynamicPath), "Dynamic assembly path admitted as reference");
     }
+#endif
 
     private static string[] AssemblyPaths() =>
         (string[])typeof(ExecuteCode).GetMethod("GetAssemblyPaths", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null);
@@ -538,6 +583,7 @@ internal static class ExecuteCodeRegressionHarness
     private static int AssemblyGeneration() =>
         (int)typeof(ExecuteCode).GetField("_assemblyGeneration", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
 
+#if UNITY_7000_0_OR_NEWER
     private static void NotifyAssemblyLoaded(Assembly assembly) =>
         typeof(ExecuteCode)
             .GetMethod("OnAssemblyLoaded", BindingFlags.Static | BindingFlags.NonPublic)
@@ -658,6 +704,14 @@ internal static class ExecuteCodeRegressionHarness
 namespace UnityEditor
 {
     public sealed class InitializeOnLoadMethodAttribute : Attribute { }
+
+    public static class AssemblyReloadEvents
+    {
+        public static event Action beforeAssemblyReload;
+        public static bool HasSubscribers => beforeAssemblyReload != null;
+
+        public static void RaiseBefore() => beforeAssemblyReload?.Invoke();
+    }
 }
 
 namespace MCPForUnity.Editor.Tools
@@ -686,29 +740,14 @@ namespace MCPForUnity.Editor.Helpers
             Console.WriteLine("ERROR: " + text);
         }
     }
+}
 
-    public sealed class ToolParams
+namespace MCPForUnity.Editor.Services.Transport
+{
+    // The command model declares this type, but this direct-dispatch fixture never resumes a command.
+    internal static class CommandResumeJournal
     {
-        private readonly JObject value;
-
-        public ToolParams(JObject value)
-        {
-            this.value = value;
-        }
-
-        public RequiredString GetRequired(string key) => new RequiredString(value[key]?.ToString());
-    }
-
-    public sealed class RequiredString
-    {
-        public RequiredString(string value)
-        {
-            Value = value;
-        }
-
-        public string Value { get; }
-        public bool IsSuccess => !string.IsNullOrEmpty(Value);
-        public string ErrorMessage => "Required parameter missing.";
+        internal sealed class Ticket { }
     }
 }
 #if EDITMODE_COMPILE

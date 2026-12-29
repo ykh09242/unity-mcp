@@ -37,9 +37,19 @@ namespace MCPForUnity.Editor.Helpers
 
         static UnityTypeResolver()
         {
-            // AssemblyLoad may run on a worker thread; invalidate lazily on the next lookup.
-            AppDomain.CurrentDomain.AssemblyLoad += (_, _) => Interlocked.Increment(ref assemblyGeneration);
+            // CoreCLR keeps the AppDomain alive across Editor code reloads.
+            UnityEditor.AssemblyReloadEvents.beforeAssemblyReload += BeforeAssemblyReload;
+            AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoaded;
         }
+
+        private static void BeforeAssemblyReload()
+        {
+            AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoaded;
+            UnityEditor.AssemblyReloadEvents.beforeAssemblyReload -= BeforeAssemblyReload;
+        }
+
+        // AssemblyLoad may run on a worker thread; invalidate lazily on the next lookup.
+        private static void OnAssemblyLoaded(object sender, AssemblyLoadEventArgs args) => Interlocked.Increment(ref assemblyGeneration);
 
         private static void RefreshCacheGeneration()
         {
