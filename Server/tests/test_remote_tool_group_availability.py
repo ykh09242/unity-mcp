@@ -21,9 +21,11 @@ def run_sdk_regression(source):
 def test_remote_optional_groups_follow_each_tenants_catalog_through_real_sdk():
     run_sdk_regression("""
         import asyncio, sys
+        from types import SimpleNamespace
         from unittest.mock import AsyncMock
         sys.path.insert(0, "src")
         from fastmcp import Client, Context, FastMCP
+        from starlette.websockets import WebSocketState
         from core.config import config
         from models.models import ToolDefinitionModel
         from tests.remote_credentials import remote_credentials
@@ -49,7 +51,8 @@ def test_remote_optional_groups_follow_each_tenants_catalog_through_real_sdk():
         config.http_remote_hosted = True
 
         async def scenario():
-            async with remote_credentials({"requester:alice": "alice", "requester:bob": "bob"}) as credentials:
+            users = {f"{role}:{user}": user for role in ("requester", "plugin") for user in ("alice", "bob")}
+            async with remote_credentials(users) as credentials:
                 class AuthenticatedRouting(routing.UnityInstanceMiddleware):
                     async def on_message(self, context, call_next):
                         async with credentials.requester(self.requester_key):
@@ -61,8 +64,18 @@ def test_remote_optional_groups_follow_each_tenants_catalog_through_real_sdk():
                 PluginHub._registry = registry
                 PluginHub._mcp = mcp
                 PluginHub._lock = asyncio.Lock()
+                PluginHub._connections = {}
                 for user, enabled in (("alice", "manage_vfx"), ("bob", "manage_scene")):
                     await registry.register(user, "Project", "shared", "6000", user_id=user)
+                    # A catalog row alone cannot own a call. Bind each peer to its own plugin lease.
+                    socket = SimpleNamespace(
+                        state=SimpleNamespace(plugin_registered=True, plugin_session_id=user,
+                                              plugin_generation=f"generation-{user}"),
+                        client_state=WebSocketState.CONNECTED,
+                        application_state=WebSocketState.CONNECTED,
+                    )
+                    await credentials.attach_socket(socket, f"plugin:{user}")
+                    PluginHub._connections[user] = socket
                     await registry.register_tools_for_session(user, [ToolDefinitionModel(name=enabled)])
                 middleware = AuthenticatedRouting()
                 mcp.add_middleware(middleware)
