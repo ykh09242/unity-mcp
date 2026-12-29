@@ -166,6 +166,30 @@ namespace MCPForUnityTests.PlayScenarios.Integration
             }
         }
 
+        // Unity 7 tears down the fixture world after the last test. The restored
+        // scene must belong to the Editor world that survives the fixture.
+        private static IDisposable EnterEditorWorld()
+        {
+#if UNITY_7000_0_OR_NEWER
+            var current = Unity.Entities.World.DefaultGameObjectInjectionWorld;
+            if (current == null || current.Flags != Unity.Entities.WorldFlags.Editor)
+                return null;
+            Unity.Entities.World editor = null;
+            foreach (var world in Unity.Entities.World.All)
+            {
+                if (!world.IsCreated || world.Flags != Unity.Entities.WorldFlags.Editor || world.SequenceNumber >= current.SequenceNumber)
+                    continue;
+                // A project may own other worlds. Never guess between possible owners.
+                if (editor != null)
+                    return null;
+                editor = world;
+            }
+            if (editor != null)
+                return new Unity.Entities.World.ActiveWorldScope(editor);
+#endif
+            return null;
+        }
+
         private static void Cleanup(TestContext context)
         {
             try
@@ -180,19 +204,22 @@ namespace MCPForUnityTests.PlayScenarios.Integration
                 }
                 if (!changedExternalScene)
                 {
-                    if (context.EmptyOriginal)
-                        EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-                    else
-                        EditorSceneManager.RestoreSceneManagerSetup(
-                            context
-                                .Scenes.Select(scene => new SceneSetup
-                                {
-                                    path = scene.Path,
-                                    isLoaded = scene.Loaded,
-                                    isActive = scene.Active,
-                                })
-                                .ToArray()
-                        );
+                    using (EnterEditorWorld())
+                    {
+                        if (context.EmptyOriginal)
+                            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                        else
+                            EditorSceneManager.RestoreSceneManagerSetup(
+                                context
+                                    .Scenes.Select(scene => new SceneSetup
+                                    {
+                                        path = scene.Path,
+                                        isLoaded = scene.Loaded,
+                                        isActive = scene.Active,
+                                    })
+                                    .ToArray()
+                            );
+                    }
                     if (
                         context.Root.StartsWith("Assets/PlayScenarioIntegration_", StringComparison.Ordinal)
                         && Guid.TryParseExact(context.Root.Substring("Assets/PlayScenarioIntegration_".Length), "N", out _)

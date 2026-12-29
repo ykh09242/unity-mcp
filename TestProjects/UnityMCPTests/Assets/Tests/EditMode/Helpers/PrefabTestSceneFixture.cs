@@ -56,7 +56,8 @@ namespace MCPForUnityTests.Editor.Helpers
                 SceneManager.sceneCount == 1 && current.IsValid() && string.IsNullOrEmpty(current.path) && !current.isDirty && current.rootCount == 0,
                 "The fixture must finish with only its clean empty replacement scene before restoring the runner default."
             );
-            restoredRunnerScene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
+            using (EnterEditorWorld())
+                restoredRunnerScene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
             restoredRunnerJob = runnerJob;
             restoreRunnerDefaultScene = false;
             runnerJob = null;
@@ -133,13 +134,40 @@ namespace MCPForUnityTests.Editor.Helpers
             {
                 StringAssert.StartsWith(scenePrefix, ownedScene.name);
                 if (restoreEmptyScene && SceneManager.sceneCount == 1)
-                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                {
+                    using (EnterEditorWorld())
+                        EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                }
                 else
                     Assert.IsTrue(EditorSceneManager.CloseScene(ownedScene, true), "Only the owned fixture scene should close.");
             }
             ownedScene = default;
             previousScene = default;
             restoreEmptyScene = false;
+        }
+
+        // Unity 7 tears down the fixture world after the last test. The restored
+        // scene must belong to the Editor world that survives the fixture.
+        private static IDisposable EnterEditorWorld()
+        {
+#if UNITY_7000_0_OR_NEWER
+            var current = Unity.Entities.World.DefaultGameObjectInjectionWorld;
+            if (current == null || current.Flags != Unity.Entities.WorldFlags.Editor)
+                return null;
+            Unity.Entities.World editor = null;
+            foreach (var world in Unity.Entities.World.All)
+            {
+                if (!world.IsCreated || world.Flags != Unity.Entities.WorldFlags.Editor || world.SequenceNumber >= current.SequenceNumber)
+                    continue;
+                // A project may own other worlds. Never guess between possible owners.
+                if (editor != null)
+                    return null;
+                editor = world;
+            }
+            if (editor != null)
+                return new Unity.Entities.World.ActiveWorldScope(editor);
+#endif
+            return null;
         }
 
         private static bool TryGetRunnerOwner(Scene candidate, out object owner)
