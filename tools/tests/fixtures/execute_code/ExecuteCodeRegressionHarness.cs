@@ -425,6 +425,8 @@ internal static class ExecuteCodeRegressionHarness
         });
         Check("unavailable Roslyn directs users to Dependencies", () =>
         {
+            // The first path refresh after OnDomainReload resets the compiler's availability cache.
+            AssemblyPaths();
             var available = typeof(RoslynCompiler).GetField("_isAvailable", BindingFlags.NonPublic | BindingFlags.Static);
             var previous = available.GetValue(null);
             try
@@ -761,6 +763,13 @@ namespace MCPForUnityTests.Editor
 #endif
 
 #if UNITY_7000_0_OR_NEWER
+// The simulation compiles Unity 7 sources against Mono without Unity.Scripting.dll.
+namespace Unity.Scripting.LifecycleManagement
+{
+    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct)]
+    public sealed class NoAutoStaticsCleanupAttribute : Attribute { }
+}
+
 // Managed simulation of the Unity 7 API surface, not Unity's native implementation.
 internal sealed class SimulatedUnity7Assembly : Assembly
 {
