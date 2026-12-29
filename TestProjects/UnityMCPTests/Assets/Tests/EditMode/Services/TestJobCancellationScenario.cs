@@ -17,6 +17,9 @@ using NativeApi = UnityEditor.TestTools.TestRunner.Api.TestRunnerApi;
 namespace MCPForUnityTests.Editor.Services
 {
     /// <summary>QA-only outside-runner coordinator. Never combine its executeMethod with -runTests.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     public static class TestJobCancellationScenario
     {
@@ -666,6 +669,9 @@ namespace MCPForUnityTests.Editor.Services
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class TestJobCancellationScenarioFixture
     {
         private static double deadline = double.NaN;

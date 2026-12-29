@@ -24,6 +24,9 @@ using UnityEngine.TestTools;
 namespace MCPForUnityTests.Editor.Services
 {
     /// <summary>Actual Unity Editor + owned loopback sockets. Never starts the global bridge.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class TransportEditorIntegrationTests
     {
         private const string Token = "owned-editor-qa-synthetic-token-only";

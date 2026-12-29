@@ -11,6 +11,9 @@ using UnityEngine.TestTools;
 
 namespace MCPForUnityTests.EditMode.Tools
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class AsyncReferenceReloadTests
     {
         private const string Key = "MCPForUnity.Tests.AsyncReferenceReload";

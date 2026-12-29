@@ -16,6 +16,9 @@ using UnityEngine.UIElements;
 
 namespace MCPForUnityTests.EditMode.Tools
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class UIToolkitLayoutDiagnosticsTests
     {
         private GameObject owner;

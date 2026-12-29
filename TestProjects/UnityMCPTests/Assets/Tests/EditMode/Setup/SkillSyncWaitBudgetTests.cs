@@ -9,6 +9,9 @@ using NUnit.Framework;
 
 namespace MCPForUnityTests.Editor.Setup
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [Parallelizable(ParallelScope.None)]
     public class SkillSyncWaitBudgetTests
     {

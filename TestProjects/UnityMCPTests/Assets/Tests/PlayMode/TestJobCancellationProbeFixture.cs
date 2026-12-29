@@ -10,6 +10,9 @@ using UnityEngine.TestTools;
 namespace MCPForUnityTests.PlayMode
 {
     /// <summary>Opt-in cooperative workload for an outside-runner disposable-Editor coordinator.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [Category("manual_cancellation_probe")]
     public sealed class TestJobCancellationProbeFixture
     {

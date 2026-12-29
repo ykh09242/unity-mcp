@@ -16,6 +16,9 @@ namespace MCPForUnityTests.Editor.Services
     /// Explicit, disposable-project-only preference isolation. This is not a nested test runner.
     /// QA must supply a fresh owned project/session and opt in before starting its outer runner.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     public static class TestJobCancellationProbe
     {

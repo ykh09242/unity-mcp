@@ -2,6 +2,9 @@ using UnityEngine;
 
 namespace MCPForUnityTests.Editor.Tools.Fixtures
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class PrefabPreviewLifecycleProbe : MonoBehaviour
     {
         public static bool DriftOnEdit;

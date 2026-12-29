@@ -2526,6 +2526,9 @@ namespace MCPForUnityTests.Editor.Tools
 
     public abstract class LifecycleAbstractComponent : MonoBehaviour { }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [ExecuteAlways]
     public class PrefabCollisionProbe : MonoBehaviour
     {
@@ -2534,6 +2537,9 @@ namespace MCPForUnityTests.Editor.Tools
         private void OnEnable() => OnAdded?.Invoke();
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class InactiveDeleteEnableProbe : MonoBehaviour
     {
         public static int EnableCalls;

@@ -304,6 +304,9 @@ namespace MCPForUnityTests.Editor.Services
             public object[] GetAllRunners() => Array.Empty<object>();
         }
 
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         private sealed class RunnerApi
         {
             internal static object m_testJobDataHolder { get; set; }

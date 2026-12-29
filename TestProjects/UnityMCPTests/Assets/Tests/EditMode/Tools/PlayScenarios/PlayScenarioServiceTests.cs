@@ -16,6 +16,9 @@ using UnityEditor;
 
 namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class PlayScenarioServiceTests
     {
         private const string SessionKey = "MCPForUnity.PlayScenario.V1";

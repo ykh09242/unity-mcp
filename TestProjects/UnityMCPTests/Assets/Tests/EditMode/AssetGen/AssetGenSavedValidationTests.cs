@@ -20,6 +20,9 @@ using UnityEngine.TestTools;
 
 namespace MCPForUnity.Tests.EditMode.AssetGen
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class AssetGenSavedValidationTests
     {
         private const int LargeBytes = 4 * 1024 * 1024;

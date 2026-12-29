@@ -11,6 +11,9 @@ using UnityEngine;
 
 namespace MCPForUnityTests.Editor.Tools
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [Parallelizable(ParallelScope.None)]
     public class UguiDiagnosticsTests
     {
@@ -1617,6 +1620,9 @@ namespace MCPForUnityTests.Editor.Tools
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [ExecuteAlways]
     public class UguiDiagnosticsCallbackProbe : MonoBehaviour
     {

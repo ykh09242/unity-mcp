@@ -16,6 +16,9 @@ using UnityEditor;
 
 namespace MCPForUnityTests.Editor.Tools
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [Parallelizable(ParallelScope.None)]
     public class ExecuteMenuItemTests
     {
@@ -635,6 +638,9 @@ namespace MCPForUnityTests.Editor.Tools
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [Parallelizable(ParallelScope.None)]
     public class MenuAliasContractTests
     {
@@ -836,6 +842,9 @@ namespace MCPForUnityTests.Editor.Tools
     }
 
     // Opt-in only: the ordinary fixture never requests a reload.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [TestFixture]
     public class ExecuteMenuItemReloadProbeTests
     {

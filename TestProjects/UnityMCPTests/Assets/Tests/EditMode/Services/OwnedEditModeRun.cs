@@ -14,6 +14,9 @@ namespace MCPForUnityTests.Editor.Services
     // Only the owned, disposable EditMode project launches this entry point.
     // UTF sends -testFilter through a regex constructor for every candidate.
     // Resolve the same literal inventory once and run only exact leaf names.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class OwnedEditModeRun : IErrorCallbacks
     {
         private const string Pending = "UnityMCP.QA.OwnedEditModeRun.Expected";

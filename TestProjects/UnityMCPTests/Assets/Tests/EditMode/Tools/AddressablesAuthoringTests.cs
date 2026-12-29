@@ -20,6 +20,9 @@ using StdioPeer = MCPForUnityTests.Editor.Services.StdioBridgeReconnectTests;
 
 namespace MCPForUnityTests.Editor.Tools
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class PrefabWorkflowImportObserver : AssetPostprocessor
     {
         internal static Action<string[]> Imported;

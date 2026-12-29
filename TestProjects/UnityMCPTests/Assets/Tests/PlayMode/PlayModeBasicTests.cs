@@ -9,6 +9,9 @@ namespace MCPForUnityTests.PlayMode
     /// Basic PlayMode tests to verify the MCP test runner handles PlayMode correctly.
     /// These tests exercise coroutine-based testing which requires Play mode.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class PlayModeBasicTests
     {
         private static readonly WaitForSeconds ShortDelay = new WaitForSeconds(0.1f);

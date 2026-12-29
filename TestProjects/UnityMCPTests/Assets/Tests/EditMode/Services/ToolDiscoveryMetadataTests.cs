@@ -25,6 +25,9 @@ namespace MCPForUnity.Editor.Tests.EditMode.Services
 
         private class FieldParameterTool
         {
+#if UNITY_7000_0_OR_NEWER
+            [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
             public class Parameters : BaseParameters
             {
                 [ToolParameter("Required count")]

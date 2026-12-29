@@ -518,6 +518,9 @@ namespace MCPForUnityTests.EditMode.Tools
             Assert.Greater(s.g, 0.9f);
         }
 
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         private sealed class MaterialCreationHooks : UnityEditor.AssetModificationProcessor
         {
             public static System.Action<string> callback;

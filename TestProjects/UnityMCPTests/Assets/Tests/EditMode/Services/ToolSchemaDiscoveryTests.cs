@@ -189,6 +189,9 @@ namespace MCPForUnity.Editor.Tests.EditMode.Services
             public int total = 0;
         }
 
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         private class GuardedDto
         {
             public static int Constructors = 0;

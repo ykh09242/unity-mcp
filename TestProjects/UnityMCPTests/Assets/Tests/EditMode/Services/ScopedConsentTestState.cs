@@ -12,6 +12,9 @@ namespace MCPForUnityTests.Editor.Services
 {
     // Uses the real consent transaction with an isolated preference domain. It
     // never grants into the user's EditorPrefs or consumes Shared latch capacity.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class ScopedConsentTestState : IToolConsentStorage, IDisposable
     {
         private static readonly FieldInfo ServiceField = typeof(MCPServiceLocator).GetField(

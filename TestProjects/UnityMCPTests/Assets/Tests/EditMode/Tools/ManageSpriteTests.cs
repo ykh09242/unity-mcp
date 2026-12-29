@@ -1269,6 +1269,9 @@ namespace MCPForUnityTests.Editor.Tools
         /// Turns the slice import of one armed path back into a Default texture, which yields
         /// no sprites: the only way found to make Unity accept a spritesheet and generate nothing.
         /// </summary>
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         public class StripSpritesFromSliceImport : AssetPostprocessor
         {
             internal static string ArmedPath;
@@ -1283,6 +1286,9 @@ namespace MCPForUnityTests.Editor.Tools
             }
         }
 
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         public class CountSpriteImports : AssetPostprocessor
         {
             internal static string ArmedPath;

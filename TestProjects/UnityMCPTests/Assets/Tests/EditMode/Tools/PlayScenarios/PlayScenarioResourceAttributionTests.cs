@@ -10,6 +10,9 @@ using UnityEngine;
 
 namespace MCPForUnityTests.Editor.Tools.PlayScenarios
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class PlayScenarioResourceAttributionTests
     {
         private static readonly MethodInfo Reset = typeof(PlayScenarioResourceTracker).GetMethod(

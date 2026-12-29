@@ -14,6 +14,9 @@ using UnityEngine;
 
 namespace MCPForUnityTests.Editor.Tools.PlayScenarios
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class PlayScenarioOperationsTests
     {
         private sealed class Host : IPlayScenarioHost, IPlayScenarioResourceHost
@@ -347,13 +350,15 @@ namespace MCPForUnityTests.Editor.Tools.PlayScenarios
 
 #if UNITY_6000_6_OR_NEWER
         [Test]
-        public void FullNativeIdentitiesDoNotGrowTheUnboundedCompatibilityCache()
+        public void FullNativeIdentitiesDoNotGrowTheCompatibilityCache()
         {
-            var cache = (IDictionary)
-                typeof(MCPForUnity.Runtime.Helpers.UnityObjectIdCompat).GetField("_fullIdCache", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
-            int before = cache.Count;
+            object cache = typeof(MCPForUnity.Runtime.Helpers.UnityObjectIdCompat)
+                .GetField("_fullIdCache", BindingFlags.NonPublic | BindingFlags.Static)
+                .GetValue(null);
+            PropertyInfo count = cache.GetType().GetProperty("Count");
+            int before = (int)count.GetValue(cache);
             CloneNativeRegistrationBatch();
-            Assert.That(cache.Count, Is.EqualTo(before));
+            Assert.That(count.GetValue(cache), Is.EqualTo(before));
         }
 
         private void CloneNativeRegistrationBatch()

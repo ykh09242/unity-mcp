@@ -30,6 +30,9 @@ namespace MCPForUnityTests.Editor.Blender
 {
     // Only owned loopback sockets, temporary files, an additive scene and GUID Assets are used.
     // No consent/endpoint/global preferences or real Blender/addon processes are touched.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class BlenderCancellationTests
     {
         private const BindingFlags PrivateStatic = BindingFlags.NonPublic | BindingFlags.Static;
@@ -1142,6 +1145,9 @@ Connections: {
 ";
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class BlenderStageReloadTests
     {
         private const string Prefix = "MCPForUnity.BlenderStageReload.";
@@ -1253,6 +1259,9 @@ Connections: {
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class BlenderAssetCreationCancellationProcessor : AssetModificationProcessor
     {
         internal static string OwnedPrefix;
@@ -1271,6 +1280,9 @@ Connections: {
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class BlenderImportCancellationPostprocessor : AssetPostprocessor
     {
         internal static string OwnedPrefix;

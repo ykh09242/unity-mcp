@@ -568,6 +568,9 @@ namespace MCPForUnityTests.Editor.Services
 
     // The existing service-locator seam keeps owned enablement in memory. Preserve
     // actual discovered metadata and restore both exact prior service references.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class ProgressDiscoveryScope : IToolDiscoveryService, IResourceDiscoveryService, IDisposable
     {
         private static readonly FieldInfo ToolField = typeof(MCPServiceLocator).GetField("_toolDiscoveryService", BindingFlags.Static | BindingFlags.NonPublic);

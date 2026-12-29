@@ -723,6 +723,9 @@ namespace MCPForUnityTests.Editor.Tools
         public bool flipV { get; set; }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class ProBuilderContractExtrude
     {
         public static int Calls;
@@ -739,6 +742,9 @@ namespace MCPForUnityTests.Editor.Tools
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class ProBuilderContractConnect
     {
         public static int FaceCalls,
@@ -755,6 +761,9 @@ namespace MCPForUnityTests.Editor.Tools
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class ProBuilderContractAppend
     {
         public static int Calls;
@@ -802,6 +811,9 @@ namespace MCPForUnityTests.Editor.Tools
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class ProBuilderContractVertexEditing
     {
         public static int Calls;
@@ -840,6 +852,9 @@ namespace MCPForUnityTests.Editor.Tools
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class ProBuilderContractDelete
     {
         public static int Calls;
@@ -870,6 +885,9 @@ namespace MCPForUnityTests.Editor.Tools
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class ProBuilderContractImporter
     {
         public static int Calls;
@@ -891,6 +909,9 @@ namespace MCPForUnityTests.Editor.Tools
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class ProBuilderContractCombine
     {
         public static int Calls;
@@ -911,6 +932,9 @@ namespace MCPForUnityTests.Editor.Tools
         Center,
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class ProBuilderContractGenerator
     {
         public static readonly List<GameObject> Created = new List<GameObject>();

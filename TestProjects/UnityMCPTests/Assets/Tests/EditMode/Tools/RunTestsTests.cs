@@ -16,6 +16,9 @@ namespace MCPForUnityTests.Editor.Tools
     /// Tests for RunTests tool functionality.
     /// Injects a test service so request validation never launches recursive test runs.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class RunTestsTests
     {
         private const BindingFlags StaticPrivate = BindingFlags.NonPublic | BindingFlags.Static;

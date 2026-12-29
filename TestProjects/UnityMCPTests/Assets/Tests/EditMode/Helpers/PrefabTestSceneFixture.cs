@@ -9,6 +9,9 @@ using Object = UnityEngine.Object;
 
 namespace MCPForUnityTests.Editor.Helpers
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class PrefabTestSceneFixture
     {
         private static Scene restoredRunnerScene;

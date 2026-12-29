@@ -456,6 +456,9 @@ namespace MCPForUnityTests.EditMode.Tools
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class ReflectionStaticBase
     {
         public static int Count;

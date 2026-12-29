@@ -11,6 +11,9 @@ using UnityEditor;
 namespace MCPForUnityTests.Editor
 {
     /// <summary>Borrow the locator slot without retiring the Editor's active connection.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public abstract class TemporaryTransportTestBase
     {
         private static readonly FieldInfo Slot = typeof(MCPServiceLocator).GetField("_transportManager", BindingFlags.Static | BindingFlags.NonPublic);

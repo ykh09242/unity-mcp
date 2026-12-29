@@ -11,6 +11,9 @@ using UnityEngine.SceneManagement;
 
 namespace MCPForUnityTests
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class PlayScenarioPlayerHostMetricsTests
     {
         private static readonly MethodInfo Reset = typeof(PlayScenarioResourceTracker).GetMethod(

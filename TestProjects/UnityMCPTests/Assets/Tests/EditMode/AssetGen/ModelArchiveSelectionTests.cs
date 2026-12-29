@@ -19,6 +19,9 @@ using UnityEngine.TestTools;
 namespace MCPForUnityTests.Editor.AssetGen
 {
     // Opt-in only: this test changes the actual scripting domain of a disposable project.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class LocalModelReloadTests
     {
         private const string Prefix = "MCPForUnity.LocalModelReload.";
@@ -134,6 +137,9 @@ namespace MCPForUnityTests.Editor.AssetGen
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class ModelArchiveSelectionTests
     {
         private string root;

@@ -11,6 +11,9 @@ using UnityEngine;
 namespace MCPForUnityTests.Editor.Services
 {
     // Only the explicitly launched owned GUI fixture enables this observer.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     public static class SourceFreshnessBackgroundProbe
     {

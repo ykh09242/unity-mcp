@@ -10,6 +10,9 @@ using UnityEngine.TestTools;
 
 namespace MCPForUnityTests.Editor.Services
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class TestOrderObserver : ICallbacks
     {
         private static string project => Path.GetDirectoryName(Application.dataPath);
@@ -120,6 +123,9 @@ namespace MCPForUnityTests.Editor.Services
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class DomainReloadOrderControl
     {
         private static Action onSignal;

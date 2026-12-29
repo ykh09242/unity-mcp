@@ -4,6 +4,9 @@ using UnityEngine;
 namespace MCPForUnityTests.Editor.Tools
 {
     // A persisted ScriptableObject needs a matching MonoScript file to survive import/reload.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class VerificationAsset : ScriptableObject
     {
         public UnityEngine.Object reference;

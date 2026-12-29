@@ -773,6 +773,9 @@ namespace MCPForUnityTests.EditMode.Tools
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [TestFixture, Parallelizable(ParallelScope.None)]
     public sealed class ReferenceGraphCollectorTests
     {

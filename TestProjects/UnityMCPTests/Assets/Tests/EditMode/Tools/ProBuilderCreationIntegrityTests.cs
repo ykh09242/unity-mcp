@@ -366,6 +366,9 @@ namespace MCPForUnityTests.Editor.Tools
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class ProBuilderCreationFaultMesh : MonoBehaviour
     {
         public static bool ThrowRefresh;
@@ -408,6 +411,9 @@ namespace MCPForUnityTests.Editor.Tools
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class ProBuilderCreationFaultPolygon
     {
         public static string Status = "Success";

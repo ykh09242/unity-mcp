@@ -5,6 +5,9 @@ using UnityEngine;
 namespace MCPForUnityTests.PlayScenarios.Player
 {
     /// <summary>A static counter has no reset path: each suite child must start in a new process.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class ScenarioPlayerSuiteProbe : MonoBehaviour, IPlayScenarioStateProvider
     {
         public string Label;

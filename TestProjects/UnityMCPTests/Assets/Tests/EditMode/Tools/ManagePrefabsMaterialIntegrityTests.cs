@@ -429,6 +429,9 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsTrue(AssetDatabase.LoadAssetAtPath<Material>(path) == owned);
         }
 
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         private sealed class MaterialPublicationHook : UnityEditor.AssetModificationProcessor
         {
             public static Action<string> trigger;

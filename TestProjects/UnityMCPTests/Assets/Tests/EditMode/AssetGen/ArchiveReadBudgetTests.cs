@@ -12,6 +12,9 @@ using NUnit.Framework;
 
 namespace MCPForUnityTests.Editor.AssetGen
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class ArchiveReadBudgetTests
     {
         private static readonly HashSet<string> Allowed = new(StringComparer.OrdinalIgnoreCase) { ".gltf", ".bin" };

@@ -20,6 +20,9 @@ using UnityEngine.SceneManagement;
 namespace MCPForUnityTests.Editor.Services
 {
     /// <summary>Opt-in native peer. Every preference and journal belongs to the controller's fresh directory.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     public static class NativePreferenceLeasePeer
     {

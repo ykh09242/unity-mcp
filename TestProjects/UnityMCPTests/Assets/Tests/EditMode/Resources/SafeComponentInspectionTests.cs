@@ -43,6 +43,9 @@ namespace MCPForUnityTests.Editor.Resources
         public int Number = 37;
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class InspectionUserConverter : JsonConverter
     {
         public static int Calls;
@@ -58,6 +61,9 @@ namespace MCPForUnityTests.Editor.Resources
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class InspectionEqualityValue
     {
         public static int Calls;
@@ -88,6 +94,9 @@ namespace MCPForUnityTests.Editor.Resources
         public int Number = 43;
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class InspectionHookConverter : JsonConverter
     {
         public static int Calls;
@@ -118,6 +127,9 @@ namespace MCPForUnityTests.Editor.Resources
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class InspectionCustomToken : JValue
     {
         public static int Calls;
@@ -142,6 +154,9 @@ namespace MCPForUnityTests.Editor.Resources
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class InspectionRawPayload
     {
         public static int Calls;

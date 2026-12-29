@@ -8,6 +8,9 @@ using UnityEngine.TestTools;
 
 namespace MCPForUnityTests.Editor.Services
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class RepeatPlaySubscriptionTests
     {
         private const string Snapshot = "MCP.RepeatPlaySubscriptionTests.OriginalOptions";

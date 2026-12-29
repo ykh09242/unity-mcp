@@ -13,6 +13,9 @@ using UnityEngine;
 namespace MCPForUnityTests
 {
     // Explicit isolated-project probes only. No runtime instrumentation or workload limits.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static partial class WorkloadProbe
     {
         internal static void Run(string scenario, string variant, int units, Func<string> verifiedOutput)

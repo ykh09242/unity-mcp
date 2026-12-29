@@ -1029,6 +1029,9 @@ namespace MCPForUnityTests.Editor.AssetGen
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class ModelCancellationPostprocessor : AssetPostprocessor
     {
         internal static Action<string[]> Observe;

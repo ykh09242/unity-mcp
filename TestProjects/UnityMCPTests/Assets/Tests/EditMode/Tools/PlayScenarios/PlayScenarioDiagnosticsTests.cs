@@ -8,6 +8,9 @@ using UnityEngine;
 
 namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class PlayScenarioDiagnosticsTests
     {
         private static readonly Assembly Product = typeof(PlayScenarioService).Assembly;

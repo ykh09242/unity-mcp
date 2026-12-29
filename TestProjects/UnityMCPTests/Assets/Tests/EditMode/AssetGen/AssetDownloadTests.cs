@@ -11,6 +11,9 @@ using NUnit.Framework;
 
 namespace MCPForUnityTests.Editor.AssetGen
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class AssetDownloadTests
     {
         private const string MeshyUrl = "https://assets.meshy.ai/model.glb?Signature=test%2Fvalue";

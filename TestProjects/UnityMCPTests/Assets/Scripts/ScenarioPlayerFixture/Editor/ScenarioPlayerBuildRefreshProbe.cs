@@ -13,6 +13,9 @@ using UnityEngine;
 namespace MCPForUnityTests.PlayScenarios.Player
 {
     // Explicit command-line evidence only; ordinary fixture builds do not activate these callbacks.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class ScenarioPlayerBuildRefreshProbe : AssetPostprocessor, IPreprocessBuildWithReport
     {
         private static bool active,

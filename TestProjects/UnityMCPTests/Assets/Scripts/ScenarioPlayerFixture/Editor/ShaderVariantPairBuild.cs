@@ -13,6 +13,9 @@ using UnityEngine.Rendering;
 
 namespace MCPForUnityTests.PlayScenarios.Player
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class ShaderVariantPairBuild : IPreprocessShaders
     {
         private const string Folder = "Assets/ShaderVariantPair";

@@ -6,6 +6,9 @@ using UnityEngine.UI;
 
 namespace MCPForUnityTests.PlayScenarios.Integration.Runtime
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class PlayScenarioResourceIntegrationProbe : MonoBehaviour
     {
         public static IDisposable BaselineHandle;

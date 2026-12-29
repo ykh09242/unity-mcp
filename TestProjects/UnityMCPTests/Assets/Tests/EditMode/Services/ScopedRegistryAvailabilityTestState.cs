@@ -8,6 +8,9 @@ namespace MCPForUnityTests.Editor.Services
 {
     // Enable only owned non-consent fixtures in memory. Actual handler registration,
     // canonical identity and metadata remain unchanged; no EditorPrefs are mutated.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class ScopedRegistryAvailabilityTestState : IDisposable
     {
         private static readonly FieldInfo ToolsField = typeof(MCPServiceLocator).GetField(

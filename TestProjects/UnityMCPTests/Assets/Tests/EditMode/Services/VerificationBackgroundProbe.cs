@@ -15,6 +15,9 @@ using UnityEngine;
 namespace MCPForUnityTests.Editor.Services
 {
     // A file bridge for this owned GUI acceptance fixture, never a product transport.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     public static class VerificationBackgroundProbe
     {

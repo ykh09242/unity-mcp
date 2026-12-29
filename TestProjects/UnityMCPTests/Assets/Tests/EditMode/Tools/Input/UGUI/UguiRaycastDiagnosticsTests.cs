@@ -97,6 +97,9 @@ namespace MCPForUnityTests.EditMode.Tools.Input
     }
 
     /// <summary>Owned native scenarios with isolated scene state and explicit evidence exports.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [Parallelizable(ParallelScope.None)]
     public partial class UguiRaycastDiagnosticsTests
     {

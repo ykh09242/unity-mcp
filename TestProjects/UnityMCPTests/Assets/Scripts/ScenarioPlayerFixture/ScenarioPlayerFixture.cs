@@ -8,6 +8,9 @@ using UnityEngine.UI;
 namespace MCPForUnityTests.PlayScenarios.Player
 {
     /// <summary>Dedicated synthetic native Player menu, gameplay and repeat-reset witness.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class ScenarioPlayerFixture : MonoBehaviour
     {
         public bool IsMenu;

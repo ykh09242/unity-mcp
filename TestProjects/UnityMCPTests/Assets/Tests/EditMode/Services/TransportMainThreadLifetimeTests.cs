@@ -10,6 +10,9 @@ using NUnit.Framework;
 
 namespace MCPForUnityTests.Editor.Services
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [TestFixture]
     public class TransportMainThreadLifetimeTests
     {

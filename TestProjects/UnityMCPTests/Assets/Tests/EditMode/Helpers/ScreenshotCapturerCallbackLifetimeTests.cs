@@ -11,6 +11,9 @@ using UnityEngine.Rendering;
 
 namespace MCPForUnityTests.Editor.Helpers
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class ScreenshotCapturerCallbackLifetimeTests
     {
         private readonly List<ScreenshotCapturer> owned = new();

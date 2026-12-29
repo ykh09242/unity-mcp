@@ -8,6 +8,9 @@ using UnityEngine;
 
 namespace MCPForUnityTests.Editor.Tools
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class AnimationClipSaveTests : NativeAssetSaveFixture
     {
         private static readonly EditorCurveBinding ManualCurve = EditorCurveBinding.FloatCurve("Manual", typeof(Transform), "m_LocalScale.x");

@@ -1076,6 +1076,9 @@ namespace MCPForUnityTests.Editor.Tools
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class InputActionEditImportObserver : AssetPostprocessor
     {
         internal static string Path;

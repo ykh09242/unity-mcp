@@ -55,6 +55,9 @@ namespace MCPForUnityTests.Editor.Services
 
     // Native storage and strict real identity, never an enable-all discovery adapter.
     // This scope is usable only in an explicitly admitted disposable Editor.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class NativeConsentProjectScope : IDisposable
     {
         internal static readonly string[] Tools = { "execute_code", "manage_script" };
@@ -637,6 +640,9 @@ namespace MCPForUnityTests.Editor.Services
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class NativeConsentLifecycle
     {

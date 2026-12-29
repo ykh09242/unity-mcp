@@ -101,6 +101,9 @@ namespace MCPForUnityTests.Editor.Tools.Fixtures
         public string f39 = "";
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class SerializedInspectionAsset : SerializedInspectionAssetBase
     {
         public static int OnEnableCalls;

@@ -7,6 +7,9 @@ using NUnit.Framework;
 
 namespace MCPForUnityTests.Editor.Tools
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class ProBuilderSelectionLookupTests
     {
         private static readonly MethodInfo FindFace = typeof(ManageProBuilder).GetMethod("IndexOfFace", BindingFlags.NonPublic | BindingFlags.Static);

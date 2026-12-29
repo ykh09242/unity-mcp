@@ -16,6 +16,9 @@ using TestMode = UnityEditor.TestTools.TestRunner.Api.TestMode;
 
 namespace MCPForUnityTests.Editor.Services
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class TestJobActualReloadTests
     {
         private const string Prefix = "MCPForUnity.Tests.TestJobActualReload.";
