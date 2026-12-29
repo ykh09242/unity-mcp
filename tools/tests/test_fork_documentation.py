@@ -308,7 +308,8 @@ def test_authored_cli_inventory_matches_registered_commands(cli_reference: CliRe
     assert set(re.findall(r"`([^`\n]+)`", inventory)) == registered
 
 
-def test_resource_target_example_uses_registered_uri_and_metadata_shape() -> None:
+@pytest.mark.parametrize("operation", ["resources/read", "read_unity_resource"])
+def test_resource_target_examples_use_registered_uri_and_request_shape(operation: str) -> None:
     # Given the project resource's current decorator and the routing guide.
     resource = ast.parse(_read(ROOT / "Server/src/services/resources/project_info.py"))
     uris = {
@@ -318,20 +319,35 @@ def test_resource_target_example_uses_registered_uri_and_metadata_shape() -> Non
         for keyword in node.keywords
         if keyword.arg == "uri" and isinstance(keyword.value, ast.Constant)
     }
-    blocks = [
-        json.loads(body)
-        for language, body in FENCES.findall(_read(SITE / "guides/multi-instance.md"))
-        if language == "json"
+    tokens = _markdown_tokens(_read(SITE / "guides/multi-instance.md"))
+    examples = [
+        json.loads(fence.content)
+        for intro, close, fence in zip(tokens, tokens[1:], tokens[2:], strict=False)
+        if intro.type == "inline"
+        and close.type == "paragraph_close"
+        and fence.type == "fence"
+        and fence.info.strip() == "json"
+        and any(
+            child.type == "code_inline" and child.content == operation
+            for child in intro.children or []
+        )
     ]
 
-    # When decoding the protocol request example, not executing a resource read.
-    request = next(block for block in blocks if "uri" in block)
-
-    # Then it names a registered resource and puts targeting in reserved metadata.
-    assert request["uri"] in uris
-    assert set(request) == {"uri", "_meta"}
-    assert set(request["_meta"]) == {"unity_instance"}
-    assert request["_meta"]["unity_instance"]
+    # The introducing paragraph identifies the call independently of the JSON shape.
+    assert len(examples) == 1, f"Expected one JSON example introduced by {operation}"
+    (request,) = examples
+    assert isinstance(request, dict) and request.get("uri") in uris
+    if operation == "resources/read":
+        assert set(request) == {"uri", "_meta"}
+        target = request["_meta"]
+        assert isinstance(target, dict) and set(target) == {"unity_instance"}
+    else:
+        assert set(request) == {"uri", "unity_instance"}
+        target = request
+    selector = target["unity_instance"]
+    assert isinstance(selector, str)
+    name, _, instance_hash = selector.rpartition("@")
+    assert name.strip() and re.fullmatch(r"[0-9a-fA-F]+", instance_hash), selector
 
 
 @pytest.mark.parametrize(
