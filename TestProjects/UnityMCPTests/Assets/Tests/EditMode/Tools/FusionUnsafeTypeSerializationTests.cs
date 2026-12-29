@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using MCPForUnity.Editor.Helpers;
 using NUnit.Framework;
@@ -41,6 +42,7 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.IsNotNull(properties, "Serialized properties should be a dictionary.");
 
                 Assert.IsTrue(properties.ContainsKey(nameof(FusionUnsafeTypeComponent.safeValue)), "Safe fields should still serialize.");
+                Assert.AreEqual("runtime", properties[nameof(FusionUnsafeTypeComponent.safeRuntimeValue)]);
                 Assert.IsFalse(properties.ContainsKey(nameof(FusionUnsafeTypeComponent.directBuffer)), "Direct Fusion buffer fields should be skipped.");
                 Assert.IsFalse(
                     properties.ContainsKey(nameof(FusionUnsafeTypeComponent.bufferList)),
@@ -65,8 +67,17 @@ namespace MCPForUnityTests.Editor.Tools
     public sealed class FusionUnsafeTypeComponent : MonoBehaviour
     {
         public string safeValue = "kept";
+
+        [NonSerialized]
+        public string safeRuntimeValue = "runtime";
+
+        [NonSerialized]
         public Fusion.NetworkBehaviourBuffer directBuffer;
+
+        [NonSerialized]
         public List<Fusion.NetworkBehaviourBuffer> bufferList = new List<Fusion.NetworkBehaviourBuffer>();
+
+        [NonSerialized]
         public Dictionary<string, List<Fusion.Changed<int>>> nestedChangedLookup = new Dictionary<string, List<Fusion.Changed<int>>>();
 
         public List<Fusion.Changed<int>> ChangedListProperty { get; } = new List<Fusion.Changed<int>>();

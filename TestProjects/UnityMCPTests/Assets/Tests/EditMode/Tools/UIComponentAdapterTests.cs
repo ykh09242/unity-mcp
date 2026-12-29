@@ -16,6 +16,8 @@ namespace MCPForUnityTests.Editor.Tools
         public VisualTreeAsset visualTreeAsset { get; set; }
         public PanelSettings panelSettings { get; set; }
         public int sortingOrder { get; set; }
+
+        [NonSerialized]
         public VisualElement CurrentRoot;
         public int Registrations;
         public bool ThrowOnRegister;

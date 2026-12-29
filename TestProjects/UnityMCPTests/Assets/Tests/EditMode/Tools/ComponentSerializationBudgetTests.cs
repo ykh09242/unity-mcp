@@ -150,6 +150,7 @@ namespace MCPForUnityTests.Editor.Tools
 
     public sealed class HandledOverflowComponent : MonoBehaviour
     {
+        [NonSerialized]
         public HandledOverflowValue last;
     }
 
@@ -167,6 +168,8 @@ namespace MCPForUnityTests.Editor.Tools
     public sealed class SerializationBudgetComponent : MonoBehaviour
     {
         public IEnumerable<int> values;
+
+        [NonSerialized]
         public object nested;
     }
 

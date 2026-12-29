@@ -21,6 +21,8 @@ namespace MCPForUnityTests.Editor.Resources
         [NonSerialized]
         public int GetterCalls;
         public DateTimeOffset Timestamp { get; set; }
+
+        [NonSerialized]
         public DateTimeOffset TimestampField;
         public int ProbeValue
         {

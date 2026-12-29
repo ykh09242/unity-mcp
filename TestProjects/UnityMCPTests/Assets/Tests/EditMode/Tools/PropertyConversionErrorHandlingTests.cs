@@ -12,10 +12,17 @@ namespace MCPForUnityTests.Editor.Tools
 {
     public class NullableUnityValueProbe : MonoBehaviour
     {
+        [NonSerialized]
         public Vector2? vector2;
+
+        [NonSerialized]
         public Vector3? vector3;
+
+        [NonSerialized]
         public Vector4? vector4;
         public Quaternion? rotation { get; set; }
+
+        [NonSerialized]
         public List<Vector3?> vectors;
     }
 

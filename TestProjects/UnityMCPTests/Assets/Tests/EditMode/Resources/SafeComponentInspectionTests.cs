@@ -173,8 +173,14 @@ namespace MCPForUnityTests.Editor.Resources
         public int Number = 17;
         public int[] ManyValues;
         public byte[] Binary;
+
+        [NonSerialized]
         public object CustomValue;
+
+        [NonSerialized]
         public JToken Token;
+
+        [NonSerialized]
         public InspectionEqualityValue Equality;
 
         [SerializeField]
@@ -183,6 +189,8 @@ namespace MCPForUnityTests.Editor.Resources
         public int ReadPrivateNumberForTest() => privateNumber;
 
         public InspectionNestedValue Nested = new InspectionNestedValue();
+
+        [NonSerialized]
         public InspectionConvertedValue Converted = new InspectionConvertedValue();
 
         [NonSerialized]
