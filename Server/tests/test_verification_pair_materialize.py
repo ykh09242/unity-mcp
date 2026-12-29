@@ -181,6 +181,8 @@ def test_documented_override_restores_blob_bytes(tmp_path):
 
 
 def test_failed_git_call_names_its_subcommand(tmp_path):
+    # An unborn HEAD fails predictably even when pytest's temp root is inside a checkout.
+    git(tmp_path, "init", "--quiet", "--initial-branch=fixture")
     with pytest.raises(ValueError, match="^candidate_git_checkout_failed$"):
         _Git(tmp_path).read("-c", "core.hooksPath=.git/unused-hooks", "checkout", "--quiet", "HEAD")
     with pytest.raises(ValueError, match="^candidate_git_ls-tree_failed$"):
