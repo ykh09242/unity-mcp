@@ -1,12 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.Text.RegularExpressions;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Tools;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEngine;
-using UnityEngine.TestTools;
 
 namespace MCPForUnityTests.Editor.Tools
 {
@@ -33,6 +31,63 @@ namespace MCPForUnityTests.Editor.Tools
     public class PropertyConversionErrorHandlingTests
     {
         private GameObject testGameObject;
+
+        // Validate the diagnostics from one synchronous rejection against its reply.
+        // Other threads, exceptions and unrelated messages still reach Unity.
+        private sealed class RejectionLog : ILogHandler
+        {
+            private readonly int thread = Environment.CurrentManagedThreadId;
+            private readonly ILogHandler original = Debug.unityLogger.logHandler;
+            private readonly List<string> messages = new();
+
+            public void LogException(Exception exception, UnityEngine.Object context) => original.LogException(exception, context);
+
+            public void LogFormat(LogType type, UnityEngine.Object context, string format, params object[] args)
+            {
+                if (Environment.CurrentManagedThreadId == thread && format == "{0}" && args?.Length == 1 && args[0] is string message)
+                {
+                    string tag =
+                        type == LogType.Warning ? "[ManageComponents] "
+                        : type == LogType.Error ? "[PropertyConversion] "
+                        : null;
+                    int start = tag == null ? -1 : message.IndexOf(tag, StringComparison.Ordinal);
+                    if (start >= 0)
+                    {
+                        messages.Add(message.Substring(start));
+                        return;
+                    }
+                }
+                original.LogFormat(type, context, format, args);
+            }
+
+            public void Check(Func<object> write, bool conversionError)
+            {
+                object result;
+                Debug.unityLogger.logHandler = this;
+                try
+                {
+                    result = write();
+                }
+                finally
+                {
+                    if (ReferenceEquals(Debug.unityLogger.logHandler, this))
+                        Debug.unityLogger.logHandler = original;
+                }
+
+                Assert.AreSame(original, Debug.unityLogger.logHandler, "A property write replaced the active log handler.");
+                var response = result as JObject ?? JObject.FromObject(result);
+                Assert.AreEqual(false, response["success"]?.Value<bool>(), response.ToString());
+                var error = (string)response["data"]?["errors"]?[0];
+                Assert.IsNotEmpty(error, response.ToString());
+                var expected = new List<string>();
+                if (conversionError)
+                    expected.Add("[PropertyConversion] Property value conversion failed.");
+                expected.Add("[ManageComponents] " + error);
+                CollectionAssert.AreEqual(expected, messages);
+            }
+        }
+
+        private static void AssertRejected(Func<object> write, bool conversionError = false) => new RejectionLog().Check(write, conversionError);
 
         [SetUp]
         public void SetUp()
@@ -103,7 +158,7 @@ namespace MCPForUnityTests.Editor.Tools
             component.vector3 = new Vector3(7, 8, 9);
             Assert.IsTrue(SetNullableValue("vector3", new JObject { ["x"] = 4 }).Value<bool>("success"));
             Assert.AreEqual(new Vector3(4, 8, 9), component.vector3.Value);
-            Assert.IsFalse(SetNullableValue("vector3", new JObject { ["typo"] = 1 }).Value<bool>("success"));
+            AssertRejected(() => SetNullableValue("vector3", new JObject { ["typo"] = 1 }));
             Assert.AreEqual(new Vector3(4, 8, 9), component.vector3.Value);
             Assert.IsTrue(SetNullableValue("vector3", JValue.CreateNull()).Value<bool>("success"));
             Assert.IsNull(component.vector3);
@@ -117,7 +172,7 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.AreEqual(new Vector3(1, 2, 3), component.vectors[1].Value);
             var saved = component.vectors;
             ((JArray)references).Add(new JObject { ["typo"] = 9 });
-            Assert.IsFalse(SetNullableValue("vectors", references).Value<bool>("success"));
+            AssertRejected(() => SetNullableValue("vectors", references));
             Assert.AreSame(saved, component.vectors);
             Assert.IsFalse(ComponentOps.TryPrepareProperty(typeof(NullableUnityValueProbe), "vectors", references, out _, out _));
         }
@@ -128,8 +183,7 @@ namespace MCPForUnityTests.Editor.Tools
         {
             var component = testGameObject.AddComponent<NullableUnityValueProbe>();
             component.vector3 = new Vector3(7, 8, 9);
-            LogAssert.Expect(LogType.Error, new Regex(@"\[PropertyConversion\] Property value conversion failed\."));
-            Assert.IsFalse(SetNullableValue("vector3", JToken.Parse(input)).Value<bool>("success"));
+            AssertRejected(() => SetNullableValue("vector3", JToken.Parse(input)), conversionError: true);
             Assert.AreEqual(new Vector3(7, 8, 9), component.vector3.Value);
         }
 
@@ -153,16 +207,8 @@ namespace MCPForUnityTests.Editor.Tools
                 ["value"] = 12345, // INCOMPATIBLE: int for AudioClip
             };
 
-            var result = ManageComponents.HandleCommand(setPropertyParams);
-
-            // Main test: should return a result without crashing
-            Assert.IsNotNull(result, "Should return a result, not crash dispatcher");
-
-            // If it's an ErrorResponse, verify it properly reports failure
-            if (result is ErrorResponse errorResp)
-            {
-                Assert.IsFalse(errorResp.Success, "Should report failure for incompatible type");
-            }
+            AssertRejected(() => ManageComponents.HandleCommand(setPropertyParams));
+            Assert.IsNull(audioSource.clip);
         }
 
         /// <summary>
@@ -173,9 +219,6 @@ namespace MCPForUnityTests.Editor.Tools
         [Test]
         public void ManageComponents_SetProperty_ArrayForFloatProperty_DoesNotCrashDispatcher()
         {
-            // Expect the error log that will be generated
-            LogAssert.Expect(LogType.Error, new Regex(@"\[PropertyConversion\] Property value conversion failed\."));
-
             // Add AudioSource component
             var audioSource = testGameObject.AddComponent<AudioSource>();
 
@@ -190,10 +233,7 @@ namespace MCPForUnityTests.Editor.Tools
                 ["value"] = JArray.Parse("[0, 0]"), // INCOMPATIBLE: array for float
             };
 
-            var result = ManageComponents.HandleCommand(setPropertyParams);
-
-            // Main test: dispatcher should remain responsive and return a result
-            Assert.IsNotNull(result, "Should return a result, not crash dispatcher");
+            AssertRejected(() => ManageComponents.HandleCommand(setPropertyParams), conversionError: true);
 
             // Verify subsequent commands still work
             var followupParams = new JObject
@@ -206,7 +246,8 @@ namespace MCPForUnityTests.Editor.Tools
             };
 
             var followupResult = ManageComponents.HandleCommand(followupParams);
-            Assert.IsNotNull(followupResult, "Dispatcher should still be responsive after conversion error");
+            Assert.IsTrue(JObject.FromObject(followupResult).Value<bool>("success"));
+            Assert.AreEqual(0.5f, audioSource.volume);
         }
 
         /// <summary>
@@ -216,9 +257,6 @@ namespace MCPForUnityTests.Editor.Tools
         [Test]
         public void ManageComponents_MultipleSetPropertyFailures_DispatcherStaysResponsive()
         {
-            // Expect the error log for the invalid string conversion
-            LogAssert.Expect(LogType.Error, new Regex(@"\[PropertyConversion\] Property value conversion failed\."));
-
             var audioSource = testGameObject.AddComponent<AudioSource>();
 
             // First bad conversion attempt - int for AudioClip doesn't generate an error log
@@ -231,10 +269,9 @@ namespace MCPForUnityTests.Editor.Tools
                 ["value"] = 999, // bad: int for AudioClip
             };
 
-            var result1 = ManageComponents.HandleCommand(badParam1);
-            Assert.IsNotNull(result1, "First call should return result");
+            AssertRejected(() => ManageComponents.HandleCommand(badParam1));
 
-            // Second bad conversion attempt - generates error log
+            // The separator check rejects the underscore before scalar conversion.
             var badParam2 = new JObject
             {
                 ["action"] = "set_property",
@@ -244,10 +281,11 @@ namespace MCPForUnityTests.Editor.Tools
                 ["value"] = "invalid_string", // bad: string for float
             };
 
-            var result2 = ManageComponents.HandleCommand(badParam2);
-            Assert.IsNotNull(result2, "Second call should return result");
+            AssertRejected(() => ManageComponents.HandleCommand(badParam2));
+            badParam2["value"] = "invalid";
+            AssertRejected(() => ManageComponents.HandleCommand(badParam2), conversionError: true);
 
-            // Third attempt - valid conversion
+            // The dispatcher must still apply a valid conversion.
             var badParam3 = new JObject
             {
                 ["action"] = "set_property",
@@ -258,7 +296,8 @@ namespace MCPForUnityTests.Editor.Tools
             };
 
             var result3 = ManageComponents.HandleCommand(badParam3);
-            Assert.IsNotNull(result3, "Third call should return result (dispatcher should still be responsive)");
+            Assert.IsTrue(JObject.FromObject(result3).Value<bool>("success"));
+            Assert.AreEqual(0.5f, audioSource.volume);
         }
 
         /// <summary>
@@ -280,8 +319,7 @@ namespace MCPForUnityTests.Editor.Tools
                 ["value"] = 12345, // bad
             };
 
-            var failResult = ManageComponents.HandleCommand(failParam);
-            Assert.IsNotNull(failResult, "Should return result for failed conversion");
+            AssertRejected(() => ManageComponents.HandleCommand(failParam));
 
             // Now try a valid operation on the same component
             var validParam = new JObject
@@ -320,7 +358,7 @@ namespace MCPForUnityTests.Editor.Tools
                     ["property"] = "clip",
                     ["value"] = i * 1000, // bad
                 };
-                ManageComponents.HandleCommand(badParam);
+                AssertRejected(() => ManageComponents.HandleCommand(badParam));
             }
 
             // Now check telemetry
