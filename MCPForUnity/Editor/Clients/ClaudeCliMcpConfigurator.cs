@@ -228,7 +228,7 @@ namespace MCPForUnity.Editor.Clients
                 // UnityMCP is registered - check transport and version
                 bool currentUseHttp = useHttpTransport;
                 var serverConfig = configResult.serverConfig;
-                bool isMainThread = System.Threading.Thread.CurrentThread.ManagedThreadId == 1;
+                bool isMainThread = ToolConsentThread.IsMainThread;
                 // Older receipts fingerprint only the value. The CLI writes this exact
                 // name; a differently cased registration may be displayed but not claimed.
                 var automatic =
@@ -464,7 +464,7 @@ namespace MCPForUnity.Editor.Clients
             pendingOwnershipPath = OwnershipPath(projectDir);
             pendingOwnershipSnapshot = OwnershipSnapshot(local);
             pendingOwnershipEntry = expected != null && (string)expected["type"] == "stdio" ? written.ToString(Newtonsoft.Json.Formatting.None) : null;
-            if (System.Threading.Thread.CurrentThread.ManagedThreadId == 1)
+            if (ToolConsentThread.IsMainThread)
             {
                 string observed = pendingOwnershipSnapshot;
                 if (PublishConfigurationOwnership(automatic) && automatic == null)
