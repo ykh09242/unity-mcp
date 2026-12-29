@@ -13,6 +13,9 @@ using UnityEditor.Compilation;
 namespace MCPForUnity.Editor.Tools
 {
     /// <summary>Existing Editor compiler metadata; no compiler installation or source execution.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ReferenceGraphCompilation
     {
         private static Dictionary<string, JObject> sources;

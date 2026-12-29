@@ -9,6 +9,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Tools.Cameras
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class CameraCreate
     {
         private static readonly Dictionary<string, (string body, string aim)> Presets = new(StringComparer.OrdinalIgnoreCase)

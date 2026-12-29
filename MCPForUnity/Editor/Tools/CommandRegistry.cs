@@ -81,6 +81,9 @@ namespace MCPForUnity.Editor.Tools
     /// Registry for all MCP command handlers via reflection.
     /// Handles both MCP tools and resources.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class CommandRegistry
     {
         private static readonly Dictionary<string, HandlerInfo> _handlers = new();

@@ -16,6 +16,9 @@ using Combine3D = UnityEngine.PhysicMaterialCombine;
 
 namespace MCPForUnity.Editor.Tools.Physics
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class PhysicsMaterialOps
     {
         public static object Create(JObject @params)

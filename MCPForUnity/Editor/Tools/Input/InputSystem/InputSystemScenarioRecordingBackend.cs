@@ -61,6 +61,9 @@ namespace MCPForUnity.Editor.Tools.Input
             return new Session(observed, diagnose);
         }
 
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         private sealed class Session : IPlayScenarioInputRecordingSession
         {
             private readonly Action<JObject, long> observed;

@@ -10,6 +10,9 @@ using UnityEditor;
 
 namespace MCPForUnity.Editor.Tools.InputActions
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("manage_input_actions", AutoRegister = false, Group = "core")]
     public static class ManageInputActions
     {

@@ -28,6 +28,9 @@ namespace MCPForUnity.Editor.Tools
     /// <summary>
     /// Handles asset management operations within the Unity project.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("manage_asset", AutoRegister = false, Group = "legacy")]
     public static class ManageAsset
     {

@@ -6,6 +6,9 @@ using MCPForUnity.Runtime.Helpers;
 namespace MCPForUnity.Editor.Tools
 {
     /// <summary>Finite native storage, cooperative byte leases; retained evidence is never evicted.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ReferenceGraphRuntimeSpool
     {
         internal const long CaptureBytes = 64L * 1024 * 1024;

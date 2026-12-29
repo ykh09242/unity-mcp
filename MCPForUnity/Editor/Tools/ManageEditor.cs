@@ -12,6 +12,9 @@ namespace MCPForUnity.Editor.Tools
     /// Handles editor control actions including play mode control, tool selection,
     /// and tag/layer management. For reading editor state, use MCP resources instead.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("manage_editor", AutoRegister = false)]
     public static class ManageEditor
     {

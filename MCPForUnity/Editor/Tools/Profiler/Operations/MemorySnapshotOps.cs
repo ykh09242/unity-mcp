@@ -14,6 +14,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Tools.Profiler
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class MemorySnapshotOps
     {
         private static readonly Type MemoryProfilerType = Type.GetType("Unity.Profiling.Memory.MemoryProfiler, UnityEngine.CoreModule")

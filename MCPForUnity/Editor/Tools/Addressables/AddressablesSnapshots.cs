@@ -18,6 +18,9 @@ using static MCPForUnity.Editor.Tools.Addressables.AddressablesState;
 namespace MCPForUnity.Editor.Tools.Addressables
 {
     // The Editor owns the store. Only detached data crosses to the encoder. Nothing survives domain reload.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class AddressablesSnapshots
     {
         private const int StoreLimit = 80 * 1024 * 1024;

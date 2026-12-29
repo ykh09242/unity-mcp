@@ -12,6 +12,9 @@ using UnityEngine.Rendering;
 
 namespace MCPForUnity.Editor.Tools.Graphics
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class LightBakingOps
     {
         internal const int MaxProbeCount = 65536;

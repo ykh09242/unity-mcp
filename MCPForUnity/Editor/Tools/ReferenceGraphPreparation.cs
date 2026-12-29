@@ -10,6 +10,9 @@ using UnityEditor;
 namespace MCPForUnity.Editor.Tools
 {
     /// <summary>Editor-owned shared preparation. Canceling one waiter never retires another waiter's census.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal sealed class ReferenceGraphPreparation
     {

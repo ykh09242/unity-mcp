@@ -12,6 +12,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Tools.InputActions
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class InputActionDocument
     {
         internal const int MaxBytes = 16 * 1024 * 1024;

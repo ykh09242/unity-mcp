@@ -9,6 +9,9 @@ using Newtonsoft.Json.Linq;
 namespace MCPForUnity.Editor.Tools.SceneEdits
 {
     // Bound ownership to the Editor domain that actually performed the write.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class PropertyUndoReceipts
     {
         internal delegate Task<object> RestoreFields(bool background, CancellationToken token);

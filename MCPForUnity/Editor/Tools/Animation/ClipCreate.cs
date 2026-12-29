@@ -484,6 +484,9 @@ namespace MCPForUnity.Editor.Tools.Animation
             };
         }
 
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         private static class LegacyAssignmentUndo
         {
             private sealed class Configuration

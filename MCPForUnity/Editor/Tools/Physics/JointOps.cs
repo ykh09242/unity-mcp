@@ -11,6 +11,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Tools.Physics
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class JointOps
     {
         private static readonly Dictionary<string, Type> JointTypes3D = new Dictionary<string, Type>

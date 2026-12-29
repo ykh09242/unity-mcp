@@ -15,6 +15,9 @@ namespace MCPForUnity.Editor.Tools
     /// Explicitly refreshes Unity's asset database and optionally requests a script compilation.
     /// This is side-effectful and should be treated as a tool.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("refresh_unity", AutoRegister = false)]
     public static class RefreshUnity
     {

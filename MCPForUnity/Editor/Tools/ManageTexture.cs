@@ -16,6 +16,9 @@ namespace MCPForUnity.Editor.Tools
     /// Supports patterns (checkerboard, stripes, dots, grid, brick),
     /// gradients, noise, and direct pixel manipulation.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("manage_texture", AutoRegister = false, Group = "vfx")]
     public static class ManageTexture
     {
@@ -1649,6 +1652,9 @@ namespace MCPForUnity.Editor.Tools
             return new PreparedTextureImport(settings);
         }
 
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         private sealed class PreparedTextureImport
         {
             private static readonly HashSet<string> GlobalFields = new HashSet<string>(StringComparer.Ordinal)

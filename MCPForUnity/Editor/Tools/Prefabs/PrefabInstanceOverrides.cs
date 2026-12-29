@@ -14,6 +14,9 @@ using Object = UnityEngine.Object;
 namespace MCPForUnity.Editor.Tools.Prefabs
 {
     /// <summary>Explicit, bounded selection of overrides on the nearest scene instance root.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class PrefabInstanceOverrides
     {
         private const int MaxObjects = 100000;

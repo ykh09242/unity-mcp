@@ -13,6 +13,9 @@ using UnityEngine;
 namespace MCPForUnity.Editor.Tools.Profiler
 {
     // Independent owned recorders; never changes the global Profiler session or scenario observations.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class WindowOps
     {
         private const int MaximumActive = 4;

@@ -401,6 +401,9 @@ namespace MCPForUnity.Editor.Tools.Build
             };
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class BuildQueueCheckpoint
     {

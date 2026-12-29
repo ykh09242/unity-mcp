@@ -53,6 +53,9 @@ namespace MCPForUnity.Editor.Tools
     /// Note: Without Roslyn, the system falls back to basic structural validation.
     /// Roslyn provides full C# compiler diagnostics with line numbers and detailed error messages.
     /// </remarks>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("manage_script", AutoRegister = false, RequiresExplicitConsent = true)]
     public static class ManageScript
     {
@@ -5750,6 +5753,9 @@ namespace MCPForUnity.Editor.Tools
     }
 
     // Debounced refresh/compile scheduler to coalesce bursts of edits
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     static class RefreshDebounce
     {
         private static readonly object _lock = new object();

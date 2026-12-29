@@ -8,6 +8,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Tools
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class UguiSnapshotCapture
     {
         internal static Func<Type, UnityEngine.Object[]> InventoryForTests;

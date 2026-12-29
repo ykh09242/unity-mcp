@@ -13,6 +13,9 @@ using UnityEngine;
 namespace MCPForUnity.Editor.Tools
 {
     /// <summary>One current native query; custom filter execution is an explicit, non-transactional opt-in.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class UguiRaycastDiagnostics
     {
         private const int RaycasterLimit = 32;

@@ -18,6 +18,9 @@ using UnityEngine;
 namespace MCPForUnity.Editor.Tools
 {
     /// <summary>Read-only, paged native evidence. Persistent user state belongs to the server.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ReferenceGraphCollector
     {
         internal sealed class InvalidInventorySnapshotException : InvalidOperationException

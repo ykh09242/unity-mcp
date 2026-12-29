@@ -12,6 +12,9 @@ using UnityEditor.Build.Reporting;
 namespace MCPForUnity.Editor.Tools.Build
 {
     // Unity instantiates the callback. Observe only the synchronous MCP invocation that owns the options.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class BuildConditionCapture : BuildPlayerProcessor, IFilterBuildAssemblies
     {
         private static BuildJob owner;

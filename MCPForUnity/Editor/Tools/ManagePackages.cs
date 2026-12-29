@@ -19,6 +19,9 @@ using PackageInfo = UnityEditor.PackageManager.PackageInfo;
 
 namespace MCPForUnity.Editor.Tools
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("manage_packages", AutoRegister = false, RequiresExplicitConsent = true, Group = "core", RequiresPolling = true, PollAction = "status")]
     public static class ManagePackages
     {

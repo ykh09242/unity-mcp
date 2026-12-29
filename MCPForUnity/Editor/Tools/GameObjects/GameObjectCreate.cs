@@ -10,6 +10,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Tools.GameObjects
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class GameObjectCreate
     {
         internal static Func<GameObject, string, GameObject> SavePrefabForCreation = (gameObject, path) =>

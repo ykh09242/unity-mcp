@@ -8,6 +8,9 @@ using Newtonsoft.Json.Linq;
 
 namespace MCPForUnity.Editor.Tools.Cameras
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("manage_camera", AutoRegister = false, Group = "legacy")]
     public static class ManageCamera
     {

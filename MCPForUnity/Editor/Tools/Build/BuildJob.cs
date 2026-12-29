@@ -168,6 +168,9 @@ namespace MCPForUnity.Editor.Tools.Build
     /// BuildReportStore separately retains bounded completion snapshots and interruption
     /// observations. Native BuildPlayer still blocks the editor main thread.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class BuildJobStore
     {
         private static readonly Dictionary<string, BuildJob> _buildJobs = new();

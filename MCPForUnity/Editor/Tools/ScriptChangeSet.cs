@@ -14,6 +14,9 @@ using UnityEngine;
 namespace MCPForUnity.Editor.Tools
 {
     /// <summary>Bounded source replacements with durable, conditional compensation; never a filesystem-wide transaction.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ScriptChangeSet
     {
         private const int MaxFiles = 256,

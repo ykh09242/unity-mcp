@@ -21,6 +21,9 @@ using UninitializedObjectFactory = System.Runtime.Serialization.FormatterService
 
 namespace MCPForUnity.Editor.Tools.Addressables
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class AddressablesLayout
     {
         private sealed class ObjectBytes

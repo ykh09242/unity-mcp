@@ -57,6 +57,9 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
     ///   - get_mesh_info: Get mesh details (face count, vertex count, bounds, materials, edges with positions)
     ///   - convert_to_probuilder: Convert standard mesh to ProBuilder
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("manage_probuilder", AutoRegister = false, Group = "probuilder")]
     public static class ManageProBuilder
     {
@@ -2669,6 +2672,9 @@ namespace MCPForUnity.Editor.Tools.ProBuilder
             return -1;
         }
 
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         private sealed class FaceReferenceComparer : IEqualityComparer<object>
         {
             internal static readonly FaceReferenceComparer Instance = new FaceReferenceComparer();

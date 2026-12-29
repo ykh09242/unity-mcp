@@ -17,6 +17,9 @@ using UnityEngine.SceneManagement;
 namespace MCPForUnity.Editor.Tools
 {
     // Only create_control uses this transaction. Legacy creation keeps its existing behavior.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class UguiCompoundCreation
     {
         private static Action<string, GameObject> FaultForTests = null;

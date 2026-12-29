@@ -13,6 +13,9 @@ using UnityEngine.SceneManagement;
 
 namespace MCPForUnity.Editor.Tools.Build
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class BuildRunner
     {
         private const string NativeOwnerKey = "MCPForUnity.Build.NativeOwnerV1";

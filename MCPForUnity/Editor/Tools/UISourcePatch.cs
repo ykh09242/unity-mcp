@@ -13,6 +13,9 @@ using UnityEditor;
 namespace MCPForUnity.Editor.Tools
 {
     // Edits existing lexical value spans, never serializes the source document.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class UISourcePatch
     {
         private const int MaxBytes = 8 * 1024 * 1024;

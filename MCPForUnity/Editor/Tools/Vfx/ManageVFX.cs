@@ -118,6 +118,9 @@ namespace MCPForUnity.Editor.Tools.Vfx
     ///
     /// For full parameter details, refer to Unity documentation for each component type.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("manage_vfx", AutoRegister = false, Group = "vfx")]
     public static class ManageVFX
     {

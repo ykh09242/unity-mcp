@@ -12,6 +12,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Tools.GameObjects
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class GameObjectPlacement
     {
         private const int MaximumPreviews = 32;

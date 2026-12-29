@@ -13,6 +13,9 @@ using UnityEngine;
 namespace MCPForUnity.Editor.Tools.Prefabs
 {
     // A compare-before-save plan for bounded native root fields, not an asset transaction.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class PrefabSourcePlans
     {
         // Preserved unchanged through isolated load/save; these are not scene-edit property codecs.

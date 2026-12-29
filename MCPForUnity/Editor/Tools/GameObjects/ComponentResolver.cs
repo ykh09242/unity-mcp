@@ -12,6 +12,9 @@ namespace MCPForUnity.Editor.Tools
     /// Component resolver that delegates to UnityTypeResolver.
     /// Kept for backwards compatibility.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ComponentResolver
     {
         /// <summary>

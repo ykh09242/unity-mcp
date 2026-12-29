@@ -14,6 +14,9 @@ namespace MCPForUnity.Editor.Tools.InputActions
         internal bool IsAfter;
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class InputActionFileUndo
     {

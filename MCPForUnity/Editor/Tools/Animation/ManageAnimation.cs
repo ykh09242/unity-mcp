@@ -9,6 +9,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Tools.Animation
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("manage_animation", AutoRegister = false, Group = "animation")]
     public static class ManageAnimation
     {

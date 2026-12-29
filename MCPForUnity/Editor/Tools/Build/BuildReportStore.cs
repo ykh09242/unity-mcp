@@ -17,6 +17,9 @@ using UnityEngine;
 namespace MCPForUnity.Editor.Tools.Build
 {
     /// <summary>Bounded versioned build snapshots, independent of the heavy native report and domain-static jobs.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static partial class BuildReportStore
     {
         internal static readonly Func<BuildReport> GetLatestReport = BindReportMethod<Func<BuildReport>>(

@@ -13,6 +13,9 @@ namespace MCPForUnity.Editor.Tools.SpriteAtlasTools
 {
     internal sealed class AtlasSettings
     {
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         internal sealed class ImporterApi
         {
             private const BindingFlags PublicInstance = BindingFlags.Public | BindingFlags.Instance | BindingFlags.ExactBinding;

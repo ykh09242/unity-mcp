@@ -779,6 +779,9 @@ namespace MCPForUnity.Editor.Tools.Graphics
             return effectsList;
         }
 
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         private sealed class ProfileReferenceComparer : IEqualityComparer<object>
         {
             internal static readonly ProfileReferenceComparer Instance = new ProfileReferenceComparer();

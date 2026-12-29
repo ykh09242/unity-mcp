@@ -19,6 +19,9 @@ namespace MCPForUnity.Editor.Tools.Localization
 {
     // The optional package is accessed through fixed members of its native table formats.
     // Keeping the adapter in the core assembly avoids a mandatory package dependency.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("manage_localization", AutoRegister = false, Group = "core")]
     public static partial class ManageLocalization
     {

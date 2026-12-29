@@ -8,6 +8,9 @@ namespace MCPForUnity.Editor.Tools
 {
     // Main-thread, process-local witnesses. An ordinary import outside the guarded window
     // invalidates the previous witness. Reload and bounded eviction return to unverified.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ReferenceGraphImportWitness
     {
         private static readonly Dictionary<string, JObject> Watched = new Dictionary<string, JObject>(StringComparer.Ordinal);

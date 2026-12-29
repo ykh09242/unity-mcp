@@ -6,6 +6,9 @@ using Newtonsoft.Json.Linq;
 namespace MCPForUnity.Editor.Tools
 {
     // Backend alias only. The Python surface remains read_console.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("tail_console", AutoRegister = false)]
     public static class TailConsole
     {

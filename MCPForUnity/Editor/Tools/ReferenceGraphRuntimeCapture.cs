@@ -17,6 +17,9 @@ using UnityEngine;
 namespace MCPForUnity.Editor.Tools
 {
     /// <summary>Opt-in disk-backed captures. No retained asset objects or whole-session event lists.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ReferenceGraphRuntimeCapture
     {
         private static readonly Dictionary<string, Capture> Active = new Dictionary<string, Capture>();

@@ -15,6 +15,9 @@ using UnityEngine.SceneManagement;
 namespace MCPForUnity.Editor.Tools
 {
     /// <summary>Targeted scene uGUI edits. Optional UI/TMP packages are resolved at runtime.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("manage_ugui", Group = "ui")]
     public static class ManageUGUI
     {

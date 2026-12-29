@@ -10,6 +10,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Tools.Cameras
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class CameraControl
     {
         internal static object ListCameras(JObject @params)

@@ -8,6 +8,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Tools.SimulationProfiles
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class SimulationSettings
     {
         internal static readonly string[] Domains = { "time", "physics3d", "physics2d", "audio", "input" };

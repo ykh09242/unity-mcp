@@ -10,6 +10,9 @@ namespace MCPForUnity.Editor.Tools.SceneEdits
 {
     // Only native fields with bounded value codecs belong in this allowlist. Never call
     // reflection setters or custom MonoBehaviour serialization callbacks from this tool.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class SceneEditValues
     {
         private static readonly Dictionary<Type, string[]> Paths = new Dictionary<Type, string[]>

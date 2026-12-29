@@ -12,6 +12,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Tools
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     [McpForUnityTool(
         "manage_recording",

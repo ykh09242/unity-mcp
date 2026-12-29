@@ -13,6 +13,9 @@ using UnityEngine.SceneManagement;
 namespace MCPForUnity.Editor.Tools
 {
     /// <summary>Read-only uGUI inspection. Only exact, built-in layout types execute in a preview scene.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class UguiDiagnostics
     {
         private const int PreviewLimit = 1000;

@@ -25,6 +25,9 @@ namespace MCPForUnity.Editor.Tools.Addressables
             : base(message) => Code = code;
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class AddressablesCompatibility
     {
         private static Type checkedSettings;

@@ -20,6 +20,9 @@ using Object = UnityEngine.Object;
 
 namespace MCPForUnity.Editor.Tools.SpriteAtlasTools
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class AtlasAccess
     {
         internal static readonly string[] Platforms = { "Standalone", "Android", "iPhone", "WebGL" };
@@ -586,6 +589,9 @@ namespace MCPForUnity.Editor.Tools.SpriteAtlasTools
             : base(message) => Code = code;
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class AtlasPreviewImportWatcher : AssetPostprocessor
     {
         private const string StartupKey = "MCPForUnity.SpriteAtlas.V1Preview.StartupComplete";

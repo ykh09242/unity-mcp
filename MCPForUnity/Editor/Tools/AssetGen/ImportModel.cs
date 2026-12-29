@@ -22,6 +22,9 @@ namespace MCPForUnity.Editor.Tools.AssetGen
     /// (returns a job_id; the client polls the `status` action). The provider key is read from
     /// the secure store on the C# side and never transits the bridge.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("import_model", AutoRegister = false, Group = "asset_gen", RequiresPolling = true, PollAction = "status", MaxPollSeconds = 300)]
     public static class ImportModel
     {

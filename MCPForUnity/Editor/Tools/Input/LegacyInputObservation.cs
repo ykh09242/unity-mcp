@@ -38,6 +38,9 @@ namespace MCPForUnity.Editor.Tools.Input
     }
 
     /// <summary>Bounded observed edges, sampled once per game frame. Disposal synchronously ends all polling.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class LegacyInputObservation : IDisposable
     {
         private static readonly Dictionary<KeyCode, string> Keys = KeyboardKeys();

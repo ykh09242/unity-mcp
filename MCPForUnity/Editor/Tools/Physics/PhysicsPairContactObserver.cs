@@ -24,6 +24,9 @@ using ContactId = System.Int32;
 namespace MCPForUnity.Editor.Tools.Physics
 {
     // Installed only by explicit observe_contacts=true. No simulation or contact-generation settings are changed.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class PhysicsPairContactObserver
     {
         internal static JObject Read(Collider first, Collider second, bool? observe, bool sameScene, bool trigger)

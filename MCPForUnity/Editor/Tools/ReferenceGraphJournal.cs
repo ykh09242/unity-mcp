@@ -10,6 +10,9 @@ using UnityEditor;
 namespace MCPForUnity.Editor.Tools
 {
     /// <summary>Editor-owned import evidence; readers never acknowledge/delete another reader's events.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class ReferenceGraphJournal
     {

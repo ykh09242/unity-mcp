@@ -12,6 +12,9 @@ using UnityEngine.UIElements;
 namespace MCPForUnity.Editor.Tools
 {
     /// <summary>Bounded current-panel candidates, without text, layout updates or source writes.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class UitoolkitLayoutDiagnostics
     {
         internal static bool? ProbeAvailableForTests = null;

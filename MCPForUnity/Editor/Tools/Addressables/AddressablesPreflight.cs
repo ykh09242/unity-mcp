@@ -11,6 +11,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Tools.Addressables
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class AddressablesPreflight
     {
         private static readonly Regex Tokens = new Regex(@"\[([^\[\]]+)\]");

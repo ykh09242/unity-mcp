@@ -18,6 +18,9 @@ namespace MCPForUnity.Editor.Tools
     /// <summary>
     /// Tool to execute a Unity Editor menu item by its path.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class ExecuteMenuItem
     {
         // Basic blacklist to prevent execution of disruptive menu items: quitting (File/Exit on Windows

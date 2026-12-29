@@ -18,6 +18,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Tools
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("execute_code", AutoRegister = false, RequiresExplicitConsent = true, Group = "scripting_ext")]
     public static class ExecuteCode
     {
@@ -1242,6 +1245,9 @@ namespace MCPForUnity.Editor.Tools
     /// Roslyn compiler backend accessed entirely via reflection.
     /// No compile-time dependency on Microsoft.CodeAnalysis — works only if the package is installed.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class RoslynCompiler
     {
         private static bool? _isAvailable;
@@ -1436,7 +1442,7 @@ namespace MCPForUnity.Editor.Tools
                 }
                 else
 #endif
-                compilation = _createCompilation.Invoke(null, new object[] { assemblyName, treeArray, refs, _compilationOptions });
+                    compilation = _createCompilation.Invoke(null, new object[] { assemblyName, treeArray, refs, _compilationOptions });
 
                 // Emit to memory
                 using (var ms = new MemoryStream())

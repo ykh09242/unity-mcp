@@ -17,6 +17,9 @@ using UnityEditor;
 
 namespace MCPForUnity.Editor.Tools
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("unity_reflect", AutoRegister = false, Group = "docs")]
     public static class UnityReflect
     {

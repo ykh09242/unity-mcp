@@ -10,6 +10,9 @@ using MCPForUnity.Runtime.Helpers;
 namespace MCPForUnity.Editor.Tools.Build
 {
     /// <summary>Bounded cleanup of explicit build outputs, never project source directories.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class BuildOutputCleaner
     {
         internal const int MaxEntries = 250000;

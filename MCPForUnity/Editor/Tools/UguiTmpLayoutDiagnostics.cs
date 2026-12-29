@@ -13,6 +13,9 @@ using UnityEngine;
 namespace MCPForUnity.Editor.Tools
 {
     /// <summary>Bounded observation of existing TMP caches. Never reads text or asks TMP to calculate anything.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class UguiTmpLayoutDiagnostics
     {
         internal static Func<Type, UnityEngine.Object[]> InventoryForTests = null;

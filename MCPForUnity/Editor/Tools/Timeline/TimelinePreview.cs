@@ -11,6 +11,9 @@ using Object = UnityEngine.Object;
 
 namespace MCPForUnity.Editor.Tools.TimelineTools
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class TimelinePreview
     {

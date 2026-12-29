@@ -14,6 +14,9 @@ using UnityEngine.SceneManagement;
 
 namespace MCPForUnity.Editor.Tools.Navigation
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class NavigationObjects
     {
         private static readonly Dictionary<string, string[]> Fields = new Dictionary<string, string[]>

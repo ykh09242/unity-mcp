@@ -20,6 +20,9 @@ using Object = UnityEngine.Object;
 
 namespace MCPForUnity.Editor.Tools.TimelineTools
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class TimelineAccess
     {
         internal static Action RevisionChunkForTests;
@@ -399,6 +402,9 @@ namespace MCPForUnity.Editor.Tools.TimelineTools
 
         // Hash file bytes and native serialized properties incrementally. No whole-file read or
         // graph-sized JSON string is needed, even when one serialized object contains a large array.
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         private sealed class RevisionHash : IDisposable
         {
             private readonly CancellationToken token;

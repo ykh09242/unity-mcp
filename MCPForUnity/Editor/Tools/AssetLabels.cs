@@ -15,6 +15,9 @@ using UnityEngine;
 namespace MCPForUnity.Editor.Tools
 {
     /// <summary>Bounded label operations, with observed revisions and sequential, non-atomic writes.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class AssetLabels
     {
         private const int MaxTargets = 1024;

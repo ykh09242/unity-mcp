@@ -13,6 +13,9 @@ using UnityEditor;
 
 namespace MCPForUnity.Editor.Tools.ProjectAuditor
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class ProjectAuditorJobs
     {

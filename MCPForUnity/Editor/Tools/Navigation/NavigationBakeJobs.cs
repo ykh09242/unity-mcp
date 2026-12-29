@@ -14,6 +14,9 @@ using UnityEngine.AI;
 
 namespace MCPForUnity.Editor.Tools.Navigation
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class NavigationBakeJobs
     {

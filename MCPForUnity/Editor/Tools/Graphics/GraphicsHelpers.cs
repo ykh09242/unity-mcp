@@ -10,6 +10,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Tools.Graphics
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class GraphicsHelpers
     {
         private static bool? _hasVolumeSystem;

@@ -19,6 +19,9 @@ namespace MCPForUnity.Editor.Tools
     /// Bounded native serialized scene edits. Compensation restores recorded component
     /// state only, not arbitrary Editor callbacks, dirty flags, filesystem or external effects.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("manage_scene_edits")]
     public static class ManageSceneEdits
     {

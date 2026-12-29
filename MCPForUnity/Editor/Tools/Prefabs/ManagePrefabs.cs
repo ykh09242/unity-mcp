@@ -22,6 +22,9 @@ namespace MCPForUnity.Editor.Tools.Prefabs
     /// Tool to manage Unity Prefabs: create, inspect, modify, and open/save/close prefab stage.
     /// Supports both headless editing (modify_contents) and interactive prefab stage workflows.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class ManagePrefabs
     {
         private static readonly MethodInfo RebuildInspectorTrackers = typeof(ActiveEditorTracker).GetMethod(

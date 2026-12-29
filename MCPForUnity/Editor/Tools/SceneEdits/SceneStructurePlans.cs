@@ -15,6 +15,9 @@ using UnityEngine.SceneManagement;
 namespace MCPForUnity.Editor.Tools.SceneEdits
 {
     // This plan deliberately excludes component lifecycle, prefab instances and callbacks.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class SceneStructurePlans
     {
         private const int MaxNodes = 10000;

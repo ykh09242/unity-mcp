@@ -12,6 +12,9 @@ using Object = UnityEngine.Object;
 
 namespace MCPForUnity.Editor.Tools.SpriteAtlasTools
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("manage_sprite_atlas", AutoRegister = false, Group = "animation")]
     public static class ManageSpriteAtlas
     {

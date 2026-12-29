@@ -16,6 +16,9 @@ namespace MCPForUnity.Editor.Tools.Addressables
 {
     // A command receipt owns one delivery. This checkpoint owns the dependency between
     // two separately receipted deliveries in this Editor process.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static partial class AddressablePrefabWorkflow
     {
         private const string Store = "MCPForUnity.AddressablePrefab.v1";

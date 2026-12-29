@@ -34,6 +34,9 @@ namespace MCPForUnity.Editor.Tools.Blender
     /// Socket and git work runs on the thread pool; Unity API calls happen after the await, back on
     /// the editor thread (the bridge awaits handlers on Unity's synchronization context).
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool(
         "blender_bridge",
         AutoRegister = false,

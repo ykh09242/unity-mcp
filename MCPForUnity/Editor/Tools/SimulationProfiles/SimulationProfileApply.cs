@@ -6,6 +6,9 @@ using UnityEditor;
 
 namespace MCPForUnity.Editor.Tools.SimulationProfiles
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class SimulationProfileApply
     {
         // Owned native fault fixtures inject an exception before a real setter; no public request can set this hook.

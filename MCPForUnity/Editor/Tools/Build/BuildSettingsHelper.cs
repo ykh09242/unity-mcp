@@ -5,6 +5,9 @@ using UnityEditor.Build;
 
 namespace MCPForUnity.Editor.Tools.Build
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class BuildSettingsHelper
     {
         public static object ReadProperty(string property, NamedBuildTarget namedTarget)

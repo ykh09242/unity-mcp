@@ -16,6 +16,9 @@ using UnityEngine.SceneManagement;
 namespace MCPForUnity.Editor.Tools
 {
     /// <summary>Owned built-in Overlay preview or current camera geometry; never invokes source layout providers.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class UguiDeviceProfileDiagnostics
     {
         private static readonly HashSet<string> PreviewNames = new HashSet<string>(StringComparer.Ordinal)

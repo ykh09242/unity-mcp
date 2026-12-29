@@ -10,6 +10,9 @@ namespace MCPForUnity.Editor.Tools.Build
 {
     // Bind only to the Editor assembly that owns BuildPipeline. User scripts can
     // declare types with the same names as an optional Unity API.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class BuildProfileApi
     {
         private static readonly Assembly EditorAssembly = typeof(BuildPipeline).Assembly;

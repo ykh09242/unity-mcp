@@ -21,6 +21,9 @@ namespace MCPForUnity.Editor.Tools.AssetGen
     /// bytes, registered GUID, and usable mesh hierarchy. The original source is preserved.
     /// Usable does not certify materials, rigs or rendering. Placement into the scene is the caller's job.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityTool("import_model_file", AutoRegister = false, Group = "asset_gen")]
     public static class ImportModelFile
     {

@@ -10,6 +10,9 @@ using UnityEditor;
 namespace MCPForUnity.Editor.Tools
 {
     /// <summary>Own file readers through hashing and the Editor-thread observation.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal sealed class ReferenceFilePreparation : IDisposable
     {

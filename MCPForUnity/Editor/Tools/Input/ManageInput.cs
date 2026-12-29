@@ -8,6 +8,9 @@ using UnityEngine;
 namespace MCPForUnity.Editor.Tools.Input
 {
     /// <summary>Optional assemblies register strongly typed adapters without adding package dependencies.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     [McpForUnityTool(
         "manage_input",

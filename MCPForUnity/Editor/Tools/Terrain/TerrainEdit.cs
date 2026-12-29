@@ -14,6 +14,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Tools.Terrain
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class TerrainEdit
     {
         // Narrow fault boundary: native writes and readback are real; tests inject cancellation/external drift here.

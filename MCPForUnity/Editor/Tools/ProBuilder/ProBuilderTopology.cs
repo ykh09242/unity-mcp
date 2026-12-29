@@ -16,6 +16,9 @@ using UnityEngine;
 namespace MCPForUnity.Editor.Tools.ProBuilder
 {
     /// <summary>Bounded snapshots retain the same native index ordering used by existing mutations.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ProBuilderTopology
     {
         private const int MaxVertices = 65535;

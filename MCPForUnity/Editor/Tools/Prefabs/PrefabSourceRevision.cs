@@ -15,6 +15,9 @@ namespace MCPForUnity.Editor.Tools.Prefabs
 {
     // Unity state is collected on the Editor thread. Only immutable paths and file I/O
     // cross the worker boundary; readers remain owned until compare-before-save.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class PrefabSourceRevision : IDisposable
     {
         private const long MaxBytes = 256L * 1024 * 1024;

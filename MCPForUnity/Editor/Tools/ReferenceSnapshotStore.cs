@@ -13,6 +13,9 @@ using UnityEngine;
 namespace MCPForUnity.Editor.Tools
 {
     /// <summary>Owned disk snapshots retain value evidence, never live Unity objects or full issue trees.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ReferenceSnapshotStore
     {
         private const string Prefix = "mcp-ref-snapshot-v1_";
