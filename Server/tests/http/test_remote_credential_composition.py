@@ -15,6 +15,7 @@ from starlette.routing import WebSocketRoute
 from starlette.websockets import WebSocketDisconnect
 
 from core.config import config
+from tests.timing import await_signal, watchdog_timeout
 from services.credential_lease import bind_credential_lease
 from services.tools.shared_tool_reads import SharedToolReads
 from tests.http.test_remote_credential_leases import credential_service
@@ -305,6 +306,9 @@ async def test_detached_wait_keeps_private_lease_and_stops_future_polls(monkeypa
         async def unused(*_args):
             pytest.fail("Direct worker scenario does not recapture request context")
 
+        # The disk-backed journal is created before the first poll can signal.
+        # This case exercises invalidation during a poll, independent of disk speed.
+        budget = watchdog_timeout()
         now, wall = asyncio.get_running_loop().time(), time.time()
         operation = WaitOperation(
             owner="hosted:v1:alice",
@@ -313,10 +317,12 @@ async def test_detached_wait_keeps_private_lease_and_stops_future_polls(monkeypa
             instance="Fixture@hash",
             session_id="session",
             job_id="owned",
-            wait=DeadlineCheckpoint.capture(1, now=wall),
-            outer=DeadlineCheckpoint.capture(2, now=wall),
+            wait=DeadlineCheckpoint.capture(budget, now=wall),
+            outer=DeadlineCheckpoint.capture(budget + 1, now=wall),
         )
-        captured = CapturedWait(operation, now + 1, now + 2, {}, credential_lease=lease)
+        captured = CapturedWait(
+            operation, now + budget, now + budget + 1, {}, credential_lease=lease
+        )
         journal = WaitJournal(tmp_path / "private-waits")
         admission = WaitAdmission()
         runtime = TestJobTasks(
@@ -331,7 +337,7 @@ async def test_detached_wait_keeps_private_lease_and_stops_future_polls(monkeypa
         )
         runtime._workers[record.task_id] = worker
         try:
-            await entered.wait()
+            await await_signal(entered, "first detached poll", producers=(worker,))
             await fixture.service.invalidate_cache("fixture-private-key")
             release.set()
             await worker

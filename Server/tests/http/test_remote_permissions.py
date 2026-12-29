@@ -1,6 +1,6 @@
 """Scoped authority composes with real leases, transport admission and bounded reads."""
 
-from tests.timing import watchdog_timeout
+from tests.timing import await_signal, watchdog_timeout
 
 import asyncio
 import importlib
@@ -942,6 +942,8 @@ async def test_downgrade_fences_detached_test_wait_without_a_second_poll(monkeyp
         async def unused(*_args):
             pytest.fail("Detached worker must not recapture a caller credential")
 
+        # Allow for journal I/O before the detached poll can observe a downgrade.
+        budget = watchdog_timeout()
         now, wall = asyncio.get_running_loop().time(), time.time()
         operation = WaitOperation(
             owner="hosted:v1:alice",
@@ -950,10 +952,12 @@ async def test_downgrade_fences_detached_test_wait_without_a_second_poll(monkeyp
             instance="Fixture@hash",
             session_id="session",
             job_id="owned",
-            wait=DeadlineCheckpoint.capture(1, now=wall),
-            outer=DeadlineCheckpoint.capture(2, now=wall),
+            wait=DeadlineCheckpoint.capture(budget, now=wall),
+            outer=DeadlineCheckpoint.capture(budget + 1, now=wall),
         )
-        captured = CapturedWait(operation, now + 1, now + 2, {}, credential_lease=lease)
+        captured = CapturedWait(
+            operation, now + budget, now + budget + 1, {}, credential_lease=lease
+        )
         journal, admission = WaitJournal(tmp_path / "permission-waits"), WaitAdmission()
         runtime = TestJobTasks(
             journal, capture=unused, execute=execute, owner=unused, admission=admission
@@ -968,7 +972,7 @@ async def test_downgrade_fences_detached_test_wait_without_a_second_poll(monkeyp
         runtime._workers[record.task_id] = worker
         try:
             # Given detached owned work whose first real lease check completed.
-            await entered.wait()
+            await await_signal(entered, "first detached poll", producers=(worker,))
             claims["key"] = {"unity_mcp_permissions": ["read"]}
             fixture.now[0] = 10
             # When renewal observes a downgrade, then no later poll or persisted authority escapes.
