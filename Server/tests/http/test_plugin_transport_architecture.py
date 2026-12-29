@@ -8,7 +8,6 @@ from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
 import json
 import sys
-import time
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -532,7 +531,7 @@ def test_hosted_state_uses_its_registered_editor_clock(
     client, monkeypatch, clock_offset_ms, queued, bound
 ):
     import services.resources.editor_state as resource
-    from transport import plugin_hub
+    from transport import command_dispatch, plugin_hub
     from transport.command_resume import queued_origin
     from tests.http.test_command_resume_wire import respond
 
@@ -542,18 +541,19 @@ def test_hosted_state_uses_its_registered_editor_clock(
         "get_unity_instance_from_context",
         AsyncMock(return_value="Fixture@0123456789abcdef" if bound else "owner"),
     )
-    # Registration samples UTC after acceptance. Model three seconds of Editor
-    # initialization before sampling without sleeping or changing the loop clock.
-    monkeypatch.setattr(
-        plugin_hub,
-        "time",
-        SimpleNamespace(monotonic=lambda: time.monotonic() - 3, time=time.time),
-    )
+    # Send, receipt and readiness must share the store's clock. Otherwise worker
+    # scheduling can age a synthetic reply past the two-second freshness limit.
+    clock = client.app.state.clock
+    state_time = SimpleNamespace(monotonic=lambda: clock["mono"], time=lambda: clock["wall"])
+    for module in (command_dispatch, plugin_hub, resource):
+        monkeypatch.setattr(module, "time", state_time)
 
     with client.websocket_connect("/plugin", headers={"x-api-key": "alice"}) as wire:
         wire.receive_json()
-        monkeypatch.setattr(plugin_hub, "time", time)
-        sample = int(time.time() * 1000) + clock_offset_ms
+        # Registration samples UTC three seconds after socket acceptance.
+        clock["mono"] += 3
+        clock["wall"] += 3
+        sample = int(clock["wall"] * 1000) + clock_offset_ms
         wire.send_json(
             {
                 "type": "register",
@@ -572,7 +572,6 @@ def test_hosted_state_uses_its_registered_editor_clock(
             }
         )
         assert "command_resume_clock_v1" in wire.receive_json()["capabilities"]
-        client.app.state.clock["mono"] = time.monotonic()
 
         generation = "b" * 32
         instance = "Fixture@0123456789abcdef"
@@ -643,6 +642,7 @@ def test_hosted_state_uses_its_registered_editor_clock(
         wire.send_json(state_message(1, sample - 35_000))
         if queued:
             restored = rpc(resource.get_editor_state_authoritative, sample, prior_state="executing")
+            assert restored["diagnostics"]["heartbeat_age_ms"] == 3_000
             assert not restored["advice"]["ready_for_tools"]
             # This is the first new snapshot that can calibrate the queued
             # test preflight. No ordinary cache read primes its clock.
@@ -656,6 +656,7 @@ def test_hosted_state_uses_its_registered_editor_clock(
         assert cached(client, "0123456789abcdef" if bound else "owner") is None
         stale = rpc(resource.get_editor_state, sample - 35_000)
         assert stale["sequence"] == 99
+        assert stale["diagnostics"]["heartbeat_age_ms"] == 35_000
         assert stale["diagnostics"]["status"] == "unresponsive"
         assert not stale["advice"]["ready_for_tools"]
 
@@ -663,6 +664,7 @@ def test_hosted_state_uses_its_registered_editor_clock(
         wire.send_json(current)
         strict = rpc(resource.get_editor_state_authoritative, sample)
         assert strict["sequence"] == 99
+        assert strict["diagnostics"]["heartbeat_age_ms"] == 0
         assert strict["advice"]["ready_for_tools"]
         assert strict["observed_at_unix_ms"] == sample
         pushed = client.portal.call(requester_call, client, "alice", resource.get_editor_state, ctx)
@@ -671,6 +673,7 @@ def test_hosted_state_uses_its_registered_editor_clock(
         assert pushed.data["observed_at_unix_ms"] == sample
 
         # Replay leaves the original receive watermark in place.
-        client.app.state.clock["mono"] += 3
+        clock["mono"] += 3
+        clock["wall"] += 3
         wire.send_json(current)
         assert rpc(resource.get_editor_state, sample)["sequence"] == 99
