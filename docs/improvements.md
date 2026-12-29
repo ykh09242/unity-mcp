@@ -1,5 +1,37 @@
 # Unity MCP improvement record
 
+## December 29 interactive reconnect and Desktop verification at ff0764a6d
+
+**OPS-212 · executed on Windows, Unity 6000.0.69f1.** This completes the
+two checks blocked by the lock screen in the [earlier Desktop
+route](#december-29-local-editor-attachment-and-overlapping-shutdown-at-209a3de5a).
+The reviewed record `ff0764a6d` changed documentation only after the
+tested implementation `70a8a6ef9`. All 1,633 files in the local package
+still matched the tracked package. No product code changed in this check.
+
+With the HTTP server running, global startup off and project reconnect
+enabled, close the first Editor normally and wait for its entry to leave
+`manage_tools(action="list_instances")`. Reopen the same project without
+clicking Connect. Both processes logged one connection each. The full
+Editor ID stayed the same and the registration changed. Codex read the
+expected root and version from `mcpforunity://project/info` on both starts.
+
+In a fresh local Claude Desktop Code session the project's `unityLabHttp`
+alias used the dynamic header helper. The actual inventory returned the
+second registration. The resource request specified the full Editor ID
+and returned the same root and version. Codex verified that registration
+again before normal exit. The Editor disappeared from the inventory
+after both exits. This covers an existing local service and the project
+alias. The previous stdio connection and server restarts were not tested.
+
+**Cleanup and limits.** The two automatically edited settings files and
+two generated ones were backed up and reverted. All 22 project settings
+files and 59 asset files matched the initial snapshot. The local package,
+project preference and HTTP alias were retained. The Android diagnostic
+described below occurred three times on the first launch and once on the
+second. This does not extend the separate OPS-213 WebSocket tests.
+The ledger still contains 1,028 distinct IDs.
+
 ## December 29 local Editor attachment and overlapping shutdown at 209a3de5a
 
 **Scope.** Windows, Unity 6000.0.69f1, package 2.10.0. The comparison is
