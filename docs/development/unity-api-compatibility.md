@@ -33,3 +33,11 @@ With code reload disabled, Unity 7 [checks the lifetime of static members](https
 - For state that belongs to one Play session, use explicit cleanup when ordering, locking or disposal matters. Consider `AutoStaticsCleanup` for independent values whose initializers can safely run again. Keep an equivalent reset path on older supported Editors.
 
 Run `PlayEntryReplacesRegistrationsButPreservesDomainOwners` and `ResetOwnerCanRegisterAcrossTwoPlaySessionsWithoutDomainReload` in an empty or saved scene. `RepeatPlaySubscriptionTests` also exercises the duplicate callback that results from missing an unsubscribe.
+
+## Assembly unloading in Unity 7 tests
+
+The [PowerShell](../../tools/check-unity-versions.ps1) and [Bash](../../tools/check-unity-versions.sh) version checks enable [end-of-run leak detection](https://docs.unity.com/en-us/engine/7000.0/manual/programming-environment/test-framework-introduction/reference-command-line) for full Unity 7 EditMode runs. For a direct Editor invocation, add `-enable-alc-leak-detection` to `-runTests`. Wait for the Editor exit code as well as the NUnit result. Unity can write passing results before it reloads the test assemblies and checks for retained objects.
+
+On Windows with `7000.0.0b2`, the generic unload warning also occurred in a project without Unity MCP. Running with `-enable-alc-leak-detection each-reload` identified the initial `User #1` context before the tests ran. Its report contained no roots. The final reload collected the context containing the tests. An unused entry in Unity's leak allow list can produce a separate warning even with an empty report.
+
+To investigate a suspected leak, run directly in a disposable project and inspect `Logs/ALCLeaks*.json` before discarding it. Follow [the path to the root](https://docs.unity.com/en-us/engine/7000.0/manual/programming-environment/code-reload-serialization/code-reload/code-reload-leaks/alc-leak-fixes) for the affected reload. A retained `GCHandle`, for example, identifies an object that still needs an owner to release it.

@@ -187,6 +187,10 @@ run_local() {
     rm -f -- "$results_file" || return 1
     # The test runner exits after writing results; -quit can terminate it before completion.
     args=(-batchmode -nographics -projectPath "$PROJECT_PATH" -runTests -testPlatform editmode -testResults "$results_file" -logFile "$log_file")
+    # Unity 7 checks roots after a final reload and can fail after writing passing XML.
+    if [[ "$version" == 7000.* ]]; then
+      args+=(-enable-alc-leak-detection)
+    fi
   else
     args=(-batchmode -quit -nographics -projectPath "$PROJECT_PATH" -logFile "$log_file")
   fi
@@ -233,6 +237,9 @@ run_docker() {
   if [[ $FULL -eq 1 ]]; then
     rm -f -- "$results_file" || return 1
     unity_extra="-runTests -testPlatform editmode -testResults /unity-check-results/${version}.log.xml"
+    if [[ "$version" == 7000.* ]]; then
+      unity_extra+=" -enable-alc-leak-detection"
+    fi
   else
     unity_extra="-quit"
   fi

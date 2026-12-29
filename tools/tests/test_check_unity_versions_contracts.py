@@ -31,6 +31,7 @@ def run_checker(
     result: str,
     full: bool = True,
     external: bool = False,
+    version: str = "6000.3.25f1",
 ) -> tuple[int, list[str], list[str], Path, Path]:
     executable = find_shell(shell)
     repo = tmp_path / "checkout with spaces 한글"
@@ -53,7 +54,7 @@ def run_checker(
     shutil.copyfile(
         ROOT / "tools/check_unity_test_results.py", repo / "tools/check_unity_test_results.py"
     )
-    log = tmp_path / "logs with spaces 한글" / "6000.3.25f1.log"
+    log = tmp_path / "logs with spaces 한글" / f"{version}.log"
     log.parent.mkdir()
     log.touch()
     xml = Path(str(log) + ".xml")
@@ -92,7 +93,7 @@ def run_checker(
     if shell == "bash":
         source = (ROOT / "tools/check-unity-versions.sh").read_text(encoding="utf-8")
         functions = source[source.index("run_local() {") : source.index("# ---- main loop")]
-        editor = tmp_path / "hub" / "6000.3.25f1" / "Editor" / "Unity"
+        editor = tmp_path / "hub" / version / "Editor" / "Unity"
         editor.parent.mkdir(parents=True)
         editor.write_text(
             f'#!/bin/bash\n{shlex.quote(Path(sys.executable).as_posix())} {shlex.quote(probe.as_posix())} "$@"\n',
@@ -120,7 +121,7 @@ docker() {{
   return 0
 }}
 {functions}
-run_{runner} 6000.3.25f1 {shlex.quote(log.as_posix())}
+run_{runner} {shlex.quote(version)} {shlex.quote(log.as_posix())}
 printf '%s' "$?" > {shlex.quote((tmp_path / "rc").as_posix())}
 """
         command = [executable]
@@ -149,7 +150,7 @@ function docker {{
   $global:LASTEXITCODE = if ($args[0] -eq 'run') {{ {1 if result == "runner_failure" else 0} }} else {{ 0 }}
 }}
 {functions}
-$rc = Invoke-{runner.title()}Unity '6000.3.25f1' {ps_quote(log)}
+$rc = Invoke-{runner.title()}Unity {ps_quote(version)} {ps_quote(log)}
 [IO.File]::WriteAllText({ps_quote(tmp_path / "rc")}, [string]$rc)
 """
         command = [
@@ -239,14 +240,18 @@ def test_full_runner_requires_fresh_passing_nunit_results(
 @pytest.mark.parametrize("shell", ["bash", "powershell", "pwsh"])
 @pytest.mark.parametrize("runner", ["local", "docker"])
 @pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize("version", ["6000.3.25f1", "7000.0.0a20", "7000.0.0b2"])
 def test_runner_exit_is_owned_by_tests_only_in_full_mode(
-    tmp_path: Path, shell: str, runner: str, full: bool
+    tmp_path: Path, shell: str, runner: str, full: bool, version: str
 ) -> None:
     rc, arguments, docker_args, _, _ = run_checker(
-        tmp_path, shell, runner, "passing" if full else "missing", full=full
+        tmp_path, shell, runner, "passing" if full else "missing", full=full, version=version
     )
     assert rc == 0
     if runner == "docker":
         arguments = shlex.split(docker_args[docker_args.index("-c") + 1])
     assert ("-runTests" in arguments) == full
     assert ("-quit" in arguments) != full, "-quit can exit before test execution completes"
+    expect_leak_check = full and version.startswith("7000.")
+    assert arguments.count("-enable-alc-leak-detection") == int(expect_leak_check)
+    assert "each-reload" not in arguments

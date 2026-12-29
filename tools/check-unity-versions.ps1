@@ -158,6 +158,8 @@ function Invoke-LocalUnity([string]$Version, [string]$LogFile) {
     if (Test-Path -LiteralPath $resultsFile) { Remove-Item -LiteralPath $resultsFile -Force }
     # The test runner exits after writing results; -quit can terminate it before completion.
     $unityArgs = @("-batchmode", "-nographics", "-projectPath", $ProjectPath, "-runTests", "-testPlatform", "editmode", "-testResults", $resultsFile, "-logFile", $LogFile)
+    # Unity 7 checks roots after a final reload and can fail after writing passing XML.
+    if ($Version -like "7000.*") { $unityArgs += "-enable-alc-leak-detection" }
   } else {
     $unityArgs = @("-batchmode", "-quit", "-nographics", "-projectPath", $ProjectPath, "-logFile", $LogFile)
   }
@@ -211,7 +213,10 @@ function Invoke-DockerUnity([string]$Version, [string]$LogFile) {
   $resultsFile = "$LogFile.xml"
   if ($Full -and (Test-Path -LiteralPath $resultsFile)) { Remove-Item -LiteralPath $resultsFile -Force }
   $unityExtra = if ($Full) { "-runTests -testPlatform editmode" } else { "-quit" }
-  if ($Full) { $unityExtra += " -testResults /unity-check-results/$Version.log.xml" }
+  if ($Full) {
+    $unityExtra += " -testResults /unity-check-results/$Version.log.xml"
+    if ($Version -like "7000.*") { $unityExtra += " -enable-alc-leak-detection" }
+  }
 
   # Preserve relative package references for any project inside the repository.
   $repoMount = (Resolve-Path -LiteralPath $RepoRoot).Path.Replace('\', '/').TrimEnd('/')
