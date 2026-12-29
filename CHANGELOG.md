@@ -2,6 +2,20 @@
 
 Changes in the ykh09242 fork of Unity MCP. Open a version heading for installation instructions and downloads. [GitHub Releases](https://github.com/ykh09242/unity-mcp/releases)
 
+## [2.11.0 — Reconnect a project to a running local server](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.11.0)
+
+Changes since [2.10.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.10.0). Unity package 2.11.0 keeps [Python server 2.10.0](https://github.com/ykh09242/unity-mcp/commit/4b2133531886f5a70bda2e86a369fab7ed3c5c97).
+
+### Reconnect only the projects you choose
+
+If you share a local server across several Editors, you can now reopen a project without clicking **Connect** each time. Leave **Start HTTP on Editor Startup** off, select **HTTP Local** with a loopback address, then enable **Advanced → Connection behavior → Reconnect this project on startup**.
+
+The Editor remembers the destination for this project on this machine. It waits for a compatible server and never launches one through this option. Changing the project path, endpoint or transport prevents automatic reconnection. Clear the option to forget the saved destination. Global startup takes precedence when enabled.
+
+### Close a connection during recovery
+
+Fixed a WebSocket cleanup issue when normal and forced shutdown overlap, including during reconnection. Each cancellation source is now released once.
+
 ## [2.10.0 — Share one local server across clients](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.10.0)
 
 Changes since [2.9.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.9.0). Unity package 2.10.0 selects [Python server 2.10.0](https://github.com/ykh09242/unity-mcp/commit/4b2133531886f5a70bda2e86a369fab7ed3c5c97).
