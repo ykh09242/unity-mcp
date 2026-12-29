@@ -18,9 +18,14 @@ namespace MCPForUnityTests.Editor.Tools
     [TestFixture("V2")]
     public class SpriteAtlasAuthoringTests
     {
+#if UNITY_7000_0_OR_NEWER
+        internal const SpritePackerMode V1PackerMode = SpritePackerMode.BuildTimeOnlyAtlas;
+#else
+        internal const SpritePackerMode V1PackerMode = SpritePackerMode.AlwaysOnAtlas;
+#endif
         private readonly string format;
         private bool IsV2 => format == "V2";
-        private SpritePackerMode FormatMode => IsV2 ? SpritePackerMode.SpriteAtlasV2 : SpritePackerMode.AlwaysOnAtlas;
+        private SpritePackerMode FormatMode => IsV2 ? SpritePackerMode.SpriteAtlasV2 : V1PackerMode;
         private string folder;
         private string folderGuid;
         private string atlasPath;
@@ -283,7 +288,9 @@ namespace MCPForUnityTests.Editor.Tools
             RequirePreview();
             string sourcePath = AssetDatabase.GetAssetPath(sprites[0]);
             var atlas = new SpriteAtlas();
+#pragma warning disable CS0618 // Exercise a V1 atlas created independently of the tool.
             atlas.Add(new UnityEngine.Object[] { AssetDatabase.LoadMainAssetAtPath(folder), AssetDatabase.LoadAssetAtPath<Texture2D>(sourcePath) });
+#pragma warning restore CS0618
             AssetDatabase.CreateAsset(atlas, atlasPath);
             AssetDatabase.ImportAsset(atlasPath, ImportAssetOptions.ForceSynchronousImport);
             var initial = Read();
@@ -434,7 +441,7 @@ namespace MCPForUnityTests.Editor.Tools
             if (!IsV2)
                 Assert.Ignore("This test uses a V2 asset under a V1 packing mode.");
             Create();
-            EditorSettings.spritePackerMode = SpritePackerMode.AlwaysOnAtlas;
+            EditorSettings.spritePackerMode = V1PackerMode;
             var request = Guard(Read());
             request["build_target"] = EditorUserBuildSettings.activeBuildTarget.ToString();
             byte[] source = File.ReadAllBytes(Full(atlasPath));
@@ -442,17 +449,17 @@ namespace MCPForUnityTests.Editor.Tools
             var capabilities = Data(Send("capabilities"));
             Assert.IsFalse(capabilities.Value<bool>("packing_enabled"));
             Assert.IsFalse(capabilities["action_availability"]["pack"].Value<bool>("available"));
-            Assert.AreEqual("AlwaysOnAtlas", capabilities.Value<string>("packer_mode"));
+            Assert.AreEqual(V1PackerMode.ToString(), capabilities.Value<string>("packer_mode"));
             CollectionAssert.AreEqual(
                 new[] { "SpriteAtlasV2", "SpriteAtlasV2Build" }.Where(mode => Enum.IsDefined(typeof(SpritePackerMode), mode)).ToArray(),
                 capabilities["required_packer_modes"].Values<string>().ToArray()
             );
             StringAssert.Contains("V2", capabilities.Value<string>("packing_unavailable_reason"));
-            StringAssert.Contains("AlwaysOnAtlas", capabilities.Value<string>("packing_unavailable_reason"));
+            StringAssert.Contains(V1PackerMode.ToString(), capabilities.Value<string>("packing_unavailable_reason"));
             var result = Send("pack", atlasPath, request);
             Assert.IsFalse(result.Value<bool>("success"), result.ToString());
             StringAssert.Contains("V2", result.Value<string>("error"));
-            Assert.AreEqual(SpritePackerMode.AlwaysOnAtlas, EditorSettings.spritePackerMode);
+            Assert.AreEqual(V1PackerMode, EditorSettings.spritePackerMode);
             CollectionAssert.AreEqual(source, File.ReadAllBytes(Full(atlasPath)));
             CollectionAssert.AreEqual(metadata, File.ReadAllBytes(Full(atlasPath) + ".meta"));
         }
@@ -623,7 +630,9 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.Ignore("This test covers target provenance on the importer-backed V1 path.");
             yield return null;
             var external = new SpriteAtlas();
+#pragma warning disable CS0618 // This fixture specifically requires an external V1 import.
             external.Add(sprites);
+#pragma warning restore CS0618
             AssetDatabase.CreateAsset(external, atlasPath);
             AssetDatabase.ImportAsset(atlasPath, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
             DateTime backdated = DateTime.UtcNow.AddDays(-7);
@@ -674,7 +683,9 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsTrue(EditorUtility.IsDirty(sibling));
             Assert.AreEqual(48f, sibling.frameRate);
             Assert.IsFalse(atlas.IsIncludeInBuild());
+#pragma warning disable CS0618 // Verify unchanged membership directly on the native V1 asset.
             CollectionAssert.AreEqual(new[] { sprites[0] }, atlas.GetPackables());
+#pragma warning restore CS0618
             CollectionAssert.AreEqual(saved, File.ReadAllBytes(Full(atlasPath)));
 
             sibling.frameRate = 24f;
@@ -812,7 +823,7 @@ namespace MCPForUnityTests.Editor.Tools
             SpritePackerMode original = EditorSettings.spritePackerMode;
             try
             {
-                EditorSettings.spritePackerMode = SpritePackerMode.AlwaysOnAtlas;
+                EditorSettings.spritePackerMode = SpriteAtlasAuthoringTests.V1PackerMode;
                 var api = new AtlasSettings.ImporterApi(typeof(MissingPublicReadback));
                 var response = JObject.FromObject(ManageSpriteAtlas.Execute(new JObject { ["action"] = "capabilities" }, api));
                 Assert.IsTrue(response.Value<bool>("success"), response.ToString());
@@ -828,7 +839,7 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.IsTrue(legacy["action_availability"]["configure"].Value<bool>("available"));
                 CollectionAssert.AreEqual(new[] { "Sprite" }, legacy["membership_write_packable_types"].Values<string>());
                 CollectionAssert.AreEqual(new[] { "Sprite", "Texture2D", "Assets folder" }, legacy["preview_packable_types"].Values<string>());
-                Assert.AreEqual(SpritePackerMode.AlwaysOnAtlas, EditorSettings.spritePackerMode);
+                Assert.AreEqual(SpriteAtlasAuthoringTests.V1PackerMode, EditorSettings.spritePackerMode);
             }
             finally
             {

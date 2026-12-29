@@ -155,7 +155,9 @@ namespace MCPForUnity.Editor.Tools.SpriteAtlasTools
 
         internal static Object[] Packables(SpriteAtlas atlas)
         {
+#pragma warning disable CS0618 // Unity 7 has no replacement for reading the imported atlas's packables.
             Object[] values = atlas.GetPackables();
+#pragma warning restore CS0618
             if (values.Length > 256 || values.Any(x => x == null))
                 throw new ArgumentException("Atlas packables must contain at most 256 nonmissing entries.");
             foreach (Object value in values)

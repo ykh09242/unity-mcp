@@ -160,10 +160,12 @@ namespace MCPForUnity.Editor.Tools.SpriteAtlasTools
                 {
                     RequireCleanV1(atlas);
                     mutationStarted = true;
+#pragma warning disable CS0618 // Keep native membership writes for existing V1 projects.
                     if (action == "add_packables")
                         atlas.Add(delta);
                     else
                         atlas.Remove(delta);
+#pragma warning restore CS0618
                     SaveV1(atlas, path);
                 }
                 string[] actual = AtlasAccess.Packables(AtlasAccess.Load(path)).Select(AtlasAccess.Key).OrderBy(x => x, StringComparer.Ordinal).ToArray();
@@ -287,7 +289,9 @@ namespace MCPForUnity.Editor.Tools.SpriteAtlasTools
                     atlas.SetMasterAtlas(master);
                 }
                 else if (packables.Length > 0)
+#pragma warning disable CS0618 // Initialize packables through the native V1 API.
                     atlas.Add(packables);
+#pragma warning restore CS0618
                 settings.Apply(native);
                 recheck();
                 mutationStarted = true;
