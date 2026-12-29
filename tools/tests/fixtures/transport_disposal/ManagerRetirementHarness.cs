@@ -133,6 +133,8 @@ namespace MCPForUnity.Editor.Helpers
         internal static void Error(string message) => Console.Error.WriteLine(message);
 
         internal static void Debug(string message) { }
+
+        internal static void Info(string message, bool prepend = true) { }
     }
 
     internal static class HttpEndpointUtility
@@ -140,6 +142,22 @@ namespace MCPForUnity.Editor.Helpers
         internal static string ConnectionIdentity() => "fixture-destination";
 
         internal static string RedactUrls(string value) => value;
+
+        internal static string GetDisplayUrl(string value) => value;
+
+        internal static string GetLocalBaseUrl() => "http://localhost:8080";
+
+        internal static bool IsRemoteScope() => false;
+
+        internal static string GetRemoteBaseUrl() => throw new InvalidOperationException();
+
+        internal static bool IsRemoteUrlAllowed(string url, out string error) => throw new InvalidOperationException();
+
+        internal static bool IsHttpLocalUrlAllowedForLaunch(string url, out string error)
+        {
+            error = null;
+            return url == GetLocalBaseUrl();
+        }
     }
 
     internal sealed class EditorConfigurationCache
@@ -155,13 +173,6 @@ namespace MCPForUnity.Editor.Helpers
 
 namespace MCPForUnity.Editor.Services
 {
-    internal static class HttpAutoStartHandler
-    {
-        internal static void CancelPendingReconnect() { }
-
-        internal static void StopForSession() { }
-    }
-
     internal static class StdioBridgeReloadHandler
     {
         internal static void CancelPendingResume() { }
@@ -198,10 +209,6 @@ namespace MCPForUnity.Editor.Services
     public interface IResourceDiscoveryService { }
 
     public class ResourceDiscoveryService : IResourceDiscoveryService { }
-
-    public interface IServerManagementService { }
-
-    public class ServerManagementService : IServerManagementService { }
 
     public interface IPackageDeploymentService { }
 

@@ -338,11 +338,16 @@ namespace MCPForUnity.Editor.Services.Transport
 
         public bool IsRunning(TransportMode mode) => GetState(mode).IsConnected;
 
+        internal bool HasHttpSessionOrIntent => HasConnectionIntent(TransportMode.Http) || IsRunning(TransportMode.Http);
+
+        internal Task<bool> PendingHttpStart => _httpStartTask?.IsCompleted == false ? _httpStartTask : null;
+
         /// <summary>Whether a start is active, including while connecting or reconnecting.</summary>
         public bool HasConnectionIntent(TransportMode mode) =>
             mode switch
             {
-                TransportMode.Http => _httpConnectionIntent,
+                // While a manual start is in progress, the old client's last snapshot may still be terminal.
+                TransportMode.Http => _httpConnectionIntent && (_httpStartTask?.IsCompleted == false || _httpClient?.State?.ReconnectExhausted != true),
                 TransportMode.Stdio => _stdioConnectionIntent,
                 _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unsupported transport mode"),
             };

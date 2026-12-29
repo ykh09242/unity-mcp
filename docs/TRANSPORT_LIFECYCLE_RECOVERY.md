@@ -6,7 +6,27 @@ remain available through the existing state-push cache. Updating them does not
 rebuild the expensive Editor activity snapshot. Observation never releases an
 owner or replays a command.
 
-## Hosted Editors with the same project path
+## Local HTTP startup and recovery
+
+`Running` describes a server. Each Editor must still register a session.
+To opt in, select HTTP and enable **Start HTTP on Editor Startup** in the
+Editor advanced settings. This Editor preference is off by default. It is
+shared across projects. Use **Connect** for a single session.
+
+On local startup, a port may be occupied before a compatible server can answer.
+The Editor waits for a compatible endpoint, including when another Editor won
+the launch race. Automatic local startup and WebSocket recovery after connection
+loss each allow new attempts for up to five minutes per loop. An attempt already
+in progress has its own timeout. The initial remote connection remains a single
+attempt. Assembly reload uses its own finite retry schedule and defers during
+compilation. A reload can start a new recovery loop.
+
+Use **Stop Reconnecting** or **Disconnect** to cancel the pending or active
+session. This leaves the startup preference intact for the next Editor launch.
+If recovery expires, check the endpoint and use **Connect**. Check the full
+instance ID, project root and Editor readiness again after recovery.
+
+## Editors with the same project selector
 
 `Name@hash` uses the project path, so two machines using the same absolute path can
 claim the same selector for one hosted account. The first connected Editor keeps
@@ -17,7 +37,14 @@ To connect both Editors at once, open one project at a different absolute path
 and select it from `mcpforunity://instances`. To transfer the existing selector,
 disconnect the first Editor, then connect the second. Older Editors that do not
 report a process generation must also wait for their previous socket to disconnect
-before reconnecting. Local HTTP and stdio selectors are unchanged.
+before reconnecting.
+
+On local HTTP, a live registration that reported an absolute project root
+rejects a replacement with the same hash and a different or missing root
+(`4409`). A reconnect at the same normalized root can replace the socket.
+If a stale connection is detected before sending, a replacement must also
+preserve the known root. Older peers without a root cannot supply this
+additional check. Stdio discovery uses its own endpoint identity.
 
 ## Final WebSocket delivery
 

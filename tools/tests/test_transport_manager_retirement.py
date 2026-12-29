@@ -1,13 +1,39 @@
 """Compile the complete manager and locator against controlled external services."""
 
 import json
+import re
 import shutil
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_editor_transport_starts_have_a_reviewed_owner():
+    """Classify new dispatch sites before they can bypass recovery or cancellation."""
+    editor = ROOT / "MCPForUnity/Editor"
+    calls = re.compile(r"\.\s*(StartLocalHttpServer|StartAsync)\s*\(")
+    sites = Counter(
+        (path.relative_to(editor).as_posix(), name)
+        for path in editor.rglob("*.cs")
+        for name in calls.findall(path.read_text(encoding="utf-8-sig"))
+    )
+    assert sites == {
+        # The bridge selects the transport, then the manager coalesces in-flight starts.
+        ("Services/BridgeControlService.cs", "StartAsync"): 1,
+        ("Services/Transport/TransportManager.cs", "StartAsync"): 1,
+        # Reload handlers restore existing intent independently for HTTP and stdio.
+        ("Services/HttpBridgeReloadHandler.cs", "StartAsync"): 1,
+        ("Services/StdioBridgeReloadHandler.cs", "StartAsync"): 1,
+        # Local and remote startup, plus the explicit connection button.
+        ("Services/HttpAutoStartHandler.cs", "StartAsync"): 2,
+        ("Windows/Components/Connection/McpConnectionSection.cs", "StartAsync"): 1,
+        ("Services/HttpAutoStartHandler.cs", "StartLocalHttpServer"): 1,
+        ("Windows/Components/Connection/McpConnectionSection.cs", "StartLocalHttpServer"): 1,
+    }
 
 
 @pytest.fixture(scope="module")
@@ -29,6 +55,30 @@ def manager_harness(tmp_path_factory):
         key=lambda path: tuple(map(int, path.name.split("."))),
     )
     references = pack / "ref" / f"net{pack.name.split('.')[0]}.0"
+    # Exercise the production reconnect loop with a synthetic clock and connection
+    # boundary. Ordinary lifecycle operations use the real manager and bridge.
+    websocket = (
+        ROOT / "MCPForUnity/Editor/Services/Transport/Transports/WebSocketTransportClient.cs"
+    ).read_text(encoding="utf-8")
+    schedule = websocket[
+        websocket.index(
+            "        private static readonly TimeSpan[] ReconnectSchedule"
+        ) : websocket.index("        private static readonly TimeSpan DefaultKeepAliveInterval")
+    ]
+    worker = websocket[
+        websocket.index("        private async Task AttemptReconnectAsync") : websocket.index(
+            "        private static Uri BuildWebSocketUri"
+        )
+    ]
+    worker = worker.replace("System.Diagnostics.Stopwatch.StartNew()", "this")
+    recovery = tmp_path / "HttpRecoveryHarness.cs"
+    harness = (ROOT / "tools/tests/fixtures/transport_disposal/HttpRecoveryHarness.cs").read_text(
+        encoding="utf-8"
+    )
+    recovery.write_text(
+        harness.replace("// RECONNECT_MEMBERS", schedule + worker.replace("Task.Delay(", "Delay(")),
+        encoding="utf-8",
+    )
     source_paths = [
         ROOT / "MCPForUnity/Editor/Services/Transport/TransportManager.cs",
         ROOT / "MCPForUnity/Editor/Services/Transport/TransportState.cs",
@@ -37,6 +87,9 @@ def manager_harness(tmp_path_factory):
         ROOT / "MCPForUnity/Editor/Services/BridgeControlService.cs",
         ROOT / "MCPForUnity/Editor/Services/IBridgeControlService.cs",
         ROOT / "MCPForUnity/Editor/Services/HttpBridgeReloadHandler.cs",
+        ROOT / "MCPForUnity/Editor/Services/HttpAutoStartHandler.cs",
+        ROOT / "MCPForUnity/Editor/Services/IServerManagementService.cs",
+        recovery,
         ROOT / "tools/tests/fixtures/transport_disposal/ManagerRetirementHarness.cs",
         ROOT / "tools/tests/fixtures/transport_disposal/ConnectionLifecycleHarness.cs",
     ]
@@ -88,6 +141,20 @@ def manager_harness(tmp_path_factory):
         "resume",
         "resume-owner",
         "resume-current-fault",
+        "startup-off",
+        "startup-compatible",
+        "startup-not-ready",
+        "startup-lost-launch-race",
+        "startup-stop",
+        "startup-expired",
+        "startup-occupied-timeout",
+        "startup-public-stop",
+        "startup-existing-owner",
+        "startup-late-owner",
+        "resume-existing-owner",
+        "reconnect-exhausted",
+        "reconnect-late-success",
+        "reconnect-cancelled",
     ],
 )
 def test_manager_and_locator_retire_previous_owners(manager_harness, scenario):

@@ -38,6 +38,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             TimeSpan.FromSeconds(30),
         };
         private static readonly TimeSpan ReconnectTailInterval = TimeSpan.FromSeconds(30);
+        private static readonly TimeSpan ReconnectWindow = TimeSpan.FromMinutes(5);
 
         private static readonly TimeSpan DefaultKeepAliveInterval = TimeSpan.FromSeconds(15);
         private static readonly TimeSpan DefaultCommandTimeout = TimeSpan.FromSeconds(300);
@@ -87,7 +88,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
         private TimeSpan _socketKeepAliveInterval = DefaultKeepAliveInterval;
         private volatile bool _isConnected;
         private int _isReconnectingFlag;
-        private TransportState _state = TransportState.Disconnected(TransportDisplayName, "Transport not started");
+        private volatile TransportState _state = TransportState.Disconnected(TransportDisplayName, "Transport not started");
         private string _apiKey;
         private bool _useLocalAuth;
         private bool _disposed;
@@ -2476,12 +2477,18 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                     // Reconnect can resume only after the actual old execution has finished.
                     await ConnectionCommandWork.WaitAsync(drain, token).ConfigureAwait(false);
 
-                int attempt = 0;
-                while (!token.IsCancellationRequested)
+                // Match the local startup window. Count connection work and time spent
+                // asleep as well as scheduled delays. An admitted attempt keeps its own timeout.
+                var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                for (int attempt = 0; !token.IsCancellationRequested; attempt++)
                 {
                     TimeSpan delay = attempt < ReconnectSchedule.Length ? ReconnectSchedule[attempt] : ReconnectTailInterval;
+                    if (elapsed.Elapsed + delay > ReconnectWindow)
+                        break;
                     if (delay > TimeSpan.Zero)
                         await Task.Delay(delay, token).ConfigureAwait(false);
+                    if (elapsed.Elapsed >= ReconnectWindow)
+                        break;
 
                     var registeredConnection = await EstablishConnectionAsync(token).ConfigureAwait(false);
                     lock (_ownershipLock)
@@ -2495,18 +2502,13 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                         McpLog.Info("[WebSocket] Reconnected to MCP server", false);
                         return;
                     }
-
-                    if (attempt < ReconnectSchedule.Length && ++attempt == ReconnectSchedule.Length)
-                    {
-                        McpLog.Warn($"[WebSocket] Initial reconnect schedule exhausted. Retrying every {ReconnectTailInterval.TotalSeconds}s until cancelled.");
-                        lock (_ownershipLock)
-                        {
-                            if (!ReferenceEquals(_lifecycleCts, lifecycleCts) || token.IsCancellationRequested)
-                                return;
-                            _state = _state.WithError($"Server unreachable – retrying every {ReconnectTailInterval.TotalSeconds} s");
-                        }
-                    }
                 }
+                if (token.IsCancellationRequested)
+                    return;
+                var failure = TransportState.ReconnectFailed(TransportDisplayName, "Reconnect window exhausted. Check the server and reconnect manually.");
+                await StopOwnedAsync(lifecycleCts, preservedFailure: failure).ConfigureAwait(false);
+                if (ReferenceEquals(_state, failure))
+                    McpLog.Warn($"[WebSocket] {failure.Error}");
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             finally

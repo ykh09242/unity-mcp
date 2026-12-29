@@ -24,12 +24,17 @@ namespace MCPForUnity.Editor.Services
         // re-spawning the server (StartLocalHttpServer would first stop a still-booting process).
         internal const string ConnectPendingKey = "HttpAutoStartHandler.ConnectPending";
         internal const string DestinationKey = ConnectPendingKey + ".Destination";
+        internal static bool IsConnectPending => SessionState.GetBool(ConnectPendingKey, false);
+        internal static bool IsManualLaunchPending { get; private set; }
+        internal static string ManualResumeDestination { get; private set; }
 
         // A reload during the first local probe still owes the launch decision.
         private const string InspectionKey = "HttpAutoStartHandler.LocalInspection";
 
         private static void ClearPending()
         {
+            IsManualLaunchPending = false;
+            ManualResumeDestination = null;
             SessionState.EraseString(DestinationKey);
             SessionState.EraseString(InspectionKey);
             SessionState.EraseBool(ConnectPendingKey);
@@ -40,6 +45,7 @@ namespace MCPForUnity.Editor.Services
         private const int MaxServiceNotReadyRetries = 300;
         private static int _serviceNotReadyRetries;
         private static int _connectGeneration;
+        internal static int ConnectGeneration => _connectGeneration;
 
         internal enum TickDecision
         {
@@ -187,7 +193,7 @@ namespace MCPForUnity.Editor.Services
                     return true;
 
                 // Don't auto-start if bridge is already running.
-                if (MCPServiceLocator.TransportManager.IsRunning(TransportMode.Http))
+                if (MCPServiceLocator.TransportManager.HasHttpSessionOrIntent)
                     return true;
 
                 _ = AutoStartAsync();
@@ -214,7 +220,7 @@ namespace MCPForUnity.Editor.Services
                     EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false)
                     && EditorConfigurationCache.Instance.UseHttpTransport
                     && SessionState.GetString(DestinationKey, string.Empty) == HttpEndpointUtility.ConnectionIdentity()
-                    && !MCPServiceLocator.TransportManager.IsRunning(TransportMode.Http);
+                    && !MCPServiceLocator.TransportManager.HasHttpSessionOrIntent;
             }
             catch (Exception ex)
             {
@@ -264,23 +270,21 @@ namespace MCPForUnity.Editor.Services
 
                     // Check if server is already reachable (e.g. user started it externally).
                     SessionState.SetString(InspectionKey, Hash128.Compute(url).ToString());
-                    var state = await MCPServiceLocator.Server.InspectLocalHttpServerAsync(url);
-                    if (!IsLocalConnectContextCurrent(generation, url))
+                    var owner = MCPServiceLocator.TransportManager;
+                    var server = MCPServiceLocator.Server;
+                    var state = await server.InspectLocalHttpServerAsync(url);
+                    if (
+                        !IsLocalConnectContextCurrent(generation, url)
+                        || !ReferenceEquals(owner, MCPServiceLocator.ExistingTransportManager)
+                        || owner.HasHttpSessionOrIntent
+                    )
                         return;
                     SessionState.EraseString(InspectionKey);
-                    if (state == LocalHttpServerState.PortOccupied)
+                    // A listener can bind before /health is ready, or another Editor can
+                    // win the port between inspection and launch. Never launch a second time.
+                    if (state == LocalHttpServerState.Unavailable && !server.StartLocalHttpServer(quiet: true))
                     {
-                        McpLog.Warn("[HTTP Auto-Start] Another application occupies the local HTTP port.");
-                        return;
-                    }
-                    if (state == LocalHttpServerState.Unavailable)
-                    {
-                        bool serverStarted = MCPServiceLocator.Server.StartLocalHttpServer(quiet: true);
-                        if (!serverStarted)
-                        {
-                            McpLog.Warn("[HTTP Auto-Start] Failed to start local HTTP server");
-                            return;
-                        }
+                        McpLog.Warn("[HTTP Auto-Start] Local launch was not confirmed. Waiting for a compatible server.");
                     }
 
                     // Wait for the server to become reachable, then connect.
@@ -335,79 +339,123 @@ namespace MCPForUnity.Editor.Services
 
         /// <summary>
         /// Waits for the local HTTP server to accept connections, then connects the bridge.
-        /// Mirrors TryAutoStartSessionAsync in McpConnectionSection: while a managed launch
-        /// process is alive, keep polling reachability and declare failure only when it exits
-        /// without the port coming up. Without a launch handle (post-reload reconnect, or a
-        /// server started externally) there is nothing to watch die, so poll to the hard cap.
+        /// Automatic starts require a compatible server even after a launch race or reload.
         /// </summary>
         private static async Task WaitForServerAndConnectAsync(int generation)
         {
-            var server = MCPServiceLocator.Server;
             string url = HttpEndpointUtility.GetLocalBaseUrl();
+            if (await WaitForLocalServerAsync(url, () => IsLocalConnectContextCurrent(generation, url), manualLaunch: false))
+                MCPForUnityEditorWindow.RequestHealthVerification();
+        }
+
+        internal static async Task<bool> WaitForLocalServerAsync(string url, Func<bool> isCurrent, bool manualLaunch)
+        {
+            if (!manualLaunch)
+                return await WaitForLocalServerCoreAsync(url, isCurrent, manualLaunch, stopOnLauncherExit: false);
+
+            // Only a dispatched manual launch can take over. Retire the old callbacks
+            // but keep their connect-only checkpoint visible to every Editor window.
+            bool recovering = IsConnectPending || HttpBridgeReloadHandler.IsResumePending;
+            bool resume = HttpBridgeReloadHandler.IsResumePending && HttpBridgeReloadHandler.SameDestination();
+            HttpBridgeReloadHandler.CancelPendingResume();
+            CancelPendingReconnect();
+            int generation = _connectGeneration;
+            IsManualLaunchPending = true;
+            try
+            {
+                if (recovering)
+                {
+                    string destination = HttpEndpointUtility.ConnectionIdentity();
+                    ManualResumeDestination = resume ? destination : null;
+                    SessionState.SetString(DestinationKey, destination);
+                    SessionState.SetBool(ConnectPendingKey, true);
+                }
+                return await WaitForLocalServerCoreAsync(url, isCurrent, manualLaunch, stopOnLauncherExit: !recovering);
+            }
+            finally
+            {
+                if (generation == _connectGeneration)
+                    ClearPending();
+            }
+        }
+
+        private static async Task<bool> WaitForLocalServerCoreAsync(string url, Func<bool> isCurrent, bool manualLaunch, bool stopOnLauncherExit)
+        {
+            var server = MCPServiceLocator.Server;
+            var owner = MCPServiceLocator.TransportManager;
+            var bridge = MCPServiceLocator.Bridge;
+            int generation = _connectGeneration;
+            bool StillCurrent() =>
+                generation == _connectGeneration
+                && isCurrent()
+                && ReferenceEquals(owner, MCPServiceLocator.ExistingTransportManager)
+                && ReferenceEquals(bridge, MCPServiceLocator.ExistingBridge);
+            bool CanStart() => StillCurrent() && !owner.HasHttpSessionOrIntent;
             var pollDelay = TimeSpan.FromMilliseconds(500);
             var hardCap = TimeSpan.FromMinutes(5);
             double startTime = EditorApplication.timeSinceStartup;
+            bool allowFallback = stopOnLauncherExit;
 
-            while (true)
+            // A successful manual launch takes over the previous retry loop, but a
+            // registration it already dispatched can still succeed or fail independently.
+            if (manualLaunch && owner.PendingHttpStart is Task<bool> pendingStart)
             {
-                // Abort if manual control or changed settings superseded this waiter.
-                if (!IsLocalConnectContextCurrent(generation, url))
-                    return;
-                if (MCPServiceLocator.TransportManager.IsRunning(TransportMode.Http))
-                    return;
-
-                var state = await server.InspectLocalHttpServerAsync(url);
-                if (state == LocalHttpServerState.PortOccupied)
-                    return;
-                if (state.IsCompatible())
-                {
-                    if (!IsLocalConnectContextCurrent(generation, url))
-                        return;
-                    McpLog.Info($"Server ready on {HttpEndpointUtility.GetDisplayUrl(url)}");
-                    bool started = await MCPServiceLocator.Bridge.StartAsync();
-                    if (!IsLocalConnectContextCurrent(generation, url))
-                        return;
-                    if (started)
-                    {
-                        McpLog.Info("Session connected");
-                        MCPForUnityEditorWindow.RequestHealthVerification();
-                        return;
-                    }
-                }
-
-                if (!IsLocalConnectContextCurrent(generation, url))
-                    return;
-                double elapsed = EditorApplication.timeSinceStartup - startTime;
-                bool launchProcessDied = server.HasManagedServerLaunchHandle && !server.IsManagedServerLaunchProcessAlive() && elapsed > 1.0;
-
-                if (launchProcessDied || elapsed > hardCap.TotalSeconds)
-                {
-                    // Last-resort connect attempt in case reachability detection missed a live server.
-                    if (!IsLocalConnectContextCurrent(generation, url))
-                        return;
-                    bool started = await MCPServiceLocator.Bridge.StartAsync();
-                    if (!IsLocalConnectContextCurrent(generation, url))
-                        return;
-                    if (started)
-                    {
-                        McpLog.Info("Session connected");
-                        MCPForUnityEditorWindow.RequestHealthVerification();
-                        return;
-                    }
-
-                    server.LogLocalHttpServerLaunchFailure();
-                    return;
-                }
-
                 try
                 {
-                    await Task.Delay(pollDelay);
+                    if (await pendingStart)
+                        return StillCurrent() && owner.IsRunning(TransportMode.Http);
                 }
-                catch
+                catch (Exception ex)
                 {
-                    return;
+                    McpLog.Debug($"[HTTP] Previous connection attempt failed ({ex.GetType().Name}).");
                 }
             }
+
+            while (CanStart())
+            {
+                var state = await server.InspectLocalHttpServerAsync(url);
+                if (!CanStart())
+                    return false;
+                if (state == LocalHttpServerState.PortOccupied)
+                    allowFallback = false;
+
+                double elapsed = EditorApplication.timeSinceStartup - startTime;
+                // Preserve the explicit Start Server fallback when reachability was inconclusive.
+                // An occupied port must never receive a blind connection attempt.
+                bool expired = elapsed >= hardCap.TotalSeconds;
+                bool finalProbe = expired || (stopOnLauncherExit && elapsed > 1 && !server.IsManagedServerLaunchProcessAlive());
+                bool fallback =
+                    finalProbe
+                    && allowFallback
+                    && !(server is IPendingLocalHttpLaunch pending && pending.GetPendingLaunchState(url) != PendingLaunchState.None);
+                if (!expired && (state.IsCompatible() || fallback))
+                {
+                    if (state.IsCompatible())
+                        McpLog.Info($"Server ready on {HttpEndpointUtility.GetDisplayUrl(url)}");
+                    if (!CanStart())
+                        return false;
+                    bool started = await bridge.StartAsync();
+                    if (!StillCurrent())
+                        return false;
+                    if (started)
+                    {
+                        McpLog.Info("Session connected");
+                        return true;
+                    }
+                }
+
+                if (finalProbe)
+                {
+                    if (manualLaunch || server.HasManagedServerLaunchHandle)
+                        server.LogLocalHttpServerLaunchFailure();
+                    else
+                        McpLog.Warn("[HTTP Auto-Start] No compatible session was established. Check the local server and reconnect manually.");
+                    return false;
+                }
+                await Task.Delay(pollDelay);
+                pollDelay = TimeSpan.FromSeconds(Math.Min(10, pollDelay.TotalSeconds * 2));
+            }
+            return false;
         }
 
         private static bool IsConnectContextCurrent(int generation) =>
@@ -429,7 +477,7 @@ namespace MCPForUnity.Editor.Services
         {
             string url = HttpEndpointUtility.GetRemoteBaseUrl();
             McpLog.Info($"Connecting to {HttpEndpointUtility.GetDisplayUrl(url)}…");
-            if (!IsConnectContextCurrent(generation))
+            if (!IsConnectContextCurrent(generation) || MCPServiceLocator.TransportManager.HasHttpSessionOrIntent)
                 return;
             if (!HttpEndpointUtility.IsRemoteUrlAllowed(url, out string error))
             {

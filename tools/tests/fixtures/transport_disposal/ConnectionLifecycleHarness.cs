@@ -83,6 +83,11 @@ internal static class ConnectionLifecycleHarness
     internal static async Task RunAsync(string scenario)
     {
         EditorConfigurationCache.Instance.UseHttpTransport = true;
+        if (scenario.StartsWith("startup-") || scenario.StartsWith("reconnect-") || scenario == "resume-existing-owner")
+        {
+            await HttpRecoveryHarness.RunAsync(scenario);
+            return;
+        }
         switch (scenario)
         {
             case "replacement":
@@ -268,7 +273,13 @@ internal static class ConnectionLifecycleHarness
     }
 }
 
-namespace MCPForUnity.Editor.Constants { }
+namespace MCPForUnity.Editor.Constants
+{
+    internal static class EditorPrefKeys
+    {
+        internal const string AutoStartOnLoad = "MCPForUnity.AutoStartOnLoad";
+    }
+}
 
 namespace MCPForUnity.Editor.Services
 {
@@ -290,7 +301,12 @@ namespace UnityEngine
 {
     internal static class Application
     {
-        internal static bool isBatchMode => true;
+        internal static bool isBatchMode = true;
+    }
+
+    internal static class Hash128
+    {
+        internal static string Compute(string value) => value;
     }
 }
 
@@ -300,8 +316,11 @@ namespace UnityEditor
 
     internal static class EditorApplication
     {
-        internal static bool isUpdating => false;
+        internal static bool isUpdating;
+        internal static double timeSinceStartup;
         internal static event Action update;
+
+        internal static void Tick() => update?.Invoke();
     }
 
     internal static class AssemblyReloadEvents
@@ -312,6 +331,10 @@ namespace UnityEditor
 
     internal static class EditorPrefs
     {
+        internal static bool AutoStart;
+
+        internal static bool GetBool(string key, bool fallback) => key == MCPForUnity.Editor.Constants.EditorPrefKeys.AutoStartOnLoad ? AutoStart : fallback;
+
         internal static void DeleteKey(string key) { }
     }
 

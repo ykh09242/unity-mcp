@@ -86,11 +86,13 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         private Action<string, string, string> loginDialog = (title, message, button) => EditorUtility.DisplayDialog(title, message, button);
 
         private bool connectionToggleInProgress;
+        private bool displayedSessionStop;
         private bool unityPortDirty;
 
         // Explicit actions in a recreated window also supersede detached launch continuations.
         private static int autoStartGeneration;
         private bool httpServerToggleInProgress;
+        private static bool dispatchingLocalLaunch;
         private Task verificationTask;
         private HealthSession verificationSession;
         private HealthSession checkedSession;
@@ -496,11 +498,12 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
             UpdateStartHttpButtonState();
 
-            // Detect orphaned session: if HTTP Local session thinks it's running but the server is gone,
-            // automatically end the session to keep UI in sync with reality.
+            // A missed /health probe must not turn a managed WebSocket's outage into
+            // an explicit Disconnect. Its own heartbeat and bounded retry loop own recovery.
             bool editorBusy = EditorBusy;
             if (
-                ShouldEndOrphanedSession(showLocalServerControls, isRunning, connectionToggleInProgress, editorBusy, consecutiveServerDownPolls)
+                !httpConnectionIntent
+                && ShouldEndOrphanedSession(showLocalServerControls, isRunning, connectionToggleInProgress, editorBusy, consecutiveServerDownPolls)
                 && ProbeOwnerCurrent()
             )
             {
@@ -510,7 +513,10 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             }
 
             // A local outage must leave the active session or its reconnect worker cancellable.
-            bool showSessionToggle = !showLocalServerControls || lastLocalServerState.IsCompatible() || isRunning || httpConnectionIntent;
+            bool isHttpResuming = !stdioSelected && (HttpBridgeReloadHandler.IsResumePending || HttpAutoStartHandler.IsConnectPending);
+            bool isStdioResuming = stdioSelected && StdioBridgeReloadHandler.IsResumePending;
+            displayedSessionStop = isRunning || httpConnectionIntent || isHttpResuming || isStdioResuming;
+            bool showSessionToggle = !showLocalServerControls || lastLocalServerState.IsCompatible() || isRunning || httpConnectionIntent || isHttpResuming;
             connectionToggleButton.style.display = showSessionToggle ? DisplayStyle.Flex : DisplayStyle.None;
 
             string sessionStatus;
@@ -544,8 +550,6 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             {
                 // Check if we're resuming the stdio bridge after a domain reload.
                 // During this brief window, show "Resuming..." instead of "No Session" to avoid UI flicker.
-                bool isStdioResuming = stdioSelected && StdioBridgeReloadHandler.IsResumePending;
-                bool isHttpResuming = !stdioSelected && HttpBridgeReloadHandler.IsResumePending;
                 string resumeStatus = !stdioSelected ? HttpBridgeReloadHandler.ResumeStatus : string.Empty;
                 connectionStatusLabel.tooltip = resumeStatus;
 
@@ -567,8 +571,8 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                     // Keep the indicator in a neutral/transitional state
                     statusIndicator.RemoveFromClassList("connected");
                     statusIndicator.RemoveFromClassList("disconnected");
-                    connectionToggleButton.text = isStdioResuming ? "Stop Reconnecting" : "Connect";
-                    connectionToggleButton.tooltip = isStdioResuming ? "Stop resuming this session." : "Connect this Editor to the server.";
+                    connectionToggleButton.text = "Stop Reconnecting";
+                    connectionToggleButton.tooltip = "Stop resuming this session.";
                     connectionToggleButton.SetEnabled(!connectionToggleInProgress);
                 }
                 else
@@ -831,14 +835,15 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
         {
             bool owned = lastLocalServerState == LocalHttpServerState.OwnedServer;
             bool free = lastLocalServerState == LocalHttpServerState.Unavailable;
+            bool starting = httpServerToggleInProgress || HttpAutoStartHandler.IsManualLaunchPending;
             startHttpServerButton.style.display = owned || free ? DisplayStyle.Flex : DisplayStyle.None;
             startHttpServerButton.text =
                 owned ? "Stop Server"
-                : httpServerToggleInProgress ? "Starting…"
+                : starting ? "Starting…"
                 : "Start Server";
             startHttpServerButton.EnableInClassList("server-running", owned);
             startHttpServerButton.SetEnabled(
-                !httpServerToggleInProgress && localProbeHasResult && (owned || (free && canStartLocalServer && otherLaunchProbe == null))
+                !httpServerToggleInProgress && localProbeHasResult && (owned || (free && !starting && canStartLocalServer && otherLaunchProbe == null))
             );
             startHttpServerButton.tooltip = canStartLocalServer ? string.Empty : localUrlError;
             if (owned)
@@ -1043,8 +1048,23 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             var server = MCPServiceLocator.Server;
             LocalHttpServerState intended = lastLocalServerState;
             bool cancelLaunch = pendingLaunch == PendingLaunchState.Cancellable || pendingLaunch == PendingLaunchState.Cancelling;
-            int generation = ++autoStartGeneration;
+            int generation = autoStartGeneration;
+            int connectGeneration = HttpAutoStartHandler.ConnectGeneration;
             string url = HttpEndpointUtility.GetLocalBaseUrl();
+            bool OwnsLaunch() =>
+                connectGeneration == HttpAutoStartHandler.ConnectGeneration
+                && IsAutoStartContextCurrent(generation, url)
+                && ReferenceEquals(bridgeService, MCPServiceLocator.ExistingBridge)
+                && ReferenceEquals(server, MCPServiceLocator.Server);
+            // A second window may still display Start while the first window waits
+            // for its listener. Cancellation and Stop must remain available.
+            if (
+                intended == LocalHttpServerState.Unavailable
+                && !cancelLaunch
+                && otherLaunch.Endpoint == null
+                && (dispatchingLocalLaunch || HttpAutoStartHandler.IsManualLaunchPending)
+            )
+                return;
             httpServerToggleInProgress = true;
             startHttpServerButton?.SetEnabled(false);
 
@@ -1116,9 +1136,25 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                     // Reflect the transient "Starting…" state on the button before the (possibly long) launch.
                     UpdateStartHttpButtonState();
 
-                    bool serverStarted = MCPServiceLocator.Server.StartLocalHttpServer();
+                    // A public Disconnect can retire this request while the initial
+                    // inspection or a launch callback is running, even from another window.
+                    if (!OwnsLaunch() || dispatchingLocalLaunch || HttpAutoStartHandler.IsManualLaunchPending)
+                        return;
+                    bool serverStarted;
+                    dispatchingLocalLaunch = true;
+                    try
+                    {
+                        serverStarted = server.StartLocalHttpServer();
+                    }
+                    finally
+                    {
+                        dispatchingLocalLaunch = false;
+                    }
+                    if (!OwnsLaunch())
+                        return;
                     if (serverStarted)
                     {
+                        autoStartGeneration++;
                         _ = MonitorLaunchedServerAsync();
                     }
                     else
@@ -1155,77 +1191,14 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
         private async Task TryAutoStartSessionAsync()
         {
-            // Wait for the HTTP server to become ready, then start the session.
-            // This is called when THIS instance starts the server (not when detecting an external server).
-            // Patience: keep polling reachability while the launched process is alive; declare failure only
-            // when the process exits without the port coming up, or a generous hard cap is reached.
-            var server = MCPServiceLocator.Server;
-            var bridgeService = MCPServiceLocator.Bridge;
             string url = HttpEndpointUtility.GetLocalBaseUrl();
             int generation = autoStartGeneration;
-
-            var pollDelay = TimeSpan.FromMilliseconds(500);
-            var hardCap = TimeSpan.FromMinutes(5);
-            double startTime = EditorApplication.timeSinceStartup;
-
-            while (true)
-            {
-                if (!IsAutoStartContextCurrent(generation, url))
-                    return;
-                var state = await server.InspectLocalHttpServerAsync(url);
-                if (!IsAutoStartContextCurrent(generation, url))
-                    return;
-                if (state == LocalHttpServerState.PortOccupied)
-                    return;
-                if (state.IsCompatible())
-                {
-                    McpLog.Info($"Server ready on {HttpEndpointUtility.GetDisplayUrl(url)}");
-                    bool started = await bridgeService.StartAsync();
-                    if (!IsAutoStartContextCurrent(generation, url))
-                        return;
-                    if (started)
-                    {
-                        McpLog.Info("Session connected");
-                        await VerifyBridgeConnectionAsync();
-                        if (!IsAutoStartContextCurrent(generation, url))
-                            return;
-                        UpdateConnectionStatus();
-                        return;
-                    }
-                }
-
-                bool processAlive = server.IsManagedServerLaunchProcessAlive();
-                double elapsed = EditorApplication.timeSinceStartup - startTime;
-
-                if ((!processAlive && elapsed > 1.0) || elapsed > hardCap.TotalSeconds)
-                {
-                    if (!IsAutoStartContextCurrent(generation, url))
-                        return;
-                    if (server is IPendingLocalHttpLaunch pending && pending.GetPendingLaunchState(url) != PendingLaunchState.None)
-                    {
-                        server.LogLocalHttpServerLaunchFailure();
-                        return;
-                    }
-                    // Last-resort connect attempt in case reachability detection missed a live server.
-                    bool started = await bridgeService.StartAsync();
-                    if (!IsAutoStartContextCurrent(generation, url))
-                        return;
-                    if (started)
-                    {
-                        McpLog.Info("Session connected");
-                        await VerifyBridgeConnectionAsync();
-                        if (!IsAutoStartContextCurrent(generation, url))
-                            return;
-                        UpdateConnectionStatus();
-                        return;
-                    }
-
-                    server.LogLocalHttpServerLaunchFailure();
-                    return;
-                }
-
-                await Task.Delay(pollDelay);
-            }
+            bool IsCurrent() => IsAutoStartContextCurrent(generation, url);
+            if (!await HttpAutoStartHandler.WaitForLocalServerAsync(url, IsCurrent, manualLaunch: true))
+                return;
+            await VerifyBridgeConnectionAsync();
+            if (IsCurrent())
+                UpdateConnectionStatus();
         }
 
         private bool IsAutoStartContextCurrent(int generation, string localBaseUrl)
@@ -1269,7 +1242,9 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
             }
         }
 
-        private async void OnConnectionToggleClicked()
+        private void OnConnectionToggleClicked() => ApplySessionAction(displayedSessionStop);
+
+        private async void ApplySessionAction(bool stop)
         {
             if (connectionToggleInProgress)
             {
@@ -1278,18 +1253,30 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
 
             var bridgeService = MCPServiceLocator.Bridge;
             connectionToggleInProgress = true;
-            autoStartGeneration++;
             connectionToggleButton?.SetEnabled(false);
 
             try
             {
                 bool httpRemoteForLog = transportDropdown != null && (TransportProtocol)transportDropdown.value == TransportProtocol.HTTPRemote;
 
-                if (
+                bool canStop =
                     bridgeService.IsRunning
                     || (!EditorConfigurationCache.Instance.UseHttpTransport && StdioBridgeReloadHandler.IsResumePending)
-                    || (EditorConfigurationCache.Instance.UseHttpTransport && MCPServiceLocator.TransportManager.HasConnectionIntent(TransportMode.Http))
-                )
+                    || (
+                        EditorConfigurationCache.Instance.UseHttpTransport
+                        && (
+                            MCPServiceLocator.TransportManager.HasConnectionIntent(TransportMode.Http)
+                            || HttpBridgeReloadHandler.IsResumePending
+                            || HttpAutoStartHandler.IsConnectPending
+                        )
+                    );
+                // Completion or exhaustion can change the action between UI polls.
+                // Refresh in finally without executing the opposite of the displayed action.
+                if (stop != canStop)
+                    return;
+
+                autoStartGeneration++;
+                if (stop)
                 {
                     // Clear any resume flags when user manually ends the session to prevent
                     // getting stuck in "Resuming..." state (the flag may have been set by a
@@ -1885,7 +1872,7 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
                 return;
             transportDropdown.value = TransportProtocol.Stdio;
             if (!EditorConfigurationCache.Instance.UseHttpTransport && !MCPServiceLocator.Bridge.IsRunning)
-                OnConnectionToggleClicked();
+                ApplySessionAction(stop: false);
         }
 
         /// <summary>

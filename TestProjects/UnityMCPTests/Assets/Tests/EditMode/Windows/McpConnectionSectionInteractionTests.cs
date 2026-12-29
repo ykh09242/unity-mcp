@@ -270,6 +270,254 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.IsFalse(StdioBridgeReloadHandler.IsResumePending);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void PendingHttpRecoveryCanBeCanceledBeforeAConnectionExists(bool reload)
+        {
+            var section = CreateSection();
+            UseHttp("local");
+            var protocol = typeof(McpConnectionSection).GetNestedType("TransportProtocol", BindingFlags.NonPublic);
+            Get<EnumField>(section, "transportDropdown").SetValueWithoutNotify((Enum)Enum.Parse(protocol, "HTTPLocal"));
+            SessionState.SetBool(reload ? HttpBridgeReloadHandler.ResumeSessionKey : HttpAutoStartHandler.ConnectPendingKey, true);
+            section.UpdateConnectionStatus();
+            var toggle = Get<Button>(section, "connectionToggleButton");
+            Assert.AreEqual(DisplayStyle.Flex, toggle.style.display.value);
+            Assert.AreEqual("Stop Reconnecting", toggle.text);
+            Assert.IsTrue(toggle.enabledSelf);
+            Invoke(section, "OnConnectionToggleClicked");
+            Assert.AreEqual(1, bridge.StopCalls);
+            Assert.Zero(bridge.StartCalls);
+            Assert.IsFalse(HttpBridgeReloadHandler.IsResumePending);
+            Assert.IsFalse(SessionState.GetBool(HttpAutoStartHandler.ConnectPendingKey, false));
+        }
+
+        [TestCase("auto-start")]
+        [TestCase("http-resume")]
+        [TestCase("stdio-resume")]
+        [TestCase("disconnect")]
+        [TestCase("end-session")]
+        [TestCase("connect")]
+        [TestCase("start-session")]
+        public void StaleSessionButtonNeverPerformsTheOppositeAction(string action)
+        {
+            bool stdio = action is "stdio-resume" or "end-session" or "start-session";
+            var section = stdio ? CreateSection() : CreateLocalSection();
+            server.Reachable = true;
+            bridge.Running = action is "disconnect" or "end-session";
+            if (action == "auto-start")
+                SessionState.SetBool(HttpAutoStartHandler.ConnectPendingKey, true);
+            if (action == "http-resume")
+                SessionState.SetBool(HttpBridgeReloadHandler.ResumeSessionKey, true);
+            if (action == "stdio-resume")
+                SessionState.SetBool(StdioBridgeReloadHandler.ResumeSessionKey, true);
+            section.UpdateConnectionStatus();
+            var button = Get<Button>(section, "connectionToggleButton");
+            string displayed = button.text;
+            Assert.IsTrue(button.enabledSelf);
+            Assert.AreEqual(DisplayStyle.Flex, button.style.display.value);
+
+            // A pass or exhaustion between the last UI poll and the actual click.
+            HttpAutoStartHandler.CancelPendingReconnect();
+            HttpBridgeReloadHandler.CancelPendingResume();
+            StdioBridgeReloadHandler.CancelPendingResume();
+            bridge.Running = action is "connect" or "start-session";
+            Invoke(section, "OnConnectionToggleClicked");
+            Assert.AreEqual(0, bridge.StartCalls);
+            Assert.AreEqual(0, bridge.StopCalls);
+            Assert.AreNotEqual(displayed, button.text);
+
+            bool stopping = bridge.Running;
+            Invoke(section, "OnConnectionToggleClicked");
+            Assert.AreEqual(stopping ? 0 : 1, bridge.StartCalls);
+            Assert.AreEqual(stopping ? 1 : 0, bridge.StopCalls);
+        }
+
+        private static McpConnectionSection CreateLocalSection()
+        {
+            var section = CreateSection();
+            UseHttp("local");
+            var dropdown = Get<EnumField>(section, "transportDropdown");
+            dropdown.SetValueWithoutNotify((Enum)Enum.Parse(dropdown.value.GetType(), "HTTPLocal"));
+            Set(section, "startHttpServerButton", new Button());
+            return section;
+        }
+
+        [UnityTest]
+        public IEnumerator PublicStopDuringInitialServerInspectionPreventsLaunchAndConnect()
+        {
+            var section = CreateLocalSection();
+            var client = new RetiringHttpClient();
+            client.StopGate.SetResult(true);
+            InstallClients(client, client);
+            MCPServiceLocator.Register<IBridgeControlService>(new BridgeControlService());
+            var gate = new TaskCompletionSource<LocalHttpServerState>();
+            server.Inspection = gate.Task;
+            server.LaunchSucceeds = true;
+            Invoke(section, "OnHttpServerToggleClicked");
+            Assert.IsTrue(Get<bool>(section, "httpServerToggleInProgress"));
+            yield return Complete(MCPServiceLocator.Bridge.StopAsync());
+            server.Inspection = null;
+            gate.SetResult(LocalHttpServerState.Unavailable);
+            double deadline = EditorApplication.timeSinceStartup + 3;
+            while (Get<bool>(section, "httpServerToggleInProgress") && EditorApplication.timeSinceStartup < deadline)
+                yield return null;
+            Assert.IsFalse(Get<bool>(section, "httpServerToggleInProgress"));
+            Assert.IsNull(server.StartedEndpoint);
+            Assert.AreEqual(0, client.StartCalls);
+        }
+
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void OnlyASuccessfulManualLaunchTakesOverPendingRecovery(bool reload, bool succeeds)
+        {
+            var section = CreateLocalSection();
+            string key = reload ? HttpBridgeReloadHandler.ResumeSessionKey : HttpAutoStartHandler.ConnectPendingKey;
+            SessionState.SetBool(key, true);
+            server.LaunchSucceeds = succeeds;
+            Invoke(section, "OnHttpServerToggleClicked");
+            Assert.AreEqual(HttpEndpointUtility.GetLocalBaseUrl(), server.StartedEndpoint);
+            Assert.AreEqual(!succeeds, SessionState.GetBool(key, false));
+            Assert.AreEqual(succeeds ? 1 : 0, bridge.StartCalls);
+            Assert.Zero(bridge.StopCalls);
+        }
+
+        private static readonly string[] FirstConnectionOutcomes = { "failed", "faulted", "connected", "stopped" };
+        private static readonly string[] LaunchRaceOwners = { "auto", "reload", "stop", "manual" };
+        private static readonly string[] SecondLaunchResults = { "failed", "external", "double" };
+        private static readonly string[] ReloadOwners = { "manual", "auto", "stopped" };
+
+        [UnityTest]
+        public IEnumerator SecondStartCannotDisplaceAPendingLaunch([ValueSource(nameof(SecondLaunchResults))] string result)
+        {
+            var section = CreateLocalSection();
+            var other = CreateLocalSection();
+            HttpBridgeReloadHandler.RecordResume(HttpEndpointUtility.ConnectionIdentity());
+            var first = new TaskCompletionSource<LocalHttpServerState>();
+            server.AfterLaunchInspection = first.Task;
+            server.LaunchSucceeds = true;
+            Invoke(section, "OnHttpServerToggleClicked");
+            server.AfterLaunchInspection = null;
+            server.State = result == "external" ? LocalHttpServerState.ExternalServer : LocalHttpServerState.Unavailable;
+            server.LaunchSucceeds = result == "double";
+            Invoke(other, "OnHttpServerToggleClicked");
+            server.State = LocalHttpServerState.ExternalServer;
+            first.SetResult(LocalHttpServerState.ExternalServer);
+            double deadline = EditorApplication.timeSinceStartup + 2;
+            while (HttpAutoStartHandler.IsConnectPending && EditorApplication.timeSinceStartup < deadline)
+                yield return null;
+            Assert.AreEqual(1, server.LaunchCalls);
+            Assert.AreEqual(1, bridge.StartCalls);
+            Assert.IsFalse(HttpAutoStartHandler.IsConnectPending || HttpBridgeReloadHandler.IsResumePending);
+        }
+
+        [UnityTest]
+        public IEnumerator LaunchHandoffRetainsTheOriginalReloadPolicy([ValueSource(nameof(ReloadOwners))] string owner)
+        {
+            var section = CreateLocalSection();
+            var client = new RetiringHttpClient();
+            client.StopGate.SetResult(true);
+            var manager = InstallClients(client, client);
+            MCPServiceLocator.Register<IBridgeControlService>(new BridgeControlService());
+            if (owner == "auto")
+                SessionState.SetBool(HttpAutoStartHandler.ConnectPendingKey, true);
+            else
+                HttpBridgeReloadHandler.RecordResume(HttpEndpointUtility.ConnectionIdentity());
+            server.LaunchSucceeds = true;
+            server.AfterLaunchInspection = Task.FromResult(LocalHttpServerState.PortOccupied);
+            Invoke(section, "OnHttpServerToggleClicked");
+            try
+            {
+                Assert.AreEqual(1, server.LaunchCalls);
+                if (owner == "stopped")
+                    yield return Complete(MCPServiceLocator.Bridge.StopAsync());
+                HttpBridgeReloadHandler.OnBeforeAssemblyReloadCore(manager);
+                Assert.AreEqual(owner == "manual", HttpBridgeReloadHandler.OnAfterAssemblyReloadCore());
+                Assert.AreEqual(owner == "auto", HttpAutoStartHandler.IsConnectPending);
+                if (owner == "manual")
+                    yield return Complete(HttpBridgeReloadHandler.ResumeHttpWithRetriesAsync(new[] { TimeSpan.Zero }, () => false));
+                Assert.AreEqual(owner == "manual" ? 1 : 0, client.StartCalls);
+            }
+            finally
+            {
+                HttpBridgeReloadHandler.CancelPendingResume();
+                HttpAutoStartHandler.CancelPendingReconnect();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator ManualLaunchLosingThePortRetainsExistingRecovery([ValueSource(nameof(LaunchRaceOwners))] string owner)
+        {
+            var section = CreateLocalSection();
+            if (owner == "reload")
+                HttpBridgeReloadHandler.RecordResume(HttpEndpointUtility.ConnectionIdentity());
+            else if (owner != "manual")
+                SessionState.SetBool(HttpAutoStartHandler.ConnectPendingKey, true);
+            var first = new TaskCompletionSource<LocalHttpServerState>();
+            server.AfterLaunchInspection = first.Task;
+            server.LaunchSucceeds = true;
+            server.Alive = false;
+            server.LogPath = "fixture-launch.log";
+            Invoke(section, "OnHttpServerToggleClicked");
+            Assert.AreEqual(HttpEndpointUtility.GetLocalBaseUrl(), server.StartedEndpoint);
+            double release = EditorApplication.timeSinceStartup + 1.1;
+            while (EditorApplication.timeSinceStartup < release)
+                yield return null;
+            server.AfterLaunchInspection = null;
+            first.SetResult(LocalHttpServerState.PortOccupied);
+            yield return null;
+            if (owner == "stop")
+            {
+                var otherWindow = CreateLocalSection();
+                otherWindow.UpdateConnectionStatus();
+                var toggle = Get<Button>(otherWindow, "connectionToggleButton");
+                Assert.AreEqual(DisplayStyle.Flex, toggle.style.display.value);
+                Assert.AreEqual("Stop Reconnecting", toggle.text);
+                Invoke(otherWindow, "OnConnectionToggleClicked");
+                Assert.AreEqual(1, bridge.StopCalls);
+            }
+            double deadline = EditorApplication.timeSinceStartup + 2;
+            while (bridge.StartCalls == 0 && server.LaunchFailures == 0 && EditorApplication.timeSinceStartup < deadline)
+                yield return null;
+            Assert.AreEqual(owner is "auto" or "reload" ? 1 : 0, bridge.StartCalls);
+            Assert.AreEqual(owner == "manual" ? 1 : 0, server.LaunchFailures);
+            Assert.IsFalse(HttpAutoStartHandler.IsConnectPending || HttpBridgeReloadHandler.IsResumePending);
+        }
+
+        [UnityTest]
+        public IEnumerator ManualLaunchWaitsForAnInFlightReloadConnection([ValueSource(nameof(FirstConnectionOutcomes))] string outcome)
+        {
+            var section = CreateLocalSection();
+            var http = new RetiringHttpClient { FirstStart = new TaskCompletionSource<bool>() };
+            var stdio = new RetiringHttpClient();
+            http.StopGate.SetResult(true);
+            stdio.StopGate.SetResult(true);
+            var manager = InstallClients(http, stdio);
+            MCPServiceLocator.Register<IBridgeControlService>(new BridgeControlService());
+            HttpBridgeReloadHandler.RecordResume(HttpEndpointUtility.ConnectionIdentity());
+            Task resume = HttpBridgeReloadHandler.ResumeHttpWithRetriesAsync(new[] { TimeSpan.Zero }, () => false);
+            Assert.IsFalse(resume.IsCompleted);
+            server.LaunchSucceeds = true;
+            Invoke(section, "OnHttpServerToggleClicked");
+            Assert.AreEqual(HttpEndpointUtility.GetLocalBaseUrl(), server.StartedEndpoint);
+            Assert.AreEqual(1, http.StartCalls);
+            if (outcome == "stopped")
+                yield return Complete(MCPServiceLocator.Bridge.StopAsync());
+            if (outcome == "faulted")
+                http.FirstStart.SetException(new InvalidOperationException("Interrupted registration"));
+            else
+                http.FirstStart.SetResult(outcome == "connected");
+            yield return Complete(resume);
+            double deadline = EditorApplication.timeSinceStartup + 3;
+            while (HttpAutoStartHandler.IsConnectPending && EditorApplication.timeSinceStartup < deadline)
+                yield return null;
+            Assert.IsFalse(HttpAutoStartHandler.IsConnectPending);
+            Assert.AreEqual(outcome is "failed" or "faulted" ? 2 : 1, http.StartCalls);
+            Assert.AreEqual(outcome != "stopped", manager.IsRunning(TransportMode.Http));
+            Assert.IsFalse(HttpBridgeReloadHandler.IsResumePending);
+        }
+
         [Test]
         public void LocalLaunch_UnchangedContextConnectsWithoutRequiringAttachedWindow()
         {
@@ -815,9 +1063,38 @@ namespace MCPForUnityTests.Editor.Windows
             Assert.AreEqual(2, client.StartCalls);
         }
 
+        [Test]
+        public void LocalHealthMissesDoNotCancelAnOwnedWebSocket()
+        {
+            var section = CreateSection();
+            UseHttp("local");
+            var protocol = typeof(McpConnectionSection).GetNestedType("TransportProtocol", BindingFlags.NonPublic);
+            Get<EnumField>(section, "transportDropdown").SetValueWithoutNotify((Enum)Enum.Parse(protocol, "HTTPLocal"));
+            Set(section, "startHttpServerButton", new Button());
+            Set(section, "editorBusyOverride", (Func<bool>)(() => false));
+            var client = new RetiringHttpClient();
+            client.StopGate.SetResult(true);
+            var manager = InstallClients(client, client);
+            MCPServiceLocator.Register<IBridgeControlService>(new BridgeControlService());
+            Assert.IsTrue(manager.StartAsync(TransportMode.Http).Result);
+            server.Reachable = false;
+            for (int poll = 0; poll < 3; poll++)
+            {
+                Set(section, "lastLocalServerRunningPollTime", double.NegativeInfinity);
+                section.UpdateConnectionStatus();
+            }
+            Assert.AreEqual(3, Get<int>(section, "consecutiveServerDownPolls"));
+            Assert.AreEqual(0, client.StopCalls);
+            Assert.IsTrue(manager.HasConnectionIntent(TransportMode.Http));
+            client.DropConnection();
+            section.UpdateConnectionStatus();
+            Assert.AreEqual("Stop Reconnecting", Get<Button>(section, "connectionToggleButton").text);
+        }
+
         private sealed class RetiringHttpClient : IMcpTransportClient
         {
             public readonly TaskCompletionSource<bool> StopGate = new();
+            public TaskCompletionSource<bool> FirstStart;
             public int StartCalls;
             public int StopCalls;
             public bool IsConnected => State.IsConnected;
@@ -826,11 +1103,13 @@ namespace MCPForUnityTests.Editor.Windows
 
             public void DropConnection() => State = TransportState.Disconnected(TransportName);
 
-            public Task<bool> StartAsync()
+            public async Task<bool> StartAsync()
             {
                 StartCalls++;
+                if (StartCalls == 1 && FirstStart != null && !await FirstStart.Task)
+                    return false;
                 State = TransportState.Connected(TransportName, sessionId: "old-endpoint");
-                return Task.FromResult(true);
+                return true;
             }
 
             public async Task StopAsync()
@@ -1384,6 +1663,10 @@ namespace MCPForUnityTests.Editor.Windows
 
             public bool Reachable;
             public bool Alive = true;
+            public Task<LocalHttpServerState> Inspection;
+            public Task<LocalHttpServerState> AfterLaunchInspection;
+            public bool LaunchSucceeds;
+            public int LaunchCalls;
             public int StopCalls;
             public LocalHttpServerState? State;
             public PendingLaunchState Pending;
@@ -1404,7 +1687,8 @@ namespace MCPForUnityTests.Editor.Windows
             }
 
             public Task<LocalHttpServerState> InspectLocalHttpServerAsync(string url) =>
-                Task.FromResult(State ?? (Reachable ? LocalHttpServerState.ExternalServer : LocalHttpServerState.Unavailable));
+                (StartedEndpoint == null ? Inspection : AfterLaunchInspection)
+                ?? Task.FromResult(State ?? (Reachable ? LocalHttpServerState.ExternalServer : LocalHttpServerState.Unavailable));
 
             public bool VerifyListenerOwnership(string url) => false;
 
@@ -1414,8 +1698,11 @@ namespace MCPForUnityTests.Editor.Windows
 
             public bool StartLocalHttpServer(bool quiet = false)
             {
+                LaunchCalls++;
                 StartedEndpoint = HttpEndpointUtility.GetLocalBaseUrl();
-                return false;
+                if (LaunchSucceeds)
+                    Reachable = true;
+                return LaunchSucceeds;
             }
 
             public string GetLocalHttpServerLaunchLogPath() => LogPath ?? "fixture-launch.log";

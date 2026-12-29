@@ -104,7 +104,14 @@ namespace MCPForUnity.Editor.Services
 
         internal static void OnBeforeAssemblyReloadCore(TransportManager transport)
         {
-            if (transport.HasConnectionIntent(TransportMode.Http) || transport.IsRunning(TransportMode.Http))
+            // A manual launch can be waiting for a listener on behalf of a session
+            // that was already owed a resume, even when auto-start is disabled.
+            if (HttpAutoStartHandler.ManualResumeDestination is string inherited)
+            {
+                HttpAutoStartHandler.CancelPendingReconnect();
+                RecordResume(inherited);
+            }
+            if (transport.HasHttpSessionOrIntent)
             {
                 RecordResume(transport.HttpIntentIdentity ?? HttpEndpointUtility.ConnectionIdentity());
                 SessionState.SetString(ResumeStatusSessionKey, "Waiting for assembly reload to finish");
@@ -249,7 +256,7 @@ namespace MCPForUnity.Editor.Services
                     // Never bounce a session someone else established while we were waiting
                     // (WebSocketTransportClient.StartAsync tears down a live connection first).
                     owner ??= MCPServiceLocator.TransportManager;
-                    if (owner.IsRunning(TransportMode.Http))
+                    if (owner.HasHttpSessionOrIntent)
                     {
                         ClearIntent();
                         SessionState.EraseString(ResumeStatusSessionKey);
