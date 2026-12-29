@@ -11,6 +11,7 @@ using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Transport;
 using MCPForUnity.Editor.Services.Transport.Transports;
+using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -2244,7 +2245,7 @@ namespace MCPForUnityTests.Editor.Services
                 return direct;
             }
 
-            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+            foreach (Assembly assembly in UnityAssembliesCompat.GetLoadedAssemblies())
             {
                 Type candidateType = assembly.GetType(WebSocketTransportClientTypeName);
                 if (candidateType == null)
@@ -2294,7 +2295,7 @@ namespace MCPForUnityTests.Editor.Services
                 .Append(CandidateBuilderMethodName)
                 .Append(". Loaded candidate types:");
 
-            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+            foreach (Assembly assembly in UnityAssembliesCompat.GetLoadedAssemblies())
             {
                 Type candidateType = assembly.GetType(WebSocketTransportClientTypeName);
                 if (candidateType == null)
@@ -2302,7 +2303,8 @@ namespace MCPForUnityTests.Editor.Services
                     continue;
                 }
 
-                sb.Append("\n- ").Append(assembly.FullName).Append(" @ ").Append(string.IsNullOrEmpty(assembly.Location) ? "<dynamic>" : assembly.Location);
+                string path = UnityAssembliesCompat.GetAssemblyPath(assembly);
+                sb.Append("\n- ").Append(assembly.FullName).Append(" @ ").Append(string.IsNullOrEmpty(path) ? "<dynamic>" : path);
             }
 
             return sb.ToString();

@@ -502,8 +502,8 @@ namespace MCPForUnityTests.Editor.Tools
             folder = "Assets/audio-routing-" + Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(Path.Combine(Application.dataPath, folder.Substring(7)));
             string path = folder + "/Owned.mixer";
-            Type controller = AppDomain
-                .CurrentDomain.GetAssemblies()
+            Type controller = UnityAssembliesCompat
+                .GetLoadedAssemblies()
                 .Select(a => a.GetType("UnityEditor.Audio.AudioMixerController"))
                 .FirstOrDefault(t => t != null);
             Assert.IsNotNull(controller, "The licensed editor must expose its test mixer factory.");

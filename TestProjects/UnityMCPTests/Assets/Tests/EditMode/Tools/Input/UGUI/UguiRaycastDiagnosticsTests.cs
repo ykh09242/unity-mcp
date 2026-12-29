@@ -746,8 +746,8 @@ namespace MCPForUnityTests.EditMode.Tools.Input
         [UnityTest]
         public IEnumerator TmpSelectionCaretDoesNotPoisonUnrelatedButtonObservation()
         {
-            Type caretType = AppDomain
-                .CurrentDomain.GetAssemblies()
+            Type caretType = UnityAssembliesCompat
+                .GetLoadedAssemblies()
                 .Where(a => a.GetName().Name == "Unity.TextMeshPro")
                 .Select(a => a.GetType("TMPro.TMP_SelectionCaret", false))
                 .FirstOrDefault(t => t != null);

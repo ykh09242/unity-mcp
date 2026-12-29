@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services.SourceFreshness;
 using MCPForUnity.Editor.Tools;
+using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 
@@ -544,7 +545,8 @@ namespace MCPForUnityTests.Editor.Services
             string path = Path.GetTempFileName();
             try
             {
-                byte[] image = File.ReadAllBytes(typeof(SourceFreshnessTests).Assembly.Location);
+                string assemblyPath = UnityAssembliesCompat.GetAssemblyPath(typeof(SourceFreshnessTests).Assembly);
+                byte[] image = File.ReadAllBytes(assemblyPath);
                 int pe = BitConverter.ToInt32(image, 0x3c);
                 int directories = pe + 24 + (BitConverter.ToUInt16(image, pe + 24) == 0x10b ? 96 : 112);
                 using (var output = File.Create(path))
@@ -553,7 +555,7 @@ namespace MCPForUnityTests.Editor.Services
                 Array.Clear(image, directories + 14 * 8, 8);
                 File.WriteAllBytes(path, image);
                 Assert.IsNull(AssemblyIdentity.ReadModuleId(path));
-                Assert.IsNotNull(AssemblyIdentity.ReadModuleId(typeof(SourceFreshnessTests).Assembly.Location));
+                Assert.IsNotNull(AssemblyIdentity.ReadModuleId(assemblyPath));
             }
             finally
             {
@@ -565,9 +567,12 @@ namespace MCPForUnityTests.Editor.Services
         public void OutputIdentityReaderMatchesLoadedMetadataWithoutLoadingTheOutput()
         {
             var assembly = typeof(SourceFreshnessTests).Assembly;
-            int count = AppDomain.CurrentDomain.GetAssemblies().Length;
-            Assert.AreEqual(assembly.ManifestModule.ModuleVersionId.ToString("N"), AssemblyIdentity.ReadModuleId(assembly.Location));
-            Assert.AreEqual(count, AppDomain.CurrentDomain.GetAssemblies().Length);
+            int count = UnityAssembliesCompat.GetLoadedAssemblies().Length;
+            Assert.AreEqual(
+                assembly.ManifestModule.ModuleVersionId.ToString("N"),
+                AssemblyIdentity.ReadModuleId(UnityAssembliesCompat.GetAssemblyPath(assembly))
+            );
+            Assert.AreEqual(count, UnityAssembliesCompat.GetLoadedAssemblies().Length);
             Assert.IsNull(AssemblyIdentity.ReadModuleId("missing-output.dll"));
         }
 

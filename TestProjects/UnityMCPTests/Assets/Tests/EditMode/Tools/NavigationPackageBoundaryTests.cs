@@ -105,7 +105,7 @@ namespace MCPForUnityTests.EditMode.Tools
             Assert.IsNotNull(handler, "Dedicated navigation handler must compile with and without AI Navigation installed.");
             JObject result = JObject.FromObject(handler.GetMethod("HandleCommand").Invoke(null, new object[] { new JObject { ["action"] = "capabilities" } }));
             Assert.IsTrue((bool)result["success"], result.ToString());
-            bool present = AppDomain.CurrentDomain.GetAssemblies().Any(a => a.GetType("Unity.AI.Navigation.NavMeshSurface") != null);
+            bool present = UnityAssembliesCompat.GetLoadedAssemblies().Any(a => a.GetType("Unity.AI.Navigation.NavMeshSurface") != null);
             Assert.AreEqual(present, (bool)result["data"]["package_available"]);
 #if MCP_FOR_UNITY_AI_MODULE
             JObject properties = (JObject)result["data"]["supported_properties"];

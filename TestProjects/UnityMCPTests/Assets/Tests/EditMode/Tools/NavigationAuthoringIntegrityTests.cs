@@ -33,8 +33,11 @@ namespace MCPForUnityTests.EditMode.Tools
             sceneAssetRootGuid = null;
             fixture.PrepareRunnerBootstrap();
             scene = fixture.Create("__McpNavigation_", Guid.NewGuid().ToString("N"));
-            surfaceType = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("Unity.AI.Navigation.NavMeshSurface")).FirstOrDefault(t => t != null);
-            linkType = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("Unity.AI.Navigation.NavMeshLink")).FirstOrDefault(t => t != null);
+            surfaceType = UnityAssembliesCompat
+                .GetLoadedAssemblies()
+                .Select(a => a.GetType("Unity.AI.Navigation.NavMeshSurface"))
+                .FirstOrDefault(t => t != null);
+            linkType = UnityAssembliesCompat.GetLoadedAssemblies().Select(a => a.GetType("Unity.AI.Navigation.NavMeshLink")).FirstOrDefault(t => t != null);
             if (surfaceType == null || linkType == null)
                 Assert.Ignore("Requires optional com.unity.ai.navigation; base-package absence is tested by capabilities.");
             root = new GameObject("OwnedNavigation");

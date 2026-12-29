@@ -3206,7 +3206,7 @@ namespace MCPForUnityTests.EditMode.Tools
 
         private static Type WitnessType()
         {
-            var assemblies = AppDomain.CurrentDomain.GetAssemblies();
+            var assemblies = UnityAssembliesCompat.GetLoadedAssemblies();
             Need(assemblies.Length <= 512, "assembly_lookup_bound");
             var matches = assemblies.Where(assembly => assembly.GetName().Name == WitnessAssembly).ToArray();
             Need(matches.Length == 1, "exact_already_loaded_runtime_assembly_required");

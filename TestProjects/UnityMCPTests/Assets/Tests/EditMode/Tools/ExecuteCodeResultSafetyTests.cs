@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Tools;
+using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using Newtonsoft.Json.Serialization;
 using NUnit.Framework;
@@ -223,7 +224,7 @@ namespace MCPForUnityTests.EditMode.Tools
 
         private static object MakeValueTask(Task<int> task)
         {
-            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+            foreach (Assembly assembly in UnityAssembliesCompat.GetLoadedAssemblies())
             {
                 Type type = assembly.GetType(task == null ? "System.Threading.Tasks.ValueTask" : "System.Threading.Tasks.ValueTask`1");
                 if (type != null)

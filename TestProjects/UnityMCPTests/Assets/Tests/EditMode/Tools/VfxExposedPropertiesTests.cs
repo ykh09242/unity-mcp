@@ -81,7 +81,7 @@ namespace MCPForUnityTests.Editor.Tools
         private bool qualityAssigned;
         private const BindingFlags PublicInstance = BindingFlags.Public | BindingFlags.Instance;
 
-        private static Type FindType(string name) => AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType(name)).FirstOrDefault(t => t != null);
+        private static Type FindType(string name) => UnityAssembliesCompat.GetLoadedAssemblies().Select(a => a.GetType(name)).FirstOrDefault(t => t != null);
 
         private static object Invoke(object instance, string method, params object[] args)
         {

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Services.PlayScenarios;
+using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -498,10 +499,10 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
         private static void ObserveMouseAndTouchPacketsAfterEntry()
         {
             // Actual installed-package state-event delivery, using owned test-injected devices rather than hardware.
-            Type api = AppDomain.CurrentDomain.GetAssemblies().Select(x => x.GetType("UnityEngine.InputSystem.InputSystem")).FirstOrDefault(x => x != null);
+            Type api = UnityAssembliesCompat.GetLoadedAssemblies().Select(x => x.GetType("UnityEngine.InputSystem.InputSystem")).FirstOrDefault(x => x != null);
             Assert.IsNotNull(api, "Input System API type must be re-resolved after Play Mode entry.");
-            Type backend = AppDomain
-                .CurrentDomain.GetAssemblies()
+            Type backend = UnityAssembliesCompat
+                .GetLoadedAssemblies()
                 .Select(x => x.GetType("MCPForUnity.Editor.Tools.Input.InputSystemScenarioRecordingBackend"))
                 .FirstOrDefault(x => x != null);
             Assert.IsNotNull(backend, "The optional raw recorder event observer is missing.");
@@ -601,10 +602,10 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
         private static void ObserveKeyboardPacketsAfterEntry()
         {
             // This exercises actual package onEvent callbacks with explicitly test-injected devices; it is not physical hardware evidence.
-            Type api = AppDomain.CurrentDomain.GetAssemblies().Select(x => x.GetType("UnityEngine.InputSystem.InputSystem")).FirstOrDefault(x => x != null);
+            Type api = UnityAssembliesCompat.GetLoadedAssemblies().Select(x => x.GetType("UnityEngine.InputSystem.InputSystem")).FirstOrDefault(x => x != null);
             Assert.IsNotNull(api, "Root must enable the installed Input System package for native observation verification.");
-            Type backend = AppDomain
-                .CurrentDomain.GetAssemblies()
+            Type backend = UnityAssembliesCompat
+                .GetLoadedAssemblies()
                 .Select(x => x.GetType("MCPForUnity.Editor.Tools.Input.InputSystemScenarioRecordingBackend"))
                 .FirstOrDefault(x => x != null);
             Assert.IsNotNull(backend, "The optional raw recorder event observer is missing.");

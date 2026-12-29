@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Services.PlayScenarios;
 using MCPForUnity.Editor.Tools.Input;
+using MCPForUnity.Runtime.Helpers;
 using MCPForUnity.Runtime.PlayScenarios;
 using MCPForUnityTests.Editor.Helpers;
 using Newtonsoft.Json.Linq;
@@ -148,8 +149,8 @@ namespace MCPForUnityTests.EditMode.Tools.PlayScenarios
 
         private static Type Adapter()
         {
-            Type type = AppDomain
-                .CurrentDomain.GetAssemblies()
+            Type type = UnityAssembliesCompat
+                .GetLoadedAssemblies()
                 .Select(a => a.GetType("MCPForUnity.Runtime.PlayScenarios.UIToolkit.UIToolkitScenarioInputAdapter"))
                 .FirstOrDefault(t => t != null);
             Assert.IsNotNull(type, "The UI Toolkit scenario input adapter is absent from this baseline.");

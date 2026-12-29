@@ -60,7 +60,7 @@ namespace MCPForUnityTests.Editor.Tools
             fontRegistries = null;
             fontCallbacks = null;
             originalFontCallbacks = null;
-            var assembly = AppDomain.CurrentDomain.GetAssemblies().Single(a => a.GetName().Name == "Unity.TextMeshPro");
+            var assembly = UnityAssembliesCompat.GetLoadedAssemblies().Single(a => a.GetName().Name == "Unity.TextMeshPro");
             textType = assembly.GetType("TMPro.TextMeshProUGUI", true);
             baseText = assembly.GetType("TMPro.TMP_Text", true);
             fontType = assembly.GetType("TMPro.TMP_FontAsset", true);
@@ -684,8 +684,8 @@ namespace MCPForUnityTests.Editor.Tools
         [Test]
         public void DiagnosisPreservesExistingCanvasRegistryAndCallbackRegistration()
         {
-            var registry = AppDomain
-                .CurrentDomain.GetAssemblies()
+            var registry = UnityAssembliesCompat
+                .GetLoadedAssemblies()
                 .Single(a => a.GetName().Name == "UnityEngine.UI")
                 .GetType("UnityEngine.UI.CanvasUpdateRegistry", true);
             Assert.IsNotNull(registry);

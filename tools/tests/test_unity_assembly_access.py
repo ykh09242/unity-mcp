@@ -14,12 +14,20 @@ def unity_sources():
                 yield relative, path.read_text(encoding="utf-8-sig")
 
 
+def assembly_consumers():
+    yield from unity_sources()
+    project = PACKAGE.parent / "TestProjects" / "UnityMCPTests"
+    for root in ("Scripts", "Tests"):
+        for path in (project / "Assets" / root).rglob("*.cs"):
+            yield path.relative_to(project).as_posix(), path.read_text(encoding="utf-8-sig")
+
+
 def test_unity_assembly_access_uses_compat_shim():
     # Include wrapped calls and aliases of AppDomain.CurrentDomain. CompilationPipeline
     # describes project build inputs and is independent of the loaded assembly list.
-    access = re.compile(r"(\b\w+\s*)?\??\.\s*(GetAssemblies\s*\(|Location\b)")
+    access = re.compile(r"(\b\w+\s*)?\??\.\s*(GetAssemblies\s*\(|Location\b|Load\s*\()")
     unexpected = []
-    for relative, source in unity_sources():
+    for relative, source in assembly_consumers():
         if relative == "Runtime/Helpers/UnityAssembliesCompat.cs":
             continue
         for match in access.finditer(source):
@@ -30,6 +38,8 @@ def test_unity_assembly_access_uses_compat_shim():
                 and owner == "CompilationPipeline"
                 and relative == "Editor/Helpers/CompilationPipelineCompat.cs"
             ):
+                continue
+            if member.startswith("Load") and owner != "Assembly":
                 continue
             if member == "Location":
                 if owner == "HttpResponseHeader":

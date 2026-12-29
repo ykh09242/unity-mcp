@@ -35,7 +35,7 @@ namespace MCPForUnityTests.Editor.Tools
         private Scene scene;
         private string preview;
         private static Type TimelineType =>
-            AppDomain.CurrentDomain.GetAssemblies().Select(x => x.GetType("UnityEngine.Timeline.TimelineAsset")).FirstOrDefault(x => x != null);
+            UnityAssembliesCompat.GetLoadedAssemblies().Select(x => x.GetType("UnityEngine.Timeline.TimelineAsset")).FirstOrDefault(x => x != null);
 
         private static object Get(object target, string name) => target.GetType().GetProperty(name).GetValue(target);
 
@@ -65,8 +65,8 @@ namespace MCPForUnityTests.Editor.Tools
             audio = AssetDatabase.LoadAssetAtPath<AudioClip>(folder + "/Tone.wav");
             Assert.IsNotNull(audio, "Owned PCM WAV must import as a native AudioClip.");
             var root = new GameObject("Director");
-            Type directorType = AppDomain
-                .CurrentDomain.GetAssemblies()
+            Type directorType = UnityAssembliesCompat
+                .GetLoadedAssemblies()
                 .Select(x => x.GetType("UnityEngine.Playables.PlayableDirector"))
                 .FirstOrDefault(x => x != null);
             Assert.IsNotNull(directorType);
@@ -940,8 +940,8 @@ namespace MCPForUnityTests.Editor.Tools
                 action == "bind" ? new JObject { ["track_id"] = Ref(track)["file_id"], ["binding_target"] = replacement.GetInstanceIDCompat() } : null
             );
             request["action"] = action;
-            Type tool = AppDomain
-                .CurrentDomain.GetAssemblies()
+            Type tool = UnityAssembliesCompat
+                .GetLoadedAssemblies()
                 .Select(assembly => assembly.GetType("MCPForUnity.Editor.Tools.TimelineTools.ManageTimeline"))
                 .First(type => type != null);
             FieldInfo hook = tool
@@ -984,8 +984,8 @@ namespace MCPForUnityTests.Editor.Tools
         {
             PrepareTracks();
             StartPreview();
-            Type tool = AppDomain
-                .CurrentDomain.GetAssemblies()
+            Type tool = UnityAssembliesCompat
+                .GetLoadedAssemblies()
                 .Select(assembly => assembly.GetType("MCPForUnity.Editor.Tools.TimelineTools.ManageTimeline"))
                 .First(type => type != null);
             FieldInfo hook = tool
@@ -1024,8 +1024,8 @@ namespace MCPForUnityTests.Editor.Tools
         {
             JObject request = Guard(new JObject { ["kind"] = "audio", ["name"] = "Cancelled" });
             byte[] before = File.ReadAllBytes(Full(path));
-            Type tool = AppDomain
-                .CurrentDomain.GetAssemblies()
+            Type tool = UnityAssembliesCompat
+                .GetLoadedAssemblies()
                 .Select(assembly => assembly.GetType("MCPForUnity.Editor.Tools.TimelineTools.ManageTimeline"))
                 .First(type => type != null);
             MethodInfo handle = tool.GetMethod("HandleCommand", new[] { typeof(JObject), typeof(CancellationToken) });
@@ -1050,8 +1050,8 @@ namespace MCPForUnityTests.Editor.Tools
             JObject request = Guard(new JObject { ["kind"] = "audio", ["name"] = "Cancelled during revision" });
             request["action"] = "add_track";
             byte[] before = File.ReadAllBytes(Full(path));
-            Type tool = AppDomain
-                .CurrentDomain.GetAssemblies()
+            Type tool = UnityAssembliesCompat
+                .GetLoadedAssemblies()
                 .Select(assembly => assembly.GetType("MCPForUnity.Editor.Tools.TimelineTools.ManageTimeline"))
                 .First(type => type != null);
             FieldInfo hook = tool

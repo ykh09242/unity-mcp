@@ -132,6 +132,6 @@ namespace MCPForUnityTests.Editor.Tools
             Assert.IsTrue(response.Value<bool>("success"), response.ToString());
         }
 
-        private static int LoadedSnippets() => AppDomain.CurrentDomain.GetAssemblies().Count(assembly => assembly.GetType("MCPDynamicCode", false) != null);
+        private static int LoadedSnippets() => UnityAssembliesCompat.GetLoadedAssemblies().Count(assembly => assembly.GetType("MCPDynamicCode", false) != null);
     }
 }

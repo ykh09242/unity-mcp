@@ -9,6 +9,7 @@ using System.Threading;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Services.Transport.Transports;
 using MCPForUnity.Editor.Tools;
+using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -56,7 +57,11 @@ namespace MCPForUnity.Editor.Tests.EditMode.Services
             var builder = new AssemblyBuilder(assemblyPath, sources.ToArray())
             {
                 flags = AssemblyBuilderFlags.EditorAssembly,
-                additionalReferences = new[] { typeof(McpForUnityToolAttribute).Assembly.Location, typeof(JObject).Assembly.Location },
+                additionalReferences = new[]
+                {
+                    UnityAssembliesCompat.GetAssemblyPath(typeof(McpForUnityToolAttribute).Assembly),
+                    UnityAssembliesCompat.GetAssemblyPath(typeof(JObject).Assembly),
+                },
             };
 #pragma warning restore CS0618
             bool finished = false;
@@ -73,7 +78,7 @@ namespace MCPForUnity.Editor.Tests.EditMode.Services
             Assert.IsTrue(finished, "Compiler did not finish within the fixture budget; preserve its packet for QA cleanup.");
             Assert.IsNotNull(diagnostics);
             Assert.IsEmpty(diagnostics.Where(message => message.type == CompilerMessageType.Error).Select(message => message.message).ToArray());
-            var assembly = global::System.Reflection.Assembly.Load(File.ReadAllBytes(assemblyPath));
+            var assembly = UnityAssembliesCompat.LoadFromBytes(File.ReadAllBytes(assemblyPath));
             var handlers = (IDictionary)typeof(CommandRegistry).GetField("_handlers", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
             var register = typeof(CommandRegistry).GetMethod("RegisterCommandType", BindingFlags.NonPublic | BindingFlags.Static);
             var commandMethod = typeof(CommandRegistry).GetMethod("GetCommandMethod", BindingFlags.NonPublic | BindingFlags.Static);

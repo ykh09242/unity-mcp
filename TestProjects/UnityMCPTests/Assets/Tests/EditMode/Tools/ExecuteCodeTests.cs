@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Tools;
+using MCPForUnity.Runtime.Helpers;
 using Microsoft.CSharp;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -440,7 +441,7 @@ namespace MCPForUnityTests.Editor.Tools
                 catch (OperationCanceledException) { }
                 Assert.AreEqual(history, GetHistoryTotal());
                 int previous = (int)generation.GetValue(null);
-                missing.SetValue(null, new[] { typeof(ExecuteCode).Assembly.Location });
+                missing.SetValue(null, new[] { UnityAssembliesCompat.GetAssemblyPath(typeof(ExecuteCode).Assembly) });
                 var recovered = ToJObject(await CommandRegistry.InvokeCommandAsync(ToolName, request));
                 Assert.AreEqual(mainThread, recovered["data"]["result"].Value<int>());
                 Assert.AreNotEqual(previous, (int)generation.GetValue(null));
@@ -1311,7 +1312,7 @@ namespace MCPForUnityTests.Editor.Tools
                     "public static class ReferenceHolder { " + "public static System.Type Get() { return typeof(VersionMarker); } }"
                 );
                 AssertCompilerSuccess(results, outputPath);
-                var assembly = Assembly.Load(File.ReadAllBytes(outputPath));
+                var assembly = UnityAssembliesCompat.LoadFromBytes(File.ReadAllBytes(outputPath));
                 var expected = AssemblyName.GetAssemblyName(referencedAssemblyPath);
                 Assert.IsTrue(
                     assembly.GetReferencedAssemblies().Any(reference => reference.Name == expected.Name && reference.Version.Equals(expected.Version)),
@@ -1356,7 +1357,7 @@ namespace MCPForUnityTests.Editor.Tools
         [Test]
         public void Execute_SameSnippetTwice_DoesNotLoadASecondAssembly()
         {
-            // Every compile Assembly.Load()s a fresh "MCPDynamic" image that Mono cannot
+            // Every compile loads a fresh "MCPDynamic" image that Mono cannot
             // unload, so an uncached recompile leaks one assembly per call.
             const string snippet = "return 41 + 1;";
 
@@ -1364,13 +1365,13 @@ namespace MCPForUnityTests.Editor.Tools
             var first = Execute(snippet);
             Assert.IsTrue(first.Value<bool>("success"), first.ToString());
 
-            int loadedBefore = AppDomain.CurrentDomain.GetAssemblies().Length;
+            int loadedBefore = UnityAssembliesCompat.GetLoadedAssemblies().Length;
 
             var second = Execute(snippet);
             Assert.IsTrue(second.Value<bool>("success"), second.ToString());
             Assert.AreEqual(42, second["data"]["result"].Value<int>());
 
-            int loadedAfter = AppDomain.CurrentDomain.GetAssemblies().Length;
+            int loadedAfter = UnityAssembliesCompat.GetLoadedAssemblies().Length;
             Assert.AreEqual(loadedBefore, loadedAfter, "Re-executing an identical snippet loaded another assembly; the compile cache did not hit.");
         }
 

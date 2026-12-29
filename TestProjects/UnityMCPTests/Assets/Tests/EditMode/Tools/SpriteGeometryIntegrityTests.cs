@@ -3,6 +3,7 @@ using System.Collections;
 using System.IO;
 using System.Linq;
 using MCPForUnity.Editor.Tools.Sprite2D;
+using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -36,7 +37,7 @@ namespace MCPForUnityTests.Editor.Tools
             AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
             var sliced = Send("slice_sheet", new JObject { ["cols"] = 2, ["rows"] = 1 });
             Assert.IsTrue(sliced.Value<bool>("success"), sliced.ToString());
-            if (AppDomain.CurrentDomain.GetAssemblies().Any(x => x.GetName().Name == "Unity.2D.Sprite.Editor"))
+            if (UnityAssembliesCompat.GetLoadedAssemblies().Any(x => x.GetName().Name == "Unity.2D.Sprite.Editor"))
                 Physics(true);
             var sprites = Sprites();
             Assert.AreEqual(2, sprites.Length, "Owned fixture must contain two imported sprites.");
@@ -114,7 +115,7 @@ namespace MCPForUnityTests.Editor.Tools
 
         private string Physics(bool seed = false)
         {
-            var assembly = AppDomain.CurrentDomain.GetAssemblies().Single(x => x.GetName().Name == "Unity.2D.Sprite.Editor");
+            var assembly = UnityAssembliesCompat.GetLoadedAssemblies().Single(x => x.GetName().Name == "Unity.2D.Sprite.Editor");
             var factoryType = assembly.GetType("UnityEditor.U2D.Sprites.SpriteDataProviderFactories", true);
             var factory = Activator.CreateInstance(factoryType);
             factoryType.GetMethod("Init").Invoke(factory, null);
@@ -464,7 +465,7 @@ namespace MCPForUnityTests.Editor.Tools
         public void ProviderAvailability_IsExplicitAndReadOnly()
         {
             // Given an owned importer, whether or not the optional package is enabled.
-            bool available = AppDomain.CurrentDomain.GetAssemblies().Any(x => x.GetName().Name == "Unity.2D.Sprite.Editor");
+            bool available = UnityAssembliesCompat.GetLoadedAssemblies().Any(x => x.GetName().Name == "Unity.2D.Sprite.Editor");
             byte[] metadata = File.ReadAllBytes(Full(path) + ".meta");
             // When geometry discovery is requested.
             var response = Send("get_geometry");

@@ -6,6 +6,7 @@ using System.Reflection;
 using MCPForUnity.Editor.Helpers;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Tools;
+using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -81,8 +82,8 @@ namespace MCPForUnityTests.Editor.Tools
 
         private JObject Call(string action, JObject values = null)
         {
-            Type handler = AppDomain
-                .CurrentDomain.GetAssemblies()
+            Type handler = UnityAssembliesCompat
+                .GetLoadedAssemblies()
                 .Select(assembly => assembly.GetType("MCPForUnity.Editor.Tools.InputActions.ManageInputActions"))
                 .FirstOrDefault(type => type != null);
             Assert.IsNotNull(handler, "PLAY17 public InputAction authoring handler is missing.");

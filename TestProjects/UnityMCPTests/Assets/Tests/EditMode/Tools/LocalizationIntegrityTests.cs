@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Services;
 using MCPForUnity.Editor.Tools;
+using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -49,7 +50,7 @@ namespace MCPForUnityTests.Editor.Tools
         public void ReportsIdentityAndFallbacksFromTheInstalledFormat()
         {
             Type Find(string name) =>
-                AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("UnityEngine.Localization." + name)).FirstOrDefault(t => t != null);
+                UnityAssembliesCompat.GetLoadedAssemblies().Select(a => a.GetType("UnityEngine.Localization." + name)).FirstOrDefault(t => t != null);
             JObject Send(string action) =>
                 JObject.FromObject(MCPForUnity.Editor.Tools.Localization.ManageLocalization.HandleCommand(new JObject { ["action"] = action }));
             var result = Send("capabilities");
@@ -314,7 +315,7 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         private static Type Kind(string name) =>
-            AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("UnityEngine.Localization." + name)).FirstOrDefault(t => t != null);
+            UnityAssembliesCompat.GetLoadedAssemblies().Select(a => a.GetType("UnityEngine.Localization." + name)).FirstOrDefault(t => t != null);
 
         private static object Get(object target, string name) => target.GetType().GetProperty(name).GetValue(target);
 
@@ -340,8 +341,8 @@ namespace MCPForUnityTests.Editor.Tools
         {
             request = request ?? new JObject();
             request["action"] = action;
-            Type tool = AppDomain
-                .CurrentDomain.GetAssemblies()
+            Type tool = UnityAssembliesCompat
+                .GetLoadedAssemblies()
                 .Select(a => a.GetType("MCPForUnity.Editor.Tools.Localization.ManageLocalization"))
                 .FirstOrDefault(t => t != null);
             if (tool == null)
