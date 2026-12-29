@@ -1,5 +1,101 @@
 # Unity MCP improvement record
 
+## December 29 local Editor attachment and overlapping shutdown at 209a3de5a
+
+**Scope.** Windows, Unity 6000.0.69f1, package 2.10.0. The comparison is
+`209a3de5a` (tree `b587947ce2721ebce2fafd6318c78fe46149f3ef`).
+Since the preceding CLI check at `2c9322e17`, `e59afd6c3` changed the
+CI-97 fixture and `209a3de5a` its record. Neither changed these paths.
+The earlier OPS-207 and OPS-208 results for explicit global startup and
+live recovery still apply, including their untested physical outages,
+long idle, real deadline expiry, simultaneous launches and crashes.
+No other ledger groups or hosted jobs were rechecked.
+
+**OPS-212 · project startup option · `31ef53147`.** The released Editor
+joined a running service on manual Connect and opened without a session
+on the next launch. HTTP was enabled and global startup was off. This
+matched the documented opt-in. The user needed persistent attachment
+for one project without permission to start a service for every project.
+[Project reconnect](TRANSPORT_LIFECYCLE_RECOVERY.md) remembers a loopback
+destination identity under the project's preference key. The existing
+local recovery loop waits for a compatible service. Only global startup
+may launch one automatically. Stop cancels the current session. Opting
+out forgets the destination.
+
+**Executed.** Seven new startup scenarios failed before the change.
+An independent review also caught inherited batch permission and two
+unsearchable UI labels. A simulated missing project hash initially
+matched a shared key. The final harness isolates both batch policies
+and rejects an absent identity, remote scope, LAN bind, stdio, changed
+project or destination, cancellation and expiry. It exercises late
+availability and interrupted reload with the real manager and simulated
+external services. In a separate native Editor fixture 26 startup and
+cancellation cases plus five settings search and UXML cases passed,
+including the two label failures. Only the search and control tests
+were selected from the settings fixture. Screen capture tests were
+excluded.
+
+**OPS-213 · overlapping cancellation · `70a8a6ef9`.** The previous pending
+receive test verified completion. With instrumented sources, ordinary
+stop followed by forced shutdown disposed the same lifecycle twice.
+The case with a concurrent reconnect drain also failed. Cancellation
+completion was forgotten before all snapshots retired. The WebSocket
+client now shares one cancellation and one disposal per published
+source with weak keys. A never-published connection is disposed by its
+creator. Admission, command deadlines and stdio own separate sources.
+
+**Natively executed.** Both counter cases and the original completion
+control passed against the production package in an isolated Editor.
+The tests hold a receive task, optionally invoke the same captured-loop
+drain as reconnect, call Stop and ForceStop, then release the receive
+task and wait for all three paths. The counters cover both lifecycle
+and connection. The drain case substitutes for a lost network.
+Separately the Unity Mono loopback suite passed nine cases including
+real WebSocket recovery, forced stop and disposal with cooperative and
+legacy handlers. The publisher fixture now extracts the actual field
+with the methods. Its 24 cases passed.
+
+**Integration.** The first Windows interactive launch used a verified local
+snapshot of `70a8a6ef9` with all 1,633 tracked package files matching.
+Only the Unity MCP dependency changed in the UPM manifest and lock.
+With global startup off and the project opt-in enabled, the Editor
+registered without a click. Codex matched the requested full ID, root
+and Editor version using the HTTP project resource. A later scoped read
+returned the same registration. The existing 59 asset files were unchanged.
+
+**Desktop route.** The previous session's stdio inventory was empty.
+An approved project HTTP alias avoids the duplicate client name. Its
+[dynamic header helper](https://code.claude.com/docs/en/mcp) came from
+the package, with no token value embedded. The project configuration
+matched the previously successful temporary configuration byte for byte.
+The Windows lock screen blocked a second interactive startup and a new
+Desktop session during this check. Those steps remain unverified.
+
+**Separate Android diagnostic.** The Editor log still recorded
+`Attempted to call .Dispose on an already disposed CancellationTokenSource`
+around ADB scans after the MCP session connected. The exact literal
+belongs to `UnityEditor.Android.TargetScanWorker.Stop` in the installed
+`UnityEditor.Android.Extensions.dll`. No copy was found in the package.
+Unity [recorded an earlier ADB repair](https://unity.com/releases/editor/whats-new/6000.0.15f1)
+for this diagnostic. Matching text alone cannot establish the same internal
+failure. The Editor installation and device discovery were left intact.
+The WebSocket fix addresses a separate reproduced lifetime defect.
+
+**Static scan and checks.** Across `MCPForUnity/Editor/**/*.cs`, the
+[previous HTTP scan](#review-coverage-and-repeatable-checks) still has 8 startup
+matches in five files, 31 pending cancellation matches in six and 12
+closure matches in one. The UI starts explicitly, reload resumes a
+session, and server interface and implementation provide the launch
+boundary. The project option adds no launch site. All ten matches for
+`\b(?:CancelOwnedAsync|DisposeOwned)\(` are in the WebSocket client
+(two declarations, five cancel and three dispose calls). There are
+no new CLI, HTTP tool or batch operations. The changes were independently
+reviewed. Scoped pytest passed 93 cases, including compiled .NET
+fixtures, plus formatting and lint for the changed scripts. The full
+lint runner reported eight diagnostics in unchanged Server files.
+Two new decisions bring the previous 1,026 IDs to 1,028 in 16 families.
+Other platforms and hosted CI remain unverified.
+
 ## December 29 CLI deadline precision at 2c9322e17
 
 **CI-96 · hosted follow-up.** Only the [clock regression record](#december-29-hosted-editor-clock-regression-at-e9a91c677) changed between `fdf34a41f` and `2c9322e17` (tree `6d7d9d88423cae37bae2608f6720140e1377f25d`). The [3.14 coverage job](https://github.com/ykh09242/unity-mcp/actions/runs/52460877600/job/162289337162) passed with 27,895 passes and 67 skips. The [macOS candidate install](https://github.com/ykh09242/unity-mcp/actions/runs/52460877600/job/162289336879) and installer history passed under unchanged limits. This confirms the fixture repair and a successful new installation. The previous installer timeout's underlying cause remains unknown. Of 13 workflows, 11 succeeded, upstream PyPI skipped and Fork Beta Tool Tests failed. The failed selection job propagated the Python result below.
