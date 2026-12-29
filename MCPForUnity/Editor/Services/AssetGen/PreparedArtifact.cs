@@ -10,6 +10,9 @@ using MCPForUnity.Runtime.Helpers;
 namespace MCPForUnity.Editor.Services.AssetGen
 {
     /// <summary>Owned, validated staging output. Workers never access Unity or publish into Assets.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class PreparedArtifact : IDisposable
     {
         private static readonly ArtifactPreparationQueue Workers = new();

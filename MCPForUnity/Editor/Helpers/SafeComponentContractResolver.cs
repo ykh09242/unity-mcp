@@ -21,6 +21,9 @@ namespace MCPForUnity.Editor.Helpers
             this.frameworkConverters = frameworkConverters;
         }
 
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         private sealed class SafeTokenConverter : JsonConverter
         {
             internal static readonly SafeTokenConverter Instance = new SafeTokenConverter();
@@ -82,6 +85,9 @@ namespace MCPForUnity.Editor.Helpers
 
         // These exact Unity types store data behind native handles or private
         // fields. The ordinary field contract cannot expose their values.
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         private sealed class UnityValueConverter : JsonConverter
         {
             internal static readonly UnityValueConverter Instance = new UnityValueConverter();

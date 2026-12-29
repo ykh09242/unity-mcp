@@ -8,6 +8,9 @@ using Newtonsoft.Json.Linq;
 namespace MCPForUnity.Editor.Services
 {
     /// <summary>Bounded observations from this editor's stdio command route, independent of HTTP health.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ServerVersionDiagnostics
     {
         private sealed class Observation

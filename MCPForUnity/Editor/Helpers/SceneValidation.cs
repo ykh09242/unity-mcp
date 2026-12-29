@@ -52,6 +52,9 @@ namespace MCPForUnity.Editor.Helpers
     }
 
     /// <summary>Cooperatively bounded scene observation with an explicit non-undoable repair commit.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class SceneValidation
     {
         private const int RootLimit = 10000;

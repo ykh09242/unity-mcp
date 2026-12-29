@@ -10,6 +10,9 @@ using Newtonsoft.Json.Linq;
 
 namespace MCPForUnity.Editor.Services
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class TestJobResultExport
     {
         private static readonly UTF8Encoding Utf8 = new(false, true);

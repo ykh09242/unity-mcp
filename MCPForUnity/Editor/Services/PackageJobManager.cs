@@ -130,6 +130,9 @@ namespace MCPForUnity.Editor.Services
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class PackageJobManager
     {
         private const string SessionKeyJobs = "MCPForUnity.PackageJobsV1";

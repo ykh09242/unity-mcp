@@ -8,6 +8,9 @@ using Newtonsoft.Json.Linq;
 namespace MCPForUnity.Editor.Services.AssetGen.Import
 {
     /// <summary>Admits glTF JSON and embedded image work before any installed importer can decode it.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ModelMetadataAdmission
     {
         internal static Action InspectionForTests = null;

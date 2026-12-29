@@ -7,6 +7,9 @@ using Newtonsoft.Json.Linq;
 namespace MCPForUnity.Editor.Services.Transport
 {
     // Local opt-in diagnostics only. Never retain a command, request ID, payload or exception.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class CommandPhaseTiming
     {
         internal enum Transport

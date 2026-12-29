@@ -13,6 +13,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Services.AssetGen
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class OpenRouterModelCatalog
     {
         private const string Api = "https://openrouter.ai/api/v1/images/models";

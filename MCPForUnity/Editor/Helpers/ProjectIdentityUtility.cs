@@ -15,6 +15,9 @@ namespace MCPForUnity.Editor.Helpers
     /// Provides shared utilities for deriving deterministic project identity information
     /// used by transport clients (hash, name, persistent session id).
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class ProjectIdentityUtility
     {

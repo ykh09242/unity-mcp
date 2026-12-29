@@ -10,6 +10,9 @@ namespace MCPForUnity.Editor.Resources.Editor
     /// Returns the enabled/disabled state of all discovered tools, grouped by group name.
     /// Used by the Python server (especially in stdio mode) to sync tool visibility.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityResource("get_tool_states")]
     public static class ToolStates
     {

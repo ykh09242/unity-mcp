@@ -11,6 +11,9 @@ namespace MCPForUnity.Editor.Helpers
     /// Shared JsonSerializer with Unity type converters.
     /// Extracted from ManageGameObject to eliminate cross-tool dependencies.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class UnityJsonSerializer
     {
         internal static JValue SceneHandle(Scene scene)

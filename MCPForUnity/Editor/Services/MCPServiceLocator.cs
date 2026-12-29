@@ -8,6 +8,9 @@ namespace MCPForUnity.Editor.Services
     /// <summary>
     /// Service locator for accessing MCP services without dependency injection
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class MCPServiceLocator
     {
         private static IBridgeControlService _bridgeService;

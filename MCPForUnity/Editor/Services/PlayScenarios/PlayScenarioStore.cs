@@ -12,6 +12,9 @@ using Newtonsoft.Json.Linq;
 namespace MCPForUnity.Editor.Services.PlayScenarios
 {
     /// <summary>Bounded project-local JSON storage. Never reads or retains Unity objects.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class PlayScenarioStore
     {
         private const int MaximumDefinitions = 1000;

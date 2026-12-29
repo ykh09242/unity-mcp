@@ -28,6 +28,9 @@ namespace MCPForUnity.Editor.Services
         internal string Key => Owner + ":" + Id;
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class OperationActivity
     {
         private static long revision;

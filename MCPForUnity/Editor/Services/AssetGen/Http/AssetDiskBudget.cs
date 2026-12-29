@@ -13,6 +13,9 @@ namespace MCPForUnity.Editor.Services.AssetGen.Http
     /// accounted for by the filesystem's free-space reading, not by this in-flight ledger.
     /// Other processes can consume disk concurrently, so writes still handle IOException.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class AssetDiskBudget
     {
         internal const long DefaultAggregateBytes = 32L * 1024 * 1024 * 1024;

@@ -38,6 +38,9 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
     }
 
     /// <summary>Editor-owned recording lifecycle. Reloads retain a bounded snapshot, never live Unity references.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     public static class PlayScenarioRecordingService
     {

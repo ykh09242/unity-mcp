@@ -11,6 +11,9 @@ namespace MCPForUnity.Editor.Resources.Editor
     /// <summary>
     /// Provides detailed information about the current editor selection.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     [McpForUnityResource("get_selection")]
     public static class Selection

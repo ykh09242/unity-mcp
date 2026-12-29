@@ -11,6 +11,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Services.PlayScenarios
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class PlayScenarioEditorClock
     {
         // Stopwatch timestamps and SessionState survive the same Editor domain reloads.
@@ -30,6 +33,9 @@ namespace MCPForUnity.Editor.Services.PlayScenarios
     }
 
     /// <summary>Owns editor subscriptions and the single current job across Play-entry reloads.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     public static class PlayScenarioService
     {

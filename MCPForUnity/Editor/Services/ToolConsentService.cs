@@ -72,6 +72,9 @@ namespace MCPForUnity.Editor.Services
 
     // Managed-only first-touch guard: querying consent on a worker cannot trigger
     // ProjectIdentityUtility's Unity initialization or native identity fallback.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ToolConsentThread
     {
         private static int _editorThread;
@@ -139,6 +142,9 @@ namespace MCPForUnity.Editor.Services
 
     // Independent of service registration/Reset. A managed-domain reload is a
     // different lifetime: only verified native storage can deny across that boundary.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class ToolConsentProcessState
     {
         internal static readonly ToolConsentProcessState Shared = new ToolConsentProcessState();

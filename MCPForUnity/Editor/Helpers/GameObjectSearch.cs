@@ -23,6 +23,9 @@ namespace MCPForUnity.Editor.Helpers
     /// Opt-in, bounded scene search. Cursors share immutable root identities and retain a scalar traversal spine.
     /// Exact concatenation requires an unchanged source; Editor events are not a mutation lock.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class GameObjectSearch
     {
         internal const int WorkLimit = 4096;

@@ -16,6 +16,9 @@ namespace MCPForUnity.Editor.Helpers
     /// Handles serialization of GameObjects and Components for MCP responses.
     /// Includes reflection helpers and caching for performance.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class GameObjectSerializer
     {
         // --- Data Serialization ---

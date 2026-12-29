@@ -15,6 +15,9 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
     /// Owns a private, same-project filesystem snapshot until main-thread publication.
     /// Prepare uses no Unity APIs. Its caller must await the worker before disposing this owner.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class LocalModelPreparation : IDisposable
     {
         private static readonly ArtifactPreparationQueue Workers = new(1);

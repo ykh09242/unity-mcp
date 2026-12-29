@@ -10,6 +10,9 @@ using UnityEngine;
 namespace MCPForUnity.Editor.Services
 {
     /// <summary>Durable, conditional restoration of settings temporarily owned by one test run.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class PlayModeOptionsGuard
     {

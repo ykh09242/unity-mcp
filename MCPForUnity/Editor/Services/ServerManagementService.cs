@@ -20,6 +20,9 @@ namespace MCPForUnity.Editor.Services
     /// <summary>
     /// Service for managing MCP server lifecycle
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class ServerManagementService
         : IServerManagementService,
             IAsyncLocalHttpServerProbe,

@@ -10,6 +10,9 @@ namespace MCPForUnity.Editor.Clients
     /// <summary>
     /// Central registry that auto-discovers configurators via TypeCache.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class McpClientRegistry
     {
         private static List<IMcpClientConfigurator> cached;

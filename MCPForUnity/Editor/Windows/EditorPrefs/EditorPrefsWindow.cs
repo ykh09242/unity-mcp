@@ -15,6 +15,9 @@ namespace MCPForUnity.Editor.Windows
     /// <summary>
     /// Editor window for managing Unity EditorPrefs, specifically for MCP for Unity development
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class EditorPrefsWindow : EditorWindow
     {
         // UI Elements

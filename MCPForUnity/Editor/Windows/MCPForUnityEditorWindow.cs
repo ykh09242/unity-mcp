@@ -27,6 +27,9 @@ using UnityEngine.UIElements;
 
 namespace MCPForUnity.Editor.Windows
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public partial class MCPForUnityEditorWindow : EditorWindow
     {
         // Section controllers

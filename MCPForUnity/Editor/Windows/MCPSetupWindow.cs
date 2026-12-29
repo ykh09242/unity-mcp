@@ -23,6 +23,9 @@ namespace MCPForUnity.Editor.Windows
     /// <summary>
     /// Setup window for checking and guiding dependency installation
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class MCPSetupWindow : EditorWindow
     {
         // UI Elements

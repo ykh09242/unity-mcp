@@ -9,6 +9,9 @@ using UnityEngine.Networking;
 namespace MCPForUnity.Editor.Services
 {
     /// <summary>Owns a native request and its callbacks for the current Editor domain.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal sealed class EditorWebRequest : IDisposable
     {

@@ -13,6 +13,9 @@ namespace MCPForUnity.Editor.Services
     ///   if (config.UseHttpTransport) { ... }
     ///   config.OnConfigurationChanged += (key) => { /* refresh UI */ };
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class EditorConfigurationCache
     {
         private static EditorConfigurationCache _instance;

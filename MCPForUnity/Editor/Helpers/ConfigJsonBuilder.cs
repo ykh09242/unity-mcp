@@ -323,6 +323,9 @@ namespace MCPForUnity.Editor.Helpers
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class StartupToolProfile
     {
         internal const string GroupPrefix = "groups:";

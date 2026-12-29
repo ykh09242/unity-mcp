@@ -15,6 +15,9 @@ using UnityEngine.UIElements;
 namespace MCPForUnity.Editor.Windows.PlayScenarios
 {
     /// <summary>Builds step fields. Selection is copied to a string selector and never retained.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class PlayScenarioStepEditor
     {
         private static readonly List<string> Actions = new List<string>

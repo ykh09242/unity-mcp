@@ -12,6 +12,9 @@ using UnityEditor;
 namespace MCPForUnity.Editor.Helpers
 {
     // Editor-main-thread only. Limits cover retained rows, not Unity's initial FindAssets array or process heap.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class AssetSearchSnapshots
     {

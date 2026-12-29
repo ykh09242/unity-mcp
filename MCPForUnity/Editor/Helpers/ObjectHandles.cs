@@ -13,6 +13,9 @@ using Object = UnityEngine.Object;
 namespace MCPForUnity.Editor.Helpers
 {
     /// <summary>Bounded handles to original loaded references; no serialized identity or rediscovery.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class ObjectHandles
     {

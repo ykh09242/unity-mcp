@@ -8,6 +8,9 @@ using Microsoft.Win32.SafeHandles;
 
 namespace MCPForUnity.Editor.Services.Transport.Transports
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class HeartbeatFilePublication
     {
         internal static void Publish(string path, string json)

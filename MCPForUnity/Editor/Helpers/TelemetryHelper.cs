@@ -11,6 +11,9 @@ namespace MCPForUnity.Editor.Helpers
     /// Unity Bridge telemetry helper for collecting usage analytics
     /// Following privacy-first approach with easy opt-out mechanisms
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class TelemetryHelper
     {
         private const string TELEMETRY_DISABLED_KEY = EditorPrefKeys.TelemetryDisabled;

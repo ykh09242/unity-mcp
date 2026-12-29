@@ -12,6 +12,9 @@ using UnityEditor;
 namespace MCPForUnity.Editor.Services.PlayScenarios
 {
     /// <summary>Publishes the mutable header after its frozen definition and completed result blocks.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class PlayScenarioSessionCheckpoint
     {
         private const string Pointer = "_frozen_definition";

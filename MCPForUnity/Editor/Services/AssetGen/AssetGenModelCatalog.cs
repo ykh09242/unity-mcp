@@ -58,6 +58,9 @@ namespace MCPForUnity.Editor.Services.AssetGen
     /// Shared registry for the panel and tools. Live fal and OpenRouter snapshots replace
     /// bundled entries, including removals. Discovered entries are verified before generation.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class AssetGenModelCatalog
     {
         private static readonly ModelEntry[] Curated =

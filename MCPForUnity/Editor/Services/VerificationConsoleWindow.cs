@@ -9,6 +9,9 @@ namespace MCPForUnity.Editor.Services
 {
     // The checkpoint is armed on the Editor thread before run_tests is sent. Only
     // log callbacks access the findings off-thread. A domain reload destroys the proof.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class VerificationConsoleWindow
     {
         internal const int FindingLimit = 12;

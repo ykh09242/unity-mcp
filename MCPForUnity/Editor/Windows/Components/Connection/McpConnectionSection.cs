@@ -18,6 +18,9 @@ namespace MCPForUnity.Editor.Windows.Components.Connection
     /// Controller for the Connection section of the MCP for Unity editor window.
     /// Handles transport protocol, HTTP/stdio configuration, connection status, and health checks.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class McpConnectionSection
     {
         // Transport protocol enum

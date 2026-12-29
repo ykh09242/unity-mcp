@@ -9,6 +9,9 @@ using UnityEditor;
 namespace MCPForUnity.Editor.Services
 {
     /// <summary>Wakes queued work without requiring an Inspector repaint or changing Editor preferences.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class EditorMainThreadWakeup
     {

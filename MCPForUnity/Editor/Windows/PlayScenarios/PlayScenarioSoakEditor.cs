@@ -379,6 +379,9 @@ namespace MCPForUnity.Editor.Windows.PlayScenarios
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class PlayScenarioSoakEvidence
     {
         private const int RowLimit = 16384;

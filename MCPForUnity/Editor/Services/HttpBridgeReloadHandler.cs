@@ -10,6 +10,9 @@ namespace MCPForUnity.Editor.Services
     /// <summary>
     /// Ensures HTTP transports resume after domain reloads similar to the legacy stdio bridge.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class HttpBridgeReloadHandler
     {

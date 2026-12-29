@@ -14,6 +14,9 @@ namespace MCPForUnity.Editor.Dependencies
     /// re-checking dependencies afterwards.
     /// Installer reference: https://docs.astral.sh/uv/getting-started/installation/
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class UvInstaller
     {
         // Process boundary only: tests replace this with inert results, never an installer.

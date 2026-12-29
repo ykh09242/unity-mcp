@@ -14,6 +14,9 @@ using UnityEditor;
 namespace MCPForUnity.Editor.Services.Transport
 {
     /// <summary>Bounded declarative checkpoints. Restoring a journal never schedules work.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class CommandResumeJournal
     {
         internal const string Capability = "command_resume_v1";
@@ -855,6 +858,9 @@ namespace MCPForUnity.Editor.Services.Transport
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class CommandResumeState
     {

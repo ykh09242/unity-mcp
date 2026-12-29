@@ -14,6 +14,9 @@ using Newtonsoft.Json.Linq;
 namespace MCPForUnity.Editor.Services
 {
     /// <summary>Immutable, byte-bounded project-local test evidence. Never stores Unity adaptors.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class TestJobResultStore
     {
         internal const long JobLimit = 32 * 1024 * 1024;

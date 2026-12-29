@@ -5,6 +5,9 @@ using UnityEngine.UIElements;
 
 namespace MCPForUnity.Editor.Windows
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class McpSettingsSearch : IDisposable
     {
         internal sealed class Entry

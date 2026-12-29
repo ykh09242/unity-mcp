@@ -171,6 +171,9 @@ namespace MCPForUnity.Editor.Helpers
                 ShutdownCompleted = worker.Join(2000);
         }
 
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         private sealed class OwnedFile : IDisposable
         {
             private static readonly Encoding Utf8 = new UTF8Encoding(false);

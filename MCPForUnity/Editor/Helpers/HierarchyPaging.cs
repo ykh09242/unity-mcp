@@ -15,6 +15,9 @@ namespace MCPForUnity.Editor.Helpers
     /// Bounded, editor-session continuation state for prefab preorder and direct child reads.
     /// No Unity objects or loaded prefab contents are retained between requests.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class HierarchyPaging
     {
         internal const int MaxPageSize = 500;

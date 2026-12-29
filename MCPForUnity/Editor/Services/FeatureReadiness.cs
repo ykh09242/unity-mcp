@@ -16,6 +16,9 @@ using PackageInfo = UnityEditor.PackageManager.PackageInfo;
 namespace MCPForUnity.Editor.Services
 {
     // Only explicit diagnostics call Capture. No scene traversal, package requests or updates.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class FeatureReadiness
     {
         internal sealed class PackageVersions

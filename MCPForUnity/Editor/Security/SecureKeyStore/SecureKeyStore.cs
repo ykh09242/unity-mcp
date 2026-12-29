@@ -8,6 +8,9 @@ namespace MCPForUnity.Editor.Security
     /// the current platform and layers the read-only environment-variable override on top.
     /// Keys never transit the MCP bridge; only the C# editor side reads them, at call time.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class SecureKeyStore
     {
         private static ISecureKeyStore _current;

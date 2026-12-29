@@ -17,6 +17,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Setup
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class SkillSyncService
     {
         private const string DefaultRepoUrl = "https://github.com/ykh09242/unity-mcp";

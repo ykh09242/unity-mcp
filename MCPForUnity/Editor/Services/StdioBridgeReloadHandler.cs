@@ -12,6 +12,9 @@ namespace MCPForUnity.Editor.Services
     /// <summary>
     /// Ensures the legacy stdio bridge resumes after domain reloads, mirroring the HTTP handler.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class StdioBridgeReloadHandler
     {

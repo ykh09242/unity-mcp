@@ -177,6 +177,9 @@ namespace MCPForUnity.Editor.Services
     }
 
     /// <summary>One reviewed change and one entry-scoped restore, held only in this editor domain.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class ClientConfigurationChangeService
     {
         public static ClientConfigurationChangeService Shared { get; } = new ClientConfigurationChangeService();

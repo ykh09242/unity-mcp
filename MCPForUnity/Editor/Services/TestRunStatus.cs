@@ -7,6 +7,9 @@ namespace MCPForUnity.Editor.Services
     /// Thread-safe, minimal shared status for Unity Test Runner execution.
     /// Used by editor readiness snapshots so callers can avoid starting overlapping runs.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class TestRunStatus
     {
         private static readonly object LockObj = new();

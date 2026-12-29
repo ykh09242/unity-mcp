@@ -12,6 +12,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Services.PlayScenarios
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     public static class PlayScenarioSuiteService
     {

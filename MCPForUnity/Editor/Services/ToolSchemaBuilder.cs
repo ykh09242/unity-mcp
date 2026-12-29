@@ -14,6 +14,9 @@ using Newtonsoft.Json.Linq;
 namespace MCPForUnity.Editor.Services
 {
     /// <summary>Bounded CLR metadata projection shared by both catalog publishers.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ToolSchemaBuilder
     {
         private const string Dialect = "https://json-schema.org/draft/2020-12/schema";

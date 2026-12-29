@@ -17,6 +17,9 @@ namespace MCPForUnity.Editor.Services.Transport
     /// Guarantees that MCP commands are executed on the Unity main thread while preserving
     /// the legacy response format expected by the server.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class TransportCommandDispatcher
     {

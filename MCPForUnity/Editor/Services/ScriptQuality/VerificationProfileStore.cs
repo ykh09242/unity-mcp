@@ -10,6 +10,9 @@ using Newtonsoft.Json.Linq;
 
 namespace MCPForUnity.Editor.Services.ScriptQuality
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class VerificationProfileStore
     {
         private static readonly object Gate = new();

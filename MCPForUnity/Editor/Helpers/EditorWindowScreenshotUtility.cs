@@ -13,6 +13,9 @@ namespace MCPForUnity.Editor.Helpers
     /// Captures the pixels currently displayed in an editor window viewport.
     /// Uses the editor view's own pixel grab path instead of re-rendering through a Camera.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class EditorWindowScreenshotUtility
     {
         private static readonly HashSet<string> WindowsReservedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)

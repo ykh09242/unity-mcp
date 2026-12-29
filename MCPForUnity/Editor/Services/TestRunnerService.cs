@@ -43,6 +43,9 @@ namespace MCPForUnity.Editor.Services
     /// Concrete implementation of <see cref="ITestRunnerService"/>.
     /// Coordinates Unity Test Runner operations and produces structured results.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class TestRunnerService : ITestRunnerService, IBudgetedTestDiscovery, ITestSceneSavePolicy, IErrorCallbacks, IDisposable
     {
         private static readonly TestMode[] AllModes = { TestMode.EditMode, TestMode.PlayMode };
@@ -1513,6 +1516,9 @@ namespace MCPForUnity.Editor.Services
             return rows;
         }
 
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         private sealed class AdaptorIdentity : IEqualityComparer<ITestResultAdaptor>
         {
             internal static readonly AdaptorIdentity Instance = new();
@@ -1688,6 +1694,9 @@ namespace MCPForUnity.Editor.Services
         }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class TestRunTestResult
     {
         private static readonly IReadOnlyDictionary<string, int> EmptyFieldBytes = new Dictionary<string, int>();

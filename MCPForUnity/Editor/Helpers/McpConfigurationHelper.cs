@@ -20,6 +20,9 @@ namespace MCPForUnity.Editor.Helpers
     /// Shared helper for MCP client configuration management with sophisticated
     /// logic for preserving existing configs and handling different client types
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class McpConfigurationHelper
     {
         private const string LOCK_CONFIG_KEY = EditorPrefKeys.LockCursorConfig;

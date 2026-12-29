@@ -11,6 +11,9 @@ using Newtonsoft.Json.Linq;
 namespace MCPForUnity.Editor.Services.PlayScenarios
 {
     /// <summary>Bounded saved suite definitions and reports in checked project-local paths.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class PlayScenarioSuiteStore
     {
         private const int MaximumDefinitions = 256;

@@ -74,6 +74,9 @@ namespace MCPForUnity.Editor.Services.AssetGen
     /// submit time, captured only inside the submit/poll closures — never stored on the job,
     /// persisted, or logged.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     public static class AssetGenJobManager
     {
@@ -2152,6 +2155,9 @@ namespace MCPForUnity.Editor.Services.AssetGen
             Admit(r);
         }
 
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         private sealed class SavedValidation : IDisposable
         {
             private static readonly ArtifactPreparationQueue Workers = new();

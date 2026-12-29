@@ -89,6 +89,9 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
     /// Plans only explicit, bounded local glTF/OBJ dependencies. Does not certify importer output,
     /// render quality, arbitrary exporter extensions, or filesystem safety against concurrent attackers.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ModelDependencyBundle
     {
         private static readonly UTF8Encoding Utf8 = new(false, true);

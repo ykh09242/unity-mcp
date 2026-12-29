@@ -10,6 +10,9 @@ using PackageInfo = UnityEditor.PackageManager.PackageInfo;
 
 namespace MCPForUnity.Editor.Setup
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ScriptAnalysisHostInstaller
     {
         private static CancellationTokenSource _setup;

@@ -17,6 +17,9 @@ namespace MCPForUnity.Editor.Helpers
     /// Extracted from ComponentResolver in ManageGameObject and ResolveType in ManageScriptableObject.
     /// Features: caching, prioritizes Player assemblies over Editor assemblies, uses TypeCache.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class UnityTypeResolver
     {
         private static readonly Dictionary<string, Type> CacheByFqn = new(StringComparer.Ordinal);

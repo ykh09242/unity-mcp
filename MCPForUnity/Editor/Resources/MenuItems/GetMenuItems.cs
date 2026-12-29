@@ -10,6 +10,9 @@ namespace MCPForUnity.Editor.Resources.MenuItems
     /// <summary>
     /// Provides a simple read-only resource that returns Unity menu items.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [McpForUnityResource("get_menu_items")]
     public static class GetMenuItems
     {

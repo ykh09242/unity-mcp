@@ -563,6 +563,9 @@ namespace MCPForUnity.Editor.Helpers
 
         // Redo restores a collider's native shape before a re-created physics material
         // is usable. Keep successful copies alive for Redo and destroy only failed edits.
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         internal sealed class BindingTransaction : IDisposable
         {
             [ThreadStatic]

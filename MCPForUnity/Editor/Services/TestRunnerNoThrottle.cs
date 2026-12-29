@@ -24,6 +24,9 @@ namespace MCPForUnity.Editor.Services
     /// - No amount of internal nudging can overcome OS thread scheduling
     ///
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     public static class TestRunnerNoThrottle
     {

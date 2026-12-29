@@ -93,6 +93,9 @@ namespace MCPForUnity.Editor.Helpers
 
     // Mono.Posix is optional in Editor profiles. Use the runtime's portable stat
     // mapping rather than duplicating the different Darwin and Linux struct layouts.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class UnixFileIdentity
     {
         private static readonly Type Stat = Type.GetType("Mono.Unix.Native.Stat, Mono.Posix", false);

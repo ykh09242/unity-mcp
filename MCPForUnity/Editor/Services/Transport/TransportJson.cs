@@ -8,6 +8,9 @@ using Newtonsoft.Json.Linq;
 namespace MCPForUnity.Editor.Services.Transport
 {
     /// <summary>Read transport JSON without interpreting string contents as dates.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class TransportJson
     {
         // Keep in sync with services.animator_actions.GUARDED_COMMANDS. Other tools

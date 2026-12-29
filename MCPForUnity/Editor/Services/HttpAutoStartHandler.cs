@@ -14,6 +14,9 @@ namespace MCPForUnity.Editor.Services
     /// Starts HTTP globally or attaches this project to an existing local server on opt-in.
     /// This complements HttpBridgeReloadHandler (which only resumes after domain reloads).
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class HttpAutoStartHandler
     {

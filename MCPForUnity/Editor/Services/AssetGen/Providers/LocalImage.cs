@@ -10,6 +10,9 @@ namespace MCPForUnity.Editor.Services.AssetGen.Providers
     /// it as a base64 <c>data:</c> URI — the inline form fal, Meshy, and OpenRouter accept for image
     /// input (the original bytes still leave the project). Tripo does NOT accept data URIs and is handled separately.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class LocalImage
     {
         internal const int MaxImageBytes = 32 * 1024 * 1024;

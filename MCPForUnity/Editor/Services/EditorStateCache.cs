@@ -20,6 +20,9 @@ namespace MCPForUnity.Editor.Services
     /// Maintains a cached readiness snapshot (v2) so status reads remain fast even when Unity is busy.
     /// Updated on the main thread via Editor callbacks and periodic update ticks.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class EditorStateCache
     {

@@ -5,6 +5,9 @@ using System.Reflection;
 
 namespace MCPForUnity.Editor.Setup
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class RoslynAssemblyCompatibility
     {
 #if UNITY_6000_5_OR_NEWER || UNITY_7000_0_OR_NEWER

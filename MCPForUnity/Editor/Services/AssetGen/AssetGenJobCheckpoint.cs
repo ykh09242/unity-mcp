@@ -9,6 +9,9 @@ using Newtonsoft.Json.Linq;
 namespace MCPForUnity.Editor.Services.AssetGen
 {
     // Only continuation inputs belong here. Never add prompts, keys, provider documents or download URLs.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class AssetGenJobCheckpoint
     {
         internal const int MaxActive = 64;

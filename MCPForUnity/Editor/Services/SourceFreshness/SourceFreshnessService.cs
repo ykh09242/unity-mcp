@@ -16,6 +16,9 @@ using UnityEditor.PackageManager;
 namespace MCPForUnity.Editor.Services.SourceFreshness
 {
     // Demand-driven observations only. Editor state reads expose the last observation and its age.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class SourceFreshnessService
     {
         private const string CheckpointKey = "MCPForUnity.SourceFreshness.V1";

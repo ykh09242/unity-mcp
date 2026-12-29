@@ -9,6 +9,9 @@ using MCPForUnity.Editor.Services.AssetGen;
 
 namespace MCPForUnity.Editor.Services.SourceFreshness
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class SourceSnapshotCollector
     {
         internal static Task<SourceSnapshot> CaptureAsync(SourceScope scope, CancellationToken cancellation) =>

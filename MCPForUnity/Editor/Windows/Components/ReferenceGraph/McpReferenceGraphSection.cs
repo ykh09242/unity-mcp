@@ -18,6 +18,9 @@ using IntegerField = UnityEditor.UIElements.IntegerField;
 
 namespace MCPForUnity.Editor.Windows.Components.ReferenceGraph
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class McpReferenceGraphSection : IDisposable
     {
         private readonly VisualElement root,

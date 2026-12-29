@@ -8,6 +8,9 @@ using UnityEditor;
 namespace MCPForUnity.Editor.Services.AssetGen.Import
 {
     // Main-thread-only cache of successful imports. Source bytes, not just timestamps, identify retries.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ImportFingerprintCache
     {
         private static readonly Dictionary<string, (string Hash, string Guid)> Entries = new(StringComparer.Ordinal);

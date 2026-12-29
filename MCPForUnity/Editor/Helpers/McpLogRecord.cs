@@ -8,6 +8,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Helpers
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class McpLogRecord
     {
         private static readonly string LogDir = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Library", "MCPForUnity", "Logs"));

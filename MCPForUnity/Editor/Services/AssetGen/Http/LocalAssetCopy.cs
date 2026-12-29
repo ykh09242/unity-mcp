@@ -8,6 +8,9 @@ using MCPForUnity.Editor.Helpers;
 namespace MCPForUnity.Editor.Services.AssetGen.Http
 {
     /// <summary>Owns only files created by this staging operation, and their project-volume reservation.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class LocalAssetCopy : IDisposable
     {
         private readonly AssetDiskBudget.Lease lease;

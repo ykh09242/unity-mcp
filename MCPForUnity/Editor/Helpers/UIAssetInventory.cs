@@ -11,6 +11,9 @@ using UnityEngine.UIElements;
 namespace MCPForUnity.Editor.Helpers
 {
     /// <summary>Scalar UI inventory observations. Cache admission never limits discovery or page results.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class UIAssetInventory
     {

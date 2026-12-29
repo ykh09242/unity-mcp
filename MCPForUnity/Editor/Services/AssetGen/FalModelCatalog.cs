@@ -20,6 +20,9 @@ namespace MCPForUnity.Editor.Services.AssetGen
     /// Failures preserve the last successful snapshot.
     /// Invoke on the editor thread; UnityWebRequest and its continuations stay on that thread.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class FalModelCatalog
     {
         private const string ApiUrl = "https://api.fal.ai/v1/models";

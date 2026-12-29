@@ -11,6 +11,9 @@ using UnityEditor;
 namespace MCPForUnity.Editor.Services
 {
     // Session receipts retain identity and observed outcomes, never native Request handles.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class PackageQueryJobStore
     {
         private const string SessionKey = "MCPForUnity.PackageQueryJobsV1";

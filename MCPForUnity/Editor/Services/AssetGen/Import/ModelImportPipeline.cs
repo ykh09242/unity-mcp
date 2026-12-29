@@ -20,6 +20,9 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
     /// FBX/OBJ use Unity's built-in ModelImporter. Success requires a hierarchy with indexed mesh
     /// geometry. Saved/registered failures retain bytes for repair. Optionally normalizes scale.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class ModelImportPipeline
     {
         // Bounds managed validation work, not Unity's native importer. Stop at the first usable mesh.
@@ -287,6 +290,9 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
 
         // Selection, metadata reads and decompression share one archive. The
         // worker never touches Unity objects or caller-owned mutable job state.
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         internal sealed class PreparedArchive : IDisposable
         {
             private static readonly ArtifactPreparationQueue Workers = new(1);

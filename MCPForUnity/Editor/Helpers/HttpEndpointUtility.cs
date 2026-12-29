@@ -19,6 +19,9 @@ namespace MCPForUnity.Editor.Helpers
     /// HTTP Local and HTTP Remote use separate EditorPrefs keys so that switching
     /// between scopes does not overwrite the other scope's URL.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class HttpEndpointUtility
     {
         private const string LocalPrefKey = EditorPrefKeys.HttpBaseUrl;

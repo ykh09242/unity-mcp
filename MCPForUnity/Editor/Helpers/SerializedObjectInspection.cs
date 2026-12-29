@@ -14,6 +14,9 @@ using Object = UnityEngine.Object;
 namespace MCPForUnity.Editor.Helpers
 {
     /// <summary>Bounded managed projection of a single native serialized instance. Native accessors may perform unbounded synchronous work.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class SerializedObjectInspection
     {
         internal const int MaxWork = 2048;

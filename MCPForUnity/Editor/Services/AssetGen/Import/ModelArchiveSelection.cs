@@ -17,6 +17,9 @@ namespace MCPForUnity.Editor.Services.AssetGen.Import
     }
 
     /// <summary>Bounded, metadata-only selection from the same archive that will be extracted.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ModelArchiveSelection
     {
         internal const int MaxCandidates = 1024;

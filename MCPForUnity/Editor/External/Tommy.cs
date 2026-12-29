@@ -1773,6 +1773,9 @@ namespace MCPForUnity.External.Tommy
 
     #endregion
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class TOML
     {
         public static bool ForceASCII { get; set; } = false;
@@ -1825,6 +1828,9 @@ namespace MCPForUnity.External.Tommy
 
     #region Parse utilities
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class TomlSyntax
     {
         #region Type Patterns

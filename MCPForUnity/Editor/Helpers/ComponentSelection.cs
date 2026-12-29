@@ -9,6 +9,9 @@ using UnityEngine;
 namespace MCPForUnity.Editor.Helpers
 {
     /// <summary>Live, explicit component selection shared by opt-in reads and writes. No persistent identity or mutation is retained.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal static class ComponentSelection
     {
         // Tests observe the real lookup boundary; production leaves this unset.

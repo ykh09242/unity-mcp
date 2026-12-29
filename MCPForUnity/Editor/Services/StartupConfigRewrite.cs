@@ -8,6 +8,9 @@ using UnityEditor.PackageManager;
 namespace MCPForUnity.Editor.Services
 {
     /// <summary>Refreshes owned stdio configurations after domain load and package registration.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     public static class StartupConfigRewrite
     {

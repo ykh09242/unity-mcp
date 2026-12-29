@@ -12,6 +12,9 @@ using UnityEngine;
 
 namespace MCPForUnity.Editor.Services.ScriptQuality
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class ScriptAnalysisHost
     {

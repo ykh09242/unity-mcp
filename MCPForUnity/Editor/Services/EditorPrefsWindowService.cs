@@ -8,6 +8,9 @@ namespace MCPForUnity.Editor.Services
     /// Service for managing the EditorPrefs window
     /// Follows the Class-level Singleton pattern
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class EditorPrefsWindowService
     {
         private static EditorPrefsWindowService _instance;

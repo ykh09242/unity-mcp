@@ -8,6 +8,9 @@ using UnityEngine.SceneManagement;
 namespace MCPForUnity.Editor.Helpers
 {
     /// <summary>Loaded normal and persistent scene roots, excluding assets and preview scenes.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class SceneObjectRoots
     {
         private static readonly Func<Scene> PersistentScene = BindPersistentScene();

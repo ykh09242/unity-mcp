@@ -90,6 +90,9 @@ namespace MCPForUnity.Editor.Services
     }
 
     /// <summary>Memory-only intent and receipt state; transport owners supply scheduling and cancellation.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class ToolSettingsState : IToolSettingsStatusSource
     {
         public const string Capability = "tool_settings_ack_v1";

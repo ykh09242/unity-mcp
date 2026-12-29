@@ -16,6 +16,9 @@ namespace MCPForUnity.Editor.Dependencies
     /// <summary>
     /// Main orchestrator for dependency validation and management
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class DependencyManager
     {
         private static readonly List<IPlatformDetector> _detectors = new List<IPlatformDetector>

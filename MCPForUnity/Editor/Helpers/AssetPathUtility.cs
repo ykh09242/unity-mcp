@@ -15,6 +15,9 @@ namespace MCPForUnity.Editor.Helpers
     /// <summary>
     /// Provides common utility methods for working with Unity asset paths.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class AssetPathUtility
     {
         // Reject whole batches without a direct dependency before resolving individual paths.

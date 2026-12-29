@@ -85,6 +85,9 @@ namespace MCPForUnity.Editor.Services.Transport
     }
 
     /// <summary>One Editor-domain authority. Admission never waits while a transport owns its wire.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class NativeCommandArbitrator
     {
         internal const string Capability = "native_arbitration_v1";

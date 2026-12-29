@@ -12,6 +12,9 @@ using UnityEngine.Events;
 namespace MCPForUnity.Editor.Services
 {
     /// <summary>GUID-scoped passive termination evidence. Only public CancelTestRun mutates Unity execution.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class NativeTestRunControl : IDisposable
     {
         internal static bool DisableForTests = false;

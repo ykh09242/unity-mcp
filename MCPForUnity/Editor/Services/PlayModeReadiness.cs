@@ -11,6 +11,9 @@ using UnityEngine.SceneManagement;
 namespace MCPForUnity.Editor.Services
 {
     // A native request cannot await across the domain reload caused by entering Play Mode.
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     [InitializeOnLoad]
     internal static class PlayModeReadiness
     {
