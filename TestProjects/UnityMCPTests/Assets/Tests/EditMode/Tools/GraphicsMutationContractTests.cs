@@ -532,6 +532,9 @@ namespace MCPForUnityTests.Editor.Tools
         [TestCase("[]")]
         [TestCase("true")]
         [TestCase("null")]
+#if !UNITY_7000_0_OR_NEWER
+        [TestCase("\"ProgressiveGPU,ProgressiveGPU\"")]
+#endif
         public void InvalidOnlyLightmapper_DoesNotMutateAssignedSettings(string json)
         {
             AssignOwnedSettings(true);
@@ -601,6 +604,7 @@ namespace MCPForUnityTests.Editor.Tools
         [TestCase("\"ProgressiveGPU\"", 2)]
         [TestCase("\"progressivegpu\"", 2)]
         [TestCase("2", 2)]
+        [TestCase("\"2\"", 2)]
         [TestCase("\"ProgressiveLightBaker\"", 2)]
         [TestCase("\"UnityComputeGPU\"", 3)]
         [TestCase("3", 3)]
@@ -641,6 +645,8 @@ namespace MCPForUnityTests.Editor.Tools
         [TestCase("1")]
         [TestCase("\"Enlighten\"")]
         [TestCase("\"ProgressiveCPU\"")]
+        [TestCase("\"ProgressiveGPU,UnityComputeGPU\"")]
+        [TestCase("\"UnityComputeGPU,ProgressiveGPU\"")]
         public void Unity7UnsupportedLightmapper_DoesNotAllocateOrChangeProject(string json)
         {
             WithProjectLightBakerRestored(graphicsSettings =>
@@ -655,6 +661,28 @@ namespace MCPForUnityTests.Editor.Tools
                 Assert.AreEqual(original, UnityEditor.Rendering.EditorGraphicsSettings.defaultLightBaker);
                 Assert.AreEqual(dirtyCount, EditorUtility.GetDirtyCount(graphicsSettings));
                 LogAssert.NoUnexpectedReceived();
+            });
+        }
+
+        [Test]
+        public void Unity7MixedInvalidLightmapper_PreservesProjectAndSceneBackend()
+        {
+            WithProjectLightBakerRestored(graphicsSettings =>
+            {
+                AssignOwnedSettings(true);
+                var original = UnityEditor.Rendering.LightBaker.ProgressiveLightBaker;
+                UnityEditor.Rendering.EditorGraphicsSettings.defaultLightBaker = original;
+                Assert.IsTrue(LightBakingOps.TrySetSerializedLightmapper(_ownedSettings, LightingSettings.Lightmapper.ProgressiveGPU));
+                int projectDirtyCount = EditorUtility.GetDirtyCount(graphicsSettings);
+                var response = SetLightingSettings(new JObject { ["lightmapper"] = "ProgressiveGPU,UnityComputeGPU", ["bakedGI"] = false });
+                Assert.IsTrue(response.Value<bool>("success"), response.ToString());
+                CollectionAssert.AreEqual(new[] { "bakedGI" }, response["data"]["changed"].ToObject<string[]>());
+                CollectionAssert.AreEqual(new[] { "lightmapper" }, response["data"]["failed"].ToObject<string[]>());
+                Assert.IsFalse(_ownedSettings.bakedGI);
+                Assert.AreEqual((int)LightingSettings.Lightmapper.ProgressiveGPU, ReadLightmapper(_ownedSettings));
+                Assert.AreEqual(original, UnityEditor.Rendering.EditorGraphicsSettings.defaultLightBaker);
+                Assert.AreEqual(projectDirtyCount, EditorUtility.GetDirtyCount(graphicsSettings));
+                Assert.AreSame(_ownedSettings, Lightmapping.lightingSettings);
             });
         }
 
@@ -729,6 +757,7 @@ namespace MCPForUnityTests.Editor.Tools
                     new[] { "environment_sample_count", "true" },
                     new[] { "aoMaxDistance", "\"bad\"" },
                     new[] { "bounce_count", "{}" },
+                    new[] { "mixed_bake_mode", "\"Shadowmask,Shadowmask\"" },
                 }
             )
             foreach (bool assigned in new[] { false, true })

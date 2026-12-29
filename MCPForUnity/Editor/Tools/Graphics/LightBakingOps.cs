@@ -594,7 +594,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
                 lightmapper = LightingSettings.Lightmapper.ProgressiveGPU;
             else if (string.Equals(value.ToString(), "UnityComputeLightBaker", StringComparison.OrdinalIgnoreCase))
                 lightmapper = LightingSettings.Lightmapper.UnityComputeGPU;
-            else if (!TryParseEnum(value, out lightmapper))
+            else if (!TryParseSingleEnum(value, out lightmapper))
                 return false;
 
             switch (lightmapper)
@@ -750,7 +750,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
                     apply = settings => TrySetLightBaker(settings, lm, baker);
                     return true;
 #else
-                    if (TryParseEnum<LightingSettings.Lightmapper>(value, out var lm) && Enum.IsDefined(typeof(LightingSettings.Lightmapper), lm))
+                    if (TryParseSingleEnum<LightingSettings.Lightmapper>(value, out var lm) && Enum.IsDefined(typeof(LightingSettings.Lightmapper), lm))
                     {
                         apply = settings =>
                         {
@@ -818,7 +818,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
                     return true;
 
                 case "mixedbakemode":
-                    if (TryParseEnum<MixedLightingMode>(value, out var mlm) && Enum.IsDefined(typeof(MixedLightingMode), mlm))
+                    if (TryParseSingleEnum<MixedLightingMode>(value, out var mlm) && Enum.IsDefined(typeof(MixedLightingMode), mlm))
                     {
                         apply = settings =>
                         {
@@ -896,8 +896,7 @@ namespace MCPForUnity.Editor.Tools.Graphics
             return false;
         }
 
-        // --- Helper: Parse enum from JToken (string name or int value) ---
-        private static bool TryParseEnum<T>(JToken value, out T result)
+        private static bool TryParseSingleEnum<T>(JToken value, out T result)
             where T : struct, Enum
         {
             result = default;
@@ -906,18 +905,8 @@ namespace MCPForUnity.Editor.Tools.Graphics
 
             string str = value.ToString();
 
-            // Try parse by name
-            if (Enum.TryParse(str, true, out result))
-                return true;
-
-            // Try parse by int value
-            if (int.TryParse(str, out int intVal))
-            {
-                result = (T)Enum.ToObject(typeof(T), intVal);
-                return true;
-            }
-
-            return false;
+            // Enum.TryParse accepts comma-separated names even for non-flags enums.
+            return str.IndexOf(',') < 0 && Enum.TryParse(str, true, out result);
         }
     }
 }
