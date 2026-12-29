@@ -140,6 +140,21 @@ Regenerate tool references using `tools/generate_docs_reference.py`; do not hand
 tests after source changes and `tools/lint_python.py` when correctness lint is needed.
 Do not launch Unity or install optional Unity packages just to validate formatting.
 
+## Python correctness checks
+
+Run the server and tooling checks from the repository root with the SDK and
+Pylint versions in `Server/uv.lock`. To leave an existing `Server/.venv` in use,
+run the checks in a temporary environment:
+
+```sh
+uv run --directory Server --isolated --locked --extra dev python ../tools/lint_python.py
+```
+
+An older FastMCP can report missing members or unsupported arguments such as
+`max_request_body_size`. Different Pylint and Astroid versions can also disagree
+about guarded values. Reproduce the diagnostics with the locked command before
+changing the server or suppressing a check.
+
 ## CI checks
 
 `changed-formatting.yml` checks supported Python and C# files on PRs to main/beta and
