@@ -28,7 +28,7 @@ When the task depends on a particular package, toggle or native feature, use the
 | URI/template | Use |
 |---|---|
 | `mcpforunity://instances` | Available Editors and IDs; select only the intended project |
-| `mcpforunity://project/info` | `projectRoot`, `assetsPath`, Unity version, platform, rendering/input configuration and package/API flags |
+| `mcpforunity://project/info` | `projectRoot`, `assetsPath`, `unityVersion`, platform, rendering/input configuration and package/API flags. [Verify the target](connection.md) with the advertised read tool or native metadata. |
 | `mcpforunity://project/tags` | Defined tags before assigning a custom tag |
 | `mcpforunity://project/layers` | Existing layer names/indices |
 | `mcpforunity://editor/selection` | Current selection, not an implicit authorization target |

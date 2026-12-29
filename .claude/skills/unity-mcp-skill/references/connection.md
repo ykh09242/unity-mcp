@@ -165,9 +165,9 @@ For explicit per-request targeting, an advertised tool schema can include `unity
 ```
 <!-- default-core:end -->
 
-For resource requests, use the client's supported `_meta.unity_instance` interface. A legacy session can instead use its stored default; modern clients without resource metadata support must use an unambiguous sole Editor or report the targeting limit. A per-request selector does not change a stored legacy default. In a batch, place `unity_instance` on the outer call only; nested commands cannot select different Editors.
+For native resource requests use `_meta.unity_instance`. A client without metadata support can use the resource's advertised tool binding with `unity_instance`. If neither route is available, stop when the target is ambiguous. Keep selectors per request. In a batch place `unity_instance` on the outer call only.
 
-Confirm `data.projectRoot` from `mcpforunity://project/info` against the user's intended project. A remote Editor's path is not evidence that the same path exists or is writable on the agent's host.
+For example, when advertised, call `read_unity_resource` with `{"uri":"mcpforunity://project/info","unity_instance":"MyProject@abc123"}`. Copy the full ID from `manage_tools(action="list_instances")`. Check the JSON in `contents[0].text` for success, compare `data.projectRoot` with the intended absolute Unity root and verify `data.unityVersion`. Keep the ID with that observation. After a reconnect, check the binding and readiness again. A remote path alone cannot establish local file access.
 
 ## Concurrent Connections
 
