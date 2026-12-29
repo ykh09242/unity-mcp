@@ -126,8 +126,12 @@ namespace MCPForUnity.Editor.Security
             {
                 if (cachedFingerprint == null || !FixedTimeEquals(fingerprint, cachedFingerprint))
                 {
+#if NET6_0_OR_GREATER
+                    byte[] next = Rfc2898DeriveBytes.Pbkdf2(password, salt, Iterations, HashAlgorithmName.SHA256, 64);
+#else
                     using var kdf = new Rfc2898DeriveBytes(password, salt, Iterations, HashAlgorithmName.SHA256);
                     byte[] next = kdf.GetBytes(64);
+#endif
                     if (cachedMaterial != null)
                         Array.Clear(cachedMaterial, 0, cachedMaterial.Length);
                     cachedMaterial = next;
