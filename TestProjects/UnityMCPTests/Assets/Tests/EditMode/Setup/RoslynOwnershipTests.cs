@@ -55,9 +55,38 @@ namespace MCPForUnityTests.Editor.Setup
 
         private void Install(string marker) =>
             RoslynInstaller
-                .InstallFromPackagesAsync(root, _ => Task.FromResult(Package(marker)), (_, _, _) => { }, assemblyInventory: EmptyInventory)
+                .InstallFromPackagesAsync(
+                    root,
+                    _ => Task.FromResult(Package(marker)),
+                    (_, _, _) => { },
+                    assemblyInventory: EmptyInventory,
+                    unityProvidesBcl: false
+                )
                 .GetAwaiter()
                 .GetResult();
+
+        [Test]
+        public async Task UnityBclUpgradePreservesLegacyReceiptAndUserChanges()
+        {
+            Assert.IsFalse(RoslynFileSet.HasRecordedDlls(root, Names));
+            Install("legacy");
+            Assert.IsTrue(RoslynFileSet.HasRecordedDlls(root, Names));
+            string changed = Path.Combine(root, Names[2]);
+            File.WriteAllText(changed, "manual");
+            await RoslynInstaller.InstallFromPackagesAsync(
+                root,
+                _ => Task.FromResult(Package("current")),
+                (_, _, _) => { },
+                assemblyInventory: EmptyInventory,
+                unityProvidesBcl: true
+            );
+            foreach (string name in Names.Take(2))
+                Assert.That(File.ReadAllText(Path.Combine(root, name)), Is.EqualTo("current" + name));
+            foreach (string name in Names.Skip(3))
+                Assert.That(File.ReadAllText(Path.Combine(root, name)), Is.EqualTo("legacy" + name));
+            Assert.That(RoslynInstaller.UninstallOwned(root), Is.EqualTo(4));
+            Assert.That(File.ReadAllText(changed), Is.EqualTo("manual"));
+        }
 
         [Test]
         public void UninstallPreservesUnownedAndModifiedFiles()
@@ -127,7 +156,8 @@ namespace MCPForUnityTests.Editor.Setup
                     _ => Task.FromResult(Package("old")),
                     (_, _, _) => { },
                     refresh: () => File.WriteAllText(Path.Combine(root, Names[0] + ".meta"), "generated metadata"),
-                    assemblyInventory: EmptyInventory
+                    assemblyInventory: EmptyInventory,
+                    unityProvidesBcl: false
                 )
                 .GetAwaiter()
                 .GetResult();

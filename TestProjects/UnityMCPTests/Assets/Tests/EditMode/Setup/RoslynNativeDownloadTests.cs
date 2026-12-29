@@ -5,13 +5,72 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using MCPForUnity.Editor.Setup;
+using MCPForUnity.Editor.Tools;
+using MCPForUnity.Editor.Windows;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using UnityEngine;
 using UnityEngine.TestTools;
+using UnityEngine.UIElements;
 
 namespace MCPForUnityTests.Editor.Setup
 {
     public class RoslynNativeDownloadTests
     {
+        [Test]
+        public void DependencyRowUsesTheFullInstallCheckAndSeparateOwnership()
+        {
+            var window = ScriptableObject.CreateInstance<MCPForUnityEditorWindow>();
+            try
+            {
+                var root = new VisualElement();
+                var build = typeof(MCPForUnityEditorWindow).GetMethod(
+                    "BuildDependenciesSection",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
+                );
+                build.Invoke(window, new object[] { root });
+                var row = root.Q("dependency-roslyn");
+                Assert.IsNotNull(row);
+                Assert.AreEqual(!RoslynInstaller.IsInstalled(), row.Query<Button>().Where(button => button.text == "Install").First() != null);
+                Assert.AreEqual(RoslynInstaller.HasLocalInstallation, row.Query<Button>().Where(button => button.text == "Uninstall").First() != null);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(window);
+            }
+        }
+
+#if UNITY_7000_0_OR_NEWER
+        [Test, Explicit("Run in a disposable Unity 7 project after Roslyn installation and Editor restart.")]
+        public void InstalledCompilerExecutesAndReportsInvalidSource()
+        {
+            Assert.IsTrue(RoslynInstaller.IsInstalled());
+            static JObject Run(string compiler, string code) =>
+                JObject.FromObject(
+                    ExecuteCode.HandleCommand(
+                        new JObject
+                        {
+                            ["action"] = "execute",
+                            ["compiler"] = compiler,
+                            ["code"] = code,
+                            ["safety_checks"] = true,
+                        }
+                    )
+                );
+
+            foreach (var compiler in new[] { "roslyn", "auto" })
+            {
+                var reply = Run(compiler, "return 6 * 7;");
+                Assert.IsTrue((bool)reply["success"], reply.ToString());
+                Assert.AreEqual("roslyn", (string)reply["data"]["compiler"]);
+                Assert.AreEqual(42, (int)reply["data"]["result"]);
+            }
+            var failure = Run("roslyn", "return new NoSuchRoslynType();");
+            Assert.IsFalse((bool)failure["success"]);
+            StringAssert.Contains("NoSuchRoslynType", failure["data"]["errors"].ToString());
+        }
+#endif
+
         [UnityTest]
         public IEnumerator AbortReleasesNativeOwnershipBeforeFinallyDisposesAgain()
         {

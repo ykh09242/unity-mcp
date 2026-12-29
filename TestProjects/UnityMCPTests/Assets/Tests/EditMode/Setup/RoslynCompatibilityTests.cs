@@ -46,7 +46,9 @@ namespace MCPForUnityTests.Editor.Setup
         public void ConflictingLoadedIdentityFailsWithOriginAndRemediation(string name, string version, string token)
         {
             string origin = Path.Combine(root, "external-package", name + ".dll");
-            var error = Assert.Throws<IOException>(() => RoslynAssemblyCompatibility.GetProvided(root, new[] { (Identity(name, version, token), origin) }));
+            var error = Assert.Throws<IOException>(() =>
+                RoslynAssemblyCompatibility.GetProvided(root, new[] { (Identity(name, version, token), origin) }, unityProvidesBcl: false)
+            );
             Assert.That(error.Message, Does.Contain(name).And.Contain(version).And.Contain(origin).And.Contain("restart"));
             Assert.That(Directory.Exists(root), Is.False);
         }
@@ -73,7 +75,8 @@ namespace MCPForUnityTests.Editor.Setup
         {
             var provided = RoslynAssemblyCompatibility.GetProvided(
                 root,
-                new[] { (Identity("System.Runtime.CompilerServices.Unsafe", "6.0.0.0"), Path.Combine(root, "System.Runtime.CompilerServices.Unsafe.dll")) }
+                new[] { (Identity("System.Runtime.CompilerServices.Unsafe", "6.0.0.0"), Path.Combine(root, "System.Runtime.CompilerServices.Unsafe.dll")) },
+                unityProvidesBcl: false
             );
             Assert.That(provided, Is.Empty);
         }
@@ -85,7 +88,11 @@ namespace MCPForUnityTests.Editor.Setup
             string local = Path.Combine(root, "System.Runtime.CompilerServices.Unsafe.dll");
             File.WriteAllText(local, "preserve");
             Assert.Throws<IOException>(() =>
-                RoslynAssemblyCompatibility.GetProvided(root, new[] { (Identity("System.Runtime.CompilerServices.Unsafe", "6.0.0.0"), "packages/unsafe.dll") })
+                RoslynAssemblyCompatibility.GetProvided(
+                    root,
+                    new[] { (Identity("System.Runtime.CompilerServices.Unsafe", "6.0.0.0"), "packages/unsafe.dll") },
+                    unityProvidesBcl: false
+                )
             );
             Assert.That(File.ReadAllText(local), Is.EqualTo("preserve"));
         }
@@ -93,7 +100,10 @@ namespace MCPForUnityTests.Editor.Setup
         [Test]
         public void UnrelatedLoadedAssemblyIsIgnored()
         {
-            Assert.That(RoslynAssemblyCompatibility.GetProvided(root, new[] { (Identity("Other.Package", "1.0.0.0"), "packages/other.dll") }), Is.Empty);
+            Assert.That(
+                RoslynAssemblyCompatibility.GetProvided(root, new[] { (Identity("Other.Package", "1.0.0.0"), "packages/other.dll") }, unityProvidesBcl: false),
+                Is.Empty
+            );
         }
 
         private static (AssemblyName identity, string location)[] CompatibleSet() =>
@@ -119,6 +129,59 @@ namespace MCPForUnityTests.Editor.Setup
         }
 
         [Test]
+        public void EditorProfileSelectsOnlyPlatformLibrariesBeforeFirstUse()
+        {
+            var provided = RoslynAssemblyCompatibility.GetProvided(root, Array.Empty<(AssemblyName, string)>());
+#if UNITY_6000_5_OR_NEWER || UNITY_7000_0_OR_NEWER
+            Assert.That(provided, Is.EquivalentTo(CompatibleSet().Skip(2).Select(a => a.identity.Name + ".dll")));
+#else
+            Assert.That(provided, Is.Empty);
+#endif
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task UnityBclOnlyNeedsTheTwoCompilerPackagesEvenIfLoadedDuringDownload(bool initiallyLoaded)
+        {
+            var platform = new[]
+            {
+                (Identity("System.Collections.Immutable", "10.0.0.0"), "Runtime/System.Collections.Immutable.dll"),
+                (Identity("System.Reflection.Metadata", "10.0.0.0"), "Runtime/System.Reflection.Metadata.dll"),
+                (Identity("System.Runtime.CompilerServices.Unsafe", "10.0.0.0"), (string)null),
+            };
+            var requests = new System.Collections.Generic.List<string>();
+            await RoslynInstaller.InstallFromPackagesAsync(
+                root,
+                url =>
+                {
+                    requests.Add(Path.GetFileName(url));
+                    return Task.FromResult(Package());
+                },
+                (_, _, _) => { },
+                assemblyInventory: () => initiallyLoaded || requests.Count != 0 ? platform : Array.Empty<(AssemblyName, string)>(),
+                unityProvidesBcl: true
+            );
+            Assert.That(requests, Is.EquivalentTo(new[] { "microsoft.codeanalysis.common.4.12.0.nupkg", "microsoft.codeanalysis.csharp.4.12.0.nupkg" }));
+            Assert.That(
+                Directory.GetFiles(root, "*.dll").Select(Path.GetFileName),
+                Is.EquivalentTo(CompatibleSet().Take(2).Select(a => a.identity.Name + ".dll"))
+            );
+            Assert.That(RoslynInstaller.UninstallOwned(root), Is.EqualTo(2));
+        }
+
+        [Test]
+        public void UnityBclStillRequiresBothCompatibleCompilerAssemblies()
+        {
+            var compiler = CompatibleSet().Take(2);
+            Assert.That(RoslynInstaller.IsInstalled(root, compiler, true), Is.True);
+            Assert.That(RoslynInstaller.IsInstalled(root, compiler, false), Is.False);
+            Assert.That(RoslynInstaller.IsInstalled(root, compiler.Skip(1), true), Is.False);
+            var conflict = (Identity("Microsoft.CodeAnalysis", "4.11.0.0", "31bf3856ad364e35"), "external/older.dll");
+            Assert.Throws<IOException>(() => RoslynAssemblyCompatibility.GetProvided(root, compiler.Append(conflict), true));
+            Assert.That(Directory.Exists(root), Is.False);
+        }
+
+        [Test]
         public void ConflictingInventoryStopsBeforeDownloadOrCreatingFolder()
         {
             int downloads = 0;
@@ -132,7 +195,8 @@ namespace MCPForUnityTests.Editor.Setup
                         return Task.FromResult(Package());
                     },
                     (_, _, _) => { },
-                    assemblyInventory: () => conflict
+                    assemblyInventory: () => conflict,
+                    unityProvidesBcl: false
                 )
             );
             Assert.That(downloads, Is.Zero);
@@ -179,7 +243,8 @@ namespace MCPForUnityTests.Editor.Setup
                     return Task.FromResult(Package());
                 },
                 (_, _, _) => { },
-                assemblyInventory: () => CompatibleSet().Take(4)
+                assemblyInventory: () => CompatibleSet().Take(4),
+                unityProvidesBcl: false
             );
             Assert.That(downloads, Is.EqualTo(1));
             Assert.That(Directory.GetFiles(root, "*.dll").Select(Path.GetFileName), Is.EquivalentTo(new[] { "System.Runtime.CompilerServices.Unsafe.dll" }));
@@ -197,7 +262,8 @@ namespace MCPForUnityTests.Editor.Setup
                 _ => Task.FromResult(Package()),
                 (_, _, _) => { },
                 refresh: withMetadata ? () => File.WriteAllText(original + ".meta", "owned metadata") : (Action)null,
-                assemblyInventory: () => Array.Empty<(AssemblyName, string)>()
+                assemblyInventory: () => Array.Empty<(AssemblyName, string)>(),
+                unityProvidesBcl: false
             );
             string external = Path.Combine(root, "external-package", name);
             Directory.CreateDirectory(Path.GetDirectoryName(external));
@@ -214,7 +280,8 @@ namespace MCPForUnityTests.Editor.Setup
                     return Task.FromResult(Package());
                 },
                 (_, _, _) => { },
-                assemblyInventory: () => new[] { (Identity("System.Runtime.CompilerServices.Unsafe", "6.0.0.0"), external) }
+                assemblyInventory: () => new[] { (Identity("System.Runtime.CompilerServices.Unsafe", "6.0.0.0"), external) },
+                unityProvidesBcl: false
             );
             Assert.That(downloads, Is.EqualTo(4));
             Assert.That(File.Exists(original), Is.False);
@@ -242,7 +309,8 @@ namespace MCPForUnityTests.Editor.Setup
                     assemblyInventory: () =>
                         changed
                             ? new[] { (Identity("System.Runtime.CompilerServices.Unsafe", "4.0.0.0"), "packages/appeared.dll") }
-                            : Array.Empty<(AssemblyName, string)>()
+                            : Array.Empty<(AssemblyName, string)>(),
+                    unityProvidesBcl: false
                 )
             );
             Assert.That(Directory.GetFiles(root, "*.dll"), Is.Empty);

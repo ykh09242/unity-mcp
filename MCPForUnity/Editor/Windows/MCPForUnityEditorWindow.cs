@@ -940,10 +940,7 @@ namespace MCPForUnity.Editor.Windows
                 {
                     try
                     {
-                        if (
-                            !RoslynInstaller.IsInstalled()
-                            && Type.GetType("Microsoft.CodeAnalysis.CSharp.CSharpCompilation, Microsoft.CodeAnalysis.CSharp") == null
-                        )
+                        if (!RoslynInstaller.IsInstalled())
                             await RoslynInstaller.InstallAsync(interactive: false);
                         BatchUpmAdd(SelectMissingPackages(selectedPackages, GetInstalledUpmVersions()), done);
                     }
@@ -961,6 +958,8 @@ namespace MCPForUnity.Editor.Windows
             Button uninstallAllButton = null;
             uninstallAllButton = new Button(() =>
             {
+                if (!CanRemoveRoslyn())
+                    return;
                 if (
                     !EditorUtility.DisplayDialog(
                         "Uninstall All Dependencies",
@@ -995,17 +994,16 @@ namespace MCPForUnity.Editor.Windows
             bulk.Add(bulkRow);
             bulk.Add(bulkValidation);
 
-            // Roslyn — for execute_code modern C# support
-            // Check if Roslyn types are actually loaded (covers NuGet, Plugins folder, etc.)
-            bool roslynLoaded = Type.GetType("Microsoft.CodeAnalysis.CSharp.CSharpCompilation, Microsoft.CodeAnalysis.CSharp") != null;
-            bool roslynInstalledLocally = RoslynInstaller.IsInstalled();
-            AddDependencyRow(
+            // A loaded compiler type alone cannot establish that its dependencies are available.
+            bool roslynInstalled = RoslynInstaller.IsInstalled();
+            bool roslynOwned = RoslynInstaller.HasLocalInstallation;
+            var roslynRow = AddDependencyRow(
                 content,
                 "Roslyn (C# 12+ Compiler)",
-                "Use modern C# syntax with execute_code.",
-                roslynLoaded,
-                roslynInstalledLocally ? "Installed via Plugins/Roslyn" : "Loaded from NuGet or an external source",
-                "Not installed. Scripts use C# 6 (CodeDom).",
+                "Use modern C# syntax with execute_code. For script validation, also enable USE_ROSLYN in Player Settings.",
+                roslynInstalled,
+                roslynOwned ? "Compatible dependencies available, including MCP-managed files." : "Compatible dependencies available from the project.",
+                "Missing or incompatible dependencies. Install to check for conflicts and add missing files.",
                 async done =>
                 {
                     try
@@ -1021,22 +1019,24 @@ namespace MCPForUnity.Editor.Windows
                         done();
                     }
                 },
-                roslynInstalledLocally
+                roslynOwned
                     ? (Action<Action>)(
                         done =>
                         {
-                            UninstallRoslyn();
+                            if (CanRemoveRoslyn())
+                                UninstallRoslyn();
                             done?.Invoke();
                         }
                     )
                     : null
             );
+            roslynRow.name = "dependency-roslyn";
 
             refreshDependencyBulkState = () =>
             {
                 var missing = upmPackages.Where(id => !installedPackages.ContainsKey(id)).ToArray();
                 bool valid = missing.All(id => TryGetExactPackageSelection(id, selectedPackages[id], out _));
-                bool needed = missing.Length > 0 || !roslynLoaded && !roslynInstalledLocally;
+                bool needed = missing.Length > 0 || !roslynInstalled;
                 installAllButton.SetEnabled(valid && needed);
                 bulkValidation.text =
                     !needed ? "All optional dependencies are already present."
@@ -1147,7 +1147,16 @@ namespace MCPForUnity.Editor.Windows
             };
             var message = new Label { name = packageId + "-message", enableRichText = false };
             message.AddToClassList("help-text");
-            var row = AddDependencyRow(parent, name, description, present, string.Empty, "Not installed", null, done => RemoveUpmPackage(packageId, done));
+            var row = AddDependencyRow(
+                parent,
+                name,
+                description,
+                present,
+                string.Empty,
+                "Not installed",
+                null,
+                present ? done => RemoveUpmPackage(packageId, done) : null
+            );
             row.name = "dependency-" + packageId;
             var status = row.Q<Label>("dependency-status");
             status.name = packageId + "-status";
@@ -1446,7 +1455,7 @@ namespace MCPForUnity.Editor.Windows
                 buttonRow.Add(btn);
             }
 
-            if (isInstalled && uninstallAction != null)
+            if (uninstallAction != null)
             {
                 Button btn = null;
                 btn = new Button(() =>
@@ -1629,6 +1638,22 @@ namespace MCPForUnity.Editor.Windows
                 EditorUtility.ClearProgressBar();
                 onComplete?.Invoke();
             }
+        }
+
+        private static bool CanRemoveRoslyn()
+        {
+#if USE_ROSLYN
+            if (RoslynInstaller.HasLocalInstallation)
+            {
+                EditorUtility.DisplayDialog(
+                    "Roslyn validation enabled",
+                    "Remove USE_ROSLYN from Scripting Define Symbols and wait for recompilation before removing the Roslyn DLLs.",
+                    "OK"
+                );
+                return false;
+            }
+#endif
+            return true;
         }
 
         private static void UninstallRoslyn()

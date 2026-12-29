@@ -24,9 +24,7 @@ namespace MCPForUnity.Editor.Setup
             ("microsoft.codeanalysis.csharp", "4.12.0", "lib/netstandard2.0/Microsoft.CodeAnalysis.CSharp.dll", "Microsoft.CodeAnalysis.CSharp.dll"),
             ("system.collections.immutable", "8.0.0", "lib/netstandard2.0/System.Collections.Immutable.dll", "System.Collections.Immutable.dll"),
             ("system.reflection.metadata", "8.0.0", "lib/netstandard2.0/System.Reflection.Metadata.dll", "System.Reflection.Metadata.dll"),
-            // Transitive dep of Microsoft.CodeAnalysis.* on netstandard2.0. Without it, Roslyn's StringTable
-            // static cctor throws FileNotFoundException for v6.0.0.0 and every Roslyn entry point fails to
-            // initialize. Unity ships a v4.x of this assembly which does NOT satisfy the v6 reference.
+            // Older Editors may ship a v4.x that cannot initialize Roslyn's StringTable.
             (
                 "system.runtime.compilerservices.unsafe",
                 "6.0.0",
@@ -35,12 +33,17 @@ namespace MCPForUnity.Editor.Setup
             ),
         };
 
-        public static bool IsInstalled()
+        private static string PluginsFolder => Path.Combine(Application.dataPath, PluginsRelPath);
+
+        internal static bool HasLocalInstallation => RoslynFileSet.HasRecordedDlls(PluginsFolder, NuGetEntries.Select(entry => entry.dllName));
+
+        public static bool IsInstalled() => IsInstalled(PluginsFolder, LoadedAssemblies(), RoslynAssemblyCompatibility.UnityProvidesBcl);
+
+        internal static bool IsInstalled(string folder, IEnumerable<(AssemblyName identity, string location)> loaded, bool unityProvidesBcl)
         {
-            string folder = Path.Combine(Application.dataPath, PluginsRelPath);
             try
             {
-                var provided = RoslynAssemblyCompatibility.GetProvided(folder, LoadedAssemblies());
+                var provided = RoslynAssemblyCompatibility.GetProvided(folder, loaded, unityProvidesBcl);
                 foreach (var entry in NuGetEntries)
                 {
                     if (!provided.Contains(entry.dllName))
@@ -71,7 +74,7 @@ namespace MCPForUnity.Editor.Setup
                 )
             )
                 return;
-            string folder = Path.Combine(Application.dataPath, PluginsRelPath);
+            string folder = PluginsFolder;
             int count = 0;
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             try
@@ -154,12 +157,13 @@ namespace MCPForUnity.Editor.Setup
             CancellationToken cancellationToken = default,
             Action<Action> publication = null,
             Action refresh = null,
-            Func<IEnumerable<(AssemblyName identity, string location)>> assemblyInventory = null
+            Func<IEnumerable<(AssemblyName identity, string location)>> assemblyInventory = null,
+            bool unityProvidesBcl = RoslynAssemblyCompatibility.UnityProvidesBcl
         )
         {
             cancellationToken.ThrowIfCancellationRequested();
             assemblyInventory ??= LoadedAssemblies;
-            var provided = RoslynAssemblyCompatibility.GetProvided(folder, assemblyInventory());
+            var provided = RoslynAssemblyCompatibility.GetProvided(folder, assemblyInventory(), unityProvidesBcl);
             var missing = NuGetEntries.Where(entry => !provided.Contains(entry.dllName)).ToArray();
             if (missing.Length == 0)
                 return;
@@ -183,7 +187,7 @@ namespace MCPForUnity.Editor.Setup
             void Publish()
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var current = RoslynAssemblyCompatibility.GetProvided(folder, assemblyInventory());
+                var current = RoslynAssemblyCompatibility.GetProvided(folder, assemblyInventory(), unityProvidesBcl);
                 if (!provided.SetEquals(current))
                     throw new IOException("Loaded Roslyn dependencies changed while downloading. Retry installation using the current package set.");
                 files.Install(names);

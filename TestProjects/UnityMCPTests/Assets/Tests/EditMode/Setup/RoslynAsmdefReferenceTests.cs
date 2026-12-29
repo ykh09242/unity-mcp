@@ -4,7 +4,7 @@ using System.IO;
 using System.Reflection;
 using MCPForUnity.Editor.Setup;
 using NUnit.Framework;
-using UnityEditor.Compilation;
+using UnityEditor.PackageManager;
 
 namespace MCPForUnityTests.Editor.Setup
 {
@@ -57,10 +57,14 @@ namespace MCPForUnityTests.Editor.Setup
         {
             string[] workspacesApis = { "Microsoft.CodeAnalysis.Formatting", "Microsoft.CodeAnalysis.Workspaces", "AdhocWorkspace" };
 
-            string editorRoot = Path.GetDirectoryName(ReadEditorAsmdefPath());
+            string editorRoot = Path.GetFullPath(Path.GetDirectoryName(ReadEditorAsmdefPath()));
+            string diagnosticsHost = Path.Combine(editorRoot, "ScriptDiagnosticsHost~") + Path.DirectorySeparatorChar;
             List<string> offenders = new List<string>();
             foreach (string file in Directory.GetFiles(editorRoot, "*.cs", SearchOption.AllDirectories))
             {
+                // This separate .NET process owns its Workspaces packages and is excluded from Unity compilation.
+                if (file.StartsWith(diagnosticsHost, StringComparison.Ordinal))
+                    continue;
                 string source = File.ReadAllText(file);
                 foreach (string api in workspacesApis)
                 {
@@ -108,12 +112,15 @@ namespace MCPForUnityTests.Editor.Setup
         }
 
         /// <summary>
-        /// Resolves MCPForUnity.Editor.asmdef on disk through the compilation pipeline and fails the
-        /// test if it cannot be found.
+        /// Inspect the physical package even when the Editor builds it through MSBuild.
         /// </summary>
         private static string ReadEditorAsmdefPath()
         {
-            string path = CompilationPipeline.GetAssemblyDefinitionFilePathFromAssemblyName("MCPForUnity.Editor");
+            var package = PackageInfo.FindForAssembly(typeof(RoslynInstaller).Assembly);
+            string path =
+                package != null
+                    ? Path.Combine(package.resolvedPath, "Editor", "MCPForUnity.Editor.asmdef")
+                    : UnityEditor.AssetDatabase.GUIDToAssetPath("98f702da6ca044be59a864a9419c4eab");
             Assert.IsFalse(string.IsNullOrEmpty(path), "Could not locate MCPForUnity.Editor.asmdef");
             Assert.IsTrue(File.Exists(path), $"asmdef path does not exist: {path}");
             return path;

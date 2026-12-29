@@ -37,7 +37,10 @@ namespace MCPForUnity.Editor.Setup
             gate = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             try
             {
+                // CoreCLR on macOS supports the exclusive open above but not byte-range locks.
+#if !UNITY_7000_0_OR_NEWER || !UNITY_EDITOR_OSX
                 gate.Lock(0, 1);
+#endif
                 if (gate.Length != 0)
                     throw new IOException($"Inspect the unexpected Roslyn lock contents at {lockPath}.");
                 foreach (var prior in Directory.EnumerateDirectories(this.folder, ".mcp-roslyn-stage-*"))
@@ -76,6 +79,25 @@ namespace MCPForUnity.Editor.Setup
         internal string PathFor(string name) => GuardedFileSystem.CheckPath(Path.Combine(folder, name));
 
         internal string StagePath(string name) => GuardedFileSystem.CheckPath(Path.Combine(stage, name));
+
+        // A read-only UI hint. Uninstall still requires the full receipt and matching file hashes.
+        internal static bool HasRecordedDlls(string folder, IEnumerable<string> names)
+        {
+            try
+            {
+                var path = GuardedFileSystem.CheckPath(Path.Combine(folder, Record));
+                if (!File.Exists(path))
+                    return false;
+                var record = JObject.Parse(File.ReadAllText(path));
+                return record.Value<int>("version") == 1
+                    && record["files"] is JObject files
+                    && names.Any(name => files[name] != null && File.Exists(GuardedFileSystem.CheckPath(Path.Combine(folder, name))));
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
 
         internal static string HashOrNull(string path)
         {

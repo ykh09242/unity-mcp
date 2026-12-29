@@ -7,6 +7,21 @@ namespace MCPForUnity.Editor.Setup
 {
     internal static class RoslynAssemblyCompatibility
     {
+#if UNITY_6000_5_OR_NEWER || UNITY_7000_0_OR_NEWER
+        internal const bool UnityProvidesBcl = true;
+#else
+        internal const bool UnityProvidesBcl = false;
+#endif
+
+        // Unity 6.5+ pins these libraries even before first use and discards project copies.
+        // Keep the older NuGet identities below for older Editors and payload validation.
+        private static readonly string[] UnityLibraries =
+        {
+            "System.Collections.Immutable.dll",
+            "System.Reflection.Metadata.dll",
+            "System.Runtime.CompilerServices.Unsafe.dll",
+        };
+
         private static readonly Dictionary<string, (Version version, string token)> Required = new Dictionary<string, (Version, string)>(StringComparer.Ordinal)
         {
             ["Microsoft.CodeAnalysis"] = (new Version(4, 12, 0, 0), "31bf3856ad364e35"),
@@ -24,14 +39,22 @@ namespace MCPForUnity.Editor.Setup
             return identity.Version == expected.version && token == expected.token && string.IsNullOrEmpty(identity.CultureName);
         }
 
-        internal static HashSet<string> GetProvided(string folder, IEnumerable<(AssemblyName identity, string location)> loaded)
+        internal static HashSet<string> GetProvided(
+            string folder,
+            IEnumerable<(AssemblyName identity, string location)> loaded,
+            bool unityProvidesBcl = UnityProvidesBcl
+        )
         {
             var provided = new HashSet<string>(StringComparer.Ordinal);
+            if (unityProvidesBcl)
+                provided.UnionWith(UnityLibraries);
             foreach (var assembly in loaded)
             {
                 if (!Required.ContainsKey(assembly.identity.Name ?? ""))
                     continue;
                 string name = assembly.identity.Name + ".dll";
+                if (unityProvidesBcl && Array.IndexOf(UnityLibraries, name) >= 0)
+                    continue;
                 if (!IsCompatible(assembly.identity) || string.IsNullOrEmpty(assembly.location))
                     throw new IOException(
                         $"Loaded Roslyn dependency conflict: {assembly.identity.FullName} at '{assembly.location ?? "unknown location"}'. "

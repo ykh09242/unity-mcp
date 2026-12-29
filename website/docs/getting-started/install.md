@@ -13,6 +13,7 @@ Install stable **Unity MCP (ykh09242) 2.7.0**, then connect an MCP client to you
 ## Before you start
 
 - Unity **2021.3 or newer**. The declared minimum is not runtime certification for every Editor; see the [release verification and limits](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.7.0).
+- In a minimal Unity 7 project, enable the built-in **UIElements Controls** module in Package Manager if Unity reports that `Button` was forwarded to `UnityEngine.UIElementsControlsModule`.
 - Git available to Unity Package Manager.
 - Python **3.11+** and [`uv`/`uvx`](../guides/uv-setup.md) available to Unity.
 - An MCP client. Use a client you already have; [client configuration](./clients.md) describes the package's configurators without requiring a specific provider.
