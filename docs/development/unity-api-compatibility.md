@@ -22,3 +22,14 @@ Unity MCP checks the installed API used by each operation. A package version in 
 Atlas preview reports the sprites that Unity actually bound, including sprites resolved from an existing texture or folder membership. On Editors with the newer importer API, the V1 packer can terminate the Editor on a newly created atlas or newly imported source. When this path requires reopening, the tool returns the reason before starting the native pack. Reopen the project, then read the atlas and its master for current references and revisions before retrying. The older Editor with the SpriteAtlasAsset settings API also passed a same-session V1 preview of newly authored assets.
 
 The UPM manifest declares the package installation floor. Some engine APIs changed their C# types or names, such as collider IDs. Compile-time aliases select the signature that the Editor can compile so the same tool remains available. The Editor compile matrix checks these API surfaces, and native EditMode and Player tests exercise specific installed combinations. Binary format revisions, Play Scenario protocol versions and release source pins have independent meanings and retain their own validation.
+
+## Static state across Play sessions
+
+With code reload disabled, Unity 7 [checks the lifetime of static members](https://docs.unity.com/en-us/engine/7000.0/manual/programming-environment/code-reload-serialization/code-reload/code-reloading-editor/domain-reloading). A type-level `NoAutoStaticsCleanup` also covers future fields. Check the owner of each new value before relying on that policy.
+
+- The Editor registers the input backend factory once per domain. The factory must remain available after leaving Play mode. Its backend releases simulated devices and callbacks when the lease ends.
+- The state, event, reset and resource registries clear session entries at `SubsystemRegistration`. Resource token IDs keep advancing so disposal of a token from an earlier session cannot remove a new registration.
+- An active operation can outlive the caller that started it. For example, `PlayScenarioSceneOperation` retains uncertain completion until recovery. Clearing a field cannot cancel the native operation or release an owned resource.
+- For state that belongs to one Play session, use explicit cleanup when ordering, locking or disposal matters. Consider `AutoStaticsCleanup` for independent values whose initializers can safely run again. Keep an equivalent reset path on older supported Editors.
+
+Run `PlayEntryReplacesRegistrationsButPreservesDomainOwners` and `ResetOwnerCanRegisterAcrossTwoPlaySessionsWithoutDomainReload` in an empty or saved scene. `RepeatPlaySubscriptionTests` also exercises the duplicate callback that results from missing an unsubscribe.
