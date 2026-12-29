@@ -7,6 +7,7 @@ using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Events;
+using UnityEngineObjectConverter = MCPForUnity.Runtime.Serialization.UnityEngineObjectConverter;
 
 namespace MCPForUnity.Editor.Helpers
 {
@@ -1446,17 +1447,27 @@ namespace MCPForUnity.Editor.Helpers
                 // Optional component type filter — e.g. {"instanceID": 123, "component": "Button"}
                 string componentFilter = jObj["component"]?.ToString();
 
-                var idToken = jObj["instanceID"];
-                if (idToken != null && !(jObj["guid"] != null && MCPForUnity.Runtime.Serialization.UnityEngineObjectConverter.HasSpriteSelector(jObj)))
+                int? instanceId;
+                ulong? entityId;
+                try
                 {
-                    int id = ParamCoercion.CoerceInt(idToken, 0);
-                    var resolved = GameObjectLookup.ResolveInstanceID(id);
-                    if (resolved == null)
+                    (instanceId, entityId) = UnityEngineObjectConverter.ReadReferenceIds(jObj);
+                }
+                catch (Runtime.Serialization.InvalidUnityObjectReferenceException ex)
+                {
+                    error = ex.Message;
+                    return false;
+                }
+                if ((instanceId.HasValue || entityId.HasValue) && !(jObj["guid"] != null && UnityEngineObjectConverter.HasSpriteSelector(jObj)))
+                {
+                    var resolved = UnityEngineObjectConverter.ResolveReferenceId(instanceId, entityId);
+                    if (resolved != null)
+                        return assign(resolved, componentFilter, out error);
+                    if (instanceId.HasValue || (jObj["guid"] == null && jObj["path"] == null))
                     {
-                        error = $"No object found with instanceID {id}.";
+                        error = entityId.HasValue ? $"No object found with entityID {entityId}." : $"No object found with instanceID {instanceId}.";
                         return false;
                     }
-                    return assign(resolved, componentFilter, out error);
                 }
 
                 var guidToken = jObj["guid"];
@@ -1469,9 +1480,9 @@ namespace MCPForUnity.Editor.Helpers
                         return false;
                     }
 
-                    if (MCPForUnity.Runtime.Serialization.UnityEngineObjectConverter.HasSpriteSelector(jObj))
+                    if (UnityEngineObjectConverter.HasSpriteSelector(jObj))
                     {
-                        var selected = MCPForUnity.Runtime.Serialization.UnityEngineObjectConverter.SelectedSprite(jObj, path, out error);
+                        var selected = UnityEngineObjectConverter.SelectedSprite(jObj, path, out error);
                         return selected != null && (assignExact ?? assign)(selected, null, out error);
                     }
 
@@ -1498,7 +1509,7 @@ namespace MCPForUnity.Editor.Helpers
                     return ResolveSceneObjectByName(assign, nameToken.ToString(), componentFilter, out error);
                 }
 
-                error = "Object reference must contain 'instanceID', 'guid', 'path', or 'name'.";
+                error = "Object reference must contain 'instanceID', 'entityID', 'guid', 'path', or 'name'.";
                 return false;
             }
 

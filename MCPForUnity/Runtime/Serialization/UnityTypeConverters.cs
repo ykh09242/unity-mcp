@@ -461,12 +461,7 @@ namespace MCPForUnity.Runtime.Serialization
                 // Collection elements use this converter directly, unlike scalar component
                 // fields. Normalize bare IDs so both forms share strict range/type checks.
                 JObject jo = reader.TokenType == JsonToken.Integer ? new JObject { ["instanceID"] = JToken.Load(reader) } : JObject.Load(reader);
-                // Reject malformed IDs before trying a different reference form.
-                // A guid/path must not hide an invalid Boolean or fractional ID.
-                if (jo.TryGetValue("instanceID", out JToken scalarId) && scalarId.Type != JTokenType.Null)
-                    ReadReferenceId(scalarId, typeof(int));
-                if (jo.TryGetValue("entityID", out JToken scalarEntityId) && scalarEntityId.Type != JTokenType.Null)
-                    ReadReferenceId(scalarEntityId, typeof(ulong));
+                var (instanceId, entityId) = ReadReferenceIds(jo);
 
                 // Try to resolve by GUID first (for assets like ScriptableObjects, Materials, etc.)
                 if (jo.TryGetValue("guid", out JToken guidToken) && guidToken.Type == JTokenType.String)
@@ -492,52 +487,10 @@ namespace MCPForUnity.Runtime.Serialization
                     return RejectReference($"[UnityEngineObjectConverter] Could not load asset with GUID '{guidToken}' as type '{objectType.Name}'.");
                 }
 
-#if UNITY_6000_5_OR_NEWER
-                // Try to resolve by entityID (Unity 6.5+). Falls through to instanceID/guid/path on failure.
-                if (jo.TryGetValue("entityID", out JToken entityIdToken) && entityIdToken.Type == JTokenType.String)
+                if (instanceId.HasValue || entityId.HasValue)
                 {
-                    string serializedEntityId = entityIdToken.ToString();
-                    if (ulong.TryParse(serializedEntityId, out ulong rawEntityId))
-                    {
-                        EntityId eid = EntityId.FromULong(rawEntityId);
-                        UnityEngine.Object entityObj = UnityEditor.EditorUtility.EntityIdToObject(eid);
-                        if (entityObj != null)
-                        {
-                            string assetPath = UnityEditor.AssetDatabase.GetAssetPath(entityObj);
-                            if (!string.IsNullOrEmpty(assetPath))
-                                MCPForUnity.Runtime.Helpers.UnityAssetPath.Resolve(assetPath, allowPackages: true, allowBuiltIn: true);
-                            if (objectType.IsAssignableFrom(entityObj.GetType()))
-                            {
-                                return entityObj;
-                            }
-
-                            if (objectType == typeof(Transform) && entityObj is GameObject entityGo)
-                            {
-                                return entityGo.transform;
-                            }
-
-                            if (typeof(Component).IsAssignableFrom(objectType) && entityObj is GameObject entityGameObj)
-                            {
-                                var component = entityGameObj.GetComponent(objectType);
-                                if (component != null)
-                                {
-                                    return component;
-                                }
-                            }
-                        }
-                    }
-
-                    UnityEngine.Debug.LogWarning(
-                        $"[UnityEngineObjectConverter] Could not resolve entityID '{serializedEntityId}' to a valid {objectType.Name}. Falling back to instanceID/guid/path."
-                    );
-                }
-#endif
-
-                // Try to resolve by instanceID
-                if (jo.TryGetValue("instanceID", out JToken idToken) && idToken.Type != JTokenType.Null)
-                {
-                    int instanceId = (int)ReadReferenceId(idToken, typeof(int));
-                    UnityEngine.Object obj = UnityObjectIdCompat.InstanceIDToObjectCompat(instanceId);
+                    UnityEngine.Object obj = ResolveReferenceId(instanceId, entityId);
+                    string identity = entityId.HasValue ? $"entityID {entityId}" : $"instance ID {instanceId}";
                     if (obj != null)
                     {
                         string assetPath = UnityEditor.AssetDatabase.GetAssetPath(obj);
@@ -564,20 +517,20 @@ namespace MCPForUnity.Runtime.Serialization
                                 return component;
                             }
                             return RejectReference(
-                                $"[UnityEngineObjectConverter] GameObject '{gameObj.name}' (ID: {instanceId}) does not have a '{objectType.Name}' component."
+                                $"[UnityEngineObjectConverter] GameObject '{gameObj.name}' ({identity}) does not have a '{objectType.Name}' component."
                             );
                         }
 
                         // Type mismatch with no automatic conversion available
+                        return RejectReference($"[UnityEngineObjectConverter] {identity} resolved to '{obj.GetType().Name}' but expected '{objectType.Name}'.");
+                    }
+                    if (instanceId.HasValue || jo["path"]?.Type != JTokenType.String)
+                    {
+                        string objectName = jo.TryGetValue("name", out JToken nameToken) ? nameToken.ToString() : "unknown";
                         return RejectReference(
-                            $"[UnityEngineObjectConverter] Instance ID {instanceId} resolved to '{obj.GetType().Name}' but expected '{objectType.Name}'."
+                            $"[UnityEngineObjectConverter] Could not resolve {identity} (name: '{objectName}') to a valid {objectType.Name}. The object may have been destroyed or the ID is stale."
                         );
                     }
-                    // Instance ID lookup failed - this can happen if the object was destroyed or ID is stale
-                    string objectName = jo.TryGetValue("name", out JToken nameToken) ? nameToken.ToString() : "unknown";
-                    return RejectReference(
-                        $"[UnityEngineObjectConverter] Could not resolve instance ID {instanceId} (name: '{objectName}') to a valid {objectType.Name}. The object may have been destroyed or the ID is stale."
-                    );
                 }
 
                 // Check if there's an asset path in the object
@@ -616,6 +569,32 @@ namespace MCPForUnity.Runtime.Serialization
         }
 
 #if UNITY_EDITOR
+        internal static (int? instanceId, ulong? entityId) ReadReferenceIds(JObject reference)
+        {
+            // Validate both fields before a GUID or path can bypass a malformed selector.
+            int? instanceId = reference["instanceID"] is JToken handle ? (int)ReadReferenceId(handle, typeof(int)) : null;
+            ulong? entityId = reference["entityID"] is JToken full ? (ulong)ReadReferenceId(full, typeof(ulong)) : null;
+#if UNITY_6000_5_OR_NEWER
+            // WriteSerializedObjectId emits the low 32 bits as a signed compatibility handle.
+            if (instanceId.HasValue && entityId.HasValue && instanceId.Value != unchecked((int)entityId.Value))
+                throw new InvalidUnityObjectReferenceException("Conflicting instanceID and entityID selectors.");
+            return (instanceId, entityId);
+#else
+            // Older Editors can only use the legacy handle or an asset selector.
+            return (instanceId, null);
+#endif
+        }
+
+        internal static UnityEngine.Object ResolveReferenceId(int? instanceId, ulong? entityId)
+        {
+#if UNITY_6000_5_OR_NEWER
+            // Never retry a stale full identity via a handle that may have been reused.
+            if (entityId.HasValue)
+                return EditorUtility.EntityIdToObject(EntityId.FromULong(entityId.Value));
+#endif
+            return instanceId.HasValue ? UnityObjectIdCompat.InstanceIDToObjectCompat(instanceId.Value) : null;
+        }
+
         internal static bool HasSpriteSelector(JObject selector) => selector["spriteName"] != null || selector["fileID"] != null || selector["file_id"] != null;
 
         internal static Sprite SelectedSprite(JObject selector, string path, out string error)
@@ -658,13 +637,15 @@ namespace MCPForUnity.Runtime.Serialization
             return null;
         }
 
-        private object ReadReferenceId(JToken token, Type type)
+        private static object ReadReferenceId(JToken token, Type type)
         {
+            if (token.Type == JTokenType.Null)
+                throw new InvalidUnityObjectReferenceException($"Invalid null ID at '{token.Path}'.");
             try
             {
                 return JsonScalarConversion.Read(token, type);
             }
-            catch (JsonSerializationException ex) when (rejectInvalidReferences)
+            catch (JsonSerializationException ex)
             {
                 throw new InvalidUnityObjectReferenceException(ex.Message, ex);
             }

@@ -81,6 +81,85 @@ namespace MCPForUnityTests.Editor.Tools
             return objectForm ? new JObject { ["instanceID"] = id } : new JValue(id);
         }
 
+#if UNITY_6000_5_OR_NEWER
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void EntityReference_RoundTripsScalarAndCollection(bool numeric, bool includeHandle)
+        {
+            var reference = JObject.FromObject(source, UnityJsonSerializer.Instance);
+            Assert.AreEqual(JTokenType.String, reference["entityID"].Type);
+            if (!includeHandle)
+            {
+                reference.Remove("instanceID");
+                reference.Remove("name");
+            }
+            if (numeric)
+                reference["entityID"] = JToken.Parse(reference["entityID"].ToString());
+
+            Assert.IsTrue(ComponentOps.TryPrepareProperty(typeof(ObjectReferenceProbe), "lightReference", reference, out var apply, out string error), error);
+            apply(probe);
+            Assert.AreSame(light, probe.lightReference);
+            Assert.IsTrue(ComponentOps.SetProperty(probe, "target", reference, out error), error);
+            Assert.AreSame(source, probe.target);
+            Assert.IsTrue(ComponentOps.SetProperty(probe, "lightReferences", new JArray(reference), out error), error);
+            CollectionAssert.AreEqual(new[] { light }, probe.lightReferences);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void EntityReference_ConflictingLiveObjectsCannotSelectEither(bool numeric)
+        {
+            var other = owner.AddComponent<Light>();
+            var reference = JObject.FromObject(light, UnityJsonSerializer.Instance);
+            reference["instanceID"] = other.GetInstanceIDCompat();
+            if (numeric)
+                reference["entityID"] = JToken.Parse(reference["entityID"].ToString());
+            AssertRefusedReference(reference);
+        }
+
+        [TestCase("18446744073709551615")]
+        [TestCase("9223372036854775808")]
+        public void EntityReference_HighBitsSurviveStringAndNumericParsing(string raw)
+        {
+            var full = ulong.Parse(raw);
+            foreach (var token in new[] { new JValue(raw), JToken.Parse(raw) })
+            {
+                var reference = new JObject { ["instanceID"] = unchecked((int)full), ["entityID"] = token };
+                Assert.AreEqual(full, UnityEngineObjectConverter.ReadReferenceIds(reference).entityId);
+            }
+        }
+#endif
+
+        [TestCase("true")]
+        [TestCase("1.5")]
+        [TestCase("-1")]
+        [TestCase("18446744073709551616")]
+        [TestCase("null")]
+        public void EntityReference_MalformedIdCannotFallThroughToHandle(string invalid)
+        {
+            var reference = (JObject)Reference(light, true);
+            reference["entityID"] = JToken.Parse(invalid);
+            AssertRefusedReference(reference);
+        }
+
+        private void AssertRefusedReference(JObject reference)
+        {
+            var original = probe.lightReferences = new[] { light };
+            Assert.IsFalse(ComponentOps.TryPrepareProperty(typeof(ObjectReferenceProbe), "lightReference", reference, out _, out string error));
+            Assert.IsNotEmpty(error);
+            Assert.IsFalse(ComponentOps.SetProperty(probe, "lightReference", reference, out error));
+            Assert.IsNotEmpty(error);
+            Assert.IsNull(probe.lightReference);
+            var values = new JArray(Reference(light, true), reference);
+            Assert.IsFalse(ComponentOps.TryPrepareProperty(typeof(ObjectReferenceProbe), "lightReferences", values, out _, out error));
+            Assert.IsFalse(ComponentOps.SetProperty(probe, "lightReferences", values, out error));
+            Assert.IsNotEmpty(error);
+            Assert.AreSame(original, probe.lightReferences);
+            LogAssert.NoUnexpectedReceived();
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void NativeCurvePatchDoesNotShareStorageEvenWhenRefused(bool nested)
