@@ -243,11 +243,14 @@ def test_job_default_selection_matches_direct_reads_without_changing_ordinary_na
     assert json.loads(ready.stdout)["target_ready"] is bool(ordinary), ready.output
     invoke("raw", "manage_scene", "{}")
     assert sent == ([(ordinary, "manage_scene")] if ordinary else [])
-    for wait in ("0", "1"):
+    # Exercise the waiting route without imposing a one-second latency target on the
+    # in-process HTTP stack. Deadline behavior has separate clock-driven CLI tests.
+    wait_seconds = "30"
+    for wait in ("0", wait_seconds):
         result = invoke("editor", "poll-test", "d" * 32, "--wait", wait)
         assert sent == ([(job, "get_test_job")] if job else []), (wait, result.output)
         assert result.exit_code == (0 if job else 1), result.output
-    result = invoke("editor", "tests", "--wait", "1")
+    result = invoke("editor", "tests", "--wait", wait_seconds)
     assert sent == (
         [(job, "get_compile_job"), (job, "run_tests"), (job, "get_test_job")] if job else []
     ), result.output
@@ -268,7 +271,7 @@ def test_job_default_selection_matches_direct_reads_without_changing_ordinary_na
 
             monkeypatch.setattr(PluginHub, "send_command", changed)
             result = invoke(
-                "--instance", "Owner@" + digest.upper(), "editor", "tests", "--wait", "1"
+                "--instance", "Owner@" + digest.upper(), "editor", "tests", "--wait", wait_seconds
             )
             expected = ["get_compile_job"]
             if not disconnect:
