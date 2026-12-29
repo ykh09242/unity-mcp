@@ -18,7 +18,7 @@ namespace MCPForUnity.Editor.Tools.Navigation
         private const int AgentTypeLimit = 100;
 
         internal static Type OptionalType(string name) =>
-            AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("Unity.AI.Navigation." + name)).FirstOrDefault(t => t != null);
+            UnityAssembliesCompat.GetLoadedAssemblies().Select(a => a.GetType("Unity.AI.Navigation." + name)).FirstOrDefault(t => t != null);
 
         internal static Type Kind(string kind)
         {

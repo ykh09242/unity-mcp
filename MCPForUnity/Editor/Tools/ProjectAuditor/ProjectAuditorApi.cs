@@ -6,6 +6,7 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Threading;
+using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using PackageInfo = UnityEditor.PackageManager.PackageInfo;
@@ -43,8 +44,8 @@ namespace MCPForUnity.Editor.Tools.ProjectAuditor
         {
             var registered = PackageInfo.GetAllRegisteredPackages();
             var package = registered.FirstOrDefault(info => info.name == PackageName);
-            var providers = AppDomain
-                .CurrentDomain.GetAssemblies()
+            var providers = UnityAssembliesCompat
+                .GetLoadedAssemblies()
                 .Where(assembly => !assembly.IsDynamic)
                 .Select(assembly => assembly.GetType(Namespace + "ProjectAuditor", false))
                 .Where(type => type != null && (IsEditorProvider(type.Assembly) || PackageInfo.FindForAssembly(type.Assembly)?.name == PackageName))
@@ -122,11 +123,14 @@ namespace MCPForUnity.Editor.Tools.ProjectAuditor
         {
             if (assembly == typeof(EditorApplication).Assembly)
                 return true;
-            if (!assembly.GetName().Name.StartsWith("UnityEditor.", StringComparison.Ordinal) || string.IsNullOrEmpty(assembly.Location))
+            if (!assembly.GetName().Name.StartsWith("UnityEditor.", StringComparison.Ordinal))
+                return false;
+            var location = UnityAssembliesCompat.GetAssemblyPath(assembly);
+            if (string.IsNullOrEmpty(location))
                 return false;
             var managed = Path.GetFullPath(Path.Combine(EditorApplication.applicationContentsPath, "Managed")) + Path.DirectorySeparatorChar;
             var comparison = Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            return Path.GetFullPath(assembly.Location).StartsWith(managed, comparison);
+            return Path.GetFullPath(location).StartsWith(managed, comparison);
         }
 
         private bool BindApi(Type type)

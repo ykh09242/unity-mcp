@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
@@ -45,7 +46,7 @@ namespace MCPForUnity.Editor.Tools
                 );
             if (string.IsNullOrEmpty(guid))
                 return Status("no_matching_window", "The path has no existing asset GUID in this Editor.");
-            var assembly = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "Unity.ShaderGraph.Editor");
+            var assembly = UnityAssembliesCompat.GetLoadedAssemblies().FirstOrDefault(a => a.GetName().Name == "Unity.ShaderGraph.Editor");
             var type = assembly?.GetType("UnityEditor.ShaderGraph.Drawing.MaterialGraphEditWindow");
             if (type == null || !typeof(EditorWindow).IsAssignableFrom(type))
                 return Status("window_lookup_unavailable", "The Shader Graph Editor window type is unavailable.");

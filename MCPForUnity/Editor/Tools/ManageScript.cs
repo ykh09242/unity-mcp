@@ -4945,15 +4945,34 @@ namespace MCPForUnity.Editor.Tools
             {
                 var references = new System.Collections.Generic.List<MetadataReference>();
 
+                var paths = new HashSet<string>(StringComparer.Ordinal);
+                void AddReference(string path)
+                {
+                    if (paths.Add(path))
+                        references.Add(MetadataReference.CreateFromFile(path));
+                }
+
                 // Core .NET assemblies
-                references.Add(MetadataReference.CreateFromFile(typeof(object).Assembly.Location)); // mscorlib/System.Private.CoreLib
-                references.Add(MetadataReference.CreateFromFile(typeof(System.Linq.Enumerable).Assembly.Location)); // System.Linq
-                references.Add(MetadataReference.CreateFromFile(typeof(System.Collections.Generic.List<>).Assembly.Location)); // System.Collections
+                AddReference(UnityAssembliesCompat.GetAssemblyPath(typeof(object).Assembly));
+                AddReference(UnityAssembliesCompat.GetAssemblyPath(typeof(Enumerable).Assembly));
+                AddReference(UnityAssembliesCompat.GetAssemblyPath(typeof(List<>).Assembly));
+
+#if UNITY_7000_0_OR_NEWER
+                // CoreCLR implementation assemblies alone do not resolve forwarded types in LINQ and Unity APIs.
+                foreach (var assembly in UnityAssembliesCompat.GetLoadedAssemblies())
+                {
+                    if (assembly.IsDynamic || assembly.GetName().Name is not ("System.Runtime" or "netstandard"))
+                        continue;
+                    string path = UnityAssembliesCompat.GetAssemblyPath(assembly);
+                    if (File.Exists(path))
+                        AddReference(path);
+                }
+#endif
 
                 // Unity assemblies
                 try
                 {
-                    references.Add(MetadataReference.CreateFromFile(typeof(UnityEngine.Debug).Assembly.Location)); // UnityEngine
+                    AddReference(UnityAssembliesCompat.GetAssemblyPath(typeof(UnityEngine.Debug).Assembly));
                 }
                 catch (Exception ex)
                 {
@@ -4963,7 +4982,7 @@ namespace MCPForUnity.Editor.Tools
 #if UNITY_EDITOR
                 try
                 {
-                    references.Add(MetadataReference.CreateFromFile(typeof(UnityEditor.Editor).Assembly.Location)); // UnityEditor
+                    AddReference(UnityAssembliesCompat.GetAssemblyPath(typeof(UnityEditor.Editor).Assembly));
                 }
                 catch (Exception ex)
                 {
@@ -4978,7 +4997,7 @@ namespace MCPForUnity.Editor.Tools
                     {
                         if (File.Exists(assembly.outputPath))
                         {
-                            references.Add(MetadataReference.CreateFromFile(assembly.outputPath));
+                            AddReference(assembly.outputPath);
                         }
                     }
                 }

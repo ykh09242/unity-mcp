@@ -27,7 +27,7 @@ namespace MCPForUnity.Editor.Tools.Localization
         private const int MaxPageBytes = 1024 * 1024;
 
         private static Type Kind(string name) =>
-            AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("UnityEngine.Localization." + name)).FirstOrDefault(t => t != null);
+            UnityAssembliesCompat.GetLoadedAssemblies().Select(a => a.GetType("UnityEngine.Localization." + name)).FirstOrDefault(t => t != null);
 
         private static object GetNullable(object target, string name)
         {

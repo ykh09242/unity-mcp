@@ -733,7 +733,7 @@ namespace MCPForUnity.Editor.Tools
 
         private static Type EngineType(string assembly, string name)
         {
-            var matches = AppDomain.CurrentDomain.GetAssemblies().Where(a => a.GetName().Name == assembly).ToArray();
+            var matches = UnityAssembliesCompat.GetLoadedAssemblies().Where(a => a.GetName().Name == assembly).ToArray();
             return matches.Length == 1 ? matches[0].GetType(name, false) : null;
         }
 

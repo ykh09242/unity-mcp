@@ -27,7 +27,7 @@ namespace MCPForUnity.Editor.Tools.TimelineTools
         internal static Action DurationForTests;
 
         internal static Type TimelineType =>
-            AppDomain.CurrentDomain.GetAssemblies().Select(x => x.GetType("UnityEngine.Timeline.TimelineAsset")).FirstOrDefault(x => x != null);
+            UnityAssembliesCompat.GetLoadedAssemblies().Select(x => x.GetType("UnityEngine.Timeline.TimelineAsset")).FirstOrDefault(x => x != null);
 
         internal static Type KindType(string kind) =>
             TimelineType?.Assembly.GetType(

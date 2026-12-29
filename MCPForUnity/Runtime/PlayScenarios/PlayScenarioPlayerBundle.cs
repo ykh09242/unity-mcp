@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using MCPForUnity.Editor.Services.PlayScenarios;
+using MCPForUnity.Runtime.Helpers;
 using MCPForUnity.Runtime.PlayScenarios.UIToolkit;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -534,7 +535,7 @@ namespace MCPForUnity.Runtime.PlayScenarios
         public static Type ResolveComponent(string name)
         {
             Type found = null;
-            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+            foreach (var assembly in UnityAssembliesCompat.GetLoadedAssemblies())
             {
                 Type candidate = assembly.GetType(name, false, false);
                 if (candidate == null)

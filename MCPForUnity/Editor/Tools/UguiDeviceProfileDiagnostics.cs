@@ -76,8 +76,8 @@ namespace MCPForUnity.Editor.Tools
             internal readonly HashSet<string> Reasons = new HashSet<string>(StringComparer.Ordinal);
 
             private readonly Dictionary<string, Type> types = new Dictionary<string, Type>(StringComparer.Ordinal);
-            private readonly Assembly ui = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "UnityEngine.UI");
-            private readonly Assembly tmp = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "Unity.TextMeshPro");
+            private readonly Assembly ui = UnityAssembliesCompat.GetLoadedAssemblies().FirstOrDefault(a => a.GetName().Name == "UnityEngine.UI");
+            private readonly Assembly tmp = UnityAssembliesCompat.GetLoadedAssemblies().FirstOrDefault(a => a.GetName().Name == "Unity.TextMeshPro");
 
             internal Type Builtin(string name)
             {

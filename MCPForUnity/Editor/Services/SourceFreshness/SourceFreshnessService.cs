@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -179,7 +180,7 @@ namespace MCPForUnity.Editor.Services.SourceFreshness
         {
             var assemblies = CompilationPipeline.GetAssemblies(AssembliesType.Editor);
             var loaded = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+            foreach (var assembly in UnityAssembliesCompat.GetLoadedAssemblies())
                 try
                 {
                     string name = assembly.GetName().Name;

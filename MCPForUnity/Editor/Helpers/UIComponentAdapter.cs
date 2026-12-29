@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Reflection;
+using MCPForUnity.Runtime.Helpers;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -22,8 +23,8 @@ namespace MCPForUnity.Editor.Helpers
         }
 
         internal static Type PanelRendererType =>
-            AppDomain
-                .CurrentDomain.GetAssemblies()
+            UnityAssembliesCompat
+                .GetLoadedAssemblies()
                 .Select(assembly => assembly.GetType(PanelRendererName, false))
                 .FirstOrDefault(type => type != null && typeof(Component).IsAssignableFrom(type));
 

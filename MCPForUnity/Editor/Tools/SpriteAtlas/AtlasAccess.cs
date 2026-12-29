@@ -8,6 +8,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using MCPForUnity.Editor.Helpers;
+using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
@@ -479,7 +480,7 @@ namespace MCPForUnity.Editor.Tools.SpriteAtlasTools
             internal static V1PreviewProvider Find()
             {
                 const string prefix = "UnityEditor.U2D.Sprites.";
-                var assembly = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(value => value.GetName().Name == "Unity.2D.Sprite.Editor");
+                var assembly = UnityAssembliesCompat.GetLoadedAssemblies().FirstOrDefault(value => value.GetName().Name == "Unity.2D.Sprite.Editor");
                 var factoryType = assembly?.GetType(prefix + "TextureImporterDataProviderFactory");
                 var providerType = assembly?.GetType(prefix + "TextureImporterDataProvider");
                 var contract = assembly?.GetType(prefix + "ISpriteEditorDataProvider");

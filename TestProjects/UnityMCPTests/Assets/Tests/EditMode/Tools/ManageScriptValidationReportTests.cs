@@ -189,6 +189,19 @@ namespace MCPForUnityTests.Editor.Tools
         }
 
         [Test]
+        public void ValidationReport_Strict_UnimportedSourceResolvesLinq()
+        {
+            const string code = "using System.Linq; public class Example { public int Count() => Enumerable.Range(0, 2).Count(); }";
+            var report = ValidateReport(code, "strict");
+            var validation = report["data"]["validation"];
+            if (!(bool)validation["capabilities"]["roslynAvailable"])
+                Assert.Ignore("The single-source compiler requires USE_ROSLYN.");
+
+            Assert.AreEqual("strict_single_source_semantic", (string)validation["effectiveLevel"], report.ToString());
+            Assert.IsTrue((bool)report["success"], report.ToString());
+        }
+
+        [Test]
         public void ValidationReport_Strict_MissingExternalTypeHasStableLocationOrExplicitGap()
         {
             // Given: a missing external type in an otherwise balanced source.

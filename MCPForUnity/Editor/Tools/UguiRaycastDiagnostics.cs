@@ -211,7 +211,7 @@ namespace MCPForUnity.Editor.Tools
                     || query.Position.y >= Screen.height
                 )
                     throw new Unavailable("screen_position_unavailable");
-                var ui = AppDomain.CurrentDomain.GetAssemblies().SingleOrDefault(a => a.GetName().Name == "UnityEngine.UI");
+                var ui = UnityAssembliesCompat.GetLoadedAssemblies().SingleOrDefault(a => a.GetName().Name == "UnityEngine.UI");
                 if (ui == null)
                     throw new Unavailable("ugui_unavailable");
                 if (!OfficialPackage(ui, "com.unity.ugui"))

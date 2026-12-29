@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using MCPForUnity.Runtime.Helpers;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
@@ -43,12 +44,12 @@ namespace MCPForUnity.Editor.Tools.Sprite2D
                 throw new ArgumentException(
                     "Geometry supports only existing built-in TextureImporter Multiple sprites; custom importers and mode conversion are refused."
                 );
-            assembly = AppDomain.CurrentDomain.GetAssemblies().SingleOrDefault(x => x.GetName().Name == "Unity.2D.Sprite.Editor");
+            assembly = UnityAssembliesCompat.GetLoadedAssemblies().SingleOrDefault(x => x.GetName().Name == "Unity.2D.Sprite.Editor");
             if (assembly == null)
                 throw new ArgumentException("Optional 2D Sprite editor package is unavailable; no import settings were changed.");
             contract = RequiredType("ISpriteEditorDataProvider");
-            Type nativeExtension = AppDomain
-                .CurrentDomain.GetAssemblies()
+            Type nativeExtension = UnityAssembliesCompat
+                .GetLoadedAssemblies()
                 .Select(x => x.GetType("UnityEditor.U2D.SpriteEditorExtension"))
                 .FirstOrDefault(x => x != null);
             nativeSpriteId = nativeExtension?.GetMethod("GetSpriteID", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(Sprite) }, null);
