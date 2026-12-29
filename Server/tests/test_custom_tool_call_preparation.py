@@ -25,13 +25,23 @@ OTHER_PROJECT = "Other@cafebabe"
 MODES = ["legacy", "2026-07-28"]
 
 
+class _FixtureRouter(UnityInstanceMiddleware):
+    active_project = PROJECT
+
+    async def on_call_tool(self, context, call_next):
+        # Seed each request independently, including on sessionless clients.
+        # Exercise the real selection reader and per-call override precedence.
+        await self.set_active_instance(context.fastmcp_context, self.active_project)
+        return await super().on_call_tool(context, call_next)
+
+
 def _app(monkeypatch, *, project_scoped):
     monkeypatch.setattr(config, "http_remote_hosted", False)
     monkeypatch.setattr(config, "transport_mode", "stdio")
     monkeypatch.setattr(custom.CustomToolService, "_instance", None)
     monkeypatch.delenv("UNITY_MCP_TOOL_GROUPS", raising=False)
     monkeypatch.setenv("UNITY_MCP_TOOL_PROFILE", "core")
-    router = UnityInstanceMiddleware()
+    router = _FixtureRouter()
     target = UnityInstanceInfo(
         id=PROJECT,
         name="Fixture",
@@ -50,7 +60,6 @@ def _app(monkeypatch, *, project_scoped):
     )
     pool = SimpleNamespace(discover_exact_instance=AsyncMock(return_value=[target, other]))
     monkeypatch.setattr(unity_connection, "get_unity_connection_pool", lambda: pool)
-    monkeypatch.setattr(router, "get_active_instance", AsyncMock(return_value=PROJECT))
     monkeypatch.setattr(router, "_discover_instances", AsyncMock(return_value=[target, other]))
     app = FastMCP("custom-preparation", middleware=[router])
     register_all_tools(app, project_scoped_tools=project_scoped)
@@ -385,6 +394,7 @@ async def test_prepare_rejects_a_same_key_replacement_of_the_listed_rich_tool(mo
         accepted = await client.call_tool("rich_max", {"count": 1})
         assert not accepted.is_error
         send.assert_awaited_once()
+        assert send.await_args.args[1:4] == (PROJECT, "rich_max", {"count": 1})
 
 
 @pytest.mark.asyncio
@@ -423,7 +433,7 @@ async def test_rich_prepare_validates_nested_routing_before_stripping_it(monkeyp
 async def test_neutral_draft_selectors_replay_the_proved_project(monkeypatch, mode, project_scoped):
     app, service, send = _app(monkeypatch, project_scoped=project_scoped)
     service._register_project_tools("deadbeef", [_rich("rich_max")])
-    router = next(item for item in app.middleware if isinstance(item, UnityInstanceMiddleware))
+    router = next(item for item in app.middleware if isinstance(item, _FixtureRouter))
     name = "execute_custom_tool" if project_scoped else "rich_max"
     draft = {"tool_name": "rich_max", "parameters": {}} if project_scoped else {}
     async with Client(app, mode=mode, cache=False) as client:
@@ -434,7 +444,7 @@ async def test_neutral_draft_selectors_replay_the_proved_project(monkeypatch, mo
         }
         for neutral in (None, "", " \t"):
             raw = {**draft, "unity_instance": neutral}
-            router.get_active_instance.return_value = PROJECT
+            router.active_project = PROJECT
             send.reset_mock()
             result = await client.call_tool(name, raw)
             assert not result.is_error
@@ -447,7 +457,7 @@ async def test_neutral_draft_selectors_replay_the_proved_project(monkeypatch, mo
             assert prepared["prepared_call"] == control["prepared_call"]
             send.assert_not_awaited()
             call = prepared["prepared_call"]
-            router.get_active_instance.return_value = OTHER_PROJECT
+            router.active_project = OTHER_PROJECT
             assert not (await client.call_tool(call["tool"], call["arguments"])).is_error
             send.assert_awaited_once()
             assert send.await_args.args[1:4] == (PROJECT, "rich_max", {"mode": "auto"})
