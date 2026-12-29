@@ -2040,6 +2040,48 @@ namespace MCPForUnityTests.Editor.Services
             public void Dispose() => Environment.SetEnvironmentVariable(Key, previous);
         }
 
+        private sealed class CountedCancellation : CancellationTokenSource
+        {
+            internal int Disposals;
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                    Interlocked.Increment(ref Disposals);
+                base.Dispose(disposing);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void OverlappingShutdownReleasesEachSourceOnce(bool reconnect)
+        {
+            using var client = new WebSocketTransportClient();
+            var lifecycle = new CountedCancellation();
+            var connection = new CountedCancellation();
+            var receive = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            SetField(client, "_lifecycleCts", lifecycle);
+            SetField(client, "_connectionCts", connection);
+            SetField(client, "_receiveTask", receive.Task);
+            Task drain = Task.CompletedTask;
+            if (reconnect)
+            {
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                var loops = typeof(WebSocketTransportClient).GetMethod("CaptureConnectionLoops", flags).Invoke(client, null);
+                drain = (Task)typeof(WebSocketTransportClient).GetMethod("StopCapturedConnectionLoopsAsync", flags).Invoke(client, new[] { loops });
+            }
+
+            Task stop = client.StopAsync();
+            bool pending = !stop.IsCompleted;
+            client.ForceStop();
+            Task forced = (Task)GetField(client, "_forcedCommandSettlement");
+            receive.SetResult(true);
+            Assert.IsTrue(pending);
+            Assert.IsTrue(Task.WhenAll(stop, forced, drain).Wait(TimeSpan.FromSeconds(5)));
+            Assert.IsFalse(client.IsConnected);
+            CollectionAssert.AreEqual(new[] { 1, 1 }, new[] { lifecycle.Disposals, connection.Disposals });
+        }
+
         [Test]
         public void StopAsync_ForceStopWhileReceivePending_CompletesWithoutFault()
         {

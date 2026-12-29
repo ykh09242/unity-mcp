@@ -24,7 +24,6 @@ namespace UnityEditor
 internal partial class TransportLifetimeBoundary
 {
     private readonly object _ownershipLock = new();
-    private readonly Dictionary<CancellationTokenSource, Task> _cancellations = new();
     private readonly object _toolDiscoveryService = null;
     private bool _disposed = false;
 #if GENERATION_REGISTRATION

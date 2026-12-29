@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.WebSockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -47,7 +48,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
         private readonly IToolDiscoveryService _toolDiscoveryService;
         private readonly object _ownershipLock = new object();
         private long _startVersion;
-        private readonly Dictionary<CancellationTokenSource, Task> _cancellations = new Dictionary<CancellationTokenSource, Task>();
+        private readonly ConditionalWeakTable<CancellationTokenSource, CancellationCleanup> _cancellations = new();
 
         // Mono can retain an upgrade read after public socket disposal. Keep physical
         // admission until the actual task settles, including across Stop/Start reuse.
@@ -374,7 +375,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                         Interlocked.CompareExchange(ref _socket, null, socket);
                     }
                 }
-                lifecycleCts.Dispose();
+                DisposeOwned(lifecycleCts);
                 lock (_ownershipLock)
                 {
                     if (ReferenceEquals(_lifecycleCts, lifecycleCts))
@@ -534,7 +535,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 await CancelOwnedAsync(loops.Cts).ConfigureAwait(false);
                 await CancelOwnedAsync(lifecycle).ConfigureAwait(false);
                 await Task.WhenAll(previous, StopCapturedConnectionLoopsAsync(loops)).ConfigureAwait(false);
-                lifecycle?.Dispose();
+                DisposeOwned(lifecycle);
                 lock (_ownershipLock)
                 {
                     if (ReferenceEquals(_forcedCommandSettlement, settlement.Task))
@@ -550,35 +551,45 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             }
         }
 
-        // CancellationTokenSource.Cancel runs user callbacks synchronously. Share its
-        // actual completion across overlapping stop/reconnect owners before disposing it.
+        // Stop, ForceStop and a reconnect can capture the same generation. Keep its
+        // completed cancellation visible to late snapshots without retaining old sources.
         private Task CancelOwnedAsync(CancellationTokenSource source)
         {
             if (source == null)
                 return Task.CompletedTask;
-            lock (_ownershipLock)
+            var cleanup = _cancellations.GetValue(source, _ => new CancellationCleanup());
+            lock (cleanup)
             {
-                if (_cancellations.TryGetValue(source, out Task pending))
-                    return pending;
-                var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _cancellations.Add(source, completion.Task);
-                _ = Task.Run(() =>
+                return cleanup.Cancellation ??= Task.Run(() =>
                 {
                     try
                     {
                         source.Cancel();
                     }
                     catch { }
-                    finally
-                    {
-                        lock (_ownershipLock)
-                        {
-                            _cancellations.Remove(source);
-                            completion.TrySetResult(true);
-                        }
-                    }
                 });
-                return completion.Task;
+            }
+        }
+
+        private sealed class CancellationCleanup
+        {
+            internal Task Cancellation;
+            internal bool Disposed;
+        }
+
+        // Every caller has awaited CancelOwnedAsync and drained its captured work.
+        private void DisposeOwned(CancellationTokenSource source)
+        {
+            if (source == null)
+                return;
+            if (!_cancellations.TryGetValue(source, out var cleanup))
+                throw new InvalidOperationException("Missing cancellation owner.");
+            lock (cleanup)
+            {
+                if (cleanup.Disposed)
+                    return;
+                cleanup.Disposed = true;
+                source.Dispose();
             }
         }
 
@@ -1120,7 +1131,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             }
             if (loops.Cts != null)
             {
-                loops.Cts.Dispose();
+                DisposeOwned(loops.Cts);
                 Interlocked.CompareExchange(ref _connectionCts, null, loops.Cts);
             }
         }

@@ -97,10 +97,14 @@ internal static class TransportCommandDispatcher
             ):
                 start = source.index(first)
                 sections.append(source[start : source.index(following, start)].strip())
+            cancellation_field = re.search(
+                r"private readonly [^\n]+ _cancellations = [^\n]+;", source
+            ).group()
             publisher_field = re.search(r"private \w+ _statePublisher;", source).group()
             source = (
                 """using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using MCPForUnity.Editor.Services;
@@ -109,6 +113,8 @@ using Newtonsoft.Json.Linq;
 internal partial class TransportLifetimeBoundary
 {
 """
+                + cancellation_field
+                + "\n"
                 + publisher_field
                 + "\n"
                 + "\n".join(sections)
