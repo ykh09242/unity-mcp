@@ -14,16 +14,17 @@ def test_standalone_parameter_and_checkpoint_readers_include_transport_sources()
             if re.search(r"\b(?:ToolParams|BuildQueueCheckpoint|ManageBuild)\.cs\b", source):
                 readers[path.relative_to(FIXTURES).as_posix()] = source
 
-    # The stdio fixture supplies its own resume journal because it exercises admission.
-    parameter_only = {
-        "build_preflight/RunBuildPreflight.ps1",
-        "deployment_consent/RunRegression.ps1",
-        "tool_scalars/RunToolScalarRegression.ps1",
+    # Command.cs needs a resume ticket. ExecuteCode and stdio provide it in their own harnesses.
+    journal_sources = {
+        "build_preflight/RunBuildPreflight.ps1": "TransportJsonBoundary.cs",
+        "deployment_consent/RunRegression.ps1": "TransportJsonBoundary.cs",
+        "execute_code/RunExecuteCodeRegression.ps1": "ExecuteCodeRegressionHarness.cs",
+        "stdio_command_parsing/run.py": "Boundary.cs",
+        "tool_scalars/RunToolScalarRegression.ps1": "TransportJsonBoundary.cs",
     }
-    assert readers.keys() == parameter_only | {"stdio_command_parsing/run.py"}
+    assert readers.keys() == journal_sources.keys()
     for name, source in readers.items():
         assert "Services/Transport/TransportJson.cs" in source, name
         assert "Models/Command.cs" in source, name
-        if name in parameter_only:
-            assert "TransportJsonBoundary.cs" in source, name
+        assert re.search(rf"\b{re.escape(journal_sources[name])}\b", source), name
     assert "ResolveParameterAlias" in readers["build_preflight/RunBuildPreflight.ps1"]
