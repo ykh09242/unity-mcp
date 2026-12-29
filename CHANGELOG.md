@@ -2,6 +2,20 @@
 
 Changes in the ykh09242 fork of Unity MCP. Open a version heading for installation instructions and downloads. [GitHub Releases](https://github.com/ykh09242/unity-mcp/releases)
 
+## [2.12.0 — Repeat Play sessions in Unity 7](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.12.0)
+
+Changes since [2.11.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.11.0). Unity package 2.12.0 keeps [Python server 2.10.0](https://github.com/ykh09242/unity-mcp/commit/4b2133531886f5a70bda2e86a369fab7ed3c5c97).
+
+### Enter Play mode again with code reload disabled
+
+Unity MCP keeps the input backend factory and Editor services available between Play sessions. Each session starts with fresh registrations. Releasing a resource token from an earlier session can no longer remove a new registration.
+
+### Use Unity 7 Editor APIs
+
+- Script analysis and reference graphs read compilation projects on newer Unity 7 builds. Earlier Editors keep their existing assembly lookup.
+- Updated camera and serialization inspection for Unity 7 and isolated legacy Sprite Atlas calls that still need older APIs.
+- Asset downloads stream on CoreCLR and retain the configured download limits.
+
 ## [2.11.0 — Reconnect a project to a running local server](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.11.0)
 
 Changes since [2.10.0](https://github.com/ykh09242/unity-mcp/releases/tag/ykh09242-v2.10.0). Unity package 2.11.0 keeps [Python server 2.10.0](https://github.com/ykh09242/unity-mcp/commit/4b2133531886f5a70bda2e86a369fab7ed3c5c97).
