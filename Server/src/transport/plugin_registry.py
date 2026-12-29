@@ -44,8 +44,8 @@ class ToolSettingsOrder:
             self.epoch, self.revision = settings
 
 
-class HostedEditorConflict(Exception):
-    """A hosted selector already has a live owner that cannot be matched to this Editor."""
+class EditorSelectorConflict(Exception):
+    """A live Editor owns the selector and the replacement cannot establish continuity."""
 
 
 class NoUnitySessionError(RuntimeError):
@@ -160,8 +160,8 @@ class PluginRegistry:
     ) -> tuple[PluginSession, str | None]:
         """Register (or replace) a plugin session.
 
-        Local registration replaces the previous connection for the path hash. A hosted
-        connection may replace its user's live owner only for the same Editor generation.
+        A local replacement must preserve a known project root. A hosted connection
+        may replace its user's live owner only for the same Editor generation.
 
         Returns:
             A tuple of (new_session, evicted_session_id). The evicted ID is None
@@ -181,7 +181,13 @@ class PluginRegistry:
                     not editor_generation
                     or self._sessions[previous].editor_generation != editor_generation
                 ):
-                    raise HostedEditorConflict()
+                    raise EditorSelectorConflict()
+            elif previous is not None:
+                from transport.local_project_context import normalized_root
+
+                root = normalized_root(self._sessions[previous].project_path)
+                if root is not None and normalized_root(project_path) != root:
+                    raise EditorSelectorConflict()
             if previous is None:
                 if len(self._sessions) >= self.MAX_SESSIONS:
                     raise ValueError("Plugin session limit reached")
@@ -338,6 +344,13 @@ class PluginRegistry:
 
         async with self._lock:
             return self._sessions.get(session_id)
+
+    def local_project_path(self, session_id: str) -> str | None:
+        """Capture the registered path immediately after lookup, before any further await."""
+        session = self._sessions.get(session_id)
+        if session is None:
+            raise NoUnitySessionError("Unity plugin session was replaced")
+        return session.project_path
 
     async def has_tool_for_session(
         self,

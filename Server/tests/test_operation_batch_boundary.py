@@ -15,7 +15,12 @@ async def test_whole_tool_admission_preserves_large_batch_limit(batch_module, mo
     sends, _ = install_editor(monkeypatch, batch_module, {"A@hash-a": 1000})
 
     async def target(*args, **kwargs):
-        return OperationTarget(OperationScope("local", "hash-a", "g1"), lambda: True, True)
+        return OperationTarget(
+            OperationScope("local", "hash-a", "g1"),
+            lambda: True,
+            True,
+            http_session_id="owned-session:A@hash-a",
+        )
 
     async def instance(ctx):
         return ctx.instance
@@ -73,7 +78,12 @@ async def test_hosted_batch_capacity_validates_before_dispatch(batch_module, mon
     sends, _ = install_editor(monkeypatch, batch_module, {"A@hash-a": 1000})
 
     async def target(*args, **kwargs):
-        return OperationTarget(OperationScope("local", "hash-a", "g1"), lambda: True, True)
+        return OperationTarget(
+            OperationScope("local", "hash-a", "g1"),
+            lambda: True,
+            True,
+            http_session_id="owned-session:A@hash-a",
+        )
 
     monkeypatch.setattr(invocation, "capture_target", target)
     monkeypatch.setattr(

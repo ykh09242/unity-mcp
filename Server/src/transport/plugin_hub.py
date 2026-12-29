@@ -13,7 +13,7 @@ import weakref
 from hashlib import sha256
 from collections.abc import Coroutine, Mapping
 from concurrent.futures import Future as ThreadFuture
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
@@ -52,7 +52,7 @@ from models.response_limits import (
     response_owner,
 )
 from transport.plugin_registry import (
-    HostedEditorConflict,
+    EditorSelectorConflict,
     NoUnitySessionError as NoUnitySessionError,
     PluginRegistry,
     PluginSession,
@@ -63,6 +63,8 @@ from transport.local_project_context import (
     full_hash,
     normalized_root,
     project_root_digest,
+    selected_project,
+    selected_project_matches,
     ProjectSelection,
     LocalProjectContext,
 )
@@ -252,6 +254,10 @@ def _install_session_tracking(mcp: "FastMCP") -> None:
         mcp.add_middleware(SessionTrackingMiddleware(_active_mcp_sessions))
 
 
+class _SelectedProjectChanged(NoUnitySessionError):
+    """A different local project now answers this request's selector."""
+
+
 class PluginDisconnectedError(RuntimeError):
     """Raised when a plugin WebSocket disconnects while commands are in flight."""
 
@@ -263,6 +269,7 @@ class _SessionRoute:
     project_hash: str
     user_id: str | None
     project_name: str | None = None
+    project_path: str | None = field(default=None, repr=False)
 
 
 class _SyncWaitInterrupted(RuntimeError):
@@ -1435,7 +1442,7 @@ class PluginHub(WebSocketEndpoint):
                 await self._handle_editor_state(websocket, data)
             else:
                 logger.debug("Ignoring unrecognized plugin message")
-        except HostedEditorConflict:
+        except EditorSelectorConflict:
             await websocket.close(
                 code=4409,
                 reason="Project selector already in use. Disconnect its Editor or open the second project at a different path.",
@@ -1845,7 +1852,7 @@ class PluginHub(WebSocketEndpoint):
                 return None
             session = await registry.get_session(session_id)
             websocket = cls._connections.get(session_id)
-            if session is None or websocket is None:
+            if session is None or websocket is None or not selected_project_matches(session):
                 return None
             state = websocket.state
             generation = getattr(state, "plugin_generation", None)
@@ -4849,7 +4856,14 @@ class PluginHub(WebSocketEndpoint):
                 if config.http_remote_hosted != hosted:
                     raise NoUnitySessionError("Unity plugin server routing mode changed")
                 if session_id is not None:
-                    return _SessionRoute(registry, session_id, target_hash, owner, project_name)
+                    path = (
+                        registry.local_project_path(session_id)
+                        if retry_on_reload and not hosted
+                        else None
+                    )
+                    return _SessionRoute(
+                        registry, session_id, target_hash, owner, project_name, path
+                    )
                 return None
 
             # No target provided: determine if we can auto-select
@@ -4870,7 +4884,11 @@ class PluginHub(WebSocketEndpoint):
                 )
             session = next(iter(sessions.values()))
             return _SessionRoute(
-                registry, session.session_id, session.project_hash, session.user_id
+                registry,
+                session.session_id,
+                session.project_hash,
+                session.user_id,
+                project_path=session.project_path if retry_on_reload else None,
             )
 
         deadline = time.monotonic() + max_wait_s
@@ -4911,6 +4929,10 @@ class PluginHub(WebSocketEndpoint):
             # a clear error so the client can prompt the user to open Unity.
             raise NoUnitySessionError("No Unity plugins are currently connected")
 
+        if selected_project.get() is not None and not selected_project_matches(
+            registry._sessions.get(route.session_id)
+        ):
+            raise _SelectedProjectChanged("Selected Unity project changed")
         return route
 
     @classmethod
@@ -5084,6 +5106,10 @@ class PluginHub(WebSocketEndpoint):
                 user_id=user_id,
                 retry_on_reload=retry_on_reload,
             )
+        except _SelectedProjectChanged:
+            return VerifiedNotDispatched(
+                LocalProjectContext().refuse("project_context_changed", params)
+            )
         except NoUnitySessionError:
             logger.debug(
                 "Unity session unavailable; returning retry: command=%s instance=%s",
@@ -5098,6 +5124,7 @@ class PluginHub(WebSocketEndpoint):
         if not await cls._ensure_live_connection(session_id):
             if not retry_on_reload:
                 return VerifiedNotDispatched(cls._unavailable_retry_response("stale_connection"))
+            original_root = normalized_root(route.project_path)
             try:
                 route = await cls._resolve_session(
                     unity_instance,
@@ -5105,8 +5132,16 @@ class PluginHub(WebSocketEndpoint):
                     retry_on_reload=True,
                     pinned=route,
                 )
+            except _SelectedProjectChanged:
+                return VerifiedNotDispatched(
+                    LocalProjectContext().refuse("project_context_changed", params)
+                )
             except NoUnitySessionError:
                 return VerifiedNotDispatched(cls._unavailable_retry_response("no_unity_session"))
+            if original_root is not None and normalized_root(route.project_path) != original_root:
+                return VerifiedNotDispatched(
+                    LocalProjectContext().refuse("project_context_changed", params)
+                )
             session_id = route.session_id
             budget.session_id = session_id
             if not await cls._ensure_live_connection(session_id):

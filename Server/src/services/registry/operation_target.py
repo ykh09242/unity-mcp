@@ -7,7 +7,12 @@ from core.config import config
 from services.registry.operation_scheduler import OperationScope, OperationScopeChanged
 from transport.native_arbitration import CAPABILITY, valid_generation
 from transport.command_resume import CommandResumeOwner, ORIGIN_CAPABILITY
-from transport.local_project_context import full_hash, local_project_context
+from transport.local_project_context import (
+    full_hash,
+    local_project_context,
+    project_root_digest,
+    selected_project_matches,
+)
 from services.operation_permissions import JsonValue
 
 
@@ -29,6 +34,7 @@ class OperationTarget:
     resume_generation: str | None = None
     origin_generation: str | None = None
     stdio_project: tuple[str, str] | None = field(default=None, repr=False)
+    http_session_id: str | None = field(default=None, repr=False)
 
 
 async def capture_public_target(
@@ -190,7 +196,7 @@ async def capture_http_target(session_id: str, *, hub=None) -> OperationTarget |
         return None
     session = await registry.get_session(session_id)
     socket = hub._connections.get(session_id)
-    if session is None or socket is None:
+    if session is None or socket is None or not selected_project_matches(session):
         return None
     generation = getattr(socket.state, "plugin_generation", None)
     native = getattr(socket.state, "plugin_arbitration_generation", None)
@@ -199,6 +205,9 @@ async def capture_http_target(session_id: str, *, hub=None) -> OperationTarget |
         "remote:" + session.user_id if session.user_id is not None else "local",
         session.project_hash,
         (generation or "unregistered") + ":" + (native or "legacy"),
+        local_root_digest=(
+            project_root_digest(session.project_path) if not config.http_remote_hosted else None
+        ),
     )
 
     def current() -> bool:
@@ -250,4 +259,5 @@ async def capture_http_target(session_id: str, *, hub=None) -> OperationTarget |
         lambda: hub._pending_capacity_error(session_id, session.user_id),
         resume if hub._supports(socket, "command_resume_v1") and valid_generation(resume) else None,
         native if hub._supports(socket, ORIGIN_CAPABILITY) and valid_generation(native) else None,
+        http_session_id=session_id,
     )

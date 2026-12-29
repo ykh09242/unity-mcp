@@ -1,5 +1,6 @@
-"""Request-local project fences for local REST commands, never MCP session state."""
+"""Request-local project fences for local HTTP commands and MCP observations."""
 
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
@@ -8,6 +9,7 @@ import re
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from starlette.websockets import WebSocket, WebSocketState
+from core.config import config
 from transport.plugin_registry import PluginRegistry, PluginSession
 
 
@@ -36,6 +38,61 @@ def project_root_digest(value: str | None) -> str | None:
     root = normalized_root(value)
     return (
         hashlib.sha256(root.encode("utf-8", errors="surrogatepass")).hexdigest() if root else None
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _SelectedProject:
+    project_hash: str | None
+    root_digest: str | None
+
+
+selected_project: ContextVar[_SelectedProject | None] = ContextVar("selected_project", default=None)
+
+
+@asynccontextmanager
+async def selected_project_scope(ctx):
+    """Bind the first local MCP selection across nested callbacks and resource reads."""
+    if (
+        selected_project.get() is not None
+        or config.http_remote_hosted
+        or (config.transport_mode or "stdio").lower() != "http"
+    ):
+        yield
+        return
+    from transport.plugin_hub import PluginHub
+
+    endpoint = await ctx.get_state("unity_discovered_endpoint")
+    session_id = getattr(endpoint, "session_id", None) or await ctx.get_state("unity_session_id")
+    registry = PluginHub._registry
+    if not isinstance(session_id, str) or registry is None:
+        yield
+        return
+    # A vanished inventory row cannot supply a replacement's identity. A live
+    # older Editor that never advertised a path retains its hash-only contract.
+    session = await registry.get_session(session_id)
+    selection = (
+        _SelectedProject(session.project_hash, project_root_digest(session.project_path))
+        if session is not None
+        else _SelectedProject(None, None)
+    )
+    token = selected_project.set(selection)
+    try:
+        yield
+    finally:
+        selected_project.reset(token)
+
+
+def selected_project_matches(session: PluginSession | None) -> bool:
+    """A matching root is necessary for a rebind. Generation policy still applies."""
+    selected = selected_project.get()
+    return selected is None or (
+        session is not None
+        and session.project_hash == selected.project_hash
+        and (
+            selected.root_digest is None
+            or project_root_digest(session.project_path) == selected.root_digest
+        )
     )
 
 

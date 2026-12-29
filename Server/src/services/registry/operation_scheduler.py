@@ -44,11 +44,18 @@ class OperationScope:
     principal: str
     instance: str
     generation: str
+    local_root_digest: str | None = field(default=None, repr=False)
 
     @property
     def key(self) -> tuple[str, str]:
         # Generations fence a queued selection; they must not split the lock.
         return self.principal, self.instance
+
+    def permits_rebind(self, candidate: OperationScope) -> bool:
+        """Keep the original local root when known, without splitting the scheduler queue."""
+        return self.key == candidate.key and (
+            self.local_root_digest is None or self.local_root_digest == candidate.local_root_digest
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -294,7 +301,7 @@ class OperationScheduler:
     def _replace_request(self, owner: OperationLease, request: OperationAdmission) -> None:
         if (
             owner.closed
-            or request.scope.key != owner.request.scope.key
+            or not owner.request.scope.permits_rebind(request.scope)
             or request.mode != owner.request.mode
             or request.control_reserve != owner.request.control_reserve
         ):

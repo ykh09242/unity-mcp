@@ -4,6 +4,7 @@ from tests.timing import watchdog_timeout
 
 import asyncio
 import json
+import os
 import shlex
 from importlib import import_module
 
@@ -31,6 +32,7 @@ class Peer:
         )
         self.reply = reply or {"success": True, "data": {"observed": True}}
         self.executes = []
+        self.closes = []
         self.before_reply = None
         self.incoming = asyncio.Queue()
         self.incoming.put_nowait({"type": "websocket.connect"})
@@ -53,6 +55,8 @@ class Peer:
         return self
 
     async def send(self, message):
+        if message["type"] == "websocket.close":
+            self.closes.append(message)
         if message["type"] != "websocket.send":
             return
         payload = json.loads(message["text"])
@@ -485,10 +489,103 @@ async def test_explicit_override_b_is_verified_before_mutation(environment):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("root", ["other", "missing", "relative"])
+async def test_live_local_selector_keeps_its_registered_project(environment, tmp_path, root):
+    # A conflicting or unverifiable registration must not displace a known owner.
+    hub, registry, a, b, client = environment
+    path = {"other": tmp_path / "other/Same", "missing": None, "relative": "Same"}[root]
+    contender = await Peer(hub, path, A_HASH).register()
+
+    response = await client.post(
+        "/api/command", json={"type": "owned_mutation", "unity_instance": "Same@" + A_HASH}
+    )
+    assert response.json()["success"] is True
+    assert len(a.executes) == 1 and b.executes == contender.executes == []
+    assert [frame["code"] for frame in contender.closes] == [4409]
+    assert str(tmp_path) not in str(contender.closes)
+    await contender.endpoint.on_disconnect(contender.websocket, 4409)
+    assert await registry.get_session_id_by_hash(A_HASH) == a.websocket.state.plugin_session_id
+
+
+@pytest.mark.asyncio
+async def test_local_collision_preserves_queued_writes_and_independent_editor(
+    environment, tmp_path
+):
+    from services.registry.operation_context import scheduler
+
+    hub, _, a, b, client = environment
+    entered, release = anyio.Event(), anyio.Event()
+
+    async def hold_first():
+        entered.set()
+        await release.wait()
+
+    async def modify(selector, name):
+        response = await client.post(
+            "/api/command",
+            json={
+                "type": "manage_gameobject",
+                "unity_instance": selector,
+                "params": {"action": "modify", "target": 42, "name": name},
+            },
+        )
+        assert response.json()["success"] is True
+
+    a.before_reply = hold_first
+    with anyio.fail_after(watchdog_timeout()):
+        async with anyio.create_task_group() as group:
+            group.start_soon(modify, "Same@" + A_HASH, "first")
+            try:
+                await entered.wait()
+                group.start_soon(modify, A_HASH, "second")
+                while not scheduler().snapshot()["waiting"]:
+                    await anyio.sleep(0)
+                contender = await Peer(hub, tmp_path / "other/Same", A_HASH).register()
+                await modify("Same@" + B_HASH, "independent")
+                assert [p["params"]["name"] for p in b.executes] == ["independent"]
+                assert [p["params"]["name"] for p in a.executes] == ["first"]
+            finally:
+                release.set()
+    assert [p["params"]["name"] for p in a.executes] == ["first", "second"]
+    assert contender.executes == [] and hub._pending == {}
+
+
+@pytest.mark.asyncio
+async def test_local_selector_compares_root_case_using_host_rules(environment):
+    hub, registry, a, b, client = environment
+    contender = await Peer(hub, a.root.swapcase(), A_HASH).register()
+    response = await client.post(
+        "/api/command", json={"type": "owned_mutation", "unity_instance": "Same@" + A_HASH}
+    )
+    expected, other = (contender, a) if os.name == "nt" else (a, contender)
+    owner = await registry.get_session_id_by_hash(A_HASH)
+    assert owner == expected.websocket.state.plugin_session_id
+    assert response.json()["success"] is True
+    assert len(expected.executes) == 1 and other.executes == b.executes == []
+
+
+@pytest.mark.asyncio
+async def test_local_reload_accepts_equivalent_root_and_new_name(environment):
+    hub, registry, a, b, client = environment
+    replacement = await Peer(hub, a.root + "/folder/..", A_HASH).register("Renamed")
+    await a.endpoint.on_disconnect(a.websocket, 1000)
+
+    response = await client.post(
+        "/api/command", json={"type": "owned_mutation", "unity_instance": "Renamed@" + A_HASH}
+    )
+    owner = await registry.get_session_id_by_hash(A_HASH)
+    assert owner == replacement.websocket.state.plugin_session_id
+    assert response.json()["success"] is True
+    assert len(replacement.executes) == 1 and a.executes == b.executes == []
+
+
+@pytest.mark.asyncio
 async def test_port_reuse_or_hash_collision_never_substitutes_new_project(environment, tmp_path):
     # Given: a replacement peer claims A's hash but reports another root.
     hub, _, a, b, client = environment
+    await a.endpoint.on_disconnect(a.websocket, 1000)
     replacement = await Peer(hub, tmp_path / "other/Same", A_HASH).register()
+    assert replacement.websocket.state.plugin_registered
     # When: a stale A context sends to the same server endpoint.
     result = await client.post("/api/context-command", json=payload(a.root))
     # Then: even exact-hash reuse cannot authorize the different project.
@@ -693,7 +790,9 @@ async def test_cancelled_pre_admission_request_does_not_leak_guard_or_send(
 async def test_missing_registered_root_is_unverifiable_not_hash_only_success(environment):
     # Given: the current same-hash registration has no native root metadata.
     hub, _, a, b, client = environment
+    await a.endpoint.on_disconnect(a.websocket, 1000)
     replacement = await Peer(hub, None, A_HASH).register()
+    assert replacement.websocket.state.plugin_registered
     # When: an otherwise exact full target requests A's expected root.
     response = await client.post("/api/context-command", json=payload(a.root))
     # Then: unavailable identity refuses before reservation/send instead of guessing.

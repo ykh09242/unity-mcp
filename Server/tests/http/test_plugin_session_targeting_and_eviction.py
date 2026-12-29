@@ -33,7 +33,7 @@ def hub_environment(monkeypatch, tmp_path):
     return hub_module.PluginHub, registry_module.PluginRegistry()
 
 
-async def _register(hub, block_close=False, project_hash="bbbbbbbb"):
+async def _register(hub, block_close=False, project_hash="bbbbbbbb", project_path=None):
     from starlette.websockets import WebSocket
 
     incoming = asyncio.Queue()
@@ -70,6 +70,7 @@ async def _register(hub, block_close=False, project_hash="bbbbbbbb"):
             "type": "register",
             "project_name": "Other",
             "project_hash": project_hash,
+            **({"project_path": project_path} if project_path is not None else {}),
             "unity_version": "owned",
         },
     )
@@ -148,6 +149,69 @@ async def test_default_selection_recovers_only_the_original_project(
         else:
             assert result["success"] is False
             assert result["data"]["reason"] == "no_unity_session"
+    finally:
+        release.set()
+        await asyncio.gather(command, return_exceptions=True)
+        await hub.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("supply_root", [True, False])
+async def test_legacy_local_owner_without_root_can_reconnect(
+    hub_environment, tmp_path, supply_root
+):
+    hub, registry = hub_environment
+    hub.configure(registry)
+    try:
+        _, _, first, _, _ = await _register(hub)
+        path = str(tmp_path / "Other") if supply_root else None
+        _, _, second, _, _ = await _register(hub, project_path=path)
+        result = await hub.send_command_for_instance("Other@bbbbbbbb", "owned_query", {})
+        assert result["status"] == "success"
+        assert first == [] and [p["name"] for p in second] == ["owned_query"]
+    finally:
+        await hub.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selector", [None, "bbbbbbbb", "Other@bbbbbbbb", "configured"])
+@pytest.mark.parametrize("root", ["same", "other", "missing", "legacy"])
+async def test_stale_local_route_preserves_known_root_before_first_send(
+    hub_environment, monkeypatch, tmp_path, selector, root
+):
+    hub, registry = hub_environment
+    hub.configure(registry)
+    monkeypatch.setattr(hub, "CLOSE_TIMEOUT", watchdog_timeout())
+    monkeypatch.setenv("UNITY_MCP_SESSION_RESOLVE_MAX_WAIT_S", "0")
+    if selector == "configured":
+        monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", "Other")
+        selector = None
+    else:
+        monkeypatch.delenv("UNITY_MCP_DEFAULT_INSTANCE", raising=False)
+    original = None if root == "legacy" else str(tmp_path / "first/Other")
+    replacement = {"same": original, "other": str(tmp_path / "second/Other")}.get(root)
+    stale, incoming, stale_executes, closing, release = await _register(
+        hub, block_close=True, project_path=original
+    )
+    incoming.put_nowait({"type": "websocket.disconnect", "code": 1001})
+    await stale.receive()
+    command = asyncio.create_task(hub.send_command_for_instance(selector, "owned_mutation", {}))
+    try:
+        # Register only after eviction. The live registration check cannot protect this retry.
+        await await_signal(closing, "original socket eviction", producers=(command,))
+        _, _, executes, _, _ = await _register(hub, project_path=replacement)
+        release.set()
+        result = await await_completion(command, "recovery result")
+        assert stale_executes == []
+        if root in {"same", "legacy"}:
+            assert result["status"] == "success"
+            assert [p["name"] for p in executes] == ["owned_mutation"]
+        else:
+            assert executes == []
+            assert result["success"] is False
+            assert result["hint"] == "select_instance"
+            assert result["data"]["reason"] == "project_context_changed"
+            assert result["data"]["dispatch"] == "not_dispatched"
     finally:
         release.set()
         await asyncio.gather(command, return_exceptions=True)

@@ -69,7 +69,7 @@ class OperationPolicyViolation(RuntimeError):
 async def operation_session(request: OperationAdmission) -> AsyncIterator[OperationLease]:
     owner = active_operation()
     if owner is not None:
-        if owner.request.scope.key != request.scope.key:
+        if not owner.request.scope.permits_rebind(request.scope):
             raise OperationScopeChanged()
         # An observation may rebind its session only within the original project.
         if (
@@ -348,7 +348,7 @@ async def _wait_for_pending_target(
             fresh = await capture_target(instance, user_id=user, deadline=expires_at)
             if fresh is not None:
                 if (
-                    fresh.scope.key != original.scope.key
+                    not original.scope.permits_rebind(fresh.scope)
                     or fresh.stdio_project != original.stdio_project
                     or fresh.resume_generation != original.resume_generation
                 ):
@@ -580,6 +580,17 @@ def wrap_tool(
                     target = await capture_target(instance, user_id=user, deadline=expires_at)
         except OperationScopeChanged:
             return refusal_result(_refusal("operation_target_changed"))
+        if instance and (config.transport_mode or "stdio").lower() == "http":
+            # Inventory and subsequent resolution can straddle a reconnect. A new
+            # callback has no negotiated owner yet, so both observations must agree.
+            endpoint = await ctx.get_state("unity_discovered_endpoint")
+            selected = await ctx.get_state("unity_session_id")
+            captured = target.http_session_id if target is not None else None
+            if any(
+                isinstance(session, str) and session != captured
+                for session in (getattr(endpoint, "session_id", None), selected)
+            ):
+                return refusal_result(_refusal("operation_target_changed"))
         if target is None:
             # Unselected/unavailable instances keep their existing selection
             # refusal path. Native admission still applies if a target is resolved.
@@ -594,7 +605,6 @@ def wrap_tool(
             and name in {"get_test_job", "get_compile_job"}
             and is_observational_continuation(name, params, public=True)
         )
-        original_scope = target.scope.key
         original_target = target
         # Even an otherwise unbounded operation gets a bounded reconnect wait.
         # This value is fixed once; repeated reloads cannot extend it.
@@ -754,7 +764,7 @@ def wrap_tool(
                         fresh = None
                     if (
                         fresh is not None
-                        and fresh.scope.key == original_scope
+                        and original_target.scope.permits_rebind(fresh.scope)
                         and fresh.stdio_project == original_target.stdio_project
                     ):
                         target = fresh

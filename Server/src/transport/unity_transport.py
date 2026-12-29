@@ -76,7 +76,7 @@ async def send_job_observation(send_fn, unity_instance, command, params, **kwarg
         or not is_observational_continuation(command, params)
     ):
         return await send_with_unity_instance(send_fn, unity_instance, command, params, **kwargs)
-    scope = owner.request.scope.key
+    scope = owner.request.scope
     deadline = _command_deadline(command, params)
     if _is_http_transport():
         ceiling = (
@@ -116,7 +116,11 @@ async def send_job_observation(send_fn, unity_instance, command, params, **kwarg
                 if attempt == 1:
                     break
                 target = await capture_target(unity_instance, user_id=kwargs.get("user_id"))
-                if target is None or target.scope.key != scope or not target.is_current():
+                if (
+                    target is None
+                    or not scope.permits_rebind(target.scope)
+                    or not target.is_current()
+                ):
                     break
                 await asyncio.sleep(0.1)
     except TimeoutError:

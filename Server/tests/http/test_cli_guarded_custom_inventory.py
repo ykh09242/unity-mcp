@@ -121,6 +121,7 @@ async def test_guarded_inventory_keeps_its_registration_during_catalog_lookup(
         tools = await original(project_id)
         monkeypatch.setenv("UNITY_MCP_DEFAULT_INSTANCE", B_HASH)
         if replace:
+            await a.endpoint.on_disconnect(a.websocket, 1000)
             replacement = await Peer(hub, b.root, A_HASH).register()
             await publish(replacement, "inventory_replacement")
         return tools
