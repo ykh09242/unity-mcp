@@ -6,6 +6,9 @@ using MCPForUnity.Runtime;
 namespace MCPForUnity.Editor.Services.PlayScenarios
 {
     /// <summary>UTC attribution with deadlines and ordering driven by the monotonic process clock.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     internal sealed class PlayScenarioClock
     {
         internal static readonly PlayScenarioClock Player = new PlayScenarioClock();

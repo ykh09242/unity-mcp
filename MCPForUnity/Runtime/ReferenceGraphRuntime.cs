@@ -5,6 +5,9 @@ using UnityEngine;
 namespace MCPForUnity.Runtime
 {
     /// <summary>Explicit wrapper hooks. No subscriptions, resource ownership or automatic interception.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class ReferenceGraphRuntime
     {
         private static readonly object Gate = new object();

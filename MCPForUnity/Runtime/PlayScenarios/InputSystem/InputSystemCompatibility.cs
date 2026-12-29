@@ -25,6 +25,9 @@ namespace UnityEngine.InputSystem.Plugins.Users { }
 
 namespace MCPForUnity.Editor.Tools.Input
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class InputSystemCompatibility
     {
         private static readonly Assembly Package = typeof(InputDevice).Assembly;
@@ -60,6 +63,9 @@ namespace MCPForUnity.Editor.Tools.Input
 
         // The native phase type changed from PointerPhase to TouchPhase and the
         // cancellation name changed spelling. Resolve the enum once per native type.
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         private static class Phases<T>
             where T : struct, Enum
         {

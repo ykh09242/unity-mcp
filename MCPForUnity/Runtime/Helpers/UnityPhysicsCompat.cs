@@ -19,6 +19,9 @@ namespace MCPForUnity.Runtime.Helpers
     /// CS0618 warnings AND survive eventual removal of the obsolete property without
     /// a recompile of this package.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class UnityPhysicsCompat
     {
         /// <summary>

@@ -24,6 +24,9 @@ namespace MCPForUnity.Runtime.Helpers
     ///   - Ordered first-object selection has no replacement in 6.5+. FindFirst retains
     ///     the exact deprecated overload via cached reflection and fails if it disappears.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class UnityFindObjectsCompat
     {
         /// <summary>

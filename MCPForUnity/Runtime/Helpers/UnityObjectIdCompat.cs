@@ -13,6 +13,9 @@ namespace MCPForUnity.Runtime.Helpers
     ///   Forward (Object → int): <see cref="GetInstanceIDCompat"/>
     ///   Reverse (int → Object, Editor-only): <see cref="InstanceIDToObjectCompat"/>
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class UnityObjectIdCompat
     {
 #if UNITY_EDITOR && UNITY_6000_6_OR_NEWER

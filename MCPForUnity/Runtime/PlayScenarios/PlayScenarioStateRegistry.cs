@@ -142,6 +142,9 @@ namespace MCPForUnity.Runtime.PlayScenarios
     }
 
     /// <summary>Explicit weak scalar providers, available in ordinary Players too. Registration never starts a scenario runner.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class PlayScenarioStateRegistry
     {
         public const int RegistrationLimit = 128;

@@ -9,6 +9,9 @@ namespace MCPForUnity.Runtime.Helpers
     /// Owns reuse and admission for assemblies that cannot be unloaded individually on Mono.
     /// A domain reload, not clearing execution history or refreshing references, resets the shared budget.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class DynamicCompilationCache
     {
         public static readonly DynamicCompilationCache Shared = new DynamicCompilationCache(256);

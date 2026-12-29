@@ -6,6 +6,9 @@ using UnityEngine.SceneManagement;
 namespace MCPForUnity.Runtime.PlayScenarios
 {
     /// <summary>Once-only scene effects and one retained owned lease. Releasing a waiter never queues an effect.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class PlayScenarioSceneOperation
     {
         private static Func<bool> completion;

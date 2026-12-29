@@ -11,6 +11,9 @@ using UnityEditor;
 namespace MCPForUnity.Runtime
 {
     /// <summary>Opt-in resource registrations. Entries retain bounded scalars and weak references, never game resources or release callbacks.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class PlayScenarioResourceTracker
     {
         public const int RegistrationLimit = 4096;
@@ -282,6 +285,9 @@ namespace MCPForUnity.Runtime
         public static PlayScenarioRegisteredResources Capture() =>
             new PlayScenarioRegisteredResources { Error = "Resource tracking requires the Editor or an MCP_FOR_UNITY_PLAY_SCENARIOS Player." };
 
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         private sealed class NoopRegistration : IDisposable
         {
             internal static readonly NoopRegistration Instance = new NoopRegistration();

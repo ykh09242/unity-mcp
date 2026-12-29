@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Linq;
 using MCPForUnity.Editor.Services.PlayScenarios;
+using MCPForUnity.Runtime;
 using MCPForUnity.Runtime.PlayScenarios;
 using MCPForUnityTests.PlayScenarios.Integration.Runtime;
 using Newtonsoft.Json.Linq;
@@ -79,6 +80,45 @@ namespace MCPForUnityTests.PlayScenarios.Integration
             Assert.Throws<System.InvalidOperationException>(() => PlayScenarioResetRegistry.Register(id, first));
             System.GC.KeepAlive(first);
             System.GC.KeepAlive(second);
+        }
+
+        [UnityTest]
+        public IEnumerator PlayEntryReplacesRegistrationsButPreservesDomainOwners()
+        {
+            EditorSettings.enterPlayModeOptions = EnterPlayModeOptions.DisableDomainReload;
+            EditorSettings.enterPlayModeOptionsEnabled = true;
+            const string id = "test.repeated-play-registration";
+            var original = PlayScenarioPlayerInput.CreateInputBackend;
+            try
+            {
+                // Keep a recognizable delegate even when the optional Input System is absent.
+                var factory = PlayScenarioPlayerInput.CreateInputBackend ??= () => null;
+                var provider = new AllocatingStateProvider();
+                yield return new EnterPlayMode(false);
+                using var oldState = PlayScenarioStateRegistry.Register(id, provider);
+                using var oldEvents = PlayScenarioEventRegistry.Register(id, provider);
+                using var oldHandle = PlayScenarioResourceTracker.RegisterHandle(id);
+                long firstId = PlayScenarioResourceTracker.Capture().ResourceDetails.Single(r => r.Owner == id).Id;
+                yield return new ExitPlayMode();
+
+                yield return new EnterPlayMode(false);
+                Assert.AreSame(factory, PlayScenarioPlayerInput.CreateInputBackend);
+                Assert.IsFalse(PlayScenarioResourceTracker.Capture().ResourceDetails.Any(r => r.Owner == id));
+                using var state = PlayScenarioStateRegistry.Register(id, provider);
+                using var events = PlayScenarioEventRegistry.Register(id, provider);
+                using var handle = PlayScenarioResourceTracker.RegisterHandle(id);
+                oldState.Dispose();
+                oldEvents.Dispose();
+                oldHandle.Dispose();
+                Assert.Throws<System.InvalidOperationException>(() => PlayScenarioStateRegistry.Register(id, provider));
+                events.Emit("alive");
+                Assert.AreNotEqual(firstId, PlayScenarioResourceTracker.Capture().ResourceDetails.Single(r => r.Owner == id).Id);
+                System.GC.KeepAlive(provider);
+            }
+            finally
+            {
+                PlayScenarioPlayerInput.CreateInputBackend = original;
+            }
         }
 
         [UnityTest]

@@ -13,6 +13,9 @@ using UnityEngine.InputSystem.Controls;
 namespace MCPForUnity.Editor.Tools.Input
 {
     /// <summary>Queues input only on MCP-owned virtual devices. No physical device state is changed.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public partial class RuntimeInputSystemSimulationBackend
         : IScenarioInputSimulationBackend,
             IPlayerInputSimulationBackend,

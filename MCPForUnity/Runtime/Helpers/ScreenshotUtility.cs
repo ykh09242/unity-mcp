@@ -74,6 +74,9 @@ namespace MCPForUnity.Runtime.Helpers
         public string FallbackCameraName { get; }
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class ScreenshotUtility
     {
         /// <summary>

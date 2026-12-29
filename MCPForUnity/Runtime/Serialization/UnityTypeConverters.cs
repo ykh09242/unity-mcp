@@ -301,6 +301,9 @@ namespace MCPForUnity.Runtime.Serialization
     /// finishes in practice and freezes the Editor (issue #1415). Types are matched by namespace so
     /// the package does not need a dependency on com.unity.mathematics.
     /// </summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class UnityMathematicsConverter : JsonConverter
     {
         private const string MathematicsNamespace = "Unity.Mathematics";

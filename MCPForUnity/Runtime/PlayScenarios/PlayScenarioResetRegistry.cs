@@ -13,6 +13,9 @@ namespace MCPForUnity.Runtime.PlayScenarios
     }
 
     /// <summary>Bounded weak registrations with exact case-sensitive IDs and removable ownership tokens.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class PlayScenarioResetRegistry
     {
         public const int RegistrationLimit = 128;

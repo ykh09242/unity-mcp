@@ -10,6 +10,9 @@ using UnityEditor;
 namespace MCPForUnity.Runtime.PlayScenarios
 {
     /// <summary>Token-owned, main-thread-only transient records. No application callbacks or payloads are retained.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class PlayScenarioEventRegistry
     {
         public const int RegistrationLimit = 32;

@@ -11,6 +11,9 @@ using Newtonsoft.Json.Linq;
 namespace MCPForUnity.Runtime.PlayScenarios
 {
     /// <summary>Durable bounded evidence for sequential one-repeat engines in one native process.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class PlayScenarioPlayerSoakJournal : IDisposable
     {
         public const int RowLimit = 16384;

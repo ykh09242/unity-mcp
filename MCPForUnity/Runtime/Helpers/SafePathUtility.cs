@@ -11,6 +11,9 @@ namespace MCPForUnity.Runtime.Helpers
 
         // One synchronous discovery only. Never reuse a folder proof across
         // requests, while loading assets or for writes. Always probe each leaf.
+#if UNITY_7000_0_OR_NEWER
+        [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
         internal sealed class SearchFolders
         {
             internal readonly HashSet<string> Verified = new HashSet<string>(StringComparer.Ordinal);

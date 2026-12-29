@@ -86,6 +86,9 @@ namespace MCPForUnity.Runtime.PlayScenarios
     }
 
     /// <summary>Explicit regular files only. Final output never replaces existing evidence.</summary>
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class PlayScenarioPlayerFiles
     {
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);

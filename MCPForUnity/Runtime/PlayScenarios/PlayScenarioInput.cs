@@ -47,8 +47,12 @@ namespace MCPForUnity.Editor.Tools.Input
 
 namespace MCPForUnity.Runtime.PlayScenarios
 {
+#if UNITY_7000_0_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class PlayScenarioPlayerInput
     {
+        // Editor backends register once per domain and must survive repeated Play sessions.
         public static MCPForUnity.Editor.Tools.Input.IUguiInputSimulationBackend Backend { get; set; }
         public static Func<MCPForUnity.Editor.Tools.Input.IScenarioInputSimulationBackend> CreateInputBackend { get; set; }
 
