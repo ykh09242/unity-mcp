@@ -245,6 +245,35 @@ pixel regression checks, use the named screenshot comparison in the regression g
 Offline comparison makes no Unity/network calls: exit 0 is `same`, exit 1 is `changed`, exit 2 is
 `not_comparable`. Capture and comparison outputs must be new; existing files are preserved.
 
+## Verify movement without keyboard focus
+
+Check Play Mode, the selected Editor and the consumer of the input first.
+Read `manage_input(action="status")` and inspect `active_input_handling` and
+the reported capabilities. A game using `UnityEngine.Input.GetKeyDown` or
+`GetAxisRaw` cannot receive the virtual keyboard below, including in Both mode.
+The [legacy recorder](INPUT_AND_LOGGING.md) observes input. A targeted uGUI
+click exercises its event handler, independent of gameplay key bindings.
+
+For legacy gameplay, run an existing Play Mode test or deterministic replay
+that drives the game's movement code. Sample player and camera positions
+before and after the action. Test a second attempt during cooldown and an
+attempt after expiry against the same game clock. Record whether the test
+exercised the binding itself. A missed operating-system keystroke cannot
+locate a fault in the game, focus handling or transport on its own.
+
+For Input System consumers, a long enough press can overlap a second key.
+Separate requests do not guarantee a simultaneous edge. The steps below
+count game Input System updates. A wait establishes a minimum and host
+polling can observe a later frame. Use a game-side test for exact-frame
+assertions. Release any controls owned by the check when it finishes.
+
+For external observation, `scene_inspect(action="get_hierarchy", include_transform=true)`
+reports local transforms. Account for parents when comparing world motion.
+Use `capture_camera(action="screenshot", capture_source="game_view", include_image=true)`
+for visible output and inspect the reported source. A camera fallback cannot
+verify the final Game view overlay. Keep the same verified `unity_instance`
+on all Editor calls and confirm Play Mode again after a reload.
+
 ## Save bounded input actions
 
 After the mandatory initial scene load, an input step can inject a bounded virtual-device command:
